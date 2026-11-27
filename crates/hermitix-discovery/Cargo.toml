@@ -1,0 +1,11 @@
+[package]
+name = "hermitix-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hermitix-core.workspace = true
+mdns-sd.workspace = true
+flume = "0.12"
+tracing.workspace = true

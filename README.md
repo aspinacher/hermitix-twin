@@ -1,0 +1,83 @@
+# Hermitix Twin
+
+> 一个应用，两副面孔：既是 Sunshine 式的串流服务端，也是 Moonlight 式的串流客户端。
+
+Hermitix Twin 把「被串流」和「串流别人」合并进同一个应用。用户不再需要分别安装 Sunshine 和 Moonlight：同一份代码、同一个设备身份，按场景切换 Host（串流服务端）与 Client（串流客户端）角色，两台设备之间直接互联。
+
+## 定位要点
+
+- **单体双角色**：一个应用同时具备捕获编码与解码渲染能力，可同时运行 Host 与 Client，形成点对点互联。
+- **全平台覆盖**：Windows、Linux、macOS、FreeBSD、Android、Android TV、鸿蒙、iOS、iPadOS。
+- **Rust 核心**：协议、传输、加密、会话状态机用 Rust 实现，内存安全且便于跨平台复用。
+- **GTK4 桌面体验**：桌面端以 GTK4 + libadwaita 为主 UI；移动端与鸿蒙因系统限制采用原生壳，绑定同一套 Rust 核心。
+- **隐私优先**：局域网优先、端到端加密、基于配对的设备信任，不依赖中心账号。
+
+## 核心场景
+
+1. 客厅 TV / 平板串流 PC 游戏，手机作为备用控制端。
+2. 外出时用手机或平板远程控制自己的电脑。
+3. 两台电脑互为 Host 与 Client，任意方向串流，无需安装两套软件。
+4. 无显示器主机通过虚拟显示器提供 headless 串流。
+
+## 平台策略摘要
+
+| 平台 | UI 方案 | 角色 | 关键约束 |
+| --- | --- | --- | --- |
+| Windows / Linux / macOS / FreeBSD | GTK4 + libadwaita | Host + Client | 捕获与硬件编码 API 碎片化 |
+| Android / Android TV | 原生壳优先，GTK4 Android 后端中期评估 | Host + Client | MediaProjection 授权、TV 遥控器焦点 |
+| 鸿蒙 | ArkUI + NAPI 绑定 Rust core | Client 优先 | 不支持 GTK，系统捕获 API 受限 |
+| iOS / iPadOS | SwiftUI + UniFFI 绑定 Rust core | Client | GTK4 无 iOS 后端，App Store 审核 |
+
+## 技术栈
+
+Rust 2024 · GTK4 / libadwaita · QUIC (quinn) + UDP · protobuf · X25519 + AES-GCM / ChaCha20-Poly1305 · FFmpeg 与平台媒体 API · mDNS / DNS-SD。
+
+## 文档
+
+完整方案按八个分册组织，目录与文件均为中文命名。建议从 [方案总览](docs/总体纲要/方案总览.md) 开始阅读。
+
+| 分册 | 内容 | 入口 |
+| --- | --- | --- |
+| 总体纲要 | 方案索引、项目定位与边界、关键决策清单 | [方案总览](docs/总体纲要/方案总览.md) |
+| 需求细化 | 用户场景用例、功能点清单、非功能需求 | [功能点清单](docs/需求细化/功能点清单.md) |
+| 系统架构 | 分层架构、模块接口、端到端流程 | [总体架构](docs/系统架构/总体架构.md) |
+| 协议安全 | 通信协议、配对加密、数据模型 | [通信协议](docs/协议安全/通信协议.md) |
+| 核心能力 | 主机端、客户端、输入与媒体 | [主机端设计](docs/核心能力/主机端设计.md) |
+| 平台适配 | 桌面系统、移动系统、大屏与鸿蒙 | [桌面系统](docs/平台适配/桌面系统.md) |
+| 界面体验 | 信息架构、交互设计 | [信息架构](docs/界面体验/信息架构.md) |
+| 研发实施 | 工程规范、测试质量、构建发布、里程碑 | [里程碑](docs/研发实施/里程碑.md) |
+
+方案以联网核实的家庭串流痛点（P1–P12）为输入，逐条映射到可研发的功能点。
+
+## 可运行原型（研发中）
+
+设计已落地为首个可玩闭环原型，采用已确认的三项决策：**自有协议优先 / Apache-2.0 / 可玩原型优先**。
+
+- 技术路径：屏幕捕获 → H.264/JPEG 编码 → AEAD 加密 → UDP 分片传输 → 接收重组解密 → GTK4 画面显示 → 输入回传注入，同机即可演示。
+- **单端口 48010**：握手 / 视频 / 输入复用同一个 UDP 端口，数据报按 magic + stream 字节分流（对齐设计裁决的单端口语义，QUIC 落地前由 UDP 承载）。
+- 局域网自动发现：Host 广播 `_hermitix-host._tcp.local`，Client 通过 mDNS 自动列出可连接设备（无需手输 IP）。
+- Crate：`hermitix-core`（共享模型/错误/配置）、`hermitix-crypto`（X25519/HKDF/AEAD）、`hermitix-session`（握手状态机 + 信任库）、`hermitix-capture`、`hermitix-media`（MF H.264 编解码 / JPEG 回退）、`hermitix-transport`（含 `secure` 加密传输与单端口分流）、`hermitix-discovery`（mDNS）、`hermitix-input`、`hermitix-twin`（GTK4 桌面应用，可执行文件 `hermitix-twin.exe`）。
+
+运行方式（Windows 用 Git Bash）：
+
+```bash
+cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 hermitix-twin.exe）
+./scripts/test.sh                     # 运行传输回环与配置测试
+```
+
+界面为**角色首屏**（v0.2.0 交互重设计）：两张大卡「我要投屏（主机）/我要观看（客户端）」即点即动。
+- **主机**：点击立即开启共享——绑定 48010 + mDNS 广播（进程内 mdns-sd）+ 自动生成 6 位配对码大字展示 + 本机画面预览；客户端连接后顶栏显示「推流中 · 已连接设备名」，键鼠操作实时注入本机。
+- **客户端**：自动发现局域网主机（列表固定含「本机回环」用于同机测试，也可手动输 IP）→ 输入主机大字展示的 6 位配对码 → 连接观看。PIN 不一致在**握手期即被拒绝**（HXP1 校验往返），不再黑屏等待。
+- **☰ 菜单**：设置（设备名/帧率/音频/自动发现/单实例开关/起播缓冲）、诊断（版本/IP/端口/mDNS/防火墙自检 + 一键放行）、关于、退出。
+- 顶栏实时状态：就绪 / 主机·等待连接 / 主机·推流中(设备名) / 客户端·观看中。
+- 静止桌面也会在会话建立时强制产生初始帧（客户端不再黑屏）；画面区域采集鼠标移动/左中右键/滚轮，窗口级采集键盘，均经加密通道回传由 Host 注入系统。
+
+> M1.1 已落地：X25519 握手 + **6 位 PIN 知识因子**（PIN 参与 HKDF 派生，两端不一致则密钥不同、首帧认证失败）+ HKDF-SHA256 域分隔 + AES-256-GCM（附 ChaCha20-Poly1305 回退）全链路加密。**TOFU 信任库**记录对端公钥指纹，重连时校验，公钥变更即拒绝（防中间人）。**输入回传**：与视频共用同一会话密钥与同一端口。
+> M2-T01 已落地：**单端口 48010 分流**（`stream_kind` 按 magic+stream 字节路由握手/视频/输入）、发送器 `shared`/接收器 `detached`+`feed_packet` 单端口 API、键盘/滚轮/全鼠标按键回传；握手来源地址即视频目标，Client 优先绑 48010、被占用自动回退临时端口。
+> M2-T02 已落地：**Windows Media Foundation H.264 硬件/软件编解码**（`hermitix-media` crate：MFTEnumEx 枚举 H.264 编码器硬件优先、跳过异步 MFT、NV12 转换、Annex-B 输出；SPS 解析帧尺寸驱动 MF 解码器类型协商；解码出 BGRA8 直送 gdk MemoryTexture）。JPEG（image 软编）保留为回退。MF 编解码绕环验证通过（1280x720×60 帧，编码器真实码流 ffmpeg 可独立解码；MS 解码器深度缓冲 ~30 帧后 1:1 产出）。
+> M2-T05 已落地：**音频管线**（`hermitix-audio` crate：WASAPI loopback 采集系统混音 → 48kHz 立体声 i16/10ms 定长帧 → 与视频同端口加密传输（stream=2，AAD 域分隔）→ Client 抖动缓冲（3 帧预填充/40 帧容量/欠载补静音）→ WASAPI 渲染播放）。UI 提供音频开关与实时音量滑块；**回环演示默认关音频**（同机采集→播放会啸叫）。`hermitix-audio` 16 单测 + WASAPI 真实回环示例通过（440Hz 正弦经 loopback 捕获，Goertzel 能量吻合理论值）。
+> 仍属原型：无 QUIC（UDP 承载单端口语义）、PIN 为简化版知识因子而非 SPAKE2；RGB↔NV12 为标量转换（性能债，M2-T08 优化）；每帧强制关键帧（GOP 优化留待性能基线）；音频仅 Windows（WASAPI），其他平台返回 Media 错误。
+
+## 当前状态
+
+已完成加密串流闭环、单端口收敛、MF H.264 编解码、音频管线与回环集成测试：63 项测试全过（含 `hermitix-integration` IT-01~IT-10 共 11 项同机真实 UDP 回环集成），Release 构建 + GUI 冒烟通过。下一步按 M2 推进：M2-T03 解码渲染优化（MS 解码器延迟与 GOP）、M2-T07 UI 统计面板、M2-T08 性能基线。

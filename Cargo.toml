@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hermitix-core",
+    "crates/hermitix-crypto",
+    "crates/hermitix-session",
+    "crates/hermitix-capture",
+    "crates/hermitix-transport",
+    "crates/hermitix-input",
+    "crates/hermitix-discovery",
+    "crates/hermitix-media",
+    "crates/hermitix-audio",
+    "crates/hermitix-twin",
+    "crates/hermitix-integration",
+    "crates/hermitix-bench",
+    "crates/hermitix-bindings",
+    "crates/hermitix-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["Hermitix Twin Contributors"]
+
+[workspace.dependencies]
+hermitix-core = { path = "crates/hermitix-core" }
+hermitix-crypto = { path = "crates/hermitix-crypto" }
+hermitix-session = { path = "crates/hermitix-session" }
+hermitix-capture = { path = "crates/hermitix-capture" }
+hermitix-transport = { path = "crates/hermitix-transport" }
+hermitix-input = { path = "crates/hermitix-input" }
+hermitix-discovery = { path = "crates/hermitix-discovery" }
+hermitix-media = { path = "crates/hermitix-media" }
+hermitix-audio = { path = "crates/hermitix-audio" }
+wasapi = "0.27"
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+image = "0.24"
+screenshots = "0.8"
+enigo = "0.6"
+mdns-sd = "0.22"
+gtk4 = { version = "0.11", features = ["v4_6"] }
+glib = "0.22"
+async-channel = "2"

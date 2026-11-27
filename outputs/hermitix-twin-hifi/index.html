@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hermitix Twin 交互原型 · 高保真原型</title>
+<link rel="stylesheet" href="hifi.css">
+</head>
+<body>
+<div class="stage" data-device="desktop">
+
+  <!-- 舞台条：项目名 / 设备 / 主题 / 当前页 -->
+  <div class="stage-bar">
+    <div class="stage-brand"><span class="dot"></span></div>
+    <span class="stage-name">Hermitix Twin 交互原型</span>
+    <span class="stage-sub">高保真原型</span>
+    <span class="stage-mode-tag">高保真模式</span>
+    <span class="stage-spacer"></span>
+    <span class="stage-sub stage-page">P1 · 页面名</span>
+    <div class="stage-seg">
+      <button type="button" data-device-btn="desktop" class="is-on">桌面</button>
+      <button type="button" data-device-btn="tablet">平板</button>
+      <button type="button" data-device-btn="mobile">手机</button>
+    </div>
+    <div class="theme-dots">
+      <button type="button" class="theme-dot is-on" data-theme-dot="saas"><span class="tip">企业中后台</span></button>
+      <button type="button" class="theme-dot" data-theme-dot="mobile"><span class="tip">移动 App</span></button>
+      <button type="button" class="theme-dot" data-theme-dot="commerce"><span class="tip">电商消费</span></button>
+      <button type="button" class="theme-dot" data-theme-dot="brand"><span class="tip">品牌官网</span></button>
+    </div>
+    <div class="stage-seg">
+      <button type="button" data-mode-btn="hifi" class="is-on">高保真</button>
+      <button type="button" data-mode-btn="wireframe">线框</button>
+    </div>
+  </div>
+
+  <div class="stage-body">
+    <div class="stage-frame">
+      <div class="app" data-theme="saas">
+
+      <!-- ============ P0 · 流程总览 ============ -->
+      <section class="page is-active" id="p0" data-pid="P0" data-title="流程总览">
+        <div class="content">
+          <div class="content-inner stack-lg">
+            <div class="row-between">
+              <div>
+                <h1 class="h1">Hermitix Twin — 完整交互重设计</h1>
+                <p class="sub" style="margin-top:8px">针对「按钮无反应 / 看不懂怎么操作 / 没有菜单 / 不要演示模式」的完整方案。点击卡片进入各页面；顶部可切设备与主题。</p>
+              </div>
+              <div class="stack-sm" style="align-items:flex-end">
+                <span class="tag tag-brand">交互稿 v0.2.0</span>
+                <span class="xs muted">2026-11-27 · GTK4 / Windows</span>
+              </div>
+            </div>
+
+            <div class="grid">
+              <div class="col-6 col-sm-12"><div class="card" style="height:100%">
+                <div class="card-hd"><span class="card-title">相对当前版本的 6 项交互裁决</span><span class="spacer"></span><span class="tag tag-outline">已评审</span></div>
+                <div class="card-bd stack-sm">
+                  <div class="row"><span class="tag tag-danger">删除</span><span class="body">「本地演示」模式整体移除（含默认进入演示态的隐藏逻辑）</span></div>
+                  <div class="row"><span class="tag tag-brand">即点即动</span><span class="body">「我要投屏 / 我要观看」即模式即动作——点击立即切换界面并可见，无需再找隐藏的「开始」</span></div>
+                  <div class="row"><span class="tag tag-brand">补菜单</span><span class="body">窗口右上角 ☰ 主菜单：设置 / 音频开关 / 帮助 / 关于 / 退出</span></div>
+                  <div class="row"><span class="tag tag-brand">状态可见</span><span class="body">主机等待期显示 IP + 配对码 + 三步引导，不再是一片空白画布</span></div>
+                  <div class="row"><span class="tag tag-brand">路径显性</span><span class="body">客户端：发现设备 → 选中 → 输配对码 → 连接，单列纵向流程</span></div>
+                  <div class="row"><span class="tag tag-brand">错误可恢复</span><span class="body">配对码错误 / 超时 / 指纹变更均有明确提示与重试路径</span></div>
+                </div>
+              </div></div>
+              <div class="col-6 col-sm-12"><div class="card" style="height:100%">
+                <div class="card-hd"><span class="card-title">双角色状态机</span><span class="spacer"></span><span class="tag tag-outline">P1→P4 全可点通</span></div>
+                <div class="card-bd stack">
+                  <div>
+                    <div class="xs muted" style="margin-bottom:6px">主机侧（投屏方）</div>
+                    <div class="steps">
+                      <div class="step done"><div class="pt"><span data-icon="home"></span></div><div class="st-name">角色选择</div></div>
+                      <div class="step current"><div class="pt">2</div><div class="st-name">共享已开启<br>等待连接</div></div>
+                      <div class="step"><div class="pt">3</div><div class="st-name">已握手<br>推流中</div></div>
+                      <div class="step"><div class="pt">4</div><div class="st-name">停止/断开</div></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="xs muted" style="margin-bottom:6px">客户端侧（观看方）</div>
+                    <div class="steps">
+                      <div class="step done"><div class="pt"><span data-icon="home"></span></div><div class="st-name">角色选择</div></div>
+                      <div class="step current"><div class="pt">2</div><div class="st-name">发现设备<br>选主机</div></div>
+                      <div class="step"><div class="pt">3</div><div class="st-name">输配对码<br>握手</div></div>
+                      <div class="step"><div class="pt">4</div><div class="st-name">观看中<br>键鼠回传</div></div>
+                    </div>
+                  </div>
+                  <p class="xs muted">点击下方卡片逐页走查；P5 汇总全部异常态与组件规范。</p>
+                </div>
+              </div></div>
+            </div>
+
+            <div class="grid">
+              <div class="col-4 col-sm-12"><div class="card card-hover card-click" data-goto="p1" style="height:100%">
+                <div class="card-bd stack">
+                  <div class="row"><span class="stat-icon" data-icon="home"></span><span class="tag tag-brand">P1</span></div>
+                  <div class="h4">角色选择（首屏）</div>
+                  <p class="xs">两张大卡「我要投屏 / 我要观看」，即点即动；右上角主菜单常驻。</p>
+                </div>
+              </div></div>
+              <div class="col-4 col-sm-12"><div class="card card-hover card-click" data-goto="p2" style="height:100%">
+                <div class="card-bd stack">
+                  <div class="row"><span class="stat-icon" data-icon="share"></span><span class="tag tag-brand">P2</span></div>
+                  <div class="h4">主机 · 等待连接</div>
+                  <p class="xs">本机 IP + 配对码大字展示 + 三步引导；画布区显示等待态而非空白。</p>
+                </div>
+              </div></div>
+              <div class="col-4 col-sm-12"><div class="card card-hover card-click" data-goto="p3" style="height:100%">
+                <div class="card-bd stack">
+                  <div class="row"><span class="stat-icon" data-icon="search"></span><span class="tag tag-brand">P3</span></div>
+                  <div class="h4">客户端 · 发现设备</div>
+                  <p class="xs">自动发现列表（含选中态）+ 手动 IP 兜底 + 配对码校验。</p>
+                </div>
+              </div></div>
+              <div class="col-4 col-sm-12"><div class="card card-hover card-click" data-goto="p4" style="height:100%">
+                <div class="card-bd stack">
+                  <div class="row"><span class="stat-icon" data-icon="play"></span><span class="tag tag-brand">P4</span></div>
+                  <div class="h4">客户端 · 观看中</div>
+                  <p class="xs">实时画面 + fps/码率/丢帧/音频水位统计 + 键鼠回传提示 + 断开。</p>
+                </div>
+              </div></div>
+              <div class="col-4 col-sm-12"><div class="card card-hover card-click" data-goto="p5" style="height:100%">
+                <div class="card-bd stack">
+                  <div class="row"><span class="stat-icon" data-icon="grid"></span><span class="tag tag-brand">P5</span></div>
+                  <div class="h4">组件与状态规范</div>
+                  <p class="xs">主菜单 / 设置 / 关于 / 全部异常态（配对码错误、超时、指纹变更、空态）。</p>
+                </div>
+              </div></div>
+              <div class="col-4 col-sm-12"><div class="card" style="height:100%">
+                <div class="card-bd stack">
+                  <div class="row"><span class="stat-icon" data-icon="shield"></span><span class="tag tag-outline">既有</span></div>
+                  <div class="h4">安全语义不变</div>
+                  <p class="xs">X25519+PIN 派生、AES-256-GCM、TOFU 信任库、单端口 48010 全部保留，仅重构交互层。</p>
+                </div>
+              </div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ P1 · 角色选择 ============ -->
+      <section class="page" id="p1" data-pid="P1" data-title="角色选择">
+        <div class="content">
+          <div class="content-inner stack">
+            <div class="row-between">
+              <div>
+                <h2 class="h2">P1 · 角色选择（应用首屏）</h2>
+                <p class="xs muted" style="margin-top:4px">启动即见，无默认模式。点卡片立即进入对应角色界面——这就是「作为主机/客户端点了没反应」的修复。</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" data-goto="p0"><span data-icon="arrow-left" class="ico-sm"></span>返回总览</button>
+            </div>
+
+            <div class="win">
+              <div class="win-bar">
+                <span class="win-title"><span class="win-dot"></span>Hermitix Twin</span>
+                <span class="win-spacer"></span>
+                <button class="btn btn-ghost btn-icon btn-sm" data-menu-open="#menu-p1" data-icon="menu"></button>
+                <div class="win-ctrls"><span class="win-ctrl">—</span><span class="win-ctrl">▢</span><span class="win-ctrl close">✕</span></div>
+              </div>
+              <div class="win-body">
+                <div class="stack-lg" style="padding:28px 8px 12px">
+                  <div class="center">
+                    <div class="h2">选择你的角色</div>
+                    <p class="sub" style="margin-top:6px">一台设备，两种角色：把这台电脑的画面共享出去，或观看共享画面。随时可从菜单切换。</p>
+                  </div>
+                  <div class="grid">
+                    <div class="col-6 col-sm-12"><div class="card card-hover card-click" data-goto="p2" style="height:100%">
+                      <div class="card-bd stack-lg" style="padding:26px 22px">
+                        <span class="stat-icon" data-icon="share" style="width:52px;height:52px"></span>
+                        <div>
+                          <div class="h3">我要投屏<span class="tag tag-brand" style="margin-left:10px;vertical-align:middle">主机</span></div>
+                          <p class="sub" style="margin-top:6px">把这台电脑的画面与声音共享给局域网内的其他设备。点击后立即开启共享并显示配对码。</p>
+                        </div>
+                        <p class="xs muted">无需其他操作 · 可随时停止</p>
+                      </div>
+                    </div></div>
+                    <div class="col-6 col-sm-12"><div class="card card-hover card-click" data-goto="p3" style="height:100%">
+                      <div class="card-bd stack-lg" style="padding:26px 22px">
+                        <span class="stat-icon" data-icon="play" style="width:52px;height:52px"></span>
+                        <div>
+                          <div class="h3">我要观看<span class="tag tag-brand" style="margin-left:10px;vertical-align:middle">客户端</span></div>
+                          <p class="sub" style="margin-top:6px">连接局域网内已开启共享的主机，实时观看画面，并可直接用键鼠操作对方电脑。</p>
+                        </div>
+                        <p class="xs muted">自动发现主机 · 输入配对码即可</p>
+                      </div>
+                    </div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="xs muted">交互说明：右上角 ☰ 打开主菜单（设置 / 音频 / 帮助 / 关于 / 退出）；角色卡片悬停有抬升反馈，点击直接切换，不再有第二层「开始」按钮。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ P2 · 主机等待连接 ============ -->
+      <section class="page" id="p2" data-pid="P2" data-title="主机等待连接">
+        <div class="content">
+          <div class="content-inner stack">
+            <div class="row-between">
+              <div>
+                <h2 class="h2">P2 · 主机 · 共享已开启（等待连接）</h2>
+                <p class="xs muted" style="margin-top:4px">点「我要投屏」后直达。核心目标：等待期不再空白——对方需要的一切信息（IP、配对码、步骤）全部在此。</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" data-goto="p0"><span data-icon="arrow-left" class="ico-sm"></span>返回总览</button>
+            </div>
+
+            <div class="win">
+              <div class="win-bar">
+                <span class="win-title"><span class="win-dot"></span>Hermitix Twin — 主机</span>
+                <span class="win-spacer"></span>
+                <button class="btn btn-ghost btn-icon btn-sm" data-menu-open="#menu-p2" data-icon="menu"></button>
+                <div class="win-ctrls"><span class="win-ctrl">—</span><span class="win-ctrl">▢</span><span class="win-ctrl close">✕</span></div>
+              </div>
+              <div class="win-body stack">
+                <div class="row">
+                  <span class="spinner spinner-sm"></span>
+                  <span class="strong">共享服务已开启，等待客户端连接…</span>
+                  <span class="tag tag-outline">端口 48010</span>
+                  <span class="spacer"></span>
+                  <span class="xs muted">保持本窗口开启即可</span>
+                </div>
+                <div class="grid">
+                  <div class="col-7 col-sm-12">
+                    <div class="vcan" style="min-height:330px">
+                      <div class="vcan-empty">
+                        <span class="spinner spinner-lg"></span>
+                        <div class="ve-title">等待客户端连接</div>
+                        <div class="ve-sub">客户端连接后，此处显示推流状态（帧率 / 码率 / 已连接设备）</div>
+                      </div>
+                      <span class="vcan-meta">本机 1920×1080 → 推流 1280×720 · 目标 60fps</span>
+                    </div>
+                  </div>
+                  <div class="col-5 col-sm-12">
+                    <div class="card" style="height:100%">
+                      <div class="card-hd"><span class="card-title">连接信息</span><span class="spacer"></span><span class="tag tag-success">就绪</span></div>
+                      <div class="card-bd stack">
+                        <dl class="kv"><dt>本机地址</dt><dd class="num">192.168.1.23:48010</dd></dl>
+                        <div>
+                          <div class="xs muted">配对码（让对方在客户端输入）</div>
+                          <div class="pin-code" style="margin-top:6px">482913</div>
+                        </div>
+                        <div class="divider"></div>
+                        <div class="stack-sm">
+                          <div class="row"><span class="stat-icon" data-icon="check" style="width:26px;height:26px"></span><span class="xs">1. 让对方打开 Hermitix Twin，选择「我要观看」</span></div>
+                          <div class="row"><span class="stat-icon" data-icon="check" style="width:26px;height:26px"></span><span class="xs">2. 在设备列表中选中本机（客厅台式机）</span></div>
+                          <div class="row"><span class="stat-icon" data-icon="check" style="width:26px;height:26px"></span><span class="xs">3. 输入配对码 482913 并连接</span></div>
+                        </div>
+                        <div class="divider"></div>
+                        <label class="check"><input type="checkbox" checked> 共享系统声音（loopback 采集）</label>
+                        <button class="btn btn-danger-ghost btn-block" data-toast="已停止共享（原型演示）" data-toast-type="warn"><span data-icon="log-out" class="ico-sm"></span>停止共享</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="alert alert-info"><span class="a-ic" data-icon="shield"></span><div><div class="a-title">端到端加密已就绪</div><div class="a-body">X25519 + PIN 知识因子派生密钥，AES-256-GCM 全链路加密；首次连接自动记录对方指纹（TOFU）。</div></div></div>
+              </div>
+            </div>
+            <p class="xs muted">连接成功后本页自动切换为「推流中」状态（见 P5 状态规范）：画布区显示实时推流统计 + 已连接设备名。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ P3 · 客户端发现设备 ============ -->
+      <section class="page" id="p3" data-pid="P3" data-title="客户端发现设备">
+        <div class="content">
+          <div class="content-inner stack">
+            <div class="row-between">
+              <div>
+                <h2 class="h2">P3 · 客户端 · 选择主机并连接</h2>
+                <p class="xs muted" style="margin-top:4px">单列纵向流程：发现 → 选中 → 配对码 → 连接。不再藏在右侧面板里。</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" data-goto="p0"><span data-icon="arrow-left" class="ico-sm"></span>返回总览</button>
+            </div>
+
+            <div class="win">
+              <div class="win-bar">
+                <span class="win-title"><span class="win-dot"></span>Hermitix Twin — 客户端</span>
+                <span class="win-spacer"></span>
+                <button class="btn btn-ghost btn-icon btn-sm" data-menu-open="#menu-p3" data-icon="menu"></button>
+                <div class="win-ctrls"><span class="win-ctrl">—</span><span class="win-ctrl">▢</span><span class="win-ctrl close">✕</span></div>
+              </div>
+              <div class="win-body stack">
+                <div class="grid">
+                  <div class="col-7 col-sm-12">
+                    <div class="card">
+                      <div class="card-hd">
+                        <span class="card-title">局域网内的主机</span>
+                        <span class="tag tag-outline">每 3 秒自动发现</span>
+                        <span class="spacer"></span>
+                        <button class="btn btn-secondary btn-sm" data-icon="refresh" data-loading="800" data-loading-done="已刷新">刷新</button>
+                      </div>
+                      <div class="card-bd stack-sm">
+                        <div class="list-item" style="border:2px solid var(--primary);border-radius:var(--radius-md)">
+                          <div class="li-main">
+                            <div class="li-title"><span data-icon="check-circle" class="ico-sm" style="color:var(--success);margin-right:6px"></span>客厅台式机 <span class="tag tag-brand" style="margin-left:6px">已选中</span></div>
+                            <div class="li-desc">192.168.1.23:48010 · 共享中</div>
+                          </div>
+                          <div class="li-meta"><span class="tag">上次连接</span></div>
+                        </div>
+                        <div class="list-item card-click" data-toast="原型演示：切换选中设备" style="border:1px solid var(--border);border-radius:var(--radius-md)">
+                          <div class="li-main">
+                            <div class="li-title">书房主机</div>
+                            <div class="li-desc">192.168.1.42:48010 · 共享中</div>
+                          </div>
+                          <div class="li-meta"><span class="tag tag-outline">新设备</span></div>
+                        </div>
+                        <div class="row" style="padding-top:4px">
+                          <span class="xs muted">没找到？确认对方已选择「我要投屏」，或手动输入主机 IP：</span>
+                          <span class="spacer"></span>
+                          <input class="input" style="width:220px" placeholder="如 192.168.1.23">
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="col-5 col-sm-12">
+                    <div class="card" style="height:100%">
+                      <div class="card-hd"><span class="card-title">连接 配对码</span></div>
+                      <div class="card-bd stack">
+                        <form data-validate data-success-toast="配对成功，正在建立加密会话…">
+                          <div class="field">
+                            <label class="field-label">输入主机界面显示的 6 位配对码<span class="req">*</span></label>
+                            <input class="input" style="font-family:var(--font-mono);font-size:22px;letter-spacing:.4em" maxlength="6" placeholder="——————" data-required data-pattern="[0-9]{6}" data-msg="请输入主机上显示的 6 位数字配对码">
+                            <span class="field-hint">主机端「连接信息」卡片中有大字展示</span>
+                            <span class="field-msg"></span>
+                          </div>
+                          <button type="submit" class="btn btn-primary btn-lg btn-block" data-loading="1200" data-loading-done="连接成功，进入观看…"><span data-icon="play" class="ico-sm"></span>连接并观看</button>
+                        </form>
+                        <div class="divider"></div>
+                        <button class="btn btn-link btn-block" data-goto="p4">原型演示：跳过校验直接进入观看中 →</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="alert alert-info"><span class="a-ic" data-icon="info"></span><div><div class="a-title">连接成功后会怎样</div><div class="a-body">画面区实时显示主机屏幕；键鼠控制自动启用——在画面内移动/点击/输入即可操作对方电脑；可随时「断开连接」。</div></div></div>
+              </div>
+            </div>
+            <p class="xs muted">异常态（配对码错误 / 未发现主机 / 指纹变更）见 P5 状态规范。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ P4 · 观看中 ============ -->
+      <section class="page" id="p4" data-pid="P4" data-title="观看中">
+        <div class="content">
+          <div class="content-inner stack">
+            <div class="row-between">
+              <div>
+                <h2 class="h2">P4 · 客户端 · 观看中</h2>
+                <p class="xs muted" style="margin-top:4px">看得到画面 + 看得到健康度：实时统计常驻，键鼠回传状态明确。</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" data-goto="p0"><span data-icon="arrow-left" class="ico-sm"></span>返回总览</button>
+            </div>
+
+            <div class="win">
+              <div class="win-bar">
+                <span class="win-title"><span class="win-dot"></span>Hermitix Twin — 客厅台式机</span>
+                <span class="win-spacer"></span>
+                <button class="btn btn-ghost btn-icon btn-sm" data-menu-open="#menu-p4" data-icon="menu"></button>
+                <div class="win-ctrls"><span class="win-ctrl">—</span><span class="win-ctrl">▢</span><span class="win-ctrl close">✕</span></div>
+              </div>
+              <div class="win-body stack">
+                <div class="vcan" style="min-height:340px">
+                  <div class="fdt">
+                    <div class="fdt-icons"><span class="fdt-icon"></span><span class="fdt-icon"></span><span class="fdt-icon"></span><span class="fdt-icon"></span></div>
+                    <div class="fdt-win" style="left:10%;top:16%;width:46%;height:52%">
+                      <div class="fdt-bar"><i></i><i></i><i></i></div>
+                      <div class="fdt-lines"><i style="width:72%"></i><i style="width:88%"></i><i style="width:64%"></i><i style="width:80%"></i><i style="width:40%"></i></div>
+                    </div>
+                    <div class="fdt-win" style="left:60%;top:24%;width:32%;height:38%">
+                      <div class="fdt-bar"><i></i><i></i><i></i></div>
+                      <div class="fdt-lines"><i style="width:70%"></i><i style="width:85%"></i><i style="width:52%"></i></div>
+                    </div>
+                    <div class="fdt-taskbar"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+                  </div>
+                  <span class="vcan-badge"><span class="rec"></span>LIVE</span>
+                  <span class="vcan-meta">1280×720 · 60fps · H.264</span>
+                </div>
+                <div class="grid">
+                  <div class="col-3 col-sm-6"><div class="stat"><div class="stat-label">帧率</div><div class="stat-value num" data-count-to="59.8" data-decimals="1">0</div><span class="stat-delta up"><span data-icon="trending-up" class="ico-sm"></span>稳定</span></div></div>
+                  <div class="col-3 col-sm-6"><div class="stat"><div class="stat-label">码率</div><div class="stat-value num" data-count-to="12.4" data-decimals="1" data-suffix=" Mbps">0</div><span class="xs muted">H.264 硬编</span></div></div>
+                  <div class="col-3 col-sm-6"><div class="stat"><div class="stat-label">累计丢帧</div><div class="stat-value num" data-count-to="0">0</div><span class="stat-delta up"><span data-icon="check" class="ico-sm"></span>健康</span></div></div>
+                  <div class="col-3 col-sm-6"><div class="stat"><div class="stat-label">音频水位</div><div class="stat-value num" data-count-to="8" data-suffix=" ms">0</div><span class="xs muted">欠载 0 次</span></div></div>
+                </div>
+                <div class="row-between card" style="padding:10px 14px">
+                  <div class="row">
+                    <span data-icon="shield" class="ico-sm" style="color:var(--success)"></span>
+                    <span class="xs">已加密 AES-256-GCM · 会话 3f9a2c1d · 配对已验证</span>
+                  </div>
+                  <div class="row">
+                    <button class="btn btn-ghost btn-sm" data-icon="moon" data-toast="已静音（原型演示）">静音</button>
+                    <button class="btn btn-secondary btn-sm" data-icon="scan">全屏</button>
+                    <button class="btn btn-danger-ghost btn-sm" data-goto="p3" data-toast="已断开连接" data-toast-type="warn"><span data-icon="log-out" class="ico-sm"></span>断开连接</button>
+                  </div>
+                </div>
+                <div class="alert alert-success"><span class="a-ic" data-icon="message"></span><div><div class="a-title">键鼠控制已启用</div><div class="a-body">在画面区域移动鼠标、点击、滚轮、打字，操作将实时回传并注入主机（与画面同一加密通道、同一端口）。</div></div></div>
+              </div>
+            </div>
+            <p class="xs muted">主机侧对应状态（推流中 + 已连接设备）见 P5。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ P5 · 组件与状态规范 ============ -->
+      <section class="page" id="p5" data-pid="P5" data-title="组件与状态规范">
+        <div class="content">
+          <div class="content-inner stack-lg">
+            <div class="row-between">
+              <div>
+                <h2 class="h2">P5 · 组件与状态规范（活文档）</h2>
+                <p class="xs muted" style="margin-top:4px">本页汇总新交互引入的组件与全部异常态，供评审与研发对照。</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" data-goto="p0"><span data-icon="arrow-left" class="ico-sm"></span>返回总览</button>
+            </div>
+
+            <div class="grid">
+              <div class="col-6 col-sm-12"><div class="card" style="height:100%">
+                <div class="card-hd"><span class="card-title">主菜单（窗口右上 ☰）</span></div>
+                <div class="card-bd stack-sm">
+                  <button class="menu-item" data-modal-open="#m-settings"><span data-icon="sliders"></span>设置…</button>
+                  <button class="menu-item" data-icon="headphones" data-toast="音频已开启（原型演示）">音频：开</button>
+                  <button class="menu-item" data-icon="info" data-modal-open="#m-about">关于 Hermitix Twin</button>
+                  <div class="menu-divider"></div>
+                  <button class="menu-item danger" data-icon="log-out" data-toast="原型演示：退出应用" data-toast-type="warn">退出</button>
+                  <p class="xs muted" style="margin-top:6px">所有页面常驻；「设置 / 关于」打开同名弹窗。点本页菜单项可直接体验。</p>
+                </div>
+              </div></div>
+              <div class="col-6 col-sm-12"><div class="card" style="height:100%">
+                <div class="card-hd"><span class="card-title">设置（弹窗内字段）</span></div>
+                <div class="card-bd stack">
+                  <div class="field"><label class="field-label">设备名（对外广播名）</label><input class="input" value="客厅台式机"></div>
+                  <div class="field"><label class="field-label">目标帧率</label>
+                    <div class="select-wrap"><select class="select"><option>60 fps（推荐）</option><option>30 fps</option><option>120 fps（实验）</option></select></div>
+                  </div>
+                  <div class="field"><label class="field-label">抖动缓冲</label><input type="range" class="slider" min="0" max="50" value="8"><span class="field-hint">8 ms（硬上限 50ms）</span></div>
+                  <label class="check"><input type="checkbox" checked> 共享系统声音</label>
+                  <label class="check"><input type="checkbox"> 启动时自动开启发现</label>
+                </div>
+              </div></div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><span class="card-title">异常与边界状态</span><span class="spacer"></span><span class="tag tag-outline">每态都有出路</span></div>
+              <div class="card-bd grid">
+                <div class="col-6 col-sm-12 stack-sm">
+                  <div class="alert alert-danger"><span class="a-ic" data-icon="x-circle"></span><div><div class="a-title">配对码错误</div><div class="a-body">「配对码不一致，握手被拒绝」+ 输入框标红清空 + 提示「请在主机界面核对 6 位配对码后重试」。</div></div></div>
+                  <div class="alert alert-warning"><span class="a-ic" data-icon="clock"></span><div><div class="a-title">连接超时</div><div class="a-body">「3 秒内未收到主机响应」+ 按钮 [重试] [返回设备列表]；提示检查主机是否仍开启共享、以及首次使用时防火墙是否放行。</div></div></div>
+                  <div class="alert alert-danger"><span class="a-ic" data-icon="alert-triangle"></span><div><div class="a-title">指纹变更（防中间人）</div><div class="a-body">「该设备公钥与首次记录不一致，已拒绝连接」；按钮 [查看指纹对比] [移除此设备并重新配对]。</div></div></div>
+                </div>
+                <div class="col-6 col-sm-12 stack-sm">
+                  <div class="empty" style="padding:26px">
+                    <svg class="empty-illus" viewBox="0 0 120 90"><rect x="18" y="14" width="84" height="54" rx="6" fill="var(--illus-1)"/><rect x="30" y="26" width="60" height="30" rx="3" fill="var(--illus-2)"/><circle cx="60" cy="72" r="4" fill="var(--illus-1)"/></svg>
+                    <div class="empty-title">未发现局域网内的主机</div>
+                    <div class="empty-desc">确认另一台设备已打开应用并选择「我要投屏」且处于同一网络；或使用下方手动输入 IP 连接。</div>
+                  </div>
+                  <div class="card"><div class="card-bd row"><span class="skeleton sk-line" style="width:38%"></span><span class="spacer"></span><span class="spinner"></span><span class="xs muted">正在连接 192.168.1.23…</span></div></div>
+                  <div class="card">
+                    <div class="card-hd"><span class="card-title">主机 · 推流中状态（P2 的后续态）</span><span class="tag tag-success">LIVE</span></div>
+                    <div class="card-bd stack-sm">
+                      <div class="row"><span class="stat-icon" data-icon="users" style="width:28px;height:28px"></span><span class="xs">已连接：<b>书房-笔记本</b>（192.168.1.42）</span></div>
+                      <div class="row-between"><span class="xs num">↑ 59.6 fps · 12.1 Mbps · 分片 214/s</span><button class="btn btn-danger-ghost btn-sm">停止共享</button></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><span class="card-title">新增/调整组件清单</span></div>
+              <div class="card-bd row-wrap">
+                <span class="tag tag-brand">桌面窗口框 .win / .win-bar</span>
+                <span class="tag tag-brand">视频画布 .vcan（等待态/直播态）</span>
+                <span class="tag tag-brand">配对码大字 .pin-code</span>
+                <span class="tag tag-brand">角色卡（即点即动）</span>
+                <span class="tag tag-brand">设备列表（选中态/新设备标记）</span>
+                <span class="tag tag-outline">统计卡（fps/码率/丢帧/水位）</span>
+                <span class="tag tag-outline">主菜单 ☰（常驻）</span>
+                <span class="tag tag-outline">设置/关于弹窗</span>
+                <span class="tag tag-outline">手动 IP 兜底</span>
+                <span class="tag tag-outline">异常 alert 三态</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 全局弹层与菜单（.app 直属，全页面可用） ===== -->
+      <div class="modal" id="m-settings">
+        <div class="modal-hd"><span class="modal-title">设置</span><span class="spacer"></span><button class="btn btn-ghost btn-icon btn-sm" data-close data-icon="x"></button></div>
+        <div class="modal-bd stack">
+          <div class="field"><label class="field-label">设备名（对外广播名）</label><input class="input" value="客厅台式机"></div>
+          <div class="field"><label class="field-label">目标帧率</label>
+            <div class="select-wrap"><select class="select"><option>60 fps（推荐）</option><option>30 fps</option><option>120 fps（实验）</option></select></div>
+          </div>
+          <div class="field"><label class="field-label">抖动缓冲（ms）</label><input type="range" class="slider" min="0" max="50" value="8"><span class="field-hint">8 ms（硬上限 50ms）</span></div>
+          <label class="check"><input type="checkbox" checked> 共享系统声音</label>
+          <label class="check"><input type="checkbox"> 启动时自动开启发现</label>
+        </div>
+        <div class="modal-ft">
+          <button class="btn btn-ghost" data-close>取消</button>
+          <button class="btn btn-primary" data-close data-toast="设置已保存">保存</button>
+        </div>
+      </div>
+
+      <div class="modal modal-sm" id="m-about">
+        <div class="modal-hd"><span class="modal-title">关于</span><span class="spacer"></span><button class="btn btn-ghost btn-icon btn-sm" data-close data-icon="x"></button></div>
+        <div class="modal-bd stack center">
+          <span class="stat-icon" data-icon="sparkles" style="width:56px;height:56px"></span>
+          <div class="h3" style="margin-top:8px">Hermitix Twin</div>
+          <p class="xs muted">版本 0.1.0 · 协议 v1 · 单端口 48010</p>
+          <p class="xs muted">单体双角色串流：Moonlight 式 Client + Sunshine 式 Host</p>
+          <p class="xs muted">Apache-2.0 License</p>
+        </div>
+        <div class="modal-ft"><button class="btn btn-primary btn-block" data-close>关闭</button></div>
+      </div>
+
+      <div class="menu" id="menu-p1">
+        <button class="menu-item" data-icon="sliders" data-modal-open="#m-settings">设置…</button>
+        <button class="menu-item" data-icon="headphones" data-toast="音频已开启（原型演示）">音频：开</button>
+        <button class="menu-item" data-icon="info" data-modal-open="#m-about">关于 Hermitix Twin</button>
+        <div class="menu-divider"></div>
+        <button class="menu-item danger" data-icon="log-out" data-toast="原型演示：退出应用" data-toast-type="warn">退出</button>
+      </div>
+      <div class="menu" id="menu-p2">
+        <button class="menu-item" data-icon="sliders" data-modal-open="#m-settings">设置…</button>
+        <button class="menu-item" data-icon="headphones" data-toast="音频已开启（原型演示）">音频：开</button>
+        <button class="menu-item" data-icon="info" data-modal-open="#m-about">关于 Hermitix Twin</button>
+        <div class="menu-divider"></div>
+        <button class="menu-item danger" data-icon="log-out" data-toast="原型演示：退出应用" data-toast-type="warn">退出</button>
+      </div>
+      <div class="menu" id="menu-p3">
+        <button class="menu-item" data-icon="sliders" data-modal-open="#m-settings">设置…</button>
+        <button class="menu-item" data-icon="headphones" data-toast="音频已开启（原型演示）">音频：开</button>
+        <button class="menu-item" data-icon="info" data-modal-open="#m-about">关于 Hermitix Twin</button>
+        <div class="menu-divider"></div>
+        <button class="menu-item danger" data-icon="log-out" data-toast="原型演示：退出应用" data-toast-type="warn">退出</button>
+      </div>
+      <div class="menu" id="menu-p4">
+        <button class="menu-item" data-icon="sliders" data-modal-open="#m-settings">设置…</button>
+        <button class="menu-item" data-icon="headphones" data-toast="音频已开启（原型演示）">音频：开</button>
+        <button class="menu-item" data-icon="info" data-modal-open="#m-about">关于 Hermitix Twin</button>
+        <div class="menu-divider"></div>
+        <button class="menu-item danger" data-icon="log-out" data-toast="原型演示：退出应用" data-toast-type="warn">退出</button>
+      </div>
+
+      </div><!-- /app -->
+    </div>
+  </div>
+</div>
+<script src="hifi.js"></script>
+</body>
+</html>

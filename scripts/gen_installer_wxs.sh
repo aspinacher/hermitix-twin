@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# gen_installer_wxs.sh — 由 bundle 生成 WiX 安装脚本（packaging/windows/hermitix.wxs）。
+#
+# 产物特性：
+#   - WixUI_InstallDir：安装时显示“目标文件夹”对话框（可浏览选择安装位置）；
+#   - 开始菜单 + 桌面快捷方式；ARP 卸载入口（添加/删除程序）；
+#   - 每个文件独立 Component（显式 GUID，保证升级幂等；UpgradeCode 固定存证）；
+#   - app-local VC/GTK 运行时，用户机无需预装 VCRedist/GTK。
+#
+# 用法：scripts/gen_installer_wxs.sh [bundle-dir] [out-wxs]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+BUNDLE=${1:-$(ls -d dist/hermitix-twin-*-win64 | head -1)}
+OUT=${2:-packaging/windows/hermitix.wxs}
+VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+[[ -d $BUNDLE ]] || { echo "bundle 不存在: $BUNDLE（先跑 scripts/make_windows_bundle.sh）" >&2; exit 1; }
+
+new_guid() { # 32 hex 位（$RANDOM 15bit 组合），纯 bash 无外部依赖
+    local hex="" i
+    for i in 1 2 3 4 5 6 7 8; do hex+=$(printf '%04x' $((RANDOM & 0xFFFF))); done
+    echo "${hex:0:8}-${hex:8:4}-${hex:12:4}-${hex:16:4}-${hex:20:12}" | tr 'a-f' 'A-F'
+}
+
+# UpgradeCode：固定存证（保证同一产品的升级链稳定）
+UPGRADE_FILE=packaging/windows/upgrade_code.txt
+if [[ -f $UPGRADE_FILE ]]; then
+    UPGRADE_CODE=$(awk '{print $2}' "$UPGRADE_FILE")
+else
+    UPGRADE_CODE=$(new_guid)
+    echo "UPGRADE_CODE $UPGRADE_CODE" > "$UPGRADE_FILE"
+fi
+
+# ---- License RTF（WixUI 许可页只吃 RTF；LICENSE.txt 为纯 ASCII，直包即可）----
+RTF=packaging/windows/LICENSE.rtf
+{
+    printf '{\\\\rtf1\\\\ansi\\\\deff0{\\\\fonttbl{\\\\f0\\\\fnil\\\\fcharset0 Segoe UI;}}\\\\f0\\\\fs18 '
+    awk '{
+        gsub(/[\\{}]/,"\\\\&&");
+        if (NF==0) printf "\\\\par ";
+        else printf "%s\\\\par ", $0;
+    }' packaging/windows/LICENSE.txt
+    printf '}\n'
+} > "$RTF"
+
+# ---- 工具函数 ----
+dir_id() { # <相对目录（无 ./ 前缀）> → 稳定 WiX 目录 Id
+    case "$1" in
+        "") echo "INSTALLFOLDER";;
+        "share") echo "SHARE_DIR";;
+        "share/glib-2.0") echo "GLIB_DIR";;
+        "share/glib-2.0/schemas") echo "GLIB_SCHEMAS_DIR";;
+        "lib") echo "LIB_DIR";;
+        "lib/gdk-pixbuf-2.0") echo "PIXBUF_DIR";;
+        "lib/gdk-pixbuf-2.0/2.10.0") echo "PIXBUF_VER_DIR";;
+        "lib/gdk-pixbuf-2.0/2.10.0/loaders") echo "PIXBUF_LOADERS_DIR";;
+        *) echo "DIR_$(echo "$1" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z')";;
+    esac
+}
+san_id() { echo "$1" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z'; }
+
+# 递归发射目录树（在 bundle 内按 depth-first）
+emit_dirs() {
+    local rel=$1
+    while IFS= read -r sub; do
+        [[ -z $sub ]] && continue
+        local id name
+        name=$(basename "$sub")
+        id=$(dir_id "$sub")
+        echo "          <Directory Id=\"$id\" Name=\"$name\">"
+        emit_dirs "$sub"
+        echo "          </Directory>"
+    done < <(cd "$BUNDLE" && find "$rel" -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | sort)
+}
+
+# ---- 生成 ----
+{
+    echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    echo "<!-- 由 scripts/gen_installer_wxs.sh 自动生成，请勿手改（bundle: $BUNDLE） -->"
+    echo "<Wix xmlns=\"http://wixtoolset.org/schemas/v4/wxs\""
+    echo "     xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\">"
+    echo "  <Package Name=\"Hermitix Twin\" Language=\"1033\" Version=\"$VERSION.0\""
+    echo "           Manufacturer=\"Hermitix Twin Contributors\" UpgradeCode=\"{$UPGRADE_CODE}\""
+    echo "           InstallerVersion=\"500\" Scope=\"perUser\">"
+    echo "    <SummaryInformation Description=\"Hermitix Twin Desktop streaming (Host/Client, single port 48010)\" />"
+    echo "    <MajorUpgrade DowngradeErrorMessage=\"A newer version of Hermitix Twin is installed. Please uninstall it first.\" />"
+    echo "    <Property Id=\"WIXUI_INSTALLDIR\" Value=\"INSTALLFOLDER\" />"
+    echo "    <Property Id=\"ARPHELPLINK\" Value=\"https://github.com/hermitix-twin/hermitix-twin\" />"
+    echo "    <WixVariable Id=\"WixUILicenseRtf\" Value=\"$RTF\" />"
+    echo "    <ui:WixUI Id=\"WixUI_InstallDir\" />"
+    echo "    <MediaTemplate EmbedCab=\"yes\" CompressionLevel=\"high\" />"
+    echo "    <Feature Id=\"Main\" Title=\"Hermitix Twin\" Level=\"1\" AllowAbsent=\"no\">"
+    echo "      <ComponentGroupRef Id=\"AppFiles\" />"
+    echo "      <ComponentRef Id=\"StartMenuShortcut\" />"
+    echo "      <ComponentRef Id=\"DesktopShortcut\" />"
+    echo "    </Feature>"
+    echo "  </Package>"
+    echo ""
+    echo "  <Fragment>"
+    echo "    <!-- 目录树（per-user 安装：默认 %LOCALAPPDATA%\\Programs\\Hermitix Twin，安装时可浏览改选）-->"
+    echo "    <StandardDirectory Id=\"LocalAppDataFolder\">"
+    echo "      <Directory Id=\"PROGRAMS_DIR\" Name=\"Programs\">"
+    echo "        <Directory Id=\"INSTALLFOLDER\" Name=\"Hermitix Twin\">"
+    emit_dirs "."
+    echo "        </Directory>"
+    echo "      </Directory>"
+    echo "    </StandardDirectory>"
+    echo "    <StandardDirectory Id=\"ProgramMenuFolder\">"
+    echo "      <Directory Id=\"ProgramMenuDir\" Name=\"Hermitix Twin\" />"
+    echo "    </StandardDirectory>"
+    echo "    <StandardDirectory Id=\"DesktopFolder\" />"
+    echo ""
+    echo "    <!-- 应用文件（每文件独立 Component + 显式 GUID）-->"
+    echo "    <ComponentGroup Id=\"AppFiles\">"
+    idx=0
+    EXE_FILE_ID=""
+    while IFS= read -r f; do
+        rel=${f#./}
+        d=$(dirname "$rel")
+        [[ $d == "." ]] && d=""
+        base=$(basename "$rel")
+        did=$(dir_id "$d")
+        cid="C$(san_id "$rel")$idx"
+        fid="F$(san_id "$rel")"
+        [[ $rel == "hermitix-twin.exe" ]] && EXE_FILE_ID=$fid
+        echo "        <Component Id=\"$cid\" Guid=\"{$(new_guid)}\" Directory=\"$did\">"
+        echo "          <File Id=\"$fid\" Source=\"$BUNDLE/$rel\" KeyPath=\"yes\" />"
+        echo "        </Component>"
+        idx=$((idx + 1))
+    done < <(cd "$BUNDLE" && find . -type f | sort)
+    echo "    </ComponentGroup>"
+    echo ""
+    echo "    <!-- 开始菜单快捷方式 -->"
+    echo "    <Component Id=\"StartMenuShortcut\" Guid=\"{$(new_guid)}\" Directory=\"ProgramMenuDir\">"
+    echo "      <Shortcut Id=\"StartMenuLnk\" Name=\"Hermitix Twin\" Description=\"Desktop streaming Host/Client\" Target=\"[#$EXE_FILE_ID]\" WorkingDirectory=\"INSTALLFOLDER\" />"
+    echo "      <RemoveFolder Id=\"ProgramMenuDir\" On=\"uninstall\" />"
+    echo "      <RegistryValue Root=\"HKCU\" Key=\"Software\\Hermitix Twin\\Installed\" Name=\"startmenu\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />"
+    echo "    </Component>"
+    echo ""
+    echo "    <!-- 桌面快捷方式（卸载随组件自动清除）-->"
+    echo "    <Component Id=\"DesktopShortcut\" Guid=\"{$(new_guid)}\" Directory=\"DesktopFolder\">"
+    echo "      <Shortcut Id=\"DesktopLnk\" Name=\"Hermitix Twin\" Description=\"Desktop streaming Host/Client\" Target=\"[#$EXE_FILE_ID]\" WorkingDirectory=\"INSTALLFOLDER\" />"
+    echo "      <RegistryValue Root=\"HKCU\" Key=\"Software\\Hermitix Twin\\Installed\" Name=\"desktop\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />"
+    echo "    </Component>"
+    echo "  </Fragment>"
+    echo "</Wix>"
+} > "$OUT"
+
+echo "生成 $OUT"
+echo "  版本 $VERSION.0 / UpgradeCode {$UPGRADE_CODE} / $(grep -c '<Component ' "$OUT") 个 Component"

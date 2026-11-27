@@ -1,0 +1,401 @@
+//! 会话握手：X25519 密钥交换 + PIN 知识因子 + 会话密钥建立 + 配对校验往返。
+//!
+//! 包格式（UDP，前 4 字节均为 FRAME_MAGIC="HXP1"）：
+//! - HELLO     : tag=H | client_pub[32] | salt[16] | name_len[1] | name[name_len]
+//!               （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析）
+//! - HELLO_ACK : tag=R | host_pub[32]   | session[4]
+//! - VERIFY    : tag=V | AEAD(input_key, b"HXVERIFY", AAD=b"HXP1-VERIFY", seq=0)
+//! - VERIFY_OK : tag=K | AEAD(av_key,   b"HXOK",     AAD=b"HXP1-VERIFY-OK", seq=0)
+//! - AUTH_FAIL : tag=F（明文 1 字节标记）
+//!
+//! PIN 不在线上传输：双方各自用本地 PIN 参与 HKDF 派生（salt' = SHA256(salt || pin)）。
+//! 配对校验往返（VERIFY）：ACK 之后发起方用派生密钥发校验密文，响应方解开才回
+//! VERIFY_OK——**两端 PIN 不一致时发起方在握手期即收到 PinMismatch**，
+//! 而不是等到首帧 AEAD 失败黑屏（评审 B-1）。
+
+pub mod trust;
+
+use hermitix_crypto::{AeadContext, CipherKind};
+use hermitix_core::{HermitixError, Result, FRAME_MAGIC};
+use hermitix_crypto::{
+    derive_session_keys, random_salt, IdentityKeypair, SessionKeys,
+};
+use sha2::{Digest, Sha256};
+use std::net::UdpSocket;
+use std::time::Duration;
+
+pub use trust::{TrustCheck, TrustStore};
+
+const HELLO_TAG: u8 = b'H';
+const ACK_TAG: u8 = b'R';
+const VERIFY_TAG: u8 = b'V';
+const VERIFY_OK_TAG: u8 = b'K';
+const AUTH_FAIL_TAG: u8 = b'F';
+/// 旧格式 HELLO 长度（无设备名）。
+const HELLO_LEN: usize = 4 + 1 + 32 + 16;
+/// 含 name_len 字节的最小 HELLO 长度。
+const HELLO_NAMED_MIN: usize = HELLO_LEN + 1;
+const ACK_LEN: usize = 4 + 1 + 32 + 4;
+const HANDSHAKE_TIMEOUT_MS: u64 = 3000;
+/// 配对校验往返：单次等待与重试次数（UDP 丢包容忍）。
+const VERIFY_TIMEOUT_MS: u64 = 1000;
+const VERIFY_RETRIES: u32 = 3;
+/// 设备名最大字节数（UTF-8）。
+const NAME_MAX: usize = 48;
+
+const VERIFY_PLAINTEXT: &[u8] = b"HXVERIFY";
+const VERIFY_OK_PLAINTEXT: &[u8] = b"HXOK";
+const VERIFY_AAD: &[u8] = b"HXP1-VERIFY";
+const VERIFY_OK_AAD: &[u8] = b"HXP1-VERIFY-OK";
+
+/// 把随机盐与 PIN 混合成派生盐：SHA256(salt || pin_bytes)。
+/// PIN 为空时退化为 SHA256(salt)，与无 PIN 模式一致。
+fn pin_salt(salt: &[u8], pin: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    if !pin.is_empty() {
+        hasher.update(pin.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+/// 清洗设备名：去控制字符、按字符边界截断到 NAME_MAX 字节。
+fn sanitize_name(name: &str) -> Vec<u8> {
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+    let mut bytes = cleaned.as_bytes().to_vec();
+    if bytes.len() > NAME_MAX {
+        let mut cut = NAME_MAX;
+        while cut > 0 && (bytes[cut] & 0xC0) == 0x80 { cut -= 1; } // 不切 UTF-8 多字节
+        bytes.truncate(cut);
+    }
+    bytes
+}
+
+fn verify_ctx(key: [u8; 32], session_id: [u8; 4]) -> AeadContext {
+    AeadContext::new(CipherKind::Aes256Gcm, key, session_id)
+}
+
+/// 建立好的会话上下文（双方对称）。不派生 Debug：含密钥材料，禁止进日志。
+#[derive(Clone)]
+pub struct SessionContext {
+    pub session_id: [u8; 4],
+    pub epoch: u32,
+    pub keys: SessionKeys,
+    /// 对端公钥（供信任库校验指纹）。
+    pub peer_pubkey: [u8; 32],
+}
+
+impl SessionContext {
+    pub fn av_key(&self) -> [u8; 32] { self.keys.av }
+    pub fn input_key(&self) -> [u8; 32] { self.keys.input }
+}
+
+/// 握手发起方（Client）。
+pub struct HandshakeInitiator {
+    identity: IdentityKeypair,
+    salt: [u8; 16],
+    pin: String,
+}
+
+impl HandshakeInitiator {
+    /// 无 PIN 模式（兼容旧调用）。
+    pub fn new() -> Result<Self> { Self::with_pin("") }
+
+    /// 带 PIN 模式。
+    pub fn with_pin(pin: &str) -> Result<Self> {
+        let pin = pin.trim();
+        if !pin.is_empty() && !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
+            return Err(HermitixError::InvalidArgument("PIN 必须是 6 位数字".into()));
+        }
+        Ok(Self {
+            identity: IdentityKeypair::generate()
+                .map_err(|e| HermitixError::Protocol(format!("生成身份密钥失败: {e}")))?,
+            salt: random_salt()
+                .map_err(|e| HermitixError::Protocol(format!("生成会话盐失败: {e}")))?,
+            pin: pin.to_string(),
+        })
+    }
+
+    /// 执行握手。`client_name` 随 HELLO 带给主机（主机界面显示"已连接：<名>"）。
+    ///
+    /// 成功返回会话上下文；**两端 PIN 不一致时本方法即返回
+    /// [`HermitixError::PinMismatch`]**（校验往返保证），不会建立半可用会话。
+    pub fn handshake(&self, socket: &UdpSocket, host: &str, client_name: &str) -> Result<SessionContext> {
+        let name_bytes = sanitize_name(client_name);
+        let mut hello = Vec::with_capacity(HELLO_NAMED_MIN + name_bytes.len());
+        hello.extend_from_slice(&FRAME_MAGIC);
+        hello.push(HELLO_TAG);
+        hello.extend_from_slice(&self.identity.public_bytes());
+        hello.extend_from_slice(&self.salt);
+        hello.push(name_bytes.len() as u8);
+        hello.extend_from_slice(&name_bytes);
+        socket.send_to(&hello, host)
+            .map_err(|e| HermitixError::Network(format!("发送 HELLO 失败: {e}")))?;
+
+        socket.set_read_timeout(Some(std::time::Duration::from_millis(HANDSHAKE_TIMEOUT_MS)))
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
+        let mut buf = [0u8; 256];
+        let (n, _) = socket.recv_from(&mut buf)
+            .map_err(|e| HermitixError::Network(format!("等待 ACK 失败: {e}")))?;
+        if n < ACK_LEN || buf[..4] != FRAME_MAGIC || buf[4] != ACK_TAG {
+            return Err(HermitixError::Protocol("收到非法握手响应".into()));
+        }
+        let mut host_pub = [0u8; 32];
+        host_pub.copy_from_slice(&buf[5..37]);
+        let mut session_id = [0u8; 4];
+        session_id.copy_from_slice(&buf[37..41]);
+
+        let shared = self.identity.diffie_hellman(host_pub);
+        let salt = pin_salt(&self.salt, &self.pin);
+        let keys = derive_session_keys(&salt, &shared)
+            .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
+        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: host_pub };
+
+        // 配对校验往返：用派生的 input_key 封校验密文，等响应方用同一密钥解开。
+        let mut vctx = verify_ctx(ctx.input_key(), session_id);
+        let (ct, seq) = vctx.encrypt(VERIFY_PLAINTEXT, VERIFY_AAD)
+            .map_err(|e| HermitixError::Protocol(format!("构造配对校验失败: {e}")))?;
+        let mut verify = Vec::with_capacity(6 + ct.len());
+        verify.extend_from_slice(&FRAME_MAGIC);
+        verify.push(VERIFY_TAG);
+        verify.extend_from_slice(&ct);
+
+        for _ in 0..VERIFY_RETRIES {
+            socket.send_to(&verify, host)
+                .map_err(|e| HermitixError::Network(format!("发送配对校验失败: {e}")))?;
+            match socket.recv_from(&mut buf) {
+                Ok((n, _)) if n >= 5 && buf[..4] == FRAME_MAGIC => match buf[4] {
+                    VERIFY_OK_TAG => {
+                        // 响应方已用它的 input_key 解开校验（密钥一致=PIN 一致）；
+                        // 再用 av_key 解它的回执，双保险。
+                        let mut okctx = verify_ctx(ctx.av_key(), session_id);
+                        return match okctx.decrypt_at(&buf[5..n], VERIFY_OK_AAD, seq) {
+                            Ok(p) if p == VERIFY_OK_PLAINTEXT => {
+                                tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), "握手完成（Client，配对校验通过）");
+                                Ok(ctx)
+                            }
+                            _ => Err(HermitixError::PinMismatch),
+                        };
+                    }
+                    AUTH_FAIL_TAG => return Err(HermitixError::PinMismatch),
+                    _ => { /* 非握手包（如迟到的旧流量）：继续等 */ }
+                },
+                Ok(_) => { /* 过短包：继续等 */ }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => { /* 重发 */ }
+                Err(e) => return Err(HermitixError::Network(format!("等待配对校验失败: {e}"))),
+            }
+        }
+        Err(HermitixError::Network(format!(
+            "等待配对校验超时（重试 {VERIFY_RETRIES} 次无响应）——主机可能未开启共享或防火墙拦截"
+        )))
+    }
+}
+
+/// 握手响应方（Host）。
+pub struct HandshakeResponder {
+    identity: IdentityKeypair,
+    pin: String,
+}
+
+impl HandshakeResponder {
+    pub fn new() -> Result<Self> { Self::with_pin("") }
+
+    /// 带 PIN 模式。
+    pub fn with_pin(pin: &str) -> Result<Self> {
+        let pin = pin.trim();
+        if !pin.is_empty() && !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
+            return Err(HermitixError::InvalidArgument("PIN 必须是 6 位数字".into()));
+        }
+        Ok(Self {
+            identity: IdentityKeypair::generate()
+                .map_err(|e| HermitixError::Protocol(format!("生成身份密钥失败: {e}")))?,
+            pin: pin.to_string(),
+        })
+    }
+
+    /// 本 host 的公钥（供 UI 显示指纹）。
+    pub fn public_key(&self) -> [u8; 32] { self.identity.public_bytes() }
+
+    /// 接受握手，返回（会话上下文，对端地址，客户端设备名）。
+    ///
+    /// 客户端配对码错误（校验往返解不开）时返回 [`HermitixError::PinMismatch`]，
+    /// 主机不会进入串流状态。
+    pub fn accept(&self, socket: &UdpSocket) -> Result<(SessionContext, String, String)> {
+        socket.set_read_timeout(None)
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
+        let mut buf = [0u8; 512];
+        let (n, from) = socket.recv_from(&mut buf)
+            .map_err(|e| HermitixError::Network(format!("等待 HELLO 失败: {e}")))?;
+        if n < HELLO_LEN || buf[..4] != FRAME_MAGIC || buf[4] != HELLO_TAG {
+            return Err(HermitixError::Protocol("收到非法 HELLO".into()));
+        }
+        let mut client_pub = [0u8; 32];
+        client_pub.copy_from_slice(&buf[5..37]);
+        let mut salt = [0u8; 16];
+        salt.copy_from_slice(&buf[37..53]);
+        // 设备名：新格式（n >= 54）解析；旧格式/空名回退。
+        let client_name = if n >= HELLO_NAMED_MIN {
+            let len = (buf[53] as usize).min(n - HELLO_NAMED_MIN).min(NAME_MAX);
+            String::from_utf8_lossy(&buf[HELLO_NAMED_MIN..HELLO_NAMED_MIN + len])
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+        let client_name = if client_name.is_empty() { "未知设备".to_string() } else { client_name };
+
+        let shared = self.identity.diffie_hellman(client_pub);
+        let pin_salted = pin_salt(&salt, &self.pin);
+        let keys = derive_session_keys(&pin_salted, &shared)
+            .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
+        let mut session_id = [0u8; 4];
+        session_id.copy_from_slice(&salt[0..4]);
+
+        let mut ack = Vec::with_capacity(ACK_LEN);
+        ack.extend_from_slice(&FRAME_MAGIC);
+        ack.push(ACK_TAG);
+        ack.extend_from_slice(&self.identity.public_bytes());
+        ack.extend_from_slice(&session_id);
+        socket.send_to(&ack, from)
+            .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
+
+        // 配对校验：等客户端的 VERIFY，用本地派生密钥解；解不开=PIN 不一致。
+        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: client_pub };
+        let outcome = self.verify_round(socket, &ctx);
+        match outcome {
+            VerifyOutcome::Ok => {
+                tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), client = %client_name, "握手完成（Host，配对校验通过）");
+                Ok((ctx, from.to_string(), client_name))
+            }
+            VerifyOutcome::Rejected => Err(HermitixError::PinMismatch),
+            VerifyOutcome::Timeout => Err(HermitixError::Network(
+                "等待客户端配对校验超时——网络丢包或对端异常退出".into())),
+        }
+    }
+
+    /// 校验往返实现：收 VERIFY → 解密 → 回 VERIFY_OK / AUTH_FAIL。
+    fn verify_round(&self, socket: &UdpSocket, ctx: &SessionContext) -> VerifyOutcome {
+        socket.set_read_timeout(Some(Duration::from_millis(VERIFY_TIMEOUT_MS)))
+            .map_err(|e| HermitixError::Network(e.to_string())).ok();
+        let mut vctx = verify_ctx(ctx.input_key(), ctx.session_id);
+        let mut buf = [0u8; 512];
+        // 总等待 ≈ VERIFY_TIMEOUT_MS × (VERIFY_RETRIES + 1)，容忍客户端重发间隔。
+        for _ in 0..(VERIFY_RETRIES + 1) {
+            match socket.recv_from(&mut buf) {
+                Ok((n, from)) if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == VERIFY_TAG => {
+                    let opened = vctx.decrypt_at(&buf[5..n], VERIFY_AAD, 0)
+                        .map(|p| p == VERIFY_PLAINTEXT).unwrap_or(false);
+                    if opened {
+                        // 用 av_key 封回执（与校验密文不同密钥，双密钥确认）。
+                        let mut okctx = verify_ctx(ctx.av_key(), ctx.session_id);
+                        if let Ok((ct, _)) = okctx.encrypt(VERIFY_OK_PLAINTEXT, VERIFY_OK_AAD) {
+                            let mut ok = Vec::with_capacity(6 + ct.len());
+                            ok.extend_from_slice(&FRAME_MAGIC);
+                            ok.push(VERIFY_OK_TAG);
+                            ok.extend_from_slice(&ct);
+                            let _ = socket.send_to(&ok, from);
+                        }
+                        return VerifyOutcome::Ok;
+                    }
+                    // 解不开 = 对端密钥不同 = PIN 不一致：明确告知后拒绝。
+                    let _ = socket.send_to(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
+                    return VerifyOutcome::Rejected;
+                }
+                Ok(_) => { /* 其他包：继续等 */ }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => { /* 继续等 */ }
+                Err(_) => return VerifyOutcome::Timeout,
+            }
+        }
+        VerifyOutcome::Timeout
+    }
+}
+
+/// 校验往返结果。
+enum VerifyOutcome { Ok, Rejected, Timeout }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    fn spawn_host(host_pin: &str, port: u16) -> (thread::JoinHandle<Result<(SessionContext, String, String)>>, std::sync::Arc<UdpSocket>) {
+        let responder = HandshakeResponder::with_pin(host_pin).unwrap();
+        let host_socket = std::sync::Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = host_socket.clone();
+        let handle = thread::spawn(move || responder.accept(&sock));
+        thread::sleep(Duration::from_millis(30));
+        (handle, host_socket)
+    }
+
+    fn do_handshake(host_pin: &str, client_pin: &str, port: u16) -> (SessionContext, SessionContext) {
+        let (handle, _) = spawn_host(host_pin, port);
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::with_pin(client_pin).unwrap();
+        let client_ctx = initiator.handshake(&client_socket, &format!("127.0.0.1:{port}"), "测试客户端").unwrap();
+        (client_ctx, handle.join().unwrap().unwrap().0)
+    }
+
+    #[test]
+    fn handshake_derives_identical_keys() {
+        let (c, h) = do_handshake("", "", 49211);
+        assert_eq!(c.session_id, h.session_id);
+        assert_eq!(c.av_key(), h.av_key());
+        assert_eq!(c.input_key(), h.input_key());
+    }
+
+    #[test]
+    fn matching_pin_derives_identical_keys() {
+        let (c, h) = do_handshake("123456", "123456", 49212);
+        assert_eq!(c.av_key(), h.av_key());
+        assert_eq!(c.input_key(), h.input_key());
+    }
+
+    // 注：原 wrong_pin_derives_different_keys（仅比较密钥不同）已被
+    // wrong_pin_fails_handshake_with_pin_mismatch 取代——错误 PIN 现在在
+    // 握手期即被校验往返拒绝，不再产生「密钥不同但握手成功」的半可用会话。
+
+    #[test]
+    fn wrong_pin_fails_handshake_with_pin_mismatch() {
+        // 评审 B-1：错误 PIN 必须在握手期即失败，而不是等首帧 AEAD 失败。
+        let (handle, _) = spawn_host("123456", 49214);
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::with_pin("654321").unwrap();
+        let err = initiator.handshake(&client_socket, "127.0.0.1:49214", "坏 PIN 客户端").err().expect("错误 PIN 必须握手失败");
+        assert!(matches!(err, HermitixError::PinMismatch), "实际错误: {err}");
+        let host_err = handle.join().unwrap().err().expect("主机侧也必须拒绝");
+        assert!(matches!(host_err, HermitixError::PinMismatch), "主机侧也应拒绝: {host_err}");
+    }
+
+    #[test]
+    fn client_name_passes_through() {
+        let (handle, _) = spawn_host("", 49215);
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::new().unwrap();
+        let _ = initiator.handshake(&client_socket, "127.0.0.1:49215", "书房-笔记本").unwrap();
+        let (_, _, name) = handle.join().unwrap().unwrap();
+        assert_eq!(name, "书房-笔记本");
+    }
+
+    #[test]
+    fn long_name_truncated_on_utf8_boundary() {
+        let (handle, _) = spawn_host("", 49216);
+        let long = "很长的设备名字符串".repeat(12); // 远超 48 字节
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::new().unwrap();
+        let _ = initiator.handshake(&client_socket, "127.0.0.1:49216", &long).unwrap();
+        let (_, _, name) = handle.join().unwrap().unwrap();
+        assert!(!name.is_empty());
+        assert!(name.len() <= NAME_MAX);
+        // 边界安全：能完整 decode
+        let _ = String::from_utf8(name.clone().into_bytes()).unwrap();
+    }
+
+    #[test]
+    fn invalid_pin_rejected() {
+        assert!(HandshakeInitiator::with_pin("12345").is_err());
+        assert!(HandshakeResponder::with_pin("abcdef").is_err());
+    }
+}

@@ -1,0 +1,66 @@
+namespace hermitix {
+    /// 轮询局域网 Host：在 `timeout_ms` 毫秒内浏览 mDNS 并汇总应答。
+    /// 下限 250ms（mDNS 应答需要时间），上限 10s；超时后返回当前快照。
+    [Throws=HermitixFfiError]
+    sequence<DeviceEntry> list_hosts(u64 timeout_ms);
+
+    /// 与指定 Host 建立会话（X25519 + PIN 派生，端口默认 48010）。
+    /// `addr` 形如 "192.168.1.5:48010"；`pin` 为 6 位数字或空串（无 PIN 模式）。
+    /// PIN 不一致时在握手期即被校验往返拒绝（返回 Protocol code=0x2003）——
+    /// 与桌面端 2026-11-28 升级后的 HXP1 语义一致。
+    [Throws=HermitixFfiError]
+    Session connect(string addr, string pin);
+
+    /// Rust core 版本（供原生壳展示与排障）。
+    string core_version();
+};
+
+/// 发现的 Host 设备（设备列表的最小展示面）。
+dictionary DeviceEntry {
+    /// 稳定设备 ID（mDNS 实例名）。
+    string id;
+    /// 展示名称。
+    string name;
+    /// 连接地址 "ip:port"。
+    string addr;
+    /// 配对状态（当前恒 false；TrustStore 接线后按设备 ID 查询）。
+    boolean paired;
+};
+
+/// 跨 FFI 错误：`code` 为稳定 u16（家族划分见下），`message` 供日志与排障。
+/// UDL `[Error] interface` 语义：每个成员方法 = 一个错误变体，参数 = 变体字段。
+/// 家族码段对齐《系统架构/模块与接口》ErrorCode；待 hermitix-proto（M1-T01）
+/// 落地后替换为共享枚举，届时本文件与 Rust 实现同步替换。
+[Error]
+interface HermitixFfiError {
+    /// 无效参数（0x0002 段）：地址格式错误、PIN 长度/字符非法等。
+    InvalidArgument(u16 code, string message);
+    /// 协议错误（0x2002 段）：握手/成帧/密钥协商失败。
+    Protocol(u16 code, string message);
+    /// 捕获错误（0x3001 段）：桌面捕获管线（Client 侧暂无，预留）。
+    Capture(u16 code, string message);
+    /// 编码错误（0x3002 段）。
+    Encode(u16 code, string message);
+    /// 解码错误（0x3003 段）。
+    Decode(u16 code, string message);
+    /// 媒体子系统错误（0x3004 段）。
+    Media(u16 code, string message);
+    /// 配置错误（0x4001 段）。
+    Config(u16 code, string message);
+    /// 设备发现错误（0x5001 段）：mDNS 守护/浏览失败。
+    Discovery(u16 code, string message);
+    /// 输入注入错误（0x6001 段）。
+    Input(u16 code, string message);
+    /// 网络错误（0x8001 段）：socket 绑定失败、心跳超时、Host 不可达。
+    Network(u16 code, string message);
+};
+
+/// 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。
+interface Session {
+    /// 会话 ID（4 字节 hex）。
+    string session_id_hex();
+    /// 对端地址 "ip:port"。
+    string peer_addr();
+    /// 协商代次（当前恒 1）。
+    u64 epoch();
+};

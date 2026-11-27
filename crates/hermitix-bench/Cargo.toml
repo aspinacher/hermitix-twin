@@ -1,0 +1,17 @@
+[package]
+name = "hermitix-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hermitix Twin 性能基线测量（M2-T08）：捕获/编码/音频/传输/握手 P50/P95"
+
+[dependencies]
+hermitix-core.workspace = true
+hermitix-crypto.workspace = true
+hermitix-capture.workspace = true
+hermitix-media.workspace = true
+hermitix-audio.workspace = true
+hermitix-transport.workspace = true
+hermitix-session.workspace = true
+serde_json.workspace = true
+serde.workspace = true

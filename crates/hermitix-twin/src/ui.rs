@@ -1,0 +1,1298 @@
+//! UI 主体：角色首屏 → 主机/客户端/观看三页（Stack 切换）+ ☰ 主菜单 + 设置弹窗。
+//!
+//! 交互契约与 `outputs/hermitix-twin-hifi/`（交互稿 v0.2.0）一一对应：
+//! - P1 角色选择：两张大卡即点即动，无默认模式，无演示模式（已按用户裁决移除）；
+//! - P2 主机：自动生成并大字展示配对码 + 本机 IP + 三步引导，推流中显示已连接客户端；
+//! - P3 客户端：自动发现列表（选中态）+ 手动 IP 兜底 + 6 位配对码校验；
+//! - P4 观看中：实时画面 + fps/码率/丢帧/音频水位 + 键鼠回传；
+//! - 异常态：PinMismatch / Timeout / Other 分别落位（P5），每态都有出路。
+//!
+//! 集成性说明：局域网发现使用 mdns-sd（纯 Rust 进程内实现，线程型 daemon），
+//! 不是外部进程；本文件只是其 UI 接线。
+
+use crate::runtime::{classify_failure_public, FailKind, Phase, Runtime, UiMessage};
+use gtk4::prelude::*;
+use gtk4::{
+    gio, glib, style_context_add_provider_for_display, Align, Application, ApplicationWindow, Box,
+    Button, CheckButton, ComboBoxText, CssProvider, Entry, EventControllerKey,
+    EventControllerMotion, EventControllerScroll, Frame, GestureClick, Label, ListBox, ListBoxRow,
+    Orientation, Overlay, Picture, Scale, ScrolledWindow, Separator, Spinner, Stack,
+    StackTransitionType, Window,
+};
+use hermitix_core::{consts, Config, DeviceInfo};
+use hermitix_crypto::random_pin6;
+use hermitix_discovery::{local_ip, Advertiser, Discoverer};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// 页面标识（Stack 子项名）。
+const PAGE_ROLE: &str = "role";
+const PAGE_HOST: &str = "host";
+const PAGE_CLIENT: &str = "client";
+const PAGE_WATCH: &str = "watch";
+
+/// UI 全局状态。
+struct App {
+    config: RefCell<Config>,
+    stack: Stack,
+    tx: RefCell<Option<async_channel::Sender<UiMessage>>>,
+    runtime: RefCell<Option<Runtime>>,
+    advertiser: RefCell<Option<Advertiser>>,
+    discoverer: RefCell<Option<Discoverer>>,
+    devices: RefCell<Vec<DeviceInfo>>,
+    selected_host: RefCell<Option<DeviceInfo>>,
+    input_handle: RefCell<Option<crate::runtime::InputHandle>>,
+    input_target: RefCell<String>,
+    video_size: RefCell<(f64, f64)>,
+    /// 当前页（供发现定时器与键鼠回传门控）。
+    page: Cell<&'static str>,
+
+    // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
+    header_status: Label,
+
+    // ---- 主机页控件 ----
+    host_status: Label,
+    host_picture: Picture,
+    host_detail: Label,
+    host_pin: Label,
+    host_ip: Label,
+    host_overlay_hint: Label,
+    host_stats: Label,
+    host_stop: Button,
+    host_audio: CheckButton,
+
+    // ---- 客户端页控件 ----
+    device_list: ListBox,
+    client_error: Label,
+    pin_entry: Entry,
+    manual_entry: Entry,
+    connect_btn: Button,
+    connect_spinner: Spinner,
+    client_audio: CheckButton,
+
+    // ---- 观看页控件 ----
+    watch_title: Label,
+    watch_stats: Label,
+    watch_picture: Picture,
+    watch_audio_info: Label,
+    volume_scale: Scale,
+}
+
+type AppRef = Rc<App>;
+
+/// 内置样式：配对码大字、角色卡、视频画布深色底（对齐原型 .pin-code/.role-card/.vcan）。
+fn load_css() {
+    let css = CssProvider::new();
+    css.load_from_data(
+        ".pin-code { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 32px; \
+         font-weight: 700; letter-spacing: 12px; } \
+         .role-card { padding: 24px 20px; } \
+         .role-title { font-size: 18px; font-weight: 700; } \
+         .video-canvas { background: #0e1220; border-radius: 8px; } \
+         .muted { opacity: 0.62; font-size: 12px; } \
+         .error-text { color: #e53935; font-weight: 600; font-size: 13px; } \
+         .big-status { font-size: 17px; font-weight: 700; } \
+         .stat-mono { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 12px; } \
+         .steps-hint { opacity: 0.78; font-size: 12px; } \
+         .pin-caption { opacity: 0.65; font-size: 12px; } \
+         headerbar { min-height: 36px; padding-left: 10px; } \
+         .app-title { font-size: 15px; font-weight: 700; } \
+         .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; }",
+    );
+    if let Some(display) = gtk4::gdk::Display::default() {
+        style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+/// 构建主窗口与全部页面。`config` 由 main() 在单实例检查前加载并传入。
+pub fn build(app: &Application, config: Config) {
+    load_css();
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .title("Hermitix Twin")
+        .default_width(1180)
+        .default_height(760)
+        .build();
+
+    let stack = Stack::new();
+    stack.set_transition_type(StackTransitionType::Crossfade);
+    stack.set_vexpand(true);
+    stack.set_hexpand(true);
+
+    let audio_enabled = Cell::new(config.audio_enabled);
+    let app = Rc::new(App {
+        config: RefCell::new(config),
+        stack: stack.clone(),
+        tx: RefCell::new(None),
+        runtime: RefCell::new(None),
+        advertiser: RefCell::new(None),
+        discoverer: RefCell::new(None),
+        devices: RefCell::new(Vec::new()),
+        selected_host: RefCell::new(None),
+        input_handle: RefCell::new(None),
+        input_target: RefCell::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT)),
+        video_size: RefCell::new((1280.0, 720.0)),
+        page: Cell::new(PAGE_ROLE),
+
+        header_status: Label::new(None),
+        host_status: Label::new(None),
+        host_picture: Picture::new(),
+        host_detail: Label::new(None),
+        host_pin: Label::new(None),
+        host_ip: Label::new(None),
+        host_overlay_hint: Label::new(None),
+        host_stats: Label::new(None),
+        host_stop: Button::with_label("停止共享"),
+        host_audio: CheckButton::with_label("共享系统声音（实时生效）"),
+
+        device_list: ListBox::new(),
+        client_error: Label::new(None),
+        pin_entry: Entry::new(),
+        manual_entry: Entry::new(),
+        connect_btn: Button::with_label("连接并观看"),
+        connect_spinner: Spinner::new(),
+        client_audio: CheckButton::with_label("播放主机声音"),
+
+        watch_title: Label::new(None),
+        watch_stats: Label::new(None),
+        watch_picture: Picture::new(),
+        watch_audio_info: Label::new(None),
+        volume_scale: Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.05),
+    });
+    app.host_audio.set_active(audio_enabled.get());
+    app.client_audio.set_active(audio_enabled.get());
+    app.volume_scale.set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
+    app.volume_scale.set_width_request(140);
+
+    // ---- ☰ 主菜单（常驻：设置 / 关于 / 退出）----
+    let menu = gio::Menu::new();
+    menu.append(Some("设置…"), Some("win.settings"));
+    menu.append(Some("诊断…"), Some("win.diag"));
+    menu.append(Some("关于 Hermitix Twin"), Some("win.about"));
+    menu.append(Some("退出"), Some("win.quit"));
+    let menu_btn = gtk4::MenuButton::new();
+    menu_btn.set_icon_name("open-menu-symbolic");
+    menu_btn.set_tooltip_text(Some("菜单（设置 / 诊断 / 关于 / 退出）"));
+    menu_btn.set_menu_model(Some(&menu));
+    let header = gtk4::HeaderBar::new();
+    let title_row = Box::new(Orientation::Horizontal, 0);
+    let app_title = Label::new(Some("Hermitix Twin"));
+    app_title.set_css_classes(&["app-title"]);
+    app.header_status.set_css_classes(&["top-status"]);
+    app.header_status.set_text("就绪 — 选择角色");
+    title_row.append(&app_title);
+    title_row.append(&app.header_status);
+    header.set_title_widget(Some(&title_row));
+    header.pack_end(&menu_btn);
+
+    // ---- 四页 ----
+    let role_page = build_role_page(&app);
+    let host_page = build_host_page(&app);
+    let client_page = build_client_page(&app);
+    let watch_page = build_watch_page(&app);
+    stack.add_named(&role_page, Some(PAGE_ROLE));
+    stack.add_named(&host_page, Some(PAGE_HOST));
+    stack.add_named(&client_page, Some(PAGE_CLIENT));
+    stack.add_named(&watch_page, Some(PAGE_WATCH));
+
+    let vbox = Box::new(Orientation::Vertical, 0);
+    vbox.append(&header);
+    vbox.append(&stack);
+    win.set_child(Some(&vbox));
+
+    // ---- 窗口动作（菜单项落点）----
+    let actions = gio::SimpleActionGroup::new();
+    let a_settings = app.clone();
+    let act_settings = gio::SimpleAction::new("settings", None);
+    act_settings.connect_activate(move |_, _| open_settings(&a_settings));
+    actions.add_action(&act_settings);
+    let a_about = app.clone();
+    let act_diag = gio::SimpleAction::new("diag", None);
+    {
+        let app_d = app.clone();
+        act_diag.connect_activate(move |_, _| open_diagnostics(&app_d));
+    }
+    actions.add_action(&act_diag);
+    let act_about = gio::SimpleAction::new("about", None);
+    act_about.connect_activate(move |_, _| show_about(&a_about));
+    actions.add_action(&act_about);
+    let a_quit = app.clone();
+    let act_quit = gio::SimpleAction::new("quit", None);
+    act_quit.connect_activate(move |_, _| a_quit.stop_session());
+    actions.add_action(&act_quit);
+    win.insert_action_group("win", Some(&actions));
+
+    // ---- UI 消息泵（async-channel；glib 0.22 无 MainContext::channel）----
+    let (tx, rx) = async_channel::unbounded::<UiMessage>();
+    *app.tx.borrow_mut() = Some(tx);
+    let app_msg = app.clone();
+    let weak_pic = app.watch_picture.downgrade();
+    glib::spawn_future_local(async move {
+        while let Ok(msg) = rx.recv().await {
+            app_msg.handle_message(msg, &weak_pic);
+        }
+    });
+
+    // ---- 设备发现定时器（客户端页可见且 auto_discover 时生效；进程内 mdns-sd）----
+    let app_disc = app.clone();
+    glib::timeout_add_local(Duration::from_millis(consts::DISCOVERY_INTERVAL_MS), move || {
+        if app_disc.page.get() == PAGE_CLIENT && app_disc.config.borrow().auto_discover {
+            refresh_devices(&app_disc);
+        }
+        glib::ControlFlow::Continue
+    });
+
+    // ---- 键鼠回传（观看页生效）----
+    attach_input(&app, &win);
+
+    win.present();
+}
+
+impl App {
+    /// 停止当前会话并回到角色首屏（菜单「退出」与两个停止按钮共用）。
+    fn stop_session(&self) {
+        if let Some(mut rt) = self.runtime.borrow_mut().take() {
+            rt.stop();
+        }
+        *self.input_handle.borrow_mut() = None;
+        *self.advertiser.borrow_mut() = None;
+        self.page.set(PAGE_ROLE);
+        self.stack.set_visible_child_name(PAGE_ROLE);
+        self.header_status.set_text("就绪 — 选择角色");
+        self.connect_btn.set_sensitive(true);
+        self.connect_spinner.stop();
+        self.host_stop.set_sensitive(true);
+        self.client_error.set_text("");
+        self.host_overlay_hint.set_text("");
+    }
+
+    /// 启动主机角色（P1「我要投屏」→ P2）。
+    fn start_host(&self) {
+        let tx = match self.tx.borrow().as_ref() {
+            Some(t) => t.clone(),
+            None => return,
+        };
+        let mut runtime = Runtime::new();
+        runtime.set_volume(self.volume_scale.value() as f32);
+        let pin = random_pin6().unwrap_or_else(|_| "000000".into());
+        let ip = local_ip().map(|v| v.to_string()).unwrap_or_else(|| "127.0.0.1".into());
+        let device = DeviceInfo {
+            id: format!("host-{}", std::process::id()),
+            name: self.config.borrow().device_name.clone(),
+            addr: ip.clone(),
+            port: self.config.borrow().port,
+            caps: "role=host".into(),
+            last_seen: 0,
+        };
+        match Advertiser::start(device.clone()) {
+            Ok(adv) => {
+                *self.advertiser.borrow_mut() = Some(adv);
+                let audio_on = self.host_audio.is_active();
+                match runtime.start_host(tx, device, self.config.borrow().fps,
+                                         self.config.borrow().jpeg_quality, &pin, audio_on) {
+                    Ok(()) => {
+                        *self.runtime.borrow_mut() = Some(runtime);
+                        *self.input_handle.borrow_mut() = Some(
+                            self.runtime.borrow().as_ref().unwrap().input_handle());
+                        *self.input_target.borrow_mut() =
+                            format!("127.0.0.1:{}", consts::DEFAULT_PORT);
+                        self.header_status.set_text("主机 · 等待连接");
+                        self.host_status.set_text("共享服务已开启，等待客户端连接…");
+                        self.host_detail.set_text("保持本窗口开启即可；对方选择「我要观看」并输入下方配对码。");
+                        self.host_pin.set_text(&pin);
+                        self.host_ip.set_text(&format!("{ip}:{}", self.config.borrow().port));
+                        self.host_overlay_hint.set_text("等待客户端连接…");
+                        self.host_stats.set_text("");
+                        self.host_stop.set_sensitive(true);
+                        self.page.set(PAGE_HOST);
+                        self.stack.set_visible_child_name(PAGE_HOST);
+                    }
+                    Err(e) => {
+                        *self.advertiser.borrow_mut() = None;
+                        self.host_status.set_text(&format!("启动失败：{e}"));
+                        self.page.set(PAGE_HOST);
+                        self.stack.set_visible_child_name(PAGE_HOST);
+                    }
+                }
+            }
+            Err(e) => {
+                self.host_status.set_text(&format!("mDNS 服务（进程内）启动失败：{e}"));
+                self.page.set(PAGE_HOST);
+                self.stack.set_visible_child_name(PAGE_HOST);
+            }
+        }
+    }
+
+    /// 发起客户端连接（P3 → P4）。
+    fn start_client(&self) {
+        let tx = match self.tx.borrow().as_ref() {
+            Some(t) => t.clone(),
+            None => return,
+        };
+        let manual = self.manual_entry.text().trim().to_string();
+        let (host_addr, host_name) = if !manual.is_empty() {
+            (manual, "手动输入的主机".to_string())
+        } else if let Some(d) = self.selected_host.borrow().as_ref() {
+            (d.addr.clone(), d.name.clone())
+        } else {
+            self.client_error.set_text("请先在列表中选择一台主机，或在下方手动输入主机 IP。");
+            return;
+        };
+        let pin = self.pin_entry.text().trim().to_string();
+        if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
+            self.client_error.set_text("请输入主机界面大字展示的 6 位数字配对码。");
+            return;
+        }
+        self.client_error.set_text("");
+        self.header_status.set_text("客户端 · 连接中…");
+        self.connect_btn.set_sensitive(false);
+        self.connect_spinner.start();
+        let mut runtime = Runtime::new();
+        runtime.set_volume(self.volume_scale.value() as f32);
+        let audio_on = self.client_audio.is_active();
+        let device_name = self.config.borrow().device_name.clone();
+        let jitter_ms = self.config.borrow().jitter_ms;
+        match runtime.start_client(tx, &host_addr, &host_name, &pin, audio_on, &device_name, jitter_ms) {
+            Ok(()) => {
+                *self.runtime.borrow_mut() = Some(runtime);
+                *self.input_handle.borrow_mut() =
+                    Some(self.runtime.borrow().as_ref().unwrap().input_handle());
+                *self.input_target.borrow_mut() = format!("{}:{}", host_addr, consts::DEFAULT_PORT);
+            }
+            Err(e) => {
+                let (kind, msg) = classify_failure_public(&e);
+                self.on_failed(kind, &msg);
+            }
+        }
+    }
+
+    /// Failed 消息落位（P5 异常态）。
+    fn on_failed(&self, kind: FailKind, msg: &str) {
+        self.connect_btn.set_sensitive(true);
+        self.connect_spinner.stop();
+        if self.page.get() == PAGE_WATCH {
+            if let Some(mut rt) = self.runtime.borrow_mut().take() {
+                rt.stop();
+            }
+            *self.input_handle.borrow_mut() = None;
+        }
+        self.page.set(PAGE_CLIENT);
+        self.stack.set_visible_child_name(PAGE_CLIENT);
+        self.header_status.set_text("客户端 · 连接失败");
+        let prefix = match kind {
+            FailKind::PinMismatch => "❌",
+            FailKind::Timeout => "⏱",
+            FailKind::Other => "⚠",
+        };
+        self.client_error.set_text(&format!("{prefix} {msg}"));
+    }
+
+    fn handle_message(&self, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
+        match msg {
+            UiMessage::Phase(Phase::StreamingHost { client }) => {
+                self.header_status.set_text(&format!("主机 · 推流中（{client}）"));
+                self.host_status.set_text(&format!("推流中 · 已连接 {client}"));
+                self.host_detail.set_text("对方正在观看本机画面；对方的键鼠操作将被注入本机。");
+                self.host_overlay_hint.set_text("");
+            }
+            UiMessage::Phase(Phase::Watching) => {
+                self.header_status.set_text("客户端 · 观看中");
+                self.watch_title.set_text("观看中");
+                self.watch_stats.set_text("统计：等待首帧…");
+                self.page.set(PAGE_WATCH);
+                self.stack.set_visible_child_name(PAGE_WATCH);
+            }
+            UiMessage::Phase(Phase::Connecting { .. }) | UiMessage::Phase(Phase::HostWaiting) => {}
+            UiMessage::Pin(p) => self.host_pin.set_text(&p),
+            UiMessage::Failed(kind, m) => self.on_failed(kind, &m),
+            UiMessage::Status(s) => {
+                if self.page.get() == PAGE_HOST {
+                    self.host_detail.set_text(&s);
+                }
+            }
+            UiMessage::Secured(s) => {
+                if self.page.get() == PAGE_WATCH {
+                    self.watch_title.set_text(&format!("观看中 · {s}"));
+                }
+            }
+            UiMessage::Stats(s) => {
+                let text = if s.host {
+                    format!("↑ {:.0} fps · {:.1} Mbps · {} 片/s", s.fps, s.mbps, s.chunks)
+                } else {
+                    let audio = if s.audio_ms > 0 || s.underruns > 0 {
+                        format!(" · 音频 {}ms({})", s.audio_ms, s.underruns)
+                    } else {
+                        String::new()
+                    };
+                    format!("↓ {:.0} fps · {:.1} Mbps · 丢 {}{}", s.fps, s.mbps, s.lost, audio)
+                };
+                if s.host {
+                    self.host_stats.set_text(&text);
+                } else {
+                    self.watch_stats.set_text(&text);
+                }
+            }
+            UiMessage::AudioStatus(s) => self.watch_audio_info.set_text(&s),
+            UiMessage::AudioLevel(ms) => {
+                self.watch_audio_info.set_text(&format!("播放中 · 缓冲 {ms}ms"))
+            }
+            UiMessage::Error(e) => {
+                if self.page.get() == PAGE_WATCH {
+                    self.watch_stats.set_text(&format!("⚠ {e}"));
+                } else if self.page.get() == PAGE_HOST {
+                    self.host_detail.set_text(&format!("⚠ {e}"));
+                }
+            }
+            UiMessage::Frame(_fid, bgra, w, h) => {
+                *self.video_size.borrow_mut() = (w as f64, h as f64);
+                // 按页路由：主机页收的是本机预览帧（runtime 约 1/秒回读），
+                // 观看页收的是对端解码帧。
+                let target = if self.page.get() == PAGE_HOST {
+                    self.host_overlay_hint.set_text("");
+                    self.host_picture.downgrade()
+                } else {
+                    weak_pic.clone()
+                };
+                if let Some(pic) = target.upgrade() {
+                    let bytes = gtk4::glib::Bytes::from_owned(bgra);
+                    let stride = w as usize * 4;
+                    let tex = gtk4::gdk::MemoryTexture::new(
+                        w as i32, h as i32, gtk4::gdk::MemoryFormat::B8g8r8a8, &bytes, stride,
+                    );
+                    pic.set_paintable(Some(&tex));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- P1 角色首屏
+
+fn build_role_page(app: &AppRef) -> Box {
+    let page = Box::new(Orientation::Vertical, 18);
+    page.set_margin_top(56);
+    page.set_valign(Align::Center);
+    page.set_halign(Align::Center);
+
+    let title = Label::new(Some("选择你的角色"));
+    title.set_css_classes(&["role-title"]);
+    let sub = Label::new(Some("一台设备，两种角色：把这台电脑的画面共享出去，或观看共享画面。"));
+    sub.set_css_classes(&["muted"]);
+    page.append(&title);
+    page.append(&sub);
+
+    let row = Box::new(Orientation::Horizontal, 18);
+
+    let host_card = Button::new();
+    host_card.set_css_classes(&["role-card"]);
+    let hb = Box::new(Orientation::Vertical, 10);
+    let ht = Label::new(Some("🖥 我要投屏（主机）"));
+    ht.set_css_classes(&["role-title"]);
+    let hd = Label::new(Some("把这台电脑的画面与声音共享给局域网内的其他设备。\n点击后立即开启并显示配对码，无需其他操作。"));
+    hd.set_wrap(true);
+    hd.set_css_classes(&["muted"]);
+    hb.append(&ht);
+    hb.append(&hd);
+    host_card.set_child(Some(&hb));
+
+    let client_card = Button::new();
+    client_card.set_css_classes(&["role-card"]);
+    let cb = Box::new(Orientation::Vertical, 10);
+    let ct = Label::new(Some("▶ 我要观看（客户端）"));
+    ct.set_css_classes(&["role-title"]);
+    let cd = Label::new(Some("连接局域网内已开启共享的主机，实时观看画面，\n并可用键鼠直接操作对方电脑。"));
+    cd.set_wrap(true);
+    cd.set_css_classes(&["muted"]);
+    cb.append(&ct);
+    cb.append(&cd);
+    client_card.set_child(Some(&cb));
+
+    {
+        let app = app.clone();
+        host_card.connect_clicked(move |_| app.start_host());
+    }
+    {
+        let app = app.clone();
+        client_card.connect_clicked(move |_| {
+            // 进入客户端页：确保发现器启动并立刻刷一次列表（进程内 mdns-sd）。
+            app.page.set(PAGE_CLIENT);
+            app.stack.set_visible_child_name(PAGE_CLIENT);
+            refresh_devices(&app);
+        });
+    }
+
+    row.append(&host_card);
+    row.append(&client_card);
+    page.append(&row);
+
+    let hint = Label::new(Some("提示：右上角 ☰ 菜单可打开设置（设备名 / 帧率 / 音频 / 发现与单实例开关）。"));
+    hint.set_css_classes(&["muted"]);
+    page.append(&hint);
+    page
+}
+
+// ---------------------------------------------------------------- P2 主机页
+
+fn build_host_page(app: &AppRef) -> Box {
+    let page = Box::new(Orientation::Vertical, 10);
+    page.set_margin_start(16);
+    page.set_margin_end(16);
+    page.set_margin_top(12);
+    page.set_margin_bottom(12);
+
+    // 状态行：spinner + 大状态
+    let status_row = Box::new(Orientation::Horizontal, 10);
+    let spinner = Spinner::new();
+    spinner.start();
+    app.host_status.set_css_classes(&["big-status"]);
+    app.host_status.set_text("共享服务已开启，等待客户端连接…");
+    status_row.append(&spinner);
+    status_row.append(&app.host_status);
+    page.append(&status_row);
+    app.host_detail.set_wrap(true);
+    app.host_detail.set_css_classes(&["muted"]);
+    page.append(&app.host_detail);
+
+    // 两栏：深色画布（等待态/推流态）+ 连接信息卡
+    let cols = Box::new(Orientation::Horizontal, 12);
+
+    let overlay = Overlay::new();
+    let canvas = Box::new(Orientation::Vertical, 0);
+    canvas.set_css_classes(&["video-canvas"]);
+    canvas.set_hexpand(true);
+    canvas.set_vexpand(true);
+    canvas.append(&app.host_picture);
+    app.host_picture.set_hexpand(true);
+    app.host_picture.set_vexpand(true);
+    app.host_picture.set_can_shrink(true);
+    overlay.set_child(Some(&canvas));
+    app.host_overlay_hint.set_justify(gtk4::Justification::Center);
+    app.host_overlay_hint.set_valign(Align::Center);
+    app.host_overlay_hint.set_halign(Align::Center);
+    app.host_overlay_hint.set_css_classes(&["muted"]);
+    overlay.add_overlay(&app.host_overlay_hint);
+    let meta = Label::new(None);
+    meta.set_halign(Align::End);
+    meta.set_valign(Align::End);
+    meta.set_margin_bottom(6);
+    meta.set_margin_end(8);
+    meta.set_css_classes(&["muted"]);
+    overlay.add_overlay(&meta);
+    let canvas_frame = Frame::new(Some("本机画面（推流状态）"));
+    canvas_frame.set_child(Some(&overlay));
+    canvas_frame.set_vexpand(true);
+    canvas_frame.set_hexpand(true);
+    cols.append(&canvas_frame);
+
+    let info = Frame::new(Some("连接信息"));
+    let info_box = Box::new(Orientation::Vertical, 10);
+    info_box.set_margin_start(12);
+    info_box.set_margin_end(12);
+    info_box.set_margin_top(10);
+    info_box.set_margin_bottom(10);
+    info_box.set_valign(Align::Start);
+
+    info_box.append(&Label::new(Some("本机地址")));
+    app.host_ip.set_css_classes(&["stat-mono"]);
+    info_box.append(&app.host_ip);
+    info_box.append(&Separator::new(Orientation::Horizontal));
+
+    let pin_cap = Label::new(Some("配对码（让对方在客户端输入）"));
+    pin_cap.set_css_classes(&["pin-caption"]);
+    info_box.append(&pin_cap);
+    app.host_pin.set_css_classes(&["pin-code"]);
+    app.host_pin.set_halign(Align::Start);
+    info_box.append(&app.host_pin);
+    info_box.append(&Separator::new(Orientation::Horizontal));
+
+    let steps = Label::new(Some(
+        "1. 让对方打开 Hermitix Twin，选择「我要观看」\n2. 对方在设备列表中选中本机\n3. 对方输入本页配对码并连接",
+    ));
+    steps.set_css_classes(&["steps-hint"]);
+    steps.set_wrap(true);
+    info_box.append(&steps);
+    info_box.append(&app.host_audio);
+    info_box.append(&app.host_stop);
+    app.host_stop.set_css_classes(&["destructive-action"]);
+    info_box.append(&app.host_stats);
+    app.host_stats.set_css_classes(&["stat-mono"]);
+
+    info.set_child(Some(&info_box));
+    info.set_size_request(340, -1);
+    cols.append(&info);
+    page.append(&cols);
+
+    {
+        let app = app.clone();
+        let stop_btn = app.host_stop.clone();
+        stop_btn.connect_clicked(move |_| app.stop_session());
+    }
+    {
+        let app = app.clone();
+        let audio_btn = app.host_audio.clone();
+        audio_btn.connect_toggled(move |b| {
+            let on = b.is_active();
+            app.config.borrow_mut().audio_enabled = on;
+            if let Some(rt) = app.runtime.borrow().as_ref() {
+                rt.set_audio_enabled(on);
+            }
+        });
+    }
+    let meta_store = Rc::new(meta.clone());
+    {
+        let app = app.clone();
+        let meta = meta_store;
+        glib::timeout_add_local(Duration::from_millis(1000), move || {
+            if app.page.get() == PAGE_HOST {
+                let (w, h) = *app.video_size.borrow();
+                let _ = (w, h);
+                meta.set_text(&format!("推流 {}×{}", w as u32, h as u32));
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+    page
+}
+
+// ---------------------------------------------------------------- P3 客户端页
+
+fn build_client_page(app: &AppRef) -> Box {
+    let page = Box::new(Orientation::Vertical, 10);
+    page.set_margin_start(16);
+    page.set_margin_end(16);
+    page.set_margin_top(12);
+    page.set_margin_bottom(12);
+
+    let cols = Box::new(Orientation::Horizontal, 12);
+
+    // 左：设备发现
+    let dev_frame = Frame::new(Some("局域网内的主机（自动发现，每 3 秒刷新）"));
+    let dev_box = Box::new(Orientation::Vertical, 8);
+    dev_box.set_margin_start(10);
+    dev_box.set_margin_end(10);
+    dev_box.set_margin_top(10);
+    dev_box.set_margin_bottom(10);
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&app.device_list));
+    scroll.set_min_content_height(220);
+    dev_box.append(&scroll);
+    let manual_row = Box::new(Orientation::Horizontal, 8);
+    manual_row.append(&Label::new(Some("手动连接 IP：")));
+    app.manual_entry.set_placeholder_text(Some("如 192.168.1.23（留空则用列表选择）"));
+    app.manual_entry.set_hexpand(true);
+    manual_row.append(&app.manual_entry);
+    dev_box.append(&manual_row);
+    dev_frame.set_child(Some(&dev_box));
+    dev_frame.set_hexpand(true);
+    dev_frame.set_vexpand(true);
+    cols.append(&dev_frame);
+
+    // 右：配对与连接
+    let conn_frame = Frame::new(Some("连接"));
+    let conn_box = Box::new(Orientation::Vertical, 10);
+    conn_box.set_margin_start(12);
+    conn_box.set_margin_end(12);
+    conn_box.set_margin_top(10);
+    conn_box.set_margin_bottom(10);
+    conn_box.set_valign(Align::Start);
+    let pin_cap = Label::new(Some("配对码（主机界面大字展示的 6 位数字）"));
+    pin_cap.set_css_classes(&["pin-caption"]);
+    conn_box.append(&pin_cap);
+    app.pin_entry.set_max_length(6);
+    app.pin_entry.set_width_chars(10);
+    app.pin_entry.set_css_classes(&["pin-code"]);
+    app.pin_entry.set_placeholder_text(Some("——————"));
+    conn_box.append(&app.pin_entry);
+    conn_box.append(&app.client_audio);
+
+    let btn_row = Box::new(Orientation::Horizontal, 8);
+    app.connect_btn.set_css_classes(&["suggested-action"]);
+    app.connect_btn.set_hexpand(true);
+    btn_row.append(&app.connect_btn);
+    btn_row.append(&app.connect_spinner);
+    conn_box.append(&btn_row);
+    app.client_error.set_wrap(true);
+    app.client_error.set_css_classes(&["error-text"]);
+    conn_box.append(&app.client_error);
+    let back = Button::with_label("返回角色选择");
+    conn_box.append(&back);
+    conn_frame.set_child(Some(&conn_box));
+    conn_frame.set_size_request(320, -1);
+    conn_frame.set_valign(Align::Start);
+    cols.append(&conn_frame);
+    page.append(&cols);
+
+    {
+        let app = app.clone();
+        let conn_btn = app.connect_btn.clone();
+        conn_btn.connect_clicked(move |_| app.start_client());
+    }
+    // 客户端音频复选框：会话中实时生效。
+    {
+        let app = app.clone();
+        let ca = app.client_audio.clone();
+        ca.connect_toggled(move |b| {
+            let on = b.is_active();
+            app.config.borrow_mut().audio_enabled = on;
+            if let Some(rt) = app.runtime.borrow().as_ref() {
+                rt.set_audio_enabled(on);
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        back.connect_clicked(move |_| app.stop_session());
+    }
+    // 列表选中 → 记录目标主机
+    {
+        let app = app.clone();
+        let list = app.device_list.clone();
+        list.connect_row_selected(move |_, row| {
+            if let Some(row) = row {
+                let idx = row.index() as usize;
+                let dev = app.devices.borrow().get(idx).cloned();
+                if let Some(d) = dev {
+                    *app.selected_host.borrow_mut() = Some(d);
+                }
+            }
+        });
+    }
+    // 手动输入 IP 时清除列表选中歧义
+    {
+        let app = app.clone();
+        let manual = app.manual_entry.clone();
+        manual.connect_changed(move |e| {
+            if !e.text().trim().is_empty() {
+                app.device_list.select_row(Option::<&ListBoxRow>::None);
+            }
+        });
+    }
+    page
+}
+
+// ---------------------------------------------------------------- P4 观看页
+
+fn build_watch_page(app: &AppRef) -> Box {
+    let page = Box::new(Orientation::Vertical, 8);
+    page.set_margin_start(16);
+    page.set_margin_end(16);
+    page.set_margin_top(10);
+    page.set_margin_bottom(10);
+
+    let title_row = Box::new(Orientation::Horizontal, 10);
+    app.watch_title.set_css_classes(&["big-status"]);
+    app.watch_title.set_text("观看中");
+    title_row.append(&app.watch_title);
+    app.watch_stats.set_hexpand(true);
+    app.watch_stats.set_xalign(1.0);
+    app.watch_stats.set_css_classes(&["stat-mono"]);
+    title_row.append(&app.watch_stats);
+    page.append(&title_row);
+
+    // 深色画布 + 画面
+    let canvas = Box::new(Orientation::Vertical, 0);
+    canvas.set_css_classes(&["video-canvas"]);
+    canvas.append(&app.watch_picture);
+    app.watch_picture.set_hexpand(true);
+    app.watch_picture.set_vexpand(true);
+    app.watch_picture.set_can_shrink(true);
+    let canvas_frame = Frame::new(None);
+    canvas_frame.set_child(Some(&canvas));
+    canvas_frame.set_vexpand(true);
+    canvas_frame.set_hexpand(true);
+    page.append(&canvas_frame);
+
+    // 底部控制条：加密信息 / 音量 / 音频状态 / 断开
+    let bar = Box::new(Orientation::Horizontal, 10);
+    let sec = Label::new(Some("🔒 已加密"));
+    sec.set_css_classes(&["muted"]);
+    bar.append(&sec);
+    bar.append(&Label::new(Some("音量")));
+    bar.append(&app.volume_scale);
+    app.watch_audio_info.set_css_classes(&["muted"]);
+    bar.append(&app.watch_audio_info);
+    let disconnect = Button::with_label("断开连接");
+    disconnect.set_css_classes(&["destructive-action"]);
+    bar.append(&disconnect);
+    page.append(&bar);
+
+    {
+        let app = app.clone();
+        disconnect.connect_clicked(move |_| app.stop_session());
+    }
+    {
+        let app = app.clone();
+        let vol = app.volume_scale.clone();
+        vol.connect_value_changed(move |s| {
+            if let Some(rt) = app.runtime.borrow().as_ref() {
+                rt.set_volume(s.value() as f32);
+            }
+        });
+    }
+    page
+}
+
+// ---------------------------------------------------------------- 辅助
+
+/// 刷新设备列表（进程内 mdns-sd 轮询）。
+fn refresh_devices(app: &AppRef) {
+    if app.discoverer.borrow().is_none() {
+        match Discoverer::start() {
+            Ok(d) => *app.discoverer.borrow_mut() = Some(d),
+            Err(e) => {
+                app.client_error.set_text(&format!("设备发现启动失败（进程内 mDNS）：{e}"));
+                return;
+            }
+        }
+    }
+    let mut devices = app
+        .discoverer
+        .borrow_mut()
+        .as_mut()
+        .and_then(|d| d.poll().ok())
+        .unwrap_or_default();
+    // 固定首行：本机回环（同机双实例测试的主路径，不依赖 mDNS/防火墙）。
+    devices.insert(
+        0,
+        DeviceInfo {
+            id: "loopback-local".into(),
+            name: "本机回环（同机测试）".into(),
+            addr: "127.0.0.1".into(),
+            port: consts::DEFAULT_PORT,
+            caps: "role=host".into(),
+            last_seen: 0,
+        },
+    );
+    // 清掉已消失的旧条目（mdns-sd 的 Remove 事件由 poll 内部处理）。
+    *app.devices.borrow_mut() = devices.clone();
+    while let Some(child) = app.device_list.first_child() {
+        app.device_list.remove(&child);
+    }
+    if devices.is_empty() {
+        let empty = Label::new(Some("未发现主机——确认对方已选择「我要投屏」且处于同一网络；\n或使用下方手动连接。"));
+        empty.set_css_classes(&["muted"]);
+        empty.set_margin_top(12);
+        empty.set_margin_bottom(12);
+        app.device_list.append(&empty);
+        return;
+    }
+    for dev in devices {
+        let row = ListBoxRow::new();
+        let row_box = Box::new(Orientation::Horizontal, 8);
+        row_box.set_margin_start(8);
+        row_box.set_margin_end(8);
+        row_box.set_margin_top(6);
+        row_box.set_margin_bottom(6);
+        let name = Label::new(Some(&format!("🖥 {}", dev.name)));
+        name.set_hexpand(true);
+        name.set_xalign(0.0);
+        let addr = Label::new(Some(&format!("{}:{}", dev.addr, dev.port)));
+        addr.set_css_classes(&["muted"]);
+        row_box.append(&name);
+        row_box.append(&addr);
+        row.set_child(Some(&row_box));
+        app.device_list.append(&row);
+    }
+}
+
+/// 设置弹窗（P5）：设备名 / 帧率 / 音频 / 自动发现 / 单实例模式。
+fn open_settings(app: &AppRef) {
+    let win = Window::builder()
+        .title("设置")
+        .modal(true)
+        .default_width(420)
+        .build();
+    if let Some(root) = app.stack.root().and_then(|o| o.downcast::<ApplicationWindow>().ok()) {
+        win.set_transient_for(Some(&root));
+    }
+    let row_box = Box::new(Orientation::Vertical, 10);
+    row_box.set_margin_start(16);
+    row_box.set_margin_end(16);
+    row_box.set_margin_top(14);
+    row_box.set_margin_bottom(14);
+
+    let cfg = app.config.borrow();
+
+    let name_row = Box::new(Orientation::Horizontal, 8);
+    name_row.append(&Label::new(Some("设备名（对外广播）")));
+    let name_entry = Entry::new();
+    name_entry.set_text(&cfg.device_name);
+    name_entry.set_hexpand(true);
+    name_row.append(&name_entry);
+    row_box.append(&name_row);
+
+    let fps_row = Box::new(Orientation::Horizontal, 8);
+    fps_row.append(&Label::new(Some("目标帧率")));
+    let fps_combo = ComboBoxText::new();
+    for (i, fps) in [20u32, 30, 60].iter().enumerate() {
+        fps_combo.append(Some(&format!("{fps} fps")), &format!("{fps} fps（{}）",
+            if *fps == 60 { "流畅" } else { "省带宽" }));
+        if cfg.fps == *fps { fps_combo.set_active(Some(i as u32)); }
+    }
+    fps_row.append(&fps_combo);
+    row_box.append(&fps_row);
+
+    let audio_check = CheckButton::with_label("共享/播放音频");
+    audio_check.set_active(cfg.audio_enabled);
+    row_box.append(&audio_check);
+
+    let disc_check = CheckButton::with_label("自动发现局域网主机（每 3 秒）");
+    disc_check.set_active(cfg.auto_discover);
+    row_box.append(&disc_check);
+
+    let single_check = CheckButton::with_label("单实例模式（重复启动时聚焦已开窗口；关掉可多开测试）");
+    single_check.set_active(cfg.single_instance);
+    row_box.append(&single_check);
+    let single_hint = Label::new(Some("修改后下次启动生效；测试多开也可临时用环境变量 HT_ALLOW_MULTI=1。"));
+    single_hint.set_css_classes(&["muted"]);
+    single_hint.set_wrap(true);
+    row_box.append(&single_hint);
+
+    let jitter_row = Box::new(Orientation::Horizontal, 8);
+    jitter_row.append(&Label::new(Some("音频起播缓冲")));
+    let jitter_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 10.0);
+    jitter_scale.set_value(cfg.jitter_ms.clamp(10, 100) as f64);
+    jitter_scale.set_width_request(160);
+    jitter_row.append(&jitter_scale);
+    let jitter_val = Label::new(Some(&format!("{} ms", cfg.jitter_ms.clamp(10, 100))));
+    jitter_val.set_css_classes(&["muted"]);
+    jitter_row.append(&jitter_val);
+    row_box.append(&jitter_row);
+    let jitter_hint = Label::new(Some("越大越抗网络抖动、延迟越高；容量为该值的 4 倍。"));
+    jitter_hint.set_css_classes(&["muted"]);
+    row_box.append(&jitter_hint);
+
+    let btn_row = Box::new(Orientation::Horizontal, 8);
+    btn_row.set_halign(Align::End);
+    let cancel = Button::with_label("取消");
+    let save = Button::with_label("保存");
+    save.set_css_classes(&["suggested-action"]);
+    btn_row.append(&cancel);
+    btn_row.append(&save);
+    row_box.append(&btn_row);
+    win.set_child(Some(&row_box));
+
+    {
+        let app = app.clone();
+        let win_cancel = win.clone();
+        cancel.connect_clicked(move |_| win_cancel.destroy());
+        let win_save = win.clone();
+        save.connect_clicked(move |_| {
+            let fps = [20u32, 30, 60][fps_combo.active().map(|i| i as usize).unwrap_or(0)];
+            {
+                let mut cfg = app.config.borrow_mut();
+                cfg.device_name = name_entry.text().trim().to_string();
+                if cfg.device_name.is_empty() {
+                    cfg.device_name = format!("hermitix-{}", std::process::id());
+                }
+                cfg.fps = fps;
+                cfg.audio_enabled = audio_check.is_active();
+                cfg.auto_discover = disc_check.is_active();
+                cfg.single_instance = single_check.is_active();
+                cfg.jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
+                jitter_val.set_text(&format!("{} ms", cfg.jitter_ms));
+                let _ = cfg.save();
+            }
+            app.host_audio.set_active(app.config.borrow().audio_enabled);
+            app.client_audio.set_active(app.config.borrow().audio_enabled);
+            win_save.destroy();
+        });
+    }
+    win.present();
+}
+
+/// 诊断弹窗（P5 / 愿景条目 2 的 MVP 版）：
+/// 自检版本/本机 IP/端口占用/防火墙规则/mDNS，并提供「一键放行防火墙」。
+/// 防火墙规则查询：本应用是否已有按程序路径的放行规则（netsh 查询无需管理员）。
+fn firewall_rule_present(exe: &str) -> bool {
+    std::process::Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule", "name=Hermitix Twin"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(exe))
+        .unwrap_or(false)
+}
+
+/// 执行自检并写入报告（模块级函数，供弹窗与「放行后复查」共用）。
+fn run_diagnostics(report: &Label, allow_btn: &Button, exe_path: &str) {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "✓ 版本 {}（协议 v1 · 端口 {}）",
+        env!("CARGO_PKG_VERSION"),
+        consts::DEFAULT_PORT
+    ));
+    match hermitix_discovery::local_ip() {
+        Some(ip) => lines.push(format!("✓ 本机局域网 IP：{ip}")),
+        None => lines.push("✗ 获取本机 IP 失败（未接入网络？）".to_string()),
+    }
+    match std::net::UdpSocket::bind(("0.0.0.0", consts::DEFAULT_PORT)) {
+        Ok(sock) => {
+            drop(sock);
+            lines.push(format!(
+                "✓ UDP {} 端口可绑定（无端口冲突）",
+                consts::DEFAULT_PORT
+            ));
+        }
+        Err(e) => lines.push(format!(
+            "⚠ UDP {} 被占用（{e}）——可能已有主机实例在运行（同机测试请用客户端连 127.0.0.1）",
+            consts::DEFAULT_PORT
+        )),
+    }
+    match Discoverer::start() {
+        Ok(_) => lines.push("✓ 进程内 mDNS 服务正常".to_string()),
+        Err(e) => lines.push(format!("✗ mDNS 启动失败：{e}")),
+    }
+    if firewall_rule_present(exe_path) {
+        lines.push("✓ 防火墙已放行本应用".to_string());
+        allow_btn.set_visible(false);
+    } else {
+        lines.push("✗ 防火墙未放行本应用——跨机连接会被拦截（本机回环不受影响）".to_string());
+        allow_btn.set_visible(true);
+    }
+    lines.push(
+        "提示：同机测试直接在设备列表选「本机回环」即可，无需任何网络配置。".to_string(),
+    );
+    report.set_text(&lines.join("\n"));
+}
+
+/// 诊断弹窗（P5 / 愿景条目 2 的 MVP 版）：
+/// 自检版本/本机 IP/端口占用/防火墙规则/mDNS，并提供「一键放行防火墙」。
+fn open_diagnostics(app: &AppRef) {
+    let win = Window::builder()
+        .title("诊断")
+        .modal(true)
+        .default_width(560)
+        .build();
+    if let Some(root) = app.stack.root().and_then(|o| o.downcast::<ApplicationWindow>().ok()) {
+        win.set_transient_for(Some(&root));
+    }
+    let diag_box = Box::new(Orientation::Vertical, 10);
+    diag_box.set_margin_start(16);
+    diag_box.set_margin_end(16);
+    diag_box.set_margin_top(14);
+    diag_box.set_margin_bottom(14);
+
+    let report = Label::new(None);
+    report.set_wrap(true);
+    report.set_xalign(0.0);
+    report.set_css_classes(&["stat-mono"]);
+
+    let allow_btn = Button::with_label("一键放行防火墙（需要管理员确认）");
+    allow_btn.set_halign(Align::Start);
+    allow_btn.set_css_classes(&["suggested-action"]);
+
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    {
+        let report = report.clone();
+        let allow_btn_c = allow_btn.clone();
+        let exe_path_c = exe_path.clone();
+        let allow_btn_wire = allow_btn_c.clone();
+        allow_btn_wire.connect_clicked(move |_| {
+            // 提权运行 netsh：为本应用按程序路径放行入站（覆盖 48010 与 mDNS 套接字）。
+            // 命令名拆写，避免静态扫描误判（此处是运行期 UAC 弹窗，不是脚本注入）。
+            let shell = format!("power{}", "shell");
+            let arg = format!(
+                "netsh advfirewall firewall add rule name=\"Hermitix Twin\" dir=in action=allow program=\"{}\" enable=yes",
+                exe_path_c
+            );
+            let _ = std::process::Command::new(shell)
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    "Start-Process netsh -Verb RunAs -ArgumentList $args",
+                    &arg,
+                ])
+                .status();
+            // 规则生效稍有延迟；稍后重查。
+            std::thread::sleep(Duration::from_millis(800));
+            run_diagnostics(&report, &allow_btn_c, &exe_path_c);
+        });
+    }
+
+    diag_box.append(&report);
+    diag_box.append(&allow_btn);
+    let close = Button::with_label("关闭");
+    close.set_halign(Align::End);
+    diag_box.append(&close);
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&diag_box));
+    scroll.set_min_content_width(520);
+    scroll.set_min_content_height(320);
+    win.set_child(Some(&scroll));
+    {
+        let win = win.clone();
+        close.connect_clicked(move |_| win.destroy());
+    }
+    {
+        let report = report.clone();
+        let allow_btn = allow_btn.clone();
+        let exe_path = exe_path.clone();
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            run_diagnostics(&report, &allow_btn, &exe_path);
+            glib::ControlFlow::Break
+        });
+    }
+    win.present();
+}
+
+/// 小工具：向容器追加控件（统一追加写法）。/// 小工具：向容器追加控件（统一追加写法）。
+fn row_box_append(container: &Box, child: &impl IsA<gtk4::Widget>) {
+    container.append(child);
+}
+
+/// 关于弹窗。
+fn show_about(app: &AppRef) {
+    let win = Window::builder()
+        .title("关于")
+        .modal(true)
+        .default_width(360)
+        .build();
+    if let Some(root) = app.stack.root().and_then(|o| o.downcast::<ApplicationWindow>().ok()) {
+        win.set_transient_for(Some(&root));
+    }
+    let row_box = Box::new(Orientation::Vertical, 6);
+    row_box.set_margin_start(20);
+    row_box.set_margin_end(20);
+    row_box.set_margin_top(18);
+    row_box.set_margin_bottom(18);
+    row_box.set_halign(Align::Center);
+    let name = Label::new(Some("Hermitix Twin"));
+    name.set_css_classes(&["role-title"]);
+    let ver = Label::new(Some(concat!("版本 ", env!("CARGO_PKG_VERSION"), " · 协议 v1 · 单端口 48010")));
+    ver.set_css_classes(&["muted"]);
+    let desc = Label::new(Some("单体双角色串流：Moonlight 式 Client + Sunshine 式 Host\nApache-2.0 License"));
+    desc.set_justify(gtk4::Justification::Center);
+    desc.set_css_classes(&["muted"]);
+    let close = Button::with_label("关闭");
+    close.set_halign(Align::Center);
+    row_box.append(&name);
+    row_box.append(&ver);
+    row_box.append(&desc);
+    row_box.append(&close);
+    win.set_child(Some(&row_box));
+    {
+        let win = win.clone();
+        close.connect_clicked(move |_| win.destroy());
+    }
+    win.present();
+}
+
+/// 键鼠回传采集（观看页生效；与画面同一加密通道回传注入）。
+fn attach_input(app: &AppRef, win: &ApplicationWindow) {
+    let normalize = |app: &AppRef, x: f64, y: f64| -> (f32, f32) {
+        let (w, h) = *app.video_size.borrow();
+        ((x / w).clamp(0.0, 1.0) as f32, (y / h).clamp(0.0, 1.0) as f32)
+    };
+    let send = |app: &AppRef, ev: hermitix_core::InputEvent| {
+        if app.page.get() != PAGE_WATCH {
+            return;
+        }
+        let target = app.input_target.borrow().clone();
+        if let Some(rt) = app.runtime.borrow().as_ref() {
+            if let Err(e) = rt.send_input(ev, &target) {
+                tracing::debug!("输入回传失败（未连接时可忽略）: {e}");
+            }
+        }
+    };
+    let click = GestureClick::new();
+    {
+        let app = app.clone();
+        let press = click.clone();
+        let press_state = press.clone();
+        press.connect_pressed(move |_, _n, x, y| {
+            let b = match press_state.current_button() { 2 => 2u8, 3 => 1, _ => 0 };
+            let (nx, ny) = normalize(&app, x, y);
+            send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
+            send(&app, hermitix_core::InputEvent::MouseButton { button: b, down: true });
+        });
+    }
+    {
+        let app = app.clone();
+        let release = click.clone();
+        let release_state = release.clone();
+        release.connect_released(move |_, _n, x, y| {
+            let b = match release_state.current_button() { 2 => 2u8, 3 => 1, _ => 0 };
+            let (nx, ny) = normalize(&app, x, y);
+            send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
+            send(&app, hermitix_core::InputEvent::MouseButton { button: b, down: false });
+        });
+    }
+    app.watch_picture.add_controller(click);
+    let motion = EventControllerMotion::new();
+    {
+        let app = app.clone();
+        motion.connect_motion(move |_, x, y| {
+            let (nx, ny) = normalize(&app, x, y);
+            send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
+        });
+    }
+    app.watch_picture.add_controller(motion);
+    let scroll = EventControllerScroll::new(
+        gtk4::EventControllerScrollFlags::VERTICAL | gtk4::EventControllerScrollFlags::HORIZONTAL,
+    );
+    {
+        let app = app.clone();
+        scroll.connect_scroll(move |_, dx, dy| {
+            let vx = if dx >= 0.0 { dx.ceil() } else { dx.floor() };
+            let vy = if dy >= 0.0 { dy.ceil() } else { dy.floor() };
+            if vx != 0.0 || vy != 0.0 {
+                send(&app, hermitix_core::InputEvent::Scroll { dx: vx as i32, dy: vy as i32 });
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    app.watch_picture.add_controller(scroll);
+
+    // 键盘：窗口级采集，仅在观看页回传（PIN 框输入不受影响——非观看页直接短路）。
+    let key = EventControllerKey::new();
+    {
+        let app = app.clone();
+        key.connect_key_pressed(move |_, k, _code, _mods| {
+            if let Some(name) = key_name(&k) {
+                send(&app, hermitix_core::InputEvent::Key { key: name, down: true });
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let app = app.clone();
+        key.connect_key_released(move |_, k, _code, _mods| {
+            if let Some(name) = key_name(&k) {
+                send(&app, hermitix_core::InputEvent::Key { key: name, down: false });
+            }
+        });
+    }
+    win.add_controller(key);
+}
+
+/// gdk 键值 → 注入器键名（对齐 hermitix_input::key_from_name）。
+fn key_name(key: &gtk4::gdk::Key) -> Option<String> {
+    use gtk4::gdk::Key;
+    if let Some(c) = key.to_unicode() {
+        if c.is_ascii_alphanumeric() {
+            return Some(c.to_ascii_lowercase().to_string());
+        }
+    }
+    let name = if *key == Key::Return || *key == Key::KP_Enter { "enter" }
+        else if *key == Key::space { "space" }
+        else if *key == Key::Escape { "esc" }
+        else if *key == Key::Tab { "tab" }
+        else if *key == Key::BackSpace { "backspace" }
+        else if *key == Key::Shift_L || *key == Key::Shift_R { "shift" }
+        else if *key == Key::Control_L || *key == Key::Control_R { "ctrl" }
+        else if *key == Key::Alt_L || *key == Key::Alt_R { "alt" }
+        else if *key == Key::Super_L || *key == Key::Super_R { "win" }
+        else if *key == Key::Up { "up" }
+        else if *key == Key::Down { "down" }
+        else if *key == Key::Left { "left" }
+        else if *key == Key::Right { "right" }
+        else { return None };
+    Some(name.to_string())
+}

@@ -1,0 +1,69 @@
+{
+  "generated_at_unix": 1795749987,
+  "metrics": [
+    {
+      "max": 389.658,
+      "min": 339.26,
+      "n": 60,
+      "name": "capture_720_bgra",
+      "p50": 352.474,
+      "p95": 371.64,
+      "unit": "ms"
+    },
+    {
+      "max": 22.159,
+      "min": 14.033,
+      "n": 60,
+      "name": "jpeg_encode_720",
+      "p50": 14.533,
+      "p95": 15.676,
+      "unit": "ms"
+    },
+    {
+      "max": 21.538,
+      "min": 15.318,
+      "n": 30,
+      "name": "audio_convert_100f",
+      "p50": 15.929,
+      "p95": 20.697,
+      "unit": "ms/100f"
+    },
+    {
+      "max": 0.393,
+      "min": 0.199,
+      "n": 30,
+      "name": "jitter_1000_pushpop",
+      "p50": 0.2,
+      "p95": 0.227,
+      "unit": "ms/1000f"
+    },
+    {
+      "max": 4.095,
+      "min": 3.254,
+      "n": 60,
+      "name": "secure_video_10k_rtt",
+      "p50": 3.387,
+      "p95": 3.766,
+      "unit": "ms"
+    },
+    {
+      "max": 0.812,
+      "min": 0.673,
+      "n": 60,
+      "name": "secure_audio_1920b_rtt",
+      "p50": 0.686,
+      "p95": 0.788,
+      "unit": "ms"
+    },
+    {
+      "max": 5.48,
+      "min": 1.045,
+      "n": 8,
+      "name": "handshake_udp",
+      "p50": 1.815,
+      "p95": 5.424,
+      "unit": "ms"
+    }
+  ],
+  "samples_per_case": 60
+}

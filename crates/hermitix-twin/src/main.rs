@@ -1,0 +1,52 @@
+//! Hermitix Twin 桌面应用（GTK4）。
+//! 单体双角色：作为主机 / 作为客户端。局域网内 Client 通过 mDNS 自动发现 Host。
+//!
+//! 启动序：读配置 → 单实例检查（可被设置页关闭或 HT_ALLOW_MULTI=1 旁路，便于测试多开）
+//! → GApplication activate（已有窗口只聚焦，不重复建窗）→ UI 构建（ui.rs）。
+
+mod runtime;
+mod single_instance;
+mod ui;
+
+use gtk4::prelude::*;
+use gtk4::{glib, Application};
+use hermitix_core::Config;
+use std::cell::RefCell;
+
+fn main() -> glib::ExitCode {
+    // 初始化日志（尊重 HT_LOG）。
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .try_init();
+
+    // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。
+    let config = Config::load();
+    let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");
+    if config.single_instance && !allow_multi && single_instance::another_instance_running() {
+        tracing::info!("单实例：检测到已在运行的实例，本进程退出（HT_ALLOW_MULTI=1 或设置页可关闭此行为）");
+        return glib::ExitCode::SUCCESS;
+    }
+
+    let app = Application::builder()
+        .application_id("dev.hermitix.twin")
+        .build();
+    let config_slot: RefCell<Option<Config>> = RefCell::new(Some(config));
+    app.connect_activate(move |app| {
+        // 单窗口守卫：GApplication 二次 activate（远程启动/快速双击）时，
+        // 聚焦已有窗口而非重新 build（与 single_instance 叠成双防护）。
+        if let Some(existing) = app
+            .active_window()
+            .or_else(|| app.windows().first().cloned())
+        {
+            tracing::info!("activate：窗口已存在，聚焦而非新建");
+            existing.present();
+            return;
+        }
+        let config = config_slot.borrow_mut().take().unwrap_or_default();
+        ui::build(app, config);
+    });
+    app.run()
+}
