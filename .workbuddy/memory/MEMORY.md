@@ -13,7 +13,7 @@
 - workspace 10 crate，`hermitix-*` 前缀；错误三层：`HermitixError`(u16)/`HermitixDomainError`/`HermitixProblem`。
 - **命名统一**：crate=bin=项目名 hermitix-twin；禁止再出现 hermitix-app。
 - **单实例双防护**：互斥体+FindWindowW 置前 + activate 守卫；设置页可关（测试多开）。WiX 必须带 `-ext WixToolset.UI.wixext`。
-- 工具链：系统 stable（勿建 rust-toolchain.toml）；tuna 镜像可用。
+- 工具链：系统 stable（勿建 rust-toolchain.toml）；tuna 镜像可用。**git 仓库已建（2026-11-28 基线 8bd253c，131 文件）**：每轮迭代须提交；本地身份 spinach（邮箱占位，待用户替换真实邮箱）。
 - GTK4 0.11/libadwaita 桌面 UI；glib 0.22 无 MainContext::channel（async-channel + spawn_future_local）；事件控制器回调返回 `glib::Propagation`。
 - 长编译用后台任务；.cargo-build-lock 残留会卡编译需清理。路径含零宽 U+200C：Read/Grep/Glob 绝对路径，Edit/Write 相对路径；委派 Agent 写文件须强调绝对路径。
 

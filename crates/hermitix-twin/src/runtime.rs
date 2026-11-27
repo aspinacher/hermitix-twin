@@ -256,45 +256,85 @@ impl Runtime {
         let input_handle = self.input_handle.clone();
         let audio_volume = self.audio_volume.clone();
         let h = std::thread::Builder::new().name("client-recv".into()).spawn(move || {
-            let result = (|| -> Result<()> {
-                let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
-                let initiator = HandshakeInitiator::with_pin(&pin)?;
-                let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
-                let _ = tx_recv.send(UiMessage::Phase(Phase::Connecting { target: hs_target.clone() }));
-                let ctx = initiator.handshake(&socket, &hs_target, &device_name)?;
+            // 初始连接自动重试（≤3 次，退避 1.5s×次数）：网络抖动容错。
+            // 确定性错误（配对码不一致/参数非法/指纹变更）不重试——重试不会变好。
+            // 会话建立后（Phase::Watching）不再自动重试：会话中断线重连需要
+            // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
+            let connect_once =
+                |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext)> {
+                    let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
+                    let initiator = HandshakeInitiator::with_pin(&pin)?;
+                    let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
+                    let _ =
+                        tx.send(UiMessage::Phase(Phase::Connecting { target: hs_target.clone() }));
+                    let ctx = initiator.handshake(&socket, &hs_target, &device_name)?;
 
-                // 信任库校验（TOFU）。
-                let mut store = TrustStore::load();
-                let device_id = TrustStore::fingerprint(&ctx.peer_pubkey);
-                match store.check(&device_id, &ctx.peer_pubkey) {
-                    TrustCheck::Changed { expected, got } => {
-                        return Err(HermitixError::Protocol(format!(
-                            "对端公钥变更（期望 {expected}，实际 {got}），疑似中间人，已拒绝")));
+                    // 信任库校验（TOFU）。
+                    let mut store = TrustStore::load();
+                    let device_id = TrustStore::fingerprint(&ctx.peer_pubkey);
+                    match store.check(&device_id, &ctx.peer_pubkey) {
+                        TrustCheck::Changed { expected, got } => {
+                            return Err(HermitixError::Protocol(format!(
+                                "对端公钥变更（期望 {expected}，实际 {got}），疑似中间人，已拒绝")));
+                        }
+                        TrustCheck::New => {
+                            store.trust(&device_id, &ctx.peer_pubkey, &name)?;
+                            let _ = tx.send(UiMessage::Status(format!(
+                                "首次连接，已信任设备指纹 {}",
+                                &device_id[..8]
+                            )));
+                        }
+                        TrustCheck::Trusted => {
+                            let _ = tx.send(UiMessage::Status(format!(
+                                "已信任设备，指纹 {}",
+                                &device_id[..8]
+                            )));
+                        }
                     }
-                    TrustCheck::New => {
-                        store.trust(&device_id, &ctx.peer_pubkey, &name)?;
+                    Ok((socket, ctx))
+                };
+
+            let mut attempt = 0u32;
+            let established = loop {
+                attempt += 1;
+                match connect_once(&tx_recv) {
+                    Ok(v) => break Ok(v),
+                    Err(e) => {
+                        let retryable = matches!(&e, HermitixError::Network(_))
+                            && attempt < 3
+                            && !stop.load(Ordering::Relaxed);
+                        if !retryable {
+                            break Err(e);
+                        }
                         let _ = tx_recv.send(UiMessage::Status(format!(
-                            "首次连接，已信任设备指纹 {}", &device_id[..8])));
-                    }
-                    TrustCheck::Trusted => {
-                        let _ = tx_recv.send(UiMessage::Status(format!(
-                            "已信任设备，指纹 {}", &device_id[..8])));
+                            "第 {attempt} 次连接失败（{e}）；1.5 秒后自动重试…"
+                        )));
+                        std::thread::sleep(Duration::from_millis(1500 * u64::from(attempt)));
                     }
                 }
+            };
+
+            let result = established.and_then(|(socket, ctx)| {
                 let _ = tx_recv.send(UiMessage::Secured(format!(
-                    "已连接 {host}，会话 {}", hex4(ctx.session_id))));
+                    "已连接 {host}，会话 {}",
+                    hex4(ctx.session_id)
+                )));
 
                 // 输入发送器（目标 = host 的 48010，与视频同一端口，共享同一 socket）。
                 let sock = Arc::new(socket);
                 let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
                 *input_handle.lock().unwrap() = Some(sender);
                 let _ = tx_recv.send(UiMessage::Status(format!(
-                    "输入回传已就绪 → {hs_target}")));
+                    "输入回传已就绪 → {host}:{}",
+                    consts::DEFAULT_PORT
+                )));
 
                 // 音频播放线程（常驻；开关由 audio_on 热门控，关闭期间写静音保时钟连续）。
                 let mut audio_handles = Vec::new();
                 let jitter = Arc::new(Mutex::new(AudioJitterBuffer::with_limits(
-                    jitter_frames, jitter_frames * 4)));
+                    jitter_frames,
+                    jitter_frames * 4,
+                )));
                 let audio_on_flag = Arc::new(AtomicBool::new(audio_enabled));
                 {
                     let stop_a = stop.clone();
@@ -302,23 +342,33 @@ impl Runtime {
                     let vol_a = audio_volume.clone();
                     let tx_a = tx_recv.clone();
                     let flag_a = audio_on_flag.clone();
-                    let at = std::thread::Builder::new().name("client-audio".into()).spawn(move || {
-                        if let Err(e) = run_client_audio(stop_a, jitter_a, vol_a, &tx_a, flag_a) {
-                            let _ = tx_a.send(UiMessage::AudioStatus(format!("音频播放退出: {e}")));
-                        }
-                    }).map_err(|e| HermitixError::Network(e.to_string()))?;
+                    let at = std::thread::Builder::new()
+                        .name("client-audio".into())
+                        .spawn(move || {
+                            if let Err(e) =
+                                run_client_audio(stop_a, jitter_a, vol_a, &tx_a, flag_a)
+                            {
+                                let _ = tx_a.send(UiMessage::AudioStatus(format!(
+                                    "音频播放退出: {e}"
+                                )));
+                            }
+                        })
+                        .map_err(|e| HermitixError::Network(e.to_string()))?;
                     audio_handles.push(at);
                 }
                 let _ = tx_recv.send(UiMessage::Phase(Phase::Watching));
                 let r = run_client_frames(stop, sock, ctx, &tx_recv, Some((jitter, audio_on_flag)));
-                for at in audio_handles { let _ = at.join(); }
+                for at in audio_handles {
+                    let _ = at.join();
+                }
                 r
-            })();
+            });
             if let Err(e) = result {
                 let (kind, msg) = classify_failure(&e);
                 let _ = tx_recv.send(UiMessage::Failed(kind, msg));
             }
         }).map_err(|e| HermitixError::Network(e.to_string()))?;
+
         self.handles.push(h);
         Ok(())
     }
