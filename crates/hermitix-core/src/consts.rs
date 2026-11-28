@@ -23,6 +23,6 @@ pub const DEFAULT_JPEG_QUALITY: u8 = 72;
 /// 设备发现广播间隔（毫秒）。
 pub const DISCOVERY_INTERVAL_MS: u64 = 3000;
 /// 设备超时：超过该时长未收到广播视为离线（毫秒）。
-pub const DEVICE_TIMEOUT_MS: u64 = 10000;
+pub const DEVICE_TIMEOUT_MS: u64 = 30000;
 /// 单帧重组等待超时（毫秒）。
 pub const FRAME_ASSEMBLY_TIMEOUT_MS: u64 = 1000;

@@ -17,5 +17,5 @@ pub mod sps;
 #[cfg(windows)]
 pub mod mf;
 
-pub use decoder::{auto_decoder, VideoDecoder};
-pub use encoder::{auto_encoder, encoder_capabilities, VideoEncoder};
+pub use decoder::{VideoDecoder, auto_decoder};
+pub use encoder::{VideoEncoder, auto_encoder, auto_encoder_with_settings, encoder_capabilities};

@@ -10,18 +10,17 @@
 //! 集成性说明：局域网发现使用 mdns-sd（纯 Rust 进程内实现，线程型 daemon），
 //! 不是外部进程；本文件只是其 UI 接线。
 
-use crate::runtime::{classify_failure_public, FailKind, Phase, Runtime, UiMessage};
+use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
 use gtk4::prelude::*;
 use gtk4::{
-    gio, glib, style_context_add_provider_for_display, Align, Application, ApplicationWindow, Box,
-    Button, CheckButton, ComboBoxText, CssProvider, Entry, EventControllerKey,
-    EventControllerMotion, EventControllerScroll, Frame, GestureClick, Label, ListBox, ListBoxRow,
-    Orientation, Overlay, Picture, Scale, ScrolledWindow, Separator, Spinner, Stack,
-    StackTransitionType, Window,
+    Align, Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, CssProvider,
+    Entry, EventControllerKey, EventControllerMotion, EventControllerScroll, Frame, GestureClick,
+    Label, ListBox, ListBoxRow, Orientation, Overlay, Picture, Scale, ScrolledWindow, Separator,
+    Spinner, Stack, StackTransitionType, Window, gio, glib, style_context_add_provider_for_display,
 };
-use hermitix_core::{consts, Config, DeviceInfo};
+use hermitix_core::{Config, DeviceInfo, consts};
 use hermitix_crypto::random_pin6;
-use hermitix_discovery::{local_ip, Advertiser, Discoverer};
+use hermitix_discovery::{Advertiser, Discoverer, local_ip};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -166,7 +165,8 @@ pub fn build(app: &Application, config: Config) {
     });
     app.host_audio.set_active(audio_enabled.get());
     app.client_audio.set_active(audio_enabled.get());
-    app.volume_scale.set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
+    app.volume_scale
+        .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
     app.volume_scale.set_width_request(140);
 
     // ---- ☰ 主菜单（常驻：设置 / 关于 / 退出）----
@@ -200,10 +200,10 @@ pub fn build(app: &Application, config: Config) {
     stack.add_named(&client_page, Some(PAGE_CLIENT));
     stack.add_named(&watch_page, Some(PAGE_WATCH));
 
-    let vbox = Box::new(Orientation::Vertical, 0);
-    vbox.append(&header);
-    vbox.append(&stack);
-    win.set_child(Some(&vbox));
+    // HeaderBar 必须交给窗口作为真正的标题栏；若 append 到内容区，
+    // Windows 会同时保留系统标题栏和应用内标题栏，形成双层标题与额外留白。
+    win.set_titlebar(Some(&header));
+    win.set_child(Some(&stack));
 
     // ---- 窗口动作（菜单项落点）----
     let actions = gio::SimpleActionGroup::new();
@@ -223,7 +223,17 @@ pub fn build(app: &Application, config: Config) {
     actions.add_action(&act_about);
     let a_quit = app.clone();
     let act_quit = gio::SimpleAction::new("quit", None);
-    act_quit.connect_activate(move |_, _| a_quit.stop_session());
+    act_quit.connect_activate(move |_, _| {
+        a_quit.stop_session();
+        if let Some(gapp) = a_quit
+            .stack
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok())
+            .and_then(|window| window.application())
+        {
+            gapp.quit();
+        }
+    });
     actions.add_action(&act_quit);
     win.insert_action_group("win", Some(&actions));
 
@@ -240,16 +250,32 @@ pub fn build(app: &Application, config: Config) {
 
     // ---- 设备发现定时器（客户端页可见且 auto_discover 时生效；进程内 mdns-sd）----
     let app_disc = app.clone();
-    glib::timeout_add_local(Duration::from_millis(consts::DISCOVERY_INTERVAL_MS), move || {
-        if app_disc.page.get() == PAGE_CLIENT && app_disc.config.borrow().auto_discover {
-            refresh_devices(&app_disc);
-        }
-        glib::ControlFlow::Continue
-    });
+    glib::timeout_add_local(
+        Duration::from_millis(consts::DISCOVERY_INTERVAL_MS),
+        move || {
+            if app_disc.page.get() == PAGE_CLIENT && app_disc.config.borrow().auto_discover {
+                refresh_devices(&app_disc);
+            }
+            glib::ControlFlow::Continue
+        },
+    );
 
     // ---- 键鼠回传（观看页生效）----
     attach_input(&app, &win);
 
+    {
+        let app = app.clone();
+        win.connect_close_request(move |win| {
+            if app.config.borrow().minimize_on_close {
+                // 阻止默认销毁：串流线程与进程继续运行，窗口仍保留在任务栏。
+                win.minimize();
+                glib::Propagation::Stop
+            } else {
+                app.stop_session();
+                glib::Propagation::Proceed
+            }
+        });
+    }
     win.present();
 }
 
@@ -280,7 +306,9 @@ impl App {
         let mut runtime = Runtime::new();
         runtime.set_volume(self.volume_scale.value() as f32);
         let pin = random_pin6().unwrap_or_else(|_| "000000".into());
-        let ip = local_ip().map(|v| v.to_string()).unwrap_or_else(|| "127.0.0.1".into());
+        let ip = local_ip()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "127.0.0.1".into());
         let device = DeviceInfo {
             id: format!("host-{}", std::process::id()),
             name: self.config.borrow().device_name.clone(),
@@ -293,19 +321,21 @@ impl App {
             Ok(adv) => {
                 *self.advertiser.borrow_mut() = Some(adv);
                 let audio_on = self.host_audio.is_active();
-                match runtime.start_host(tx, device, self.config.borrow().fps,
-                                         self.config.borrow().jpeg_quality, &pin, audio_on) {
+                let video_settings = VideoSettings::from(&*self.config.borrow());
+                match runtime.start_host(tx, device, video_settings, &pin, audio_on) {
                     Ok(()) => {
                         *self.runtime.borrow_mut() = Some(runtime);
-                        *self.input_handle.borrow_mut() = Some(
-                            self.runtime.borrow().as_ref().unwrap().input_handle());
+                        *self.input_handle.borrow_mut() =
+                            Some(self.runtime.borrow().as_ref().unwrap().input_handle());
                         *self.input_target.borrow_mut() =
                             format!("127.0.0.1:{}", consts::DEFAULT_PORT);
                         self.header_status.set_text("主机 · 等待连接");
                         self.host_status.set_text("共享服务已开启，等待客户端连接…");
-                        self.host_detail.set_text("保持本窗口开启即可；对方选择「我要观看」并输入下方配对码。");
+                        self.host_detail
+                            .set_text("保持本窗口开启即可；对方选择「我要观看」并输入下方配对码。");
                         self.host_pin.set_text(&pin);
-                        self.host_ip.set_text(&format!("{ip}:{}", self.config.borrow().port));
+                        self.host_ip
+                            .set_text(&format!("{ip}:{}", self.config.borrow().port));
                         self.host_overlay_hint.set_text("等待客户端连接…");
                         self.host_stats.set_text("");
                         self.host_stop.set_sensitive(true);
@@ -321,7 +351,8 @@ impl App {
                 }
             }
             Err(e) => {
-                self.host_status.set_text(&format!("mDNS 服务（进程内）启动失败：{e}"));
+                self.host_status
+                    .set_text(&format!("mDNS 服务（进程内）启动失败：{e}"));
                 self.page.set(PAGE_HOST);
                 self.stack.set_visible_child_name(PAGE_HOST);
             }
@@ -340,12 +371,14 @@ impl App {
         } else if let Some(d) = self.selected_host.borrow().as_ref() {
             (d.addr.clone(), d.name.clone())
         } else {
-            self.client_error.set_text("请先在列表中选择一台主机，或在下方手动输入主机 IP。");
+            self.client_error
+                .set_text("请先在列表中选择一台主机，或在下方手动输入主机 IP。");
             return;
         };
         let pin = self.pin_entry.text().trim().to_string();
         if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
-            self.client_error.set_text("请输入主机界面大字展示的 6 位数字配对码。");
+            self.client_error
+                .set_text("请输入主机界面大字展示的 6 位数字配对码。");
             return;
         }
         self.client_error.set_text("");
@@ -357,7 +390,15 @@ impl App {
         let audio_on = self.client_audio.is_active();
         let device_name = self.config.borrow().device_name.clone();
         let jitter_ms = self.config.borrow().jitter_ms;
-        match runtime.start_client(tx, &host_addr, &host_name, &pin, audio_on, &device_name, jitter_ms) {
+        match runtime.start_client(
+            tx,
+            &host_addr,
+            &host_name,
+            &pin,
+            audio_on,
+            &device_name,
+            jitter_ms,
+        ) {
             Ok(()) => {
                 *self.runtime.borrow_mut() = Some(runtime);
                 *self.input_handle.borrow_mut() =
@@ -395,9 +436,12 @@ impl App {
     fn handle_message(&self, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
-                self.header_status.set_text(&format!("主机 · 推流中（{client}）"));
-                self.host_status.set_text(&format!("推流中 · 已连接 {client}"));
-                self.host_detail.set_text("对方正在观看本机画面；对方的键鼠操作将被注入本机。");
+                self.header_status
+                    .set_text(&format!("主机 · 推流中（{client}）"));
+                self.host_status
+                    .set_text(&format!("推流中 · 已连接 {client}"));
+                self.host_detail
+                    .set_text("对方正在观看本机画面；对方的键鼠操作将被注入本机。");
                 self.host_overlay_hint.set_text("");
             }
             UiMessage::Phase(Phase::Watching) => {
@@ -410,7 +454,8 @@ impl App {
             UiMessage::Phase(Phase::HostWaiting) => {
                 self.header_status.set_text("主机 · 等待连接");
                 self.host_status.set_text("客户端已断开，等待下一个连接…");
-                self.host_detail.set_text("共享服务仍在运行；可让原客户端重连，或由新客户端输入配对码连接。");
+                self.host_detail
+                    .set_text("共享服务仍在运行；可让原客户端重连，或由新客户端输入配对码连接。");
                 self.host_overlay_hint.set_text("等待客户端连接…");
                 self.host_stats.set_text("");
             }
@@ -420,6 +465,9 @@ impl App {
             UiMessage::Status(s) => {
                 if self.page.get() == PAGE_HOST {
                     self.host_detail.set_text(&s);
+                } else if self.page.get() == PAGE_WATCH {
+                    self.watch_stats.set_text(&s);
+                    self.watch_stats.set_tooltip_text(Some(&s));
                 }
             }
             UiMessage::Secured(s) => {
@@ -429,14 +477,20 @@ impl App {
             }
             UiMessage::Stats(s) => {
                 let text = if s.host {
-                    format!("↑ {:.0} fps · {:.1} Mbps · {} 片/s", s.fps, s.mbps, s.chunks)
+                    format!(
+                        "↑ {:.0} fps · {:.1} Mbps · {} 片/s",
+                        s.fps, s.mbps, s.chunks
+                    )
                 } else {
                     let audio = if s.audio_ms > 0 || s.underruns > 0 {
                         format!(" · 音频 {}ms({})", s.audio_ms, s.underruns)
                     } else {
                         String::new()
                     };
-                    format!("↓ {:.0} fps · {:.1} Mbps · 丢 {}{}", s.fps, s.mbps, s.lost, audio)
+                    format!(
+                        "↓ {:.0} fps · {:.1} Mbps · 丢 {}{}",
+                        s.fps, s.mbps, s.lost, audio
+                    )
                 };
                 if s.host {
                     self.host_stats.set_text(&text);
@@ -445,9 +499,9 @@ impl App {
                 }
             }
             UiMessage::AudioStatus(s) => self.watch_audio_info.set_text(&s),
-            UiMessage::AudioLevel(ms) => {
-                self.watch_audio_info.set_text(&format!("播放中 · 缓冲 {ms}ms"))
-            }
+            UiMessage::AudioLevel(ms) => self
+                .watch_audio_info
+                .set_text(&format!("播放中 · 缓冲 {ms}ms")),
             UiMessage::Error(e) => {
                 if self.page.get() == PAGE_WATCH {
                     self.watch_stats.set_text(&format!("⚠ {e}"));
@@ -469,7 +523,11 @@ impl App {
                     let bytes = gtk4::glib::Bytes::from_owned(bgra);
                     let stride = w as usize * 4;
                     let tex = gtk4::gdk::MemoryTexture::new(
-                        w as i32, h as i32, gtk4::gdk::MemoryFormat::B8g8r8a8, &bytes, stride,
+                        w as i32,
+                        h as i32,
+                        gtk4::gdk::MemoryFormat::B8g8r8a8,
+                        &bytes,
+                        stride,
                     );
                     pic.set_paintable(Some(&tex));
                 }
@@ -488,7 +546,9 @@ fn build_role_page(app: &AppRef) -> Box {
 
     let title = Label::new(Some("选择你的角色"));
     title.set_css_classes(&["role-title"]);
-    let sub = Label::new(Some("一台设备，两种角色：把这台电脑的画面共享出去，或观看共享画面。"));
+    let sub = Label::new(Some(
+        "一台设备，两种角色：把这台电脑的画面共享出去，或观看共享画面。",
+    ));
     sub.set_css_classes(&["muted"]);
     page.append(&title);
     page.append(&sub);
@@ -500,7 +560,9 @@ fn build_role_page(app: &AppRef) -> Box {
     let hb = Box::new(Orientation::Vertical, 10);
     let ht = Label::new(Some("🖥 我要投屏（主机）"));
     ht.set_css_classes(&["role-title"]);
-    let hd = Label::new(Some("把这台电脑的画面与声音共享给局域网内的其他设备。\n点击后立即开启并显示配对码，无需其他操作。"));
+    let hd = Label::new(Some(
+        "把这台电脑的画面与声音共享给局域网内的其他设备。\n点击后立即开启并显示配对码，无需其他操作。",
+    ));
     hd.set_wrap(true);
     hd.set_css_classes(&["muted"]);
     hb.append(&ht);
@@ -512,7 +574,9 @@ fn build_role_page(app: &AppRef) -> Box {
     let cb = Box::new(Orientation::Vertical, 10);
     let ct = Label::new(Some("▶ 我要观看（客户端）"));
     ct.set_css_classes(&["role-title"]);
-    let cd = Label::new(Some("连接局域网内已开启共享的主机，实时观看画面，\n并可用键鼠直接操作对方电脑。"));
+    let cd = Label::new(Some(
+        "连接局域网内已开启共享的主机，实时观看画面，\n并可用键鼠直接操作对方电脑。",
+    ));
     cd.set_wrap(true);
     cd.set_css_classes(&["muted"]);
     cb.append(&ct);
@@ -537,7 +601,9 @@ fn build_role_page(app: &AppRef) -> Box {
     row.append(&client_card);
     page.append(&row);
 
-    let hint = Label::new(Some("提示：右上角 ☰ 菜单可打开设置（设备名 / 帧率 / 音频 / 发现与单实例开关）。"));
+    let hint = Label::new(Some(
+        "提示：右上角 ☰ 菜单可打开设置（设备名 / 帧率 / 音频 / 发现与单实例开关）。",
+    ));
     hint.set_css_classes(&["muted"]);
     page.append(&hint);
     page
@@ -578,7 +644,8 @@ fn build_host_page(app: &AppRef) -> Box {
     app.host_picture.set_vexpand(true);
     app.host_picture.set_can_shrink(true);
     overlay.set_child(Some(&canvas));
-    app.host_overlay_hint.set_justify(gtk4::Justification::Center);
+    app.host_overlay_hint
+        .set_justify(gtk4::Justification::Center);
     app.host_overlay_hint.set_valign(Align::Center);
     app.host_overlay_hint.set_halign(Align::Center);
     app.host_overlay_hint.set_css_classes(&["muted"]);
@@ -690,7 +757,8 @@ fn build_client_page(app: &AppRef) -> Box {
     dev_box.append(&scroll);
     let manual_row = Box::new(Orientation::Horizontal, 8);
     manual_row.append(&Label::new(Some("手动连接 IP：")));
-    app.manual_entry.set_placeholder_text(Some("如 192.168.1.23（留空则用列表选择）"));
+    app.manual_entry
+        .set_placeholder_text(Some("如 192.168.1.23（留空则用列表选择）"));
     app.manual_entry.set_hexpand(true);
     manual_row.append(&app.manual_entry);
     dev_box.append(&manual_row);
@@ -798,6 +866,8 @@ fn build_watch_page(app: &AppRef) -> Box {
     app.watch_stats.set_hexpand(true);
     app.watch_stats.set_xalign(1.0);
     app.watch_stats.set_css_classes(&["stat-mono"]);
+    app.watch_stats
+        .set_ellipsize(gtk4::pango::EllipsizeMode::End);
     title_row.append(&app.watch_stats);
     page.append(&title_row);
 
@@ -852,7 +922,8 @@ fn refresh_devices(app: &AppRef) {
         match Discoverer::start() {
             Ok(d) => *app.discoverer.borrow_mut() = Some(d),
             Err(e) => {
-                app.client_error.set_text(&format!("设备发现启动失败（进程内 mDNS）：{e}"));
+                app.client_error
+                    .set_text(&format!("设备发现启动失败（进程内 mDNS）：{e}"));
                 return;
             }
         }
@@ -881,7 +952,9 @@ fn refresh_devices(app: &AppRef) {
         app.device_list.remove(&child);
     }
     if devices.is_empty() {
-        let empty = Label::new(Some("未发现主机——确认对方已选择「我要投屏」且处于同一网络；\n或使用下方手动连接。"));
+        let empty = Label::new(Some(
+            "未发现主机——确认对方已选择「我要投屏」且处于同一网络；\n或使用下方手动连接。",
+        ));
         empty.set_css_classes(&["muted"]);
         empty.set_margin_top(12);
         empty.set_margin_bottom(12);
@@ -907,82 +980,339 @@ fn refresh_devices(app: &AppRef) {
     }
 }
 
-/// 设置弹窗（P5）：设备名 / 帧率 / 音频 / 自动发现 / 单实例模式。
+fn setting_row(form: &Box, label: &str, widget: &impl IsA<gtk4::Widget>) -> Box {
+    let row = Box::new(Orientation::Horizontal, 10);
+    let caption = Label::new(Some(label));
+    caption.set_width_request(170);
+    caption.set_xalign(0.0);
+    widget.set_hexpand(true);
+    row.append(&caption);
+    row.append(widget);
+    form.append(&row);
+    row
+}
+
+fn parse_bounded_number(text: &str, label: &str, min: u32, max: u32) -> Result<u32, String> {
+    let value = text
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("{label}必须是整数"))?;
+    if (min..=max).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{label}必须在 {min}..{max} 之间"))
+    }
+}
+
+fn valid_key_name(name: &str) -> bool {
+    if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
+        return true;
+    }
+    if let Some(number) = name.strip_prefix('f').and_then(|v| v.parse::<u32>().ok()) {
+        if (1..=12).contains(&number) {
+            return true;
+        }
+    }
+    if let Some(number) = name.strip_prefix("kp_").and_then(|v| v.parse::<u32>().ok()) {
+        return number <= 9;
+    }
+    matches!(
+        name,
+        "enter"
+            | "space"
+            | "esc"
+            | "tab"
+            | "backspace"
+            | "shift"
+            | "ctrl"
+            | "alt"
+            | "win"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "insert"
+            | "delete"
+    )
+}
+
+fn parse_keymap(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (source, target) = line
+            .split_once('=')
+            .ok_or_else(|| format!("按键映射第 {} 行缺少 =", index + 1))?;
+        let source = source.trim().to_ascii_lowercase();
+        let target = target.trim().to_ascii_lowercase();
+        if !valid_key_name(&source) || !valid_key_name(&target) {
+            return Err(format!("按键映射第 {} 行含不支持的键名", index + 1));
+        }
+        if map.insert(source.clone(), target).is_some() {
+            return Err(format!("按键映射中 {source} 重复"));
+        }
+    }
+    Ok(map)
+}
+
+fn adapter_choices() -> Vec<(u32, String, u64)> {
+    #[cfg(windows)]
+    {
+        hermitix_capture::dxgi::enumerate_adapters()
+            .into_iter()
+            .map(|a| (a.index, a.name, a.dedicated_video_memory))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// 设置弹窗：所有新字段均有旧配置默认值，保存后视频管线热重建。
 fn open_settings(app: &AppRef) {
     let win = Window::builder()
         .title("设置")
         .modal(true)
-        .default_width(420)
+        .default_width(680)
+        .default_height(760)
         .build();
-    if let Some(root) = app.stack.root().and_then(|o| o.downcast::<ApplicationWindow>().ok()) {
+    if let Some(root) = app
+        .stack
+        .root()
+        .and_then(|o| o.downcast::<ApplicationWindow>().ok())
+    {
         win.set_transient_for(Some(&root));
     }
-    let row_box = Box::new(Orientation::Vertical, 10);
-    row_box.set_margin_start(16);
-    row_box.set_margin_end(16);
-    row_box.set_margin_top(14);
-    row_box.set_margin_bottom(14);
+    let outer = Box::new(Orientation::Vertical, 10);
+    outer.set_margin_start(16);
+    outer.set_margin_end(16);
+    outer.set_margin_top(14);
+    outer.set_margin_bottom(14);
+    let scroll = ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    let form = Box::new(Orientation::Vertical, 10);
+    scroll.set_child(Some(&form));
+    outer.append(&scroll);
 
     let cfg = app.config.borrow();
-
-    let name_row = Box::new(Orientation::Horizontal, 8);
-    name_row.append(&Label::new(Some("设备名（对外广播）")));
     let name_entry = Entry::new();
     name_entry.set_text(&cfg.device_name);
-    name_entry.set_hexpand(true);
-    name_row.append(&name_entry);
-    row_box.append(&name_row);
+    setting_row(&form, "设备名（对外广播）", &name_entry);
 
-    let fps_row = Box::new(Orientation::Horizontal, 8);
-    fps_row.append(&Label::new(Some("目标帧率")));
-    let fps_combo = ComboBoxText::new();
-    for (i, fps) in [20u32, 30, 60].iter().enumerate() {
-        fps_combo.append(Some(&format!("{fps} fps")), &format!("{fps} fps（{}）",
-            if *fps == 60 { "流畅" } else { "省带宽" }));
-        if cfg.fps == *fps { fps_combo.set_active(Some(i as u32)); }
+    let backend_combo = ComboBoxText::new();
+    backend_combo.append(Some("cpu"), "CPU 兼容采集（推荐，可靠兜底）");
+    backend_combo.append(Some("gpu"), "GPU 采集/转换（失败自动回退 CPU）");
+    backend_combo.set_active_id(Some(match cfg.capture_backend {
+        hermitix_core::CaptureBackend::Cpu => "cpu",
+        hermitix_core::CaptureBackend::Gpu => "gpu",
+    }));
+    setting_row(&form, "采集后端", &backend_combo);
+
+    let gpu_combo = ComboBoxText::new();
+    let adapters = adapter_choices();
+    if adapters.is_empty() {
+        gpu_combo.append(Some("0"), "未发现硬件 GPU（将自动使用 CPU）");
+    } else {
+        for (position, (index, name, memory)) in adapters.iter().enumerate() {
+            gpu_combo.append(
+                Some(&index.to_string()),
+                &format!("#{index} {name}（专用显存 {} MB）", memory / 1024 / 1024),
+            );
+            if *index == cfg.gpu_adapter {
+                gpu_combo.set_active(Some(position as u32));
+            }
+        }
     }
-    fps_row.append(&fps_combo);
-    row_box.append(&fps_row);
+    if gpu_combo.active().is_none() {
+        gpu_combo.set_active(Some(0));
+    }
+    setting_row(&form, "显卡（GPU 后端）", &gpu_combo);
+    gpu_combo.set_sensitive(cfg.capture_backend == hermitix_core::CaptureBackend::Gpu);
+    {
+        let gpu_combo = gpu_combo.clone();
+        backend_combo.connect_changed(move |combo| {
+            gpu_combo.set_sensitive(combo.active_id().as_deref() == Some("gpu"));
+        });
+    }
+
+    let resolution_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("scaled", "1280 宽 · 等比缩放（默认）"),
+        ("720p", "1280 × 720"),
+        ("1080p", "1920 × 1080"),
+        ("1440p", "2560 × 1440"),
+        ("native", "原生分辨率"),
+        ("custom", "自定义分辨率"),
+    ] {
+        resolution_combo.append(Some(id), label);
+    }
+    let known_resolution = match (cfg.stream_width, cfg.stream_height) {
+        (1280, 0) => Some("scaled"),
+        (1280, 720) => Some("720p"),
+        (1920, 1080) => Some("1080p"),
+        (2560, 1440) => Some("1440p"),
+        (0, 0) => Some("native"),
+        _ => None,
+    };
+    resolution_combo.set_active_id(known_resolution.or(Some("custom")));
+    let custom_resolution = Box::new(Orientation::Horizontal, 8);
+    let width_entry = Entry::new();
+    width_entry.set_placeholder_text(Some("宽，如 1600"));
+    width_entry.set_text(&cfg.stream_width.to_string());
+    let height_entry = Entry::new();
+    height_entry.set_placeholder_text(Some("高，如 900"));
+    height_entry.set_text(&cfg.stream_height.to_string());
+    custom_resolution.append(&width_entry);
+    custom_resolution.append(&Label::new(Some("×")));
+    custom_resolution.append(&height_entry);
+    setting_row(&form, "自定义宽 × 高", &custom_resolution);
+    custom_resolution.set_visible(known_resolution.is_none());
+    {
+        let custom_resolution = custom_resolution.clone();
+        resolution_combo.connect_changed(move |combo| {
+            custom_resolution.set_visible(combo.active_id().as_deref() == Some("custom"));
+        });
+    }
+    setting_row(&form, "输出分辨率", &resolution_combo);
+
+    let fps_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("15", "15 fps"),
+        ("20", "20 fps（默认）"),
+        ("30", "30 fps"),
+        ("60", "60 fps"),
+        ("120", "120 fps"),
+        ("custom", "自定义帧率"),
+    ] {
+        fps_combo.append(Some(id), label);
+    }
+    fps_combo.set_active_id(Some(match cfg.fps {
+        15 => "15",
+        20 => "20",
+        30 => "30",
+        60 => "60",
+        120 => "120",
+        _ => "custom",
+    }));
+    setting_row(&form, "目标帧率", &fps_combo);
+    let fps_entry = Entry::new();
+    fps_entry.set_placeholder_text(Some("1–240"));
+    fps_entry.set_text(&cfg.fps.to_string());
+    setting_row(&form, "自定义帧率", &fps_entry);
+    fps_entry.set_visible(fps_combo.active_id().as_deref() == Some("custom"));
+    {
+        let fps_entry = fps_entry.clone();
+        fps_combo.connect_changed(move |combo| {
+            fps_entry.set_visible(combo.active_id().as_deref() == Some("custom"));
+        });
+    }
+
+    let quality_scale = Scale::with_range(Orientation::Horizontal, 1.0, 100.0, 1.0);
+    quality_scale.set_value(cfg.jpeg_quality.clamp(1, 100) as f64);
+    quality_scale.set_draw_value(true);
+    setting_row(&form, "画质（1–100）", &quality_scale);
+
+    let bitrate_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("0", "自动（按分辨率与画质）"),
+        ("2000", "2 Mbps"),
+        ("5000", "5 Mbps"),
+        ("10000", "10 Mbps"),
+        ("20000", "20 Mbps"),
+        ("custom", "自定义码率"),
+    ] {
+        bitrate_combo.append(Some(id), label);
+    }
+    bitrate_combo.set_active_id(Some(match cfg.bitrate_kbps {
+        0 => "0",
+        2000 => "2000",
+        5000 => "5000",
+        10000 => "10000",
+        20000 => "20000",
+        _ => "custom",
+    }));
+    setting_row(&form, "H.264 码率", &bitrate_combo);
+    let bitrate_entry = Entry::new();
+    bitrate_entry.set_placeholder_text(Some("500–100000 kbps"));
+    bitrate_entry.set_text(&cfg.bitrate_kbps.to_string());
+    setting_row(&form, "自定义码率（kbps）", &bitrate_entry);
+    bitrate_entry.set_visible(bitrate_combo.active_id().as_deref() == Some("custom"));
+    {
+        let bitrate_entry = bitrate_entry.clone();
+        bitrate_combo.connect_changed(move |combo| {
+            bitrate_entry.set_visible(combo.active_id().as_deref() == Some("custom"));
+        });
+    }
+
+    let keymap_title = Label::new(Some("客户端按键映射（每行：本地键=远端键）"));
+    keymap_title.set_xalign(0.0);
+    form.append(&keymap_title);
+    let keymap_hint = Label::new(Some(
+        "例如 f1=ctrl、f12=delete。支持字母、数字、F1–F12、导航键、小键盘；修饰键会独立回传。",
+    ));
+    keymap_hint.set_xalign(0.0);
+    keymap_hint.set_wrap(true);
+    keymap_hint.set_css_classes(&["muted"]);
+    form.append(&keymap_hint);
+    let keymap_view = gtk4::TextView::new();
+    keymap_view.set_monospace(true);
+    let keymap_text = cfg
+        .keymap
+        .iter()
+        .map(|(source, target)| format!("{source}={target}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    keymap_view.buffer().set_text(&keymap_text);
+    let keymap_scroll = ScrolledWindow::new();
+    keymap_scroll.set_min_content_height(110);
+    keymap_scroll.set_child(Some(&keymap_view));
+    form.append(&keymap_scroll);
 
     let audio_check = CheckButton::with_label("共享/播放音频");
     audio_check.set_active(cfg.audio_enabled);
-    row_box.append(&audio_check);
-
+    form.append(&audio_check);
     let disc_check = CheckButton::with_label("自动发现局域网主机（每 3 秒）");
     disc_check.set_active(cfg.auto_discover);
-    row_box.append(&disc_check);
-
-    let single_check = CheckButton::with_label("单实例模式（重复启动时聚焦已开窗口；关掉可多开测试）");
+    form.append(&disc_check);
+    let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
     single_check.set_active(cfg.single_instance);
-    row_box.append(&single_check);
-    let single_hint = Label::new(Some("修改后下次启动生效；测试多开也可临时用环境变量 HT_ALLOW_MULTI=1。"));
-    single_hint.set_css_classes(&["muted"]);
-    single_hint.set_wrap(true);
-    row_box.append(&single_hint);
+    form.append(&single_check);
+    let close_check = CheckButton::with_label("点关闭按钮最小化到任务栏（菜单退出仍真正退出）");
+    close_check.set_active(cfg.minimize_on_close);
+    form.append(&close_check);
 
     let jitter_row = Box::new(Orientation::Horizontal, 8);
-    jitter_row.append(&Label::new(Some("音频起播缓冲")));
     let jitter_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 10.0);
     jitter_scale.set_value(cfg.jitter_ms.clamp(10, 100) as f64);
-    jitter_scale.set_width_request(160);
+    jitter_scale.set_width_request(220);
+    jitter_scale.set_draw_value(true);
     jitter_row.append(&jitter_scale);
-    let jitter_val = Label::new(Some(&format!("{} ms", cfg.jitter_ms.clamp(10, 100))));
-    jitter_val.set_css_classes(&["muted"]);
-    jitter_row.append(&jitter_val);
-    row_box.append(&jitter_row);
-    let jitter_hint = Label::new(Some("越大越抗网络抖动、延迟越高；容量为该值的 4 倍。"));
-    jitter_hint.set_css_classes(&["muted"]);
-    row_box.append(&jitter_hint);
+    setting_row(&form, "音频起播缓冲（ms）", &jitter_row);
+    let jitter_val = Label::new(None);
+    drop(cfg);
 
+    let error_label = Label::new(None);
+    error_label.set_wrap(true);
+    error_label.set_xalign(0.0);
+    error_label.set_css_classes(&["error-text"]);
+    outer.append(&error_label);
     let btn_row = Box::new(Orientation::Horizontal, 8);
     btn_row.set_halign(Align::End);
     let cancel = Button::with_label("取消");
-    let save = Button::with_label("保存");
+    let save = Button::with_label("保存并应用");
     save.set_css_classes(&["suggested-action"]);
     btn_row.append(&cancel);
     btn_row.append(&save);
-    row_box.append(&btn_row);
-    win.set_child(Some(&row_box));
+    outer.append(&btn_row);
+    win.set_child(Some(&outer));
 
     {
         let app = app.clone();
@@ -990,23 +1320,85 @@ fn open_settings(app: &AppRef) {
         cancel.connect_clicked(move |_| win_cancel.destroy());
         let win_save = win.clone();
         save.connect_clicked(move |_| {
-            let fps = [20u32, 30, 60][fps_combo.active().map(|i| i as usize).unwrap_or(0)];
-            {
-                let mut cfg = app.config.borrow_mut();
-                cfg.device_name = name_entry.text().trim().to_string();
-                if cfg.device_name.is_empty() {
-                    cfg.device_name = format!("hermitix-{}", std::process::id());
+            let result = (|| -> Result<(), String> {
+                let (stream_width, stream_height) = match resolution_combo.active_id().as_deref() {
+                    Some("scaled") => (1280, 0),
+                    Some("720p") => (1280, 720),
+                    Some("1080p") => (1920, 1080),
+                    Some("1440p") => (2560, 1440),
+                    Some("native") => (0, 0),
+                    Some("custom") => (
+                        parse_bounded_number(&width_entry.text(), "自定义宽度", 2, 7680)?,
+                        parse_bounded_number(&height_entry.text(), "自定义高度", 2, 4320)?,
+                    ),
+                    _ => return Err("请选择输出分辨率".into()),
+                };
+                let fps = match fps_combo.active_id().as_deref() {
+                    Some("custom") => {
+                        parse_bounded_number(&fps_entry.text(), "自定义帧率", 1, 240)?
+                    }
+                    Some(value) => value
+                        .parse::<u32>()
+                        .map_err(|_| "帧率档位无效".to_string())?,
+                    None => return Err("请选择帧率".into()),
+                };
+                let bitrate_kbps = match bitrate_combo.active_id().as_deref() {
+                    Some("custom") => {
+                        parse_bounded_number(&bitrate_entry.text(), "自定义码率", 500, 100000)?
+                    }
+                    Some(value) => value
+                        .parse::<u32>()
+                        .map_err(|_| "码率档位无效".to_string())?,
+                    None => return Err("请选择码率".into()),
+                };
+                let buffer = keymap_view.buffer();
+                let keymap =
+                    parse_keymap(&buffer.text(&buffer.start_iter(), &buffer.end_iter(), false))?;
+                let gpu_adapter = gpu_combo
+                    .active_id()
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let capture_backend = match backend_combo.active_id().as_deref() {
+                    Some("gpu") => hermitix_core::CaptureBackend::Gpu,
+                    _ => hermitix_core::CaptureBackend::Cpu,
+                };
+                let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
+                jitter_val.set_text(&format!("{jitter_ms} ms"));
+                {
+                    let mut cfg = app.config.borrow_mut();
+                    cfg.device_name = name_entry.text().trim().to_string();
+                    if cfg.device_name.is_empty() {
+                        cfg.device_name = format!("hermitix-{}", std::process::id());
+                    }
+                    cfg.capture_backend = capture_backend;
+                    cfg.gpu_adapter = gpu_adapter;
+                    cfg.stream_width = stream_width;
+                    cfg.stream_height = stream_height;
+                    cfg.fps = fps;
+                    cfg.jpeg_quality = quality_scale.value().round() as u8;
+                    cfg.bitrate_kbps = bitrate_kbps;
+                    cfg.keymap = keymap;
+                    cfg.audio_enabled = audio_check.is_active();
+                    cfg.auto_discover = disc_check.is_active();
+                    cfg.single_instance = single_check.is_active();
+                    cfg.minimize_on_close = close_check.is_active();
+                    cfg.jitter_ms = jitter_ms;
+                    cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
                 }
-                cfg.fps = fps;
-                cfg.audio_enabled = audio_check.is_active();
-                cfg.auto_discover = disc_check.is_active();
-                cfg.single_instance = single_check.is_active();
-                cfg.jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
-                jitter_val.set_text(&format!("{} ms", cfg.jitter_ms));
-                let _ = cfg.save();
+                let video = VideoSettings::from(&*app.config.borrow());
+                if let Some(runtime) = app.runtime.borrow().as_ref() {
+                    runtime.set_video_settings(video);
+                    runtime.set_audio_jitter_ms(jitter_ms);
+                }
+                app.host_audio.set_active(app.config.borrow().audio_enabled);
+                app.client_audio
+                    .set_active(app.config.borrow().audio_enabled);
+                Ok(())
+            })();
+            if let Err(message) = result {
+                error_label.set_text(&message);
+                return;
             }
-            app.host_audio.set_active(app.config.borrow().audio_enabled);
-            app.client_audio.set_active(app.config.borrow().audio_enabled);
             win_save.destroy();
         });
     }
@@ -1018,7 +1410,13 @@ fn open_settings(app: &AppRef) {
 /// 防火墙规则查询：本应用是否已有按程序路径的放行规则（netsh 查询无需管理员）。
 fn firewall_rule_present(exe: &str) -> bool {
     std::process::Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule", "name=Hermitix Twin"])
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            "name=Hermitix Twin",
+        ])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).contains(exe))
         .unwrap_or(false)
@@ -1060,9 +1458,7 @@ fn run_diagnostics(report: &Label, allow_btn: &Button, exe_path: &str) {
         lines.push("✗ 防火墙未放行本应用——跨机连接会被拦截（本机回环不受影响）".to_string());
         allow_btn.set_visible(true);
     }
-    lines.push(
-        "提示：同机测试直接在设备列表选「本机回环」即可，无需任何网络配置。".to_string(),
-    );
+    lines.push("提示：同机测试直接在设备列表选「本机回环」即可，无需任何网络配置。".to_string());
     report.set_text(&lines.join("\n"));
 }
 
@@ -1074,7 +1470,11 @@ fn open_diagnostics(app: &AppRef) {
         .modal(true)
         .default_width(560)
         .build();
-    if let Some(root) = app.stack.root().and_then(|o| o.downcast::<ApplicationWindow>().ok()) {
+    if let Some(root) = app
+        .stack
+        .root()
+        .and_then(|o| o.downcast::<ApplicationWindow>().ok())
+    {
         win.set_transient_for(Some(&root));
     }
     let diag_box = Box::new(Orientation::Vertical, 10);
@@ -1149,11 +1549,6 @@ fn open_diagnostics(app: &AppRef) {
     win.present();
 }
 
-/// 小工具：向容器追加控件（统一追加写法）。/// 小工具：向容器追加控件（统一追加写法）。
-fn row_box_append(container: &Box, child: &impl IsA<gtk4::Widget>) {
-    container.append(child);
-}
-
 /// 关于弹窗。
 fn show_about(app: &AppRef) {
     let win = Window::builder()
@@ -1161,7 +1556,11 @@ fn show_about(app: &AppRef) {
         .modal(true)
         .default_width(360)
         .build();
-    if let Some(root) = app.stack.root().and_then(|o| o.downcast::<ApplicationWindow>().ok()) {
+    if let Some(root) = app
+        .stack
+        .root()
+        .and_then(|o| o.downcast::<ApplicationWindow>().ok())
+    {
         win.set_transient_for(Some(&root));
     }
     let row_box = Box::new(Orientation::Vertical, 6);
@@ -1172,9 +1571,15 @@ fn show_about(app: &AppRef) {
     row_box.set_halign(Align::Center);
     let name = Label::new(Some("Hermitix Twin"));
     name.set_css_classes(&["role-title"]);
-    let ver = Label::new(Some(concat!("版本 ", env!("CARGO_PKG_VERSION"), " · 协议 v1 · 单端口 48010")));
+    let ver = Label::new(Some(concat!(
+        "版本 ",
+        env!("CARGO_PKG_VERSION"),
+        " · 协议 v1 · 单端口 48010"
+    )));
     ver.set_css_classes(&["muted"]);
-    let desc = Label::new(Some("单体双角色串流：Moonlight 式 Client + Sunshine 式 Host\nApache-2.0 License"));
+    let desc = Label::new(Some(
+        "单体双角色串流：Moonlight 式 Client + Sunshine 式 Host\nApache-2.0 License",
+    ));
     desc.set_justify(gtk4::Justification::Center);
     desc.set_css_classes(&["muted"]);
     let close = Button::with_label("关闭");
@@ -1195,7 +1600,10 @@ fn show_about(app: &AppRef) {
 fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     let normalize = |app: &AppRef, x: f64, y: f64| -> (f32, f32) {
         let (w, h) = *app.video_size.borrow();
-        ((x / w).clamp(0.0, 1.0) as f32, (y / h).clamp(0.0, 1.0) as f32)
+        (
+            (x / w).clamp(0.0, 1.0) as f32,
+            (y / h).clamp(0.0, 1.0) as f32,
+        )
     };
     let send = |app: &AppRef, ev: hermitix_core::InputEvent| {
         if app.page.get() != PAGE_WATCH {
@@ -1214,10 +1622,20 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let press = click.clone();
         let press_state = press.clone();
         press.connect_pressed(move |_, _n, x, y| {
-            let b = match press_state.current_button() { 2 => 2u8, 3 => 1, _ => 0 };
+            let b = match press_state.current_button() {
+                2 => 2u8,
+                3 => 1,
+                _ => 0,
+            };
             let (nx, ny) = normalize(&app, x, y);
             send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
-            send(&app, hermitix_core::InputEvent::MouseButton { button: b, down: true });
+            send(
+                &app,
+                hermitix_core::InputEvent::MouseButton {
+                    button: b,
+                    down: true,
+                },
+            );
         });
     }
     {
@@ -1225,10 +1643,20 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let release = click.clone();
         let release_state = release.clone();
         release.connect_released(move |_, _n, x, y| {
-            let b = match release_state.current_button() { 2 => 2u8, 3 => 1, _ => 0 };
+            let b = match release_state.current_button() {
+                2 => 2u8,
+                3 => 1,
+                _ => 0,
+            };
             let (nx, ny) = normalize(&app, x, y);
             send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
-            send(&app, hermitix_core::InputEvent::MouseButton { button: b, down: false });
+            send(
+                &app,
+                hermitix_core::InputEvent::MouseButton {
+                    button: b,
+                    down: false,
+                },
+            );
         });
     }
     app.watch_picture.add_controller(click);
@@ -1250,7 +1678,13 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
             let vx = if dx >= 0.0 { dx.ceil() } else { dx.floor() };
             let vy = if dy >= 0.0 { dy.ceil() } else { dy.floor() };
             if vx != 0.0 || vy != 0.0 {
-                send(&app, hermitix_core::InputEvent::Scroll { dx: vx as i32, dy: vy as i32 });
+                send(
+                    &app,
+                    hermitix_core::InputEvent::Scroll {
+                        dx: vx as i32,
+                        dy: vy as i32,
+                    },
+                );
             }
             glib::Propagation::Proceed
         });
@@ -1263,7 +1697,20 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let app = app.clone();
         key.connect_key_pressed(move |_, k, _code, _mods| {
             if let Some(name) = key_name(&k) {
-                send(&app, hermitix_core::InputEvent::Key { key: name, down: true });
+                let mapped = app
+                    .config
+                    .borrow()
+                    .keymap
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or(name);
+                send(
+                    &app,
+                    hermitix_core::InputEvent::Key {
+                        key: mapped,
+                        down: true,
+                    },
+                );
             }
             glib::Propagation::Proceed
         });
@@ -1272,7 +1719,20 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let app = app.clone();
         key.connect_key_released(move |_, k, _code, _mods| {
             if let Some(name) = key_name(&k) {
-                send(&app, hermitix_core::InputEvent::Key { key: name, down: false });
+                let mapped = app
+                    .config
+                    .borrow()
+                    .keymap
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or(name);
+                send(
+                    &app,
+                    hermitix_core::InputEvent::Key {
+                        key: mapped,
+                        down: false,
+                    },
+                );
             }
         });
     }
@@ -1286,20 +1746,168 @@ fn key_name(key: &gtk4::gdk::Key) -> Option<String> {
         if c.is_ascii_alphanumeric() {
             return Some(c.to_ascii_lowercase().to_string());
         }
+        // Ctrl+A..Z 的 Unicode 是 U+0001..U+001A，而不是字母本身。
+        let code = c as u32;
+        if (1..=26).contains(&code) {
+            return Some((b'a' + code as u8 - 1).to_string());
+        }
     }
-    let name = if *key == Key::Return || *key == Key::KP_Enter { "enter" }
-        else if *key == Key::space { "space" }
-        else if *key == Key::Escape { "esc" }
-        else if *key == Key::Tab { "tab" }
-        else if *key == Key::BackSpace { "backspace" }
-        else if *key == Key::Shift_L || *key == Key::Shift_R { "shift" }
-        else if *key == Key::Control_L || *key == Key::Control_R { "ctrl" }
-        else if *key == Key::Alt_L || *key == Key::Alt_R { "alt" }
-        else if *key == Key::Super_L || *key == Key::Super_R { "win" }
-        else if *key == Key::Up { "up" }
-        else if *key == Key::Down { "down" }
-        else if *key == Key::Left { "left" }
-        else if *key == Key::Right { "right" }
-        else { return None };
+    let name = if *key == Key::Return || *key == Key::KP_Enter {
+        "enter"
+    } else if *key == Key::space {
+        "space"
+    } else if *key == Key::Escape {
+        "esc"
+    } else if *key == Key::Tab {
+        "tab"
+    } else if *key == Key::BackSpace {
+        "backspace"
+    } else if *key == Key::Shift_L || *key == Key::Shift_R {
+        "shift"
+    } else if *key == Key::Control_L || *key == Key::Control_R {
+        "ctrl"
+    } else if *key == Key::Alt_L || *key == Key::Alt_R {
+        "alt"
+    } else if *key == Key::Super_L || *key == Key::Super_R {
+        "win"
+    } else if *key == Key::Up {
+        "up"
+    } else if *key == Key::Down {
+        "down"
+    } else if *key == Key::Left {
+        "left"
+    } else if *key == Key::Right {
+        "right"
+    } else if *key == Key::F1 {
+        "f1"
+    } else if *key == Key::F2 {
+        "f2"
+    } else if *key == Key::F3 {
+        "f3"
+    } else if *key == Key::F4 {
+        "f4"
+    } else if *key == Key::F5 {
+        "f5"
+    } else if *key == Key::F6 {
+        "f6"
+    } else if *key == Key::F7 {
+        "f7"
+    } else if *key == Key::F8 {
+        "f8"
+    } else if *key == Key::F9 {
+        "f9"
+    } else if *key == Key::F10 {
+        "f10"
+    } else if *key == Key::F11 {
+        "f11"
+    } else if *key == Key::F12 {
+        "f12"
+    } else if *key == Key::Home {
+        "home"
+    } else if *key == Key::End {
+        "end"
+    } else if *key == Key::Page_Up {
+        "pageup"
+    } else if *key == Key::Page_Down {
+        "pagedown"
+    } else if *key == Key::Insert {
+        "insert"
+    } else if *key == Key::Delete {
+        "delete"
+    } else if *key == Key::KP_0 {
+        "kp_0"
+    } else if *key == Key::KP_1 {
+        "kp_1"
+    } else if *key == Key::KP_2 {
+        "kp_2"
+    } else if *key == Key::KP_3 {
+        "kp_3"
+    } else if *key == Key::KP_4 {
+        "kp_4"
+    } else if *key == Key::KP_5 {
+        "kp_5"
+    } else if *key == Key::KP_6 {
+        "kp_6"
+    } else if *key == Key::KP_7 {
+        "kp_7"
+    } else if *key == Key::KP_8 {
+        "kp_8"
+    } else if *key == Key::KP_9 {
+        "kp_9"
+    } else {
+        return None;
+    };
     Some(name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_numbers_accept_edges_and_reject_invalid_input() {
+        assert_eq!(parse_bounded_number(" 30 ", "帧率", 1, 240), Ok(30));
+        assert_eq!(parse_bounded_number("1", "帧率", 1, 240), Ok(1));
+        assert_eq!(parse_bounded_number("240", "帧率", 1, 240), Ok(240));
+        for invalid in ["", "abc", "0", "241", "-1", "30.5"] {
+            assert!(
+                parse_bounded_number(invalid, "帧率", 1, 240).is_err(),
+                "输入: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn keymap_parser_normalizes_and_preserves_bindings() {
+        let map = parse_keymap("F1 = Ctrl\n# comment\n\nf12=delete\nkp_1=Home\n").unwrap();
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.get("f1").map(String::as_str), Some("ctrl"));
+        assert_eq!(map.get("f12").map(String::as_str), Some("delete"));
+        assert_eq!(map.get("kp_1").map(String::as_str), Some("home"));
+    }
+
+    #[test]
+    fn keymap_parser_rejects_duplicates_and_unsupported_keys() {
+        for invalid in ["f1", "f1=unknown", "f13=delete", "f1=a\nF1=b", "a=b=c"] {
+            assert!(parse_keymap(invalid).is_err(), "输入: {invalid}");
+        }
+    }
+
+    #[test]
+    fn supported_key_names_match_remote_injector_contract() {
+        for name in [
+            "a",
+            "z",
+            "0",
+            "9",
+            "enter",
+            "space",
+            "esc",
+            "tab",
+            "backspace",
+            "shift",
+            "ctrl",
+            "alt",
+            "win",
+            "up",
+            "down",
+            "left",
+            "right",
+            "f1",
+            "f12",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "insert",
+            "delete",
+            "kp_0",
+            "kp_9",
+        ] {
+            assert!(valid_key_name(name), "设置页与注入器键名不一致: {name}");
+        }
+        for name in ["", "f0", "f13", "kp_10", "page_up", "ctrl+a"] {
+            assert!(!valid_key_name(name), "不应接受键名: {name}");
+        }
+    }
 }

@@ -13,19 +13,20 @@
 
 use hermitix_core::{HermitixError, Result};
 use windows::{
-    core::Interface,
     Win32::Foundation::HMODULE,
     Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ,
-        D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device,
+        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
         ID3D11DeviceContext, ID3D11Texture2D,
     },
-    Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIAdapter1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication,
-        IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
-        DXGI_OUTDUPL_FRAME_INFO,
-    },
     Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+    Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST,
+        DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
+        IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication,
+        IDXGIResource,
+    },
+    core::Interface,
 };
 
 /// D3D11 SDK 版本（windows 0.58 未导出该常量）。
@@ -33,6 +34,50 @@ const D3D11_SDK_VERSION: u32 = 7;
 
 /// 帧超时（毫秒）：>0 表示等待一帧到达的上限。
 const FRAME_TIMEOUT_MS: u32 = 100;
+
+/// DXGI 适配器信息。
+#[derive(Debug, Clone)]
+pub struct GpuAdapterInfo {
+    /// 适配器在 DXGI 枚举中的索引。
+    pub index: u32,
+    /// 适配器名称。
+    pub name: String,
+    /// 专用显存大小（字节）。
+    pub dedicated_video_memory: u64,
+}
+
+/// 枚举硬件 DXGI 适配器，跳过 WARP 等软件适配器。
+pub fn enumerate_adapters() -> Vec<GpuAdapterInfo> {
+    unsafe {
+        let factory: IDXGIFactory1 = match CreateDXGIFactory1() {
+            Ok(factory) => factory,
+            Err(_) => return Vec::new(),
+        };
+        let mut adapters = Vec::new();
+        for index in 0..u32::MAX {
+            let adapter = match factory.EnumAdapters1(index) {
+                Ok(adapter) => adapter,
+                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(_) => continue,
+            };
+            let desc = match adapter.GetDesc1() {
+                Ok(desc) => desc,
+                Err(_) => continue,
+            };
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            adapters.push(GpuAdapterInfo {
+                index,
+                name: String::from_utf16_lossy(&desc.Description)
+                    .trim_end_matches('\0')
+                    .to_string(),
+                dedicated_video_memory: desc.DedicatedVideoMemory as u64,
+            });
+        }
+        adapters
+    }
+}
 
 /// DXGI 桌面复制捕获器（Windows only）。
 pub struct DxgiCapturer {
@@ -48,16 +93,32 @@ pub struct DxgiCapturer {
 }
 
 impl DxgiCapturer {
-    /// 初始化：默认适配器第一个输出 + DuplicateOutput + staging texture。
+    /// 初始化：默认适配器（索引 0）第一个输出 + DuplicateOutput + staging texture。
     pub fn new() -> Result<Self> {
+        Self::new_with_adapter(0)
+    }
+
+    /// 使用指定 DXGI 适配器初始化桌面复制捕获。
+    pub fn new_with_adapter(adapter_index: u32) -> Result<Self> {
         unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| {
+                HermitixError::Capture(format!("创建适配器 {adapter_index} 的 DXGI 工厂失败: {e}"))
+            })?;
+            let adapter: IDXGIAdapter1 = factory.EnumAdapters1(adapter_index).map_err(|e| {
+                HermitixError::Capture(format!("枚举适配器 {adapter_index} 失败: {e}"))
+            })?;
+            let base_adapter: IDXGIAdapter = adapter.cast().map_err(|e| {
+                HermitixError::Capture(format!(
+                    "转换适配器 {adapter_index} 为 IDXGIAdapter 失败: {e}"
+                ))
+            })?;
             let device: ID3D11Device = {
                 let mut dev: Option<ID3D11Device> = None;
                 let mut ctx: Option<ID3D11DeviceContext> = None;
                 let mut level = windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL::default();
                 D3D11CreateDevice(
-                    None::<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>,
-                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+                    Some(&base_adapter),
+                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
                     None::<&HMODULE>,
                     D3D11_CREATE_DEVICE_FLAG(0),
                     None,
@@ -66,33 +127,40 @@ impl DxgiCapturer {
                     Some(&mut level),
                     Some(&mut ctx),
                 )
-                .map_err(|e| HermitixError::Capture(format!("D3D11 设备创建失败: {e}")))?;
-                dev.ok_or_else(|| HermitixError::Capture("D3D11 设备为空".into()))?
+                .map_err(|e| {
+                    HermitixError::Capture(format!(
+                        "适配器 {adapter_index} 的 D3D11 设备创建失败: {e}"
+                    ))
+                })?;
+                dev.ok_or_else(|| {
+                    HermitixError::Capture(format!("适配器 {adapter_index} 的 D3D11 设备为空"))
+                })?
             };
-            let context = device
-                .GetImmediateContext()
-                .map_err(|e| HermitixError::Capture(format!("获取 D3D11 上下文失败: {e}")))?;
-            let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory1 =
-                CreateDXGIFactory1()
-                    .map_err(|e| HermitixError::Capture(format!("DXGI 工厂创建失败: {e}")))?;
-            let adapter: IDXGIAdapter1 = factory
-                .EnumAdapters1(0)
-                .map_err(|e| HermitixError::Capture(format!("枚举适配器失败: {e}")))?;
-            let output: IDXGIOutput = adapter
-                .EnumOutputs(0)
-                .map_err(|e| HermitixError::Capture(format!("枚举输出失败: {e}")))?;
-            let output1: IDXGIOutput1 = output
-                .cast()
-                .map_err(|e| HermitixError::Capture(format!("转换 IDXGIOutput1 失败: {e}")))?;
-            let desc = output
-                .GetDesc()
-                .map_err(|e| HermitixError::Capture(format!("获取输出描述失败: {e}")))?;
+            let context = device.GetImmediateContext().map_err(|e| {
+                HermitixError::Capture(format!(
+                    "获取适配器 {adapter_index} 的 D3D11 上下文失败: {e}"
+                ))
+            })?;
+            let output: IDXGIOutput = adapter.EnumOutputs(0).map_err(|e| {
+                HermitixError::Capture(format!("枚举适配器 {adapter_index} 的输出 0 失败: {e}"))
+            })?;
+            let output1: IDXGIOutput1 = output.cast().map_err(|e| {
+                HermitixError::Capture(format!(
+                    "转换适配器 {adapter_index} 输出 0 的 IDXGIOutput1 失败: {e}"
+                ))
+            })?;
+            let desc = output.GetDesc().map_err(|e| {
+                HermitixError::Capture(format!("获取适配器 {adapter_index} 输出 0 的描述失败: {e}"))
+            })?;
             let rect = desc.DesktopCoordinates;
             let w = (rect.right - rect.left).max(1) as u32;
             let h = (rect.bottom - rect.top).max(1) as u32;
-            let duplication: IDXGIOutputDuplication = output1
-                .DuplicateOutput(&device)
-                .map_err(|e| HermitixError::Capture(format!("DuplicateOutput 失败: {e}")))?;
+            let duplication: IDXGIOutputDuplication =
+                output1.DuplicateOutput(&device).map_err(|e| {
+                    HermitixError::Capture(format!(
+                        "适配器 {adapter_index} 输出 0 的 DuplicateOutput 失败: {e}"
+                    ))
+                })?;
             let staging = make_staging(&device, w, h)?;
             Ok(Self {
                 device,
@@ -138,8 +206,11 @@ impl DxgiCapturer {
         let resource = unsafe {
             let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
-            match self.duplication.AcquireNextFrame(FRAME_TIMEOUT_MS, &mut frame_info, &mut resource)
-            {
+            match self.duplication.AcquireNextFrame(
+                FRAME_TIMEOUT_MS,
+                &mut frame_info,
+                &mut resource,
+            ) {
                 Ok(()) => {}
                 Err(e) => {
                     let code = e.code();
@@ -172,10 +243,11 @@ impl DxgiCapturer {
         let bytes = unsafe {
             let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
-            match self
-                .duplication
-                .AcquireNextFrame(FRAME_TIMEOUT_MS, &mut frame_info, &mut resource)
-            {
+            match self.duplication.AcquireNextFrame(
+                FRAME_TIMEOUT_MS,
+                &mut frame_info,
+                &mut resource,
+            ) {
                 Ok(()) => {}
                 Err(e) => {
                     let code = e.code();
@@ -200,33 +272,20 @@ impl DxgiCapturer {
                 .map_err(|e| HermitixError::Capture(format!("桌面纹理转换失败: {e}")))?;
             // 桌面尺寸变化（分辨率切换）：duplication.GetDesc 实时报告 ModeDesc。
             let dupl_desc = self.duplication.GetDesc();
-            if dupl_desc.ModeDesc.Width != self.tex_w
-                || dupl_desc.ModeDesc.Height != self.tex_h
-            {
-                self.staging =
-                    make_staging(&self.device, dupl_desc.ModeDesc.Width, dupl_desc.ModeDesc.Height)?;
+            if dupl_desc.ModeDesc.Width != self.tex_w || dupl_desc.ModeDesc.Height != self.tex_h {
+                self.staging = make_staging(
+                    &self.device,
+                    dupl_desc.ModeDesc.Width,
+                    dupl_desc.ModeDesc.Height,
+                )?;
                 self.tex_w = dupl_desc.ModeDesc.Width;
                 self.tex_h = dupl_desc.ModeDesc.Height;
             }
-            self.context.CopySubresourceRegion(
-                &self.staging,
-                0,
-                0,
-                0,
-                0,
-                &desktop,
-                0,
-                None,
-            );
+            self.context
+                .CopySubresourceRegion(&self.staging, 0, 0, 0, 0, &desktop, 0, None);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
-                .Map(
-                    &self.staging,
-                    0,
-                    D3D11_MAP_READ,
-                    0,
-                    Some(&mut mapped),
-                )
+                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| HermitixError::Capture(format!("Map staging 失败: {e}")))?;
             // 拷贝：staging 行距（RowPitch）可能含对齐填充，仅取有效像素。
             let row_bytes = (self.tex_w * 4) as usize;
@@ -270,7 +329,10 @@ unsafe fn make_staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Te
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: D3D11_USAGE_STAGING,
         BindFlags: 0,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,

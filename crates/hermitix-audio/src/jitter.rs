@@ -57,6 +57,22 @@ impl AudioJitterBuffer {
         }
     }
 
+    /// 会话中调整起播预填充；容量同步为预填充的 4 倍（至少 1 帧）。
+    /// 预填充变化后立即重新缓冲，未播放队列保留；容量收窄时丢弃最旧帧以追齐实时。
+    pub fn set_prefill_frames(&mut self, prefill_frames: usize) {
+        let prefill_frames = prefill_frames.clamp(1, 10);
+        if self.prefill_frames != prefill_frames {
+            self.prefill_frames = prefill_frames;
+            self.started = false;
+        }
+        self.capacity_frames = (prefill_frames * 4).max(1);
+        while self.queue.len() > self.capacity_frames {
+            self.queue.pop_front();
+            self.stats.overflow_dropped += 1;
+        }
+        self.stats.queued = self.queue.len();
+    }
+
     /// 推入一帧（seq 单调递增由发送端保证）。
     pub fn push(&mut self, seq: u64, frame: AudioFrame) {
         // 晚到帧：不超过已播放位置即丢弃。
@@ -159,6 +175,27 @@ mod tests {
     }
 
     #[test]
+    fn prefill_update_rebuffers_active_queue() {
+        let mut jb = AudioJitterBuffer::with_limits(3, 12);
+        jb.push(0, frame(1));
+        jb.push(1, frame(2));
+        assert!(jb.pop().is_none());
+
+        jb.set_prefill_frames(1);
+        assert_eq!(jb.pop(), Some(frame(1)));
+        jb.set_prefill_frames(4);
+        assert!(!jb.is_playing());
+        assert!(jb.pop().is_none());
+        jb.push(2, frame(3));
+        jb.push(3, frame(4));
+        jb.push(4, frame(5));
+        assert_eq!(jb.pop(), Some(frame(2)));
+
+        jb.set_prefill_frames(1);
+        assert!(jb.level_ms() <= 40);
+    }
+
+    #[test]
     fn continuous_frames_pop_in_order() {
         let mut jb = AudioJitterBuffer::with_limits(2, 40);
         for i in 0..6 {
@@ -185,10 +222,10 @@ mod tests {
         let mut jb = AudioJitterBuffer::with_limits(1, 40);
         jb.push(0, frame(7));
         jb.push(3, frame(8)); // 缺 1,2
-        assert_eq!(jb.pop(), Some(frame(7)));   // seq 0
+        assert_eq!(jb.pop(), Some(frame(7))); // seq 0
         assert_eq!(jb.pop(), Some(vec![0i16; AUDIO_FRAME_SAMPLES])); // seq 1 补静音
         assert_eq!(jb.pop(), Some(vec![0i16; AUDIO_FRAME_SAMPLES])); // seq 2 补静音
-        assert_eq!(jb.pop(), Some(frame(8)));   // seq 3
+        assert_eq!(jb.pop(), Some(frame(8))); // seq 3
         assert_eq!(jb.stats().silence_frames, 2);
     }
 

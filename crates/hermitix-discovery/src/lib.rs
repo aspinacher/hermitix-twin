@@ -2,10 +2,10 @@
 //! Host 注册 `_hermitix-host._tcp.local.` 服务并广播；Client 浏览并自动列出可连接设备。
 //! 对齐设计裁决：服务类型 `_hermitix-host._tcp.local`，TXT 携带 id/ver/role/caps。
 
+use flume::Receiver;
 use hermitix_core::{DeviceInfo, HermitixError, Result, SERVICE_TYPE};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
-use flume::Receiver;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 广播器（Host 侧）：注册服务并持续宣告自己。
@@ -33,8 +33,10 @@ impl Advertiser {
             ip,
             device.port,
             props,
-        ).map_err(|e| HermitixError::Discovery(format!("构造服务信息失败: {e}")))?;
-        daemon.register(instance)
+        )
+        .map_err(|e| HermitixError::Discovery(format!("构造服务信息失败: {e}")))?;
+        daemon
+            .register(instance)
             .map_err(|e| HermitixError::Discovery(format!("注册服务失败: {e}")))?;
         tracing::info!(name = %device.name, port = device.port, "Host 服务已广播");
         Ok(Self { daemon, device })
@@ -64,39 +66,60 @@ impl Discoverer {
     pub fn start() -> Result<Self> {
         let daemon = ServiceDaemon::new()
             .map_err(|e| HermitixError::Discovery(format!("mDNS 服务（进程内）启动失败: {e}")))?;
-        let rx = daemon.browse(SERVICE_TYPE)
+        let rx = daemon
+            .browse(SERVICE_TYPE)
             .map_err(|e| HermitixError::Discovery(format!("浏览服务失败: {e}")))?;
-        Ok(Self { daemon, rx, devices: HashMap::new() })
+        Ok(Self {
+            daemon,
+            rx,
+            devices: HashMap::new(),
+        })
     }
 
     /// 轮询处理发现事件，返回当前设备列表快照。
     pub fn poll(&mut self) -> Result<Vec<DeviceInfo>> {
         while let Ok(event) = self.rx.try_recv() {
-            if let ServiceEvent::ServiceResolved(info) = event {
-                let addr = info.addresses.iter()
-                    .find(|ip| ip.is_ipv4())
-                    .map(|ip| ip.to_ip_addr().to_string())
-                    .unwrap_or_default();
-                if addr.is_empty() {
-                    continue;
+            match event {
+                ServiceEvent::ServiceResolved(info) => {
+                    let addr = info
+                        .addresses
+                        .iter()
+                        .find(|ip| ip.is_ipv4())
+                        .map(|ip| ip.to_ip_addr().to_string())
+                        .unwrap_or_default();
+                    if addr.is_empty() {
+                        continue;
+                    }
+                    let id = info
+                        .get_property_val_str("id")
+                        .unwrap_or(&info.fullname)
+                        .to_string();
+                    let caps = info
+                        .get_property_val_str("caps")
+                        .unwrap_or("role=host")
+                        .to_string();
+                    let now = now_ms();
+                    let entry = self
+                        .devices
+                        .entry(info.fullname.clone())
+                        .or_insert_with(|| DeviceInfo {
+                            id: id.clone(),
+                            name: mdns_sd::instance_name_unescaped(&info.fullname),
+                            addr: addr.clone(),
+                            port: info.port,
+                            caps,
+                            last_seen: now,
+                        });
+                    entry.addr = addr;
+                    entry.port = info.port;
+                    entry.last_seen = now;
+                    tracing::debug!(id = %id, addr = %entry.addr, "发现设备");
                 }
-                let id = info.get_property_val_str("id")
-                    .unwrap_or(&info.fullname).to_string();
-                let caps = info.get_property_val_str("caps")
-                    .unwrap_or("role=host").to_string();
-                let now = now_ms();
-                let entry = self.devices.entry(id.clone()).or_insert_with(|| DeviceInfo {
-                    id: id.clone(),
-                    name: mdns_sd::instance_name_unescaped(&info.fullname),
-                    addr: addr.clone(),
-                    port: info.port,
-                    caps,
-                    last_seen: now,
-                });
-                entry.addr = addr;
-                entry.port = info.port;
-                entry.last_seen = now;
-                tracing::debug!(id = %id, addr = %entry.addr, "发现设备");
+                ServiceEvent::ServiceRemoved(fullname, _) => {
+                    self.devices.remove(&fullname);
+                    tracing::debug!(fullname = %fullname, "移除设备");
+                }
+                _ => {}
             }
         }
         self.reap_stale();
@@ -107,9 +130,13 @@ impl Discoverer {
 
     /// 摘除超时设备。
     fn reap_stale(&mut self) {
-        let now = now_ms();
+        self.reap_stale_at(now_ms());
+    }
+
+    fn reap_stale_at(&mut self, now: u64) {
         let timeout = hermitix_core::consts::DEVICE_TIMEOUT_MS;
-        self.devices.retain(|_, d| now.saturating_sub(d.last_seen) < timeout);
+        self.devices
+            .retain(|_, d| now.saturating_sub(d.last_seen) < timeout);
     }
 }
 
@@ -120,18 +147,116 @@ impl Drop for Discoverer {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// 获取本机局域网 IPv4（通过 UDP 连外部地址探测，不实际发包）。
 pub fn local_ip() -> Option<std::net::Ipv4Addr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
-    match socket.local_addr().ok()?.ip() { std::net::IpAddr::V4(v) => Some(v), std::net::IpAddr::V6(_) => None }
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(v) => Some(v),
+        std::net::IpAddr::V6(_) => None,
+    }
 }
 
 /// 等待指定时长（供演示轮询使用）。
 pub fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitix_core::consts::DEVICE_TIMEOUT_MS;
+
+    fn discoverer_with_events() -> (Discoverer, flume::Sender<ServiceEvent>) {
+        let mut discoverer = Discoverer::start().expect("启动测试发现器失败");
+        let (tx, rx) = flume::unbounded();
+        discoverer.rx = rx;
+        (discoverer, tx)
+    }
+
+    fn resolved_event(instance_name: &str, addr: &str, port: u16) -> ServiceEvent {
+        let mut properties = HashMap::new();
+        properties.insert("id".to_string(), format!("{instance_name}-id"));
+        properties.insert("caps".to_string(), "role=host".to_string());
+        let info = ServiceInfo::new(
+            SERVICE_TYPE,
+            instance_name,
+            &format!("{instance_name}.local."),
+            addr,
+            port,
+            properties,
+        )
+        .expect("构造测试服务失败");
+        ServiceEvent::ServiceResolved(Box::new(info.as_resolved_service()))
+    }
+
+    #[test]
+    fn service_removed_removes_fullname_immediately() {
+        let (mut discoverer, tx) = discoverer_with_events();
+        let event = resolved_event("removal-test", "192.0.2.10", 48010);
+        let fullname = match &event {
+            ServiceEvent::ServiceResolved(info) => info.fullname.clone(),
+            _ => unreachable!(),
+        };
+
+        tx.send(event).expect("发送 resolved 事件失败");
+        assert_eq!(discoverer.poll().expect("轮询失败").len(), 1);
+
+        tx.send(ServiceEvent::ServiceRemoved(
+            fullname,
+            SERVICE_TYPE.to_string(),
+        ))
+        .expect("发送 removed 事件失败");
+        assert!(discoverer.poll().expect("轮询失败").is_empty());
+    }
+
+    #[test]
+    fn service_resolved_updates_existing_device() {
+        let (mut discoverer, tx) = discoverer_with_events();
+        tx.send(resolved_event("update-test", "192.0.2.10", 48010))
+            .expect("发送首次 resolved 事件失败");
+        let first = discoverer.poll().expect("首次轮询失败").remove(0);
+
+        tx.send(resolved_event("update-test", "192.0.2.11", 48011))
+            .expect("发送更新 resolved 事件失败");
+        let devices = discoverer.poll().expect("更新轮询失败");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, first.id);
+        assert_eq!(devices[0].addr, "192.0.2.11");
+        assert_eq!(devices[0].port, 48011);
+        assert!(devices[0].last_seen >= first.last_seen);
+    }
+
+    #[test]
+    fn resolved_device_is_retained_before_timeout() {
+        let (mut discoverer, tx) = discoverer_with_events();
+        tx.send(resolved_event("fresh-test", "192.0.2.10", 48010))
+            .expect("发送 resolved 事件失败");
+        let last_seen = discoverer.poll().expect("轮询失败")[0].last_seen;
+
+        discoverer.reap_stale_at(last_seen + DEVICE_TIMEOUT_MS - 1);
+        assert_eq!(discoverer.devices.len(), 1);
+    }
+
+    #[test]
+    fn resolved_device_is_removed_at_timeout() {
+        let (mut discoverer, tx) = discoverer_with_events();
+        tx.send(resolved_event("stale-test", "192.0.2.10", 48010))
+            .expect("发送 resolved 事件失败");
+        let last_seen = discoverer.poll().expect("轮询失败")[0].last_seen;
+
+        discoverer.reap_stale_at(last_seen + DEVICE_TIMEOUT_MS);
+        assert!(discoverer.devices.is_empty());
+    }
+
+    #[test]
+    fn device_timeout_defaults_to_thirty_seconds() {
+        assert_eq!(DEVICE_TIMEOUT_MS, 30_000);
+    }
 }

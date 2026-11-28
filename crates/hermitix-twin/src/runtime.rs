@@ -5,23 +5,28 @@
 //! Client：握手 → 校验信任库 → 解密显示；UI 事件经加密通道回传（与视频同一端口）。
 
 use hermitix_audio::{
-    frame_from_bytes, frame_to_bytes, AudioCapturer, AudioJitterBuffer, AudioPlayer,
-    AUDIO_FRAME_SAMPLES,
+    AUDIO_FRAME_SAMPLES, AudioCapturer, AudioJitterBuffer, AudioPlayer, frame_from_bytes,
+    frame_to_bytes,
 };
 use hermitix_capture::Capturer;
 #[cfg(windows)]
 use hermitix_capture::dxgi::DxgiCapturer;
 #[cfg(windows)]
 use hermitix_capture::gpu::GpuConverter;
-use hermitix_core::{consts, tag_payload, unpack_payload, DeviceInfo, HermitixError, InputEvent, MediaKind, Result};
+use hermitix_core::{
+    CaptureBackend, Config, DeviceInfo, HermitixError, InputEvent, MediaKind, Result, consts,
+    tag_payload, unpack_payload,
+};
+use hermitix_input::Injector;
 #[cfg(windows)]
 use hermitix_media::mf::H264Encoder;
-use hermitix_input::Injector;
-use hermitix_media::{auto_decoder, auto_encoder, VideoDecoder, VideoEncoder};
-use hermitix_session::{HandshakeInitiator, HandshakeResponder, SessionContext, TrustCheck, TrustStore};
+use hermitix_media::{VideoDecoder, VideoEncoder, auto_decoder, auto_encoder_with_settings};
+use hermitix_session::{
+    HandshakeInitiator, HandshakeResponder, SessionContext, TrustCheck, TrustStore,
+};
 use hermitix_transport::secure::{
-    stream_kind, SecureAudioReceiver, SecureAudioSender, SecureFrameReceiver, SecureFrameSender,
-    SecureInputReceiver, SecureInputSender, StreamKind,
+    SecureAudioReceiver, SecureAudioSender, SecureFrameReceiver, SecureFrameSender,
+    SecureInputReceiver, SecureInputSender, StreamKind, stream_kind,
 };
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -110,7 +115,9 @@ fn classify_failure(e: &HermitixError) -> (FailKind, String) {
         ),
         HermitixError::Network(m) if is_timeout_message(m) => (
             FailKind::Timeout,
-            format!("连接超时：{m}。请确认主机已开启共享；首次使用请检查防火墙是否放行 Hermitix Twin"),
+            format!(
+                "连接超时：{m}。请确认主机已开启共享；首次使用请检查防火墙是否放行 Hermitix Twin"
+            ),
         ),
         other => (FailKind::Other, format!("{other}")),
     }
@@ -129,15 +136,17 @@ fn is_timeout_message(message: &str) -> bool {
 
 /// 客户端视频看门狗：区分“从未出首帧”和“播放中断”，避免观看页无限等待。
 fn video_stall_reason(
-    started: Instant, last_decoded: Option<Instant>, now: Instant,
+    started: Instant,
+    last_decoded: Option<Instant>,
+    now: Instant,
 ) -> Option<&'static str> {
     match last_decoded {
         None if now.duration_since(started) >= FIRST_FRAME_TIMEOUT => Some(
             "已连接但 10 秒未收到可解码的首帧。请查看主机页的采集/编码状态；本次会话已退出，可修复后重连",
         ),
-        Some(last) if now.duration_since(last) >= FRAME_GAP_TIMEOUT => Some(
-            "视频流已中断超过 12 秒。请检查网络或主机采集状态后重新连接",
-        ),
+        Some(last) if now.duration_since(last) >= FRAME_GAP_TIMEOUT => {
+            Some("视频流已中断超过 12 秒。请检查网络或主机采集状态后重新连接")
+        }
         _ => None,
     }
 }
@@ -161,6 +170,46 @@ pub struct StreamStats {
     pub underruns: u64,
 }
 
+/// 主机采集/编码设置。整个快照替换，避免分辨率与码率热更新时读到半套参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoSettings {
+    pub capture_backend: CaptureBackend,
+    pub gpu_adapter: u32,
+    pub stream_width: u32,
+    pub stream_height: u32,
+    pub fps: u32,
+    pub quality: u8,
+    pub bitrate_kbps: u32,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self {
+            capture_backend: CaptureBackend::Cpu,
+            gpu_adapter: 0,
+            stream_width: 1280,
+            stream_height: 0,
+            fps: consts::DEFAULT_FPS,
+            quality: consts::DEFAULT_JPEG_QUALITY,
+            bitrate_kbps: 0,
+        }
+    }
+}
+
+impl From<&Config> for VideoSettings {
+    fn from(cfg: &Config) -> Self {
+        Self {
+            capture_backend: cfg.capture_backend,
+            gpu_adapter: cfg.gpu_adapter,
+            stream_width: cfg.stream_width,
+            stream_height: cfg.stream_height,
+            fps: cfg.fps,
+            quality: cfg.jpeg_quality,
+            bitrate_kbps: cfg.bitrate_kbps,
+        }
+    }
+}
+
 /// UI 侧发送输入事件的共享句柄。
 pub type InputHandle = Arc<Mutex<Option<SecureInputSender>>>;
 
@@ -176,6 +225,10 @@ pub struct Runtime {
     audio_on: Arc<AtomicBool>,
     /// 客户端输入/心跳目标（握手成功后由线程写入；keepalive 线程读取）。
     input_target: Arc<Mutex<String>>,
+    /// 主机视频设置快照；修改后采集循环在当前会话内安全重建。
+    video_settings: Arc<Mutex<VideoSettings>>,
+    /// 客户端音频起播预填充帧数（10ms/帧），活动会话播放线程每次 tick 读取。
+    audio_jitter_frames: Arc<AtomicU32>,
 }
 
 impl Runtime {
@@ -187,20 +240,31 @@ impl Runtime {
             audio_volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             audio_on: Arc::new(AtomicBool::new(true)),
             input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT))),
+            video_settings: Arc::new(Mutex::new(VideoSettings::default())),
+            audio_jitter_frames: Arc::new(AtomicU32::new(3)),
         }
     }
 
     /// 供 UI 获取输入发送句柄。
-    pub fn input_handle(&self) -> InputHandle { self.input_handle.clone() }
+    pub fn input_handle(&self) -> InputHandle {
+        self.input_handle.clone()
+    }
 
     /// UI 调用：实时设置播放音量（线性 0.0–1.0，钳位）。
     pub fn set_volume(&self, volume: f32) {
-        self.audio_volume.store(volume.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
+        self.audio_volume
+            .store(volume.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
     }
 
     /// UI 调用：会话中热切换音频（采集/播放线程按需出声，无需重连）。
     pub fn set_audio_enabled(&self, on: bool) {
         self.audio_on.store(on, Ordering::Relaxed);
+    }
+
+    /// UI 调用：活动客户端在下一个 10ms 音频节拍应用新缓冲，无需重连。
+    pub fn set_audio_jitter_ms(&self, jitter_ms: u32) {
+        let frames = (jitter_ms / 10).clamp(1, 10);
+        self.audio_jitter_frames.store(frames, Ordering::Relaxed);
     }
 
     /// 当前播放音量（诊断/UI 查询用）。
@@ -209,9 +273,16 @@ impl Runtime {
         f32::from_bits(self.audio_volume.load(Ordering::Relaxed))
     }
 
+    /// 设置页保存后调用：主机在下一帧边界重建采集/编码管线，客户端无需重连。
+    pub fn set_video_settings(&self, settings: VideoSettings) {
+        *self.video_settings.lock().unwrap() = settings;
+    }
+
     /// UI 调用：发送一个输入事件（加密回传）。
     pub fn send_input(&self, event: InputEvent, target: &str) -> Result<()> {
-        let mut guard = self.input_handle.lock()
+        let mut guard = self
+            .input_handle
+            .lock()
             .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
         match guard.as_mut() {
             Some(sender) => sender.send(&event, target),
@@ -222,126 +293,170 @@ impl Runtime {
     /// 启动真实 Host：绑定 48010 → 等待握手 → 加密捕获 + 输入注入（复用同一 socket）。
     /// `audio_enabled` 控制握手成功后是否派生音频采集线程（loopback 系统混音）。
     pub fn start_host(
-        &mut self, tx: async_channel::Sender<UiMessage>, device: DeviceInfo,
-        fps: u32, quality: u8, pin: &str, audio_enabled: bool,
+        &mut self,
+        tx: async_channel::Sender<UiMessage>,
+        device: DeviceInfo,
+        settings: VideoSettings,
+        pin: &str,
+        audio_enabled: bool,
     ) -> Result<()> {
+        *self.video_settings.lock().unwrap() = settings;
+        let video_settings = self.video_settings.clone();
         let stop = self.stop.clone();
         let audio_on = self.audio_on.clone();
         audio_on.store(audio_enabled, Ordering::Relaxed);
         let pin = pin.to_string();
         let tx_cap = tx.clone();
         let stop_cap = stop.clone();
-        let h = std::thread::Builder::new().name("host-capture".into()).spawn(move || {
-            // 会话循环：一个主机进程服务先后多个客户端——客户端断开/超时后
-            // 回到 accept，后续客户端免重启直连（v0.2.4 修复第二客户端连不上）。
-            let result = (|| -> Result<()> {
-                let socket = Arc::new(UdpSocket::bind(format!("0.0.0.0:{}", consts::DEFAULT_PORT))
-                    .map_err(|e| HermitixError::Network(format!("绑定 48010 失败: {e}")))?);
-                let responder = HandshakeResponder::with_pin(&pin)?;
-                // 把本机 PIN 交给 UI 展示。
-                let _ = tx_cap.send(UiMessage::Pin(pin.clone()));
-                // 主机页在等待客户端时也应能看到真实桌面，而不是只有黑色画布。
-                send_host_preview_snapshot(&tx_cap, quality);
+        let h = std::thread::Builder::new()
+            .name("host-capture".into())
+            .spawn(move || {
+                // 会话循环：一个主机进程服务先后多个客户端——客户端断开/超时后
+                // 回到 accept，后续客户端免重启直连（v0.2.4 修复第二客户端连不上）。
+                let result = (|| -> Result<()> {
+                    let socket = Arc::new(
+                        UdpSocket::bind(format!("0.0.0.0:{}", consts::DEFAULT_PORT))
+                            .map_err(|e| HermitixError::Network(format!("绑定 48010 失败: {e}")))?,
+                    );
+                    tune_udp_buffers(socket.as_ref());
+                    let responder = HandshakeResponder::with_pin(&pin)?;
+                    // 把本机 PIN 交给 UI 展示。
+                    let _ = tx_cap.send_blocking(UiMessage::Pin(pin.clone()));
+                    // 主机页在等待客户端时也应能看到真实桌面，而不是只有黑色画布。
+                    let preview_settings = video_settings.lock().unwrap().clone();
+                    send_host_preview_snapshot(&tx_cap, &preview_settings);
 
-                loop {
-                    if stop_cap.load(Ordering::Relaxed) {
-                        return Ok(());
-                    }
-                    let _ = tx_cap.send(UiMessage::Status(format!(
-                        "主机 {} 等待客户端握手（单端口 48010）…", device.name)));
-
-                    // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
-                    let (ctx, peer, client_name) = loop {
+                    loop {
                         if stop_cap.load(Ordering::Relaxed) {
                             return Ok(());
                         }
-                        socket.set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
+                        let _ = tx_cap.send_blocking(UiMessage::Status(format!(
+                            "主机 {} 等待客户端握手（单端口 48010）…",
+                            device.name
+                        )));
+
+                        // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
+                        let (ctx, peer, client_name) = loop {
+                            if stop_cap.load(Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            socket
+                                .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
+                                .map_err(|e| HermitixError::Network(e.to_string()))?;
+                            match responder.accept(&socket) {
+                                Ok(v) => break v,
+                                Err(HermitixError::Protocol(m)) if m.contains("非法 HELLO") => {
+                                    continue; // 残留包（旧会话尾巴）
+                                }
+                                Err(HermitixError::PinMismatch) => {
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(
+                                        "有客户端配对码错误，已拒绝（继续等待）".into(),
+                                    ));
+                                    continue;
+                                }
+                                Err(HermitixError::Network(m)) if is_timeout_message(&m) => {
+                                    continue; // 轮询停止标志；不完整握手的超时也由下一客户端重试
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        };
+
+                        let _ = tx_cap.send_blocking(UiMessage::Secured(format!(
+                            "与 {} 握手完成，会话 {}",
+                            peer,
+                            hex4(ctx.session_id)
+                        )));
+                        let _ = tx_cap.send_blocking(UiMessage::Phase(Phase::StreamingHost {
+                            client: client_name.clone(),
+                        }));
+
+                        // 每会话生命周期：session_stop 只结束本会话线程组；
+                        // last_seen 由输入线程随当前对端的认证包刷新（含 keepalive）。
+                        let session_stop = Arc::new(AtomicBool::new(false));
+                        let last_seen = Arc::new(AtomicU64::new(now_millis()));
+
+                        // 输入注入子线程（同一 socket 同一 ctx；顺带维护对端存活时钟）。
+                        let ctx_in = ctx.clone();
+                        let stop_in = stop_cap.clone();
+                        let sess_in = session_stop.clone();
+                        let seen_in = last_seen.clone();
+                        let tx_in = tx_cap.clone();
+                        let sock_in = socket.clone();
+                        let peer_in = peer.clone();
+                        let sess_done = session_stop.clone();
+                        let it = std::thread::Builder::new()
+                            .name("host-input".into())
+                            .spawn(move || {
+                                let result = run_host_input(
+                                    stop_in, sess_in, seen_in, sock_in, ctx_in, &peer_in, &tx_in,
+                                );
+                                // 输入通道异常也意味着本会话不可用，主动结束捕获/音频，避免空推 8 秒。
+                                sess_done.store(true, Ordering::Relaxed);
+                                if let Err(e) = result {
+                                    let _ = tx_in.send_blocking(UiMessage::Error(format!(
+                                        "输入注入退出: {e}"
+                                    )));
+                                }
+                            })
                             .map_err(|e| HermitixError::Network(e.to_string()))?;
-                        match responder.accept(&socket) {
-                            Ok(v) => break v,
-                            Err(HermitixError::Protocol(m)) if m.contains("非法 HELLO") => {
-                                continue; // 残留包（旧会话尾巴）
-                            }
-                            Err(HermitixError::PinMismatch) => {
-                                let _ = tx_cap.send(UiMessage::Status(
-                                    "有客户端配对码错误，已拒绝（继续等待）".into()));
-                                continue;
-                            }
-                            Err(HermitixError::Network(m)) if is_timeout_message(&m) => {
-                                continue; // 轮询停止标志；不完整握手的超时也由下一客户端重试
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    };
 
-                    let _ = tx_cap.send(UiMessage::Secured(format!(
-                        "与 {} 握手完成，会话 {}", peer, hex4(ctx.session_id))));
-                    let _ = tx_cap.send(UiMessage::Phase(Phase::StreamingHost { client: client_name.clone() }));
+                        // 音频采集子线程（常驻；开关由 Runtime.audio_on 热门控）。
+                        let ctx_a = ctx.clone();
+                        let stop_a = stop_cap.clone();
+                        let sess_a = session_stop.clone();
+                        let tx_a = tx_cap.clone();
+                        let sock_a = socket.clone();
+                        let peer_a = peer.clone();
+                        let flag_a = audio_on.clone();
+                        let at = std::thread::Builder::new()
+                            .name("host-audio".into())
+                            .spawn(move || {
+                                if let Err(e) = run_host_audio(
+                                    stop_a, sess_a, sock_a, &peer_a, ctx_a, &tx_a, flag_a,
+                                ) {
+                                    let _ = tx_a.send_blocking(UiMessage::AudioStatus(format!(
+                                        "音频采集退出: {e}"
+                                    )));
+                                }
+                            })
+                            .map_err(|e| HermitixError::Network(e.to_string()))?;
 
-                    // 每会话生命周期：session_stop 只结束本会话线程组；
-                    // last_seen 由输入线程随当前对端的认证包刷新（含 keepalive）。
-                    let session_stop = Arc::new(AtomicBool::new(false));
-                    let last_seen = Arc::new(AtomicU64::new(now_millis()));
-
-                    // 输入注入子线程（同一 socket 同一 ctx；顺带维护对端存活时钟）。
-                    let ctx_in = ctx.clone();
-                    let stop_in = stop_cap.clone();
-                    let sess_in = session_stop.clone();
-                    let seen_in = last_seen.clone();
-                    let tx_in = tx_cap.clone();
-                    let sock_in = socket.clone();
-                    let peer_in = peer.clone();
-                    let sess_done = session_stop.clone();
-                    let it = std::thread::Builder::new().name("host-input".into()).spawn(move || {
-                        let result = run_host_input(
-                            stop_in, sess_in, seen_in, sock_in, ctx_in, &peer_in, &tx_in,
+                        let r = run_host_capture(
+                            stop_cap.clone(),
+                            session_stop.clone(),
+                            last_seen.clone(),
+                            socket.clone(),
+                            &peer,
+                            ctx,
+                            &tx_cap,
+                            video_settings.clone(),
                         );
-                        // 输入通道异常也意味着本会话不可用，主动结束捕获/音频，避免空推 8 秒。
-                        sess_done.store(true, Ordering::Relaxed);
-                        if let Err(e) = result {
-                            let _ = tx_in.send(UiMessage::Error(format!("输入注入退出: {e}")));
+                        // 无论正常超时还是捕获/网络错误，都先唤醒本 session 的输入与音频线程；
+                        // 否则 join 会永久等待，主机无法回到 accept。
+                        session_stop.store(true, Ordering::Relaxed);
+                        let _ = it.join();
+                        let _ = at.join();
+
+                        if stop_cap.load(Ordering::Relaxed) {
+                            return Ok(());
                         }
-                    }).map_err(|e| HermitixError::Network(e.to_string()))?;
-
-                    // 音频采集子线程（常驻；开关由 Runtime.audio_on 热门控）。
-                    let ctx_a = ctx.clone();
-                    let stop_a = stop_cap.clone();
-                    let sess_a = session_stop.clone();
-                    let tx_a = tx_cap.clone();
-                    let sock_a = socket.clone();
-                    let peer_a = peer.clone();
-                    let flag_a = audio_on.clone();
-                    let at = std::thread::Builder::new().name("host-audio".into()).spawn(move || {
-                        if let Err(e) = run_host_audio(stop_a, sess_a, sock_a, &peer_a, ctx_a, &tx_a, flag_a) {
-                            let _ = tx_a.send(UiMessage::AudioStatus(format!("音频采集退出: {e}")));
+                        if let Err(e) = r {
+                            let _ = tx_cap.send_blocking(UiMessage::Error(format!(
+                                "会话异常结束（{e}）——等待下一个客户端连接…"
+                            )));
+                        } else {
+                            let _ = tx_cap.send_blocking(UiMessage::Status(
+                                "客户端断开，会话结束——等待下一个客户端连接…".into(),
+                            ));
                         }
-                    }).map_err(|e| HermitixError::Network(e.to_string()))?;
-
-                    let r = run_host_capture(stop_cap.clone(), session_stop.clone(), last_seen.clone(),
-                                             socket.clone(), &peer, fps, quality, ctx, &tx_cap);
-                    // 无论正常超时还是捕获/网络错误，都先唤醒本 session 的输入与音频线程；
-                    // 否则 join 会永久等待，主机无法回到 accept。
-                    session_stop.store(true, Ordering::Relaxed);
-                    let _ = it.join();
-                    let _ = at.join();
-
-                    if stop_cap.load(Ordering::Relaxed) {
-                        return Ok(());
+                        let _ = tx_cap.send_blocking(UiMessage::Phase(Phase::HostWaiting));
                     }
-                    if let Err(e) = r {
-                        let _ = tx_cap.send(UiMessage::Error(format!(
-                            "会话异常结束（{e}）——等待下一个客户端连接…")));
-                    } else {
-                        let _ = tx_cap.send(UiMessage::Status(
-                            "客户端断开，会话结束——等待下一个客户端连接…".into()));
-                    }
-                    let _ = tx_cap.send(UiMessage::Phase(Phase::HostWaiting));
+                })();
+                if let Err(e) = result {
+                    let _ = tx_cap.send_blocking(UiMessage::Error(format!("Host 线程退出: {e}")));
                 }
-            })();
-            if let Err(e) = result {
-                let _ = tx_cap.send(UiMessage::Error(format!("Host 线程退出: {e}")));
-            }
-        }).map_err(|e| HermitixError::Network(e.to_string()))?;
+            })
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
         self.handles.push(h);
         Ok(())
     }
@@ -349,11 +464,19 @@ impl Runtime {
     /// 启动真实 Client：单端口握手 + 信任校验 + 接收显示 + 输入发送器 + 音频播放。
     /// `audio_enabled` 控制握手成功后是否创建音频抖动缓冲并派生播放线程。
     pub fn start_client(
-        &mut self, tx: async_channel::Sender<UiMessage>, host_addr: &str, host_name: &str,
-        pin: &str, audio_enabled: bool, device_name: &str, jitter_ms: u32,
+        &mut self,
+        tx: async_channel::Sender<UiMessage>,
+        host_addr: &str,
+        host_name: &str,
+        pin: &str,
+        audio_enabled: bool,
+        device_name: &str,
+        jitter_ms: u32,
     ) -> Result<()> {
         let device_name = device_name.to_string();
-        let jitter_frames = (jitter_ms / 10).clamp(1, 10) as usize;
+        self.set_audio_jitter_ms(jitter_ms);
+        let jitter_frames = self.audio_jitter_frames.load(Ordering::Relaxed) as usize;
+        let audio_jitter_frames = self.audio_jitter_frames.clone();
         let stop = self.stop.clone();
         let tx_recv = tx.clone();
         let host = host_addr.to_string();
@@ -364,158 +487,191 @@ impl Runtime {
         let audio_volume = self.audio_volume.clone();
         let audio_on = self.audio_on.clone();
         audio_on.store(audio_enabled, Ordering::Relaxed);
-        let h = std::thread::Builder::new().name("client-recv".into()).spawn(move || {
-            // 初始连接自动重试（≤3 次，退避 1.5s×次数）：网络抖动容错。
-            // 确定性错误（配对码不一致/参数非法/指纹变更）不重试——重试不会变好。
-            // 会话建立后（Phase::Watching）不再自动重试：会话中断线重连需要
-            // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
-            let connect_once =
-                |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext)> {
-                    let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
-                    let initiator = HandshakeInitiator::with_pin(&pin)?;
-                    let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
-                    let _ =
-                        tx.send(UiMessage::Phase(Phase::Connecting { target: hs_target.clone() }));
-                    let ctx = initiator.handshake(&socket, &hs_target, &device_name)?;
+        let h =
+            std::thread::Builder::new()
+                .name("client-recv".into())
+                .spawn(move || {
+                    // 初始连接自动重试（≤3 次，退避 1.5s×次数）：网络抖动容错。
+                    // 确定性错误（配对码不一致/参数非法/指纹变更）不重试——重试不会变好。
+                    // 会话建立后（Phase::Watching）不再自动重试：会话中断线重连需要
+                    // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
+                    let connect_once =
+                    |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext)> {
+                        let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
+                        tune_udp_buffers(&socket);
+                        let initiator = HandshakeInitiator::with_pin(&pin)?;
+                        let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
+                        let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
+                            target: hs_target.clone(),
+                        }));
+                        let ctx = initiator.handshake(&socket, &hs_target, &device_name)?;
 
-                    // 信任库校验（TOFU）。
-                    let mut store = TrustStore::load();
-                    let device_id = TrustStore::fingerprint(&ctx.peer_pubkey);
-                    match store.check(&device_id, &ctx.peer_pubkey) {
-                        TrustCheck::Changed { expected, got } => {
-                            return Err(HermitixError::Protocol(format!(
-                                "对端公钥变更（期望 {expected}，实际 {got}），疑似中间人，已拒绝")));
-                        }
-                        TrustCheck::New => {
-                            store.trust(&device_id, &ctx.peer_pubkey, &name)?;
-                            let _ = tx.send(UiMessage::Status(format!(
-                                "首次连接，已信任设备指纹 {}",
-                                &device_id[..8]
-                            )));
-                        }
-                        TrustCheck::Trusted => {
-                            let _ = tx.send(UiMessage::Status(format!(
-                                "已信任设备，指纹 {}",
-                                &device_id[..8]
-                            )));
-                        }
-                    }
-                    Ok((socket, ctx))
-                };
-
-            let mut attempt = 0u32;
-            let established = loop {
-                attempt += 1;
-                match connect_once(&tx_recv) {
-                    Ok(v) => break Ok(v),
-                    Err(e) => {
-                        let retryable = matches!(&e, HermitixError::Network(_))
-                            && attempt < 3
-                            && !stop.load(Ordering::Relaxed);
-                        if !retryable {
-                            break Err(e);
-                        }
-                        let _ = tx_recv.send(UiMessage::Status(format!(
-                            "第 {attempt} 次连接失败（{e}）；1.5 秒后自动重试…"
-                        )));
-                        std::thread::sleep(Duration::from_millis(1500 * u64::from(attempt)));
-                    }
-                }
-            };
-
-            let result = established.and_then(|(socket, ctx)| {
-                let _ = tx_recv.send(UiMessage::Secured(format!(
-                    "已连接 {host}，会话 {}",
-                    hex4(ctx.session_id)
-                )));
-
-                // 输入发送器（目标 = host 的 48010，与视频同一端口，共享同一 socket）。
-                let sock = Arc::new(socket);
-                let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
-                *input_handle.lock().unwrap() = Some(sender);
-                *input_target_for_client.lock().unwrap() =
-                    format!("{}:{}", host, consts::DEFAULT_PORT);
-                let _ = tx_recv.send(UiMessage::Status(format!(
-                    "输入回传已就绪 → {host}:{}",
-                    consts::DEFAULT_PORT
-                )));
-
-                // 音频播放线程（常驻；开关由 audio_on 热门控，关闭期间写静音保时钟连续）。
-                let mut audio_handles = Vec::new();
-                let mut keepalive_handles = Vec::new();
-                let session_done = Arc::new(AtomicBool::new(false));
-                let jitter = Arc::new(Mutex::new(AudioJitterBuffer::with_limits(
-                    jitter_frames,
-                    jitter_frames * 4,
-                )));
-                let audio_on_flag = audio_on.clone();
-                {
-                    let stop_a = stop.clone();
-                    let jitter_a = jitter.clone();
-                    let vol_a = audio_volume.clone();
-                    let tx_a = tx_recv.clone();
-                    let flag_a = audio_on_flag.clone();
-                    let done_a = session_done.clone();
-                    let at = std::thread::Builder::new()
-                        .name("client-audio".into())
-                        .spawn(move || {
-                            if let Err(e) =
-                                run_client_audio(stop_a, done_a, jitter_a, vol_a, &tx_a, flag_a)
-                            {
-                                let _ = tx_a.send(UiMessage::AudioStatus(format!(
-                                    "音频播放退出: {e}"
+                        // 信任库校验（TOFU）。
+                        let mut store = TrustStore::load();
+                        let device_id = TrustStore::fingerprint(&ctx.peer_pubkey);
+                        match store.check(&device_id, &ctx.peer_pubkey) {
+                            TrustCheck::Changed { expected, got } => {
+                                return Err(HermitixError::Protocol(
+                                    format!(
+                                "对端公钥变更（期望 {expected}，实际 {got}），疑似中间人，已拒绝"),
+                                ));
+                            }
+                            TrustCheck::New => {
+                                store.trust(&device_id, &ctx.peer_pubkey, &name)?;
+                                let _ = tx.send_blocking(UiMessage::Status(format!(
+                                    "首次连接，已信任设备指纹 {}",
+                                    &device_id[..8]
                                 )));
                             }
-                        })
-                        .map_err(|e| HermitixError::Network(e.to_string()))?;
-                    audio_handles.push(at);
-                }
-                let _ = tx_recv.send(UiMessage::Phase(Phase::Watching));
-
-                // keepalive 心跳线程：每 2s 经同一加密输入通道发 Keepalive，
-                // 供主机做对端存活检测（超过 8s 无认证输入包 → 会话结束、回到 accept）。
-                {
-                    let stop_k = stop.clone();
-                    let done_k = session_done.clone();
-                    let ih = input_handle.clone();
-                    let target_k = input_target_for_client.clone();
-                    let kt = std::thread::Builder::new().name("client-keepalive".into()).spawn(move || {
-                        loop {
-                            if stop_k.load(Ordering::Relaxed) || done_k.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            std::thread::sleep(Duration::from_millis(2000));
-                            if stop_k.load(Ordering::Relaxed) || done_k.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            let target = target_k.lock().unwrap().clone();
-                            if let Ok(mut guard) = ih.lock() {
-                                if let Some(sender) = guard.as_mut() {
-                                    let _ = sender.send(&hermitix_core::InputEvent::Keepalive, &target);
-                                } else {
-                                    break;
-                                }
+                            TrustCheck::Trusted => {
+                                let _ = tx.send_blocking(UiMessage::Status(format!(
+                                    "已信任设备，指纹 {}",
+                                    &device_id[..8]
+                                )));
                             }
                         }
-                    }).map_err(|e| HermitixError::Network(e.to_string()))?;
-                    keepalive_handles.push(kt);
-                }
+                        Ok((socket, ctx))
+                    };
 
-                let r = run_client_frames(stop, sock, ctx, &tx_recv, Some((jitter, audio_on_flag)));
-                session_done.store(true, Ordering::Relaxed);
-                for at in audio_handles {
-                    let _ = at.join();
-                }
-                for kt in keepalive_handles {
-                    let _ = kt.join();
-                }
-                r
-            });
-            if let Err(e) = result {
-                let (kind, msg) = classify_failure(&e);
-                let _ = tx_recv.send(UiMessage::Failed(kind, msg));
-            }
-        }).map_err(|e| HermitixError::Network(e.to_string()))?;
+                    let mut attempt = 0u32;
+                    let established = loop {
+                        attempt += 1;
+                        match connect_once(&tx_recv) {
+                            Ok(v) => break Ok(v),
+                            Err(e) => {
+                                let retryable = matches!(&e, HermitixError::Network(_))
+                                    && attempt < 3
+                                    && !stop.load(Ordering::Relaxed);
+                                if !retryable {
+                                    break Err(e);
+                                }
+                                let _ = tx_recv.send_blocking(UiMessage::Status(format!(
+                                    "第 {attempt} 次连接失败（{e}）；1.5 秒后自动重试…"
+                                )));
+                                std::thread::sleep(Duration::from_millis(
+                                    1500 * u64::from(attempt),
+                                ));
+                            }
+                        }
+                    };
+
+                    let result = established.and_then(|(socket, ctx)| {
+                        let _ = tx_recv.send_blocking(UiMessage::Secured(format!(
+                            "已连接 {host}，会话 {}",
+                            hex4(ctx.session_id)
+                        )));
+
+                        // 输入发送器（目标 = host 的 48010，与视频同一端口，共享同一 socket）。
+                        let sock = Arc::new(socket);
+                        let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
+                        *input_handle.lock().unwrap() = Some(sender);
+                        *input_target_for_client.lock().unwrap() =
+                            format!("{}:{}", host, consts::DEFAULT_PORT);
+                        let _ = tx_recv.send_blocking(UiMessage::Status(format!(
+                            "输入回传已就绪 → {host}:{}",
+                            consts::DEFAULT_PORT
+                        )));
+
+                        // 音频播放线程（常驻；开关由 audio_on 热门控，关闭期间写静音保时钟连续）。
+                        let mut audio_handles = Vec::new();
+                        let mut keepalive_handles = Vec::new();
+                        let session_done = Arc::new(AtomicBool::new(false));
+                        let jitter = Arc::new(Mutex::new(AudioJitterBuffer::with_limits(
+                            jitter_frames,
+                            jitter_frames * 4,
+                        )));
+                        let audio_on_flag = audio_on.clone();
+                        {
+                            let stop_a = stop.clone();
+                            let jitter_a = jitter.clone();
+                            let vol_a = audio_volume.clone();
+                            let tx_a = tx_recv.clone();
+                            let flag_a = audio_on_flag.clone();
+                            let done_a = session_done.clone();
+                            let jitter_frames_a = audio_jitter_frames.clone();
+                            let at = std::thread::Builder::new()
+                                .name("client-audio".into())
+                                .spawn(move || {
+                                    if let Err(e) = run_client_audio(
+                                        stop_a,
+                                        done_a,
+                                        jitter_a,
+                                        vol_a,
+                                        &tx_a,
+                                        flag_a,
+                                        jitter_frames_a,
+                                    ) {
+                                        let _ = tx_a.send_blocking(UiMessage::AudioStatus(
+                                            format!("音频播放退出: {e}"),
+                                        ));
+                                    }
+                                })
+                                .map_err(|e| HermitixError::Network(e.to_string()))?;
+                            audio_handles.push(at);
+                        }
+                        let _ = tx_recv.send_blocking(UiMessage::Phase(Phase::Watching));
+
+                        // keepalive 心跳线程：每 2s 经同一加密输入通道发 Keepalive，
+                        // 供主机做对端存活检测（超过 8s 无认证输入包 → 会话结束、回到 accept）。
+                        {
+                            let stop_k = stop.clone();
+                            let done_k = session_done.clone();
+                            let ih = input_handle.clone();
+                            let target_k = input_target_for_client.clone();
+                            let kt = std::thread::Builder::new()
+                                .name("client-keepalive".into())
+                                .spawn(move || {
+                                    loop {
+                                        if stop_k.load(Ordering::Relaxed)
+                                            || done_k.load(Ordering::Relaxed)
+                                        {
+                                            break;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(2000));
+                                        if stop_k.load(Ordering::Relaxed)
+                                            || done_k.load(Ordering::Relaxed)
+                                        {
+                                            break;
+                                        }
+                                        let target = target_k.lock().unwrap().clone();
+                                        if let Ok(mut guard) = ih.lock() {
+                                            if let Some(sender) = guard.as_mut() {
+                                                let _ = sender.send(
+                                                    &hermitix_core::InputEvent::Keepalive,
+                                                    &target,
+                                                );
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                })
+                                .map_err(|e| HermitixError::Network(e.to_string()))?;
+                            keepalive_handles.push(kt);
+                        }
+
+                        let r = run_client_frames(
+                            stop,
+                            sock,
+                            ctx,
+                            &tx_recv,
+                            Some((jitter, audio_on_flag)),
+                        );
+                        session_done.store(true, Ordering::Relaxed);
+                        for at in audio_handles {
+                            let _ = at.join();
+                        }
+                        for kt in keepalive_handles {
+                            let _ = kt.join();
+                        }
+                        r
+                    });
+                    if let Err(e) = result {
+                        let (kind, msg) = classify_failure(&e);
+                        let _ = tx_recv.send_blocking(UiMessage::Failed(kind, msg));
+                    }
+                })
+                .map_err(|e| HermitixError::Network(e.to_string()))?;
 
         self.handles.push(h);
         Ok(())
@@ -525,25 +681,29 @@ impl Runtime {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         *self.input_handle.lock().unwrap() = None;
-        for h in self.handles.drain(..) { let _ = h.join(); }
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
     }
 }
 
 impl Drop for Runtime {
-    fn drop(&mut self) { self.stop(); }
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// 等待连接时抓取一张真实桌面供主机页预览。预览失败不阻止客户端尝试连接，
 /// 但必须把原因显示出来，不再用无说明的黑色画布掩盖采集故障。
-fn send_host_preview_snapshot(tx: &async_channel::Sender<UiMessage>, quality: u8) {
-    let result = Capturer::new(quality)
-        .and_then(|mut capturer| capturer.capture_rgba_scaled(1280));
+fn send_host_preview_snapshot(tx: &async_channel::Sender<UiMessage>, settings: &VideoSettings) {
+    let result = Capturer::new(settings.quality)
+        .and_then(|mut capturer| capture_cpu_frame(&mut capturer, settings));
     match result {
         Ok((rgba, w, h)) => {
-            let _ = tx.send(UiMessage::Frame(0, rgba_to_bgra(&rgba), w, h));
+            let _ = tx.send_blocking(UiMessage::Frame(0, rgba_to_bgra(&rgba), w, h));
         }
         Err(e) => {
-            let _ = tx.send(UiMessage::Status(format!(
+            let _ = tx.send_blocking(UiMessage::Status(format!(
                 "本机预览采集失败：{e}。请检查桌面会话/锁屏状态，客户端连接后会再次尝试采集"
             )));
         }
@@ -559,6 +719,19 @@ fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     bgra
 }
 
+/// 扩大 UDP 内核队列，降低一帧几十个分片突发到达时的接收溢出概率。
+/// 设置失败只记录日志，不阻止在受限平台/沙箱中继续建立会话。
+fn tune_udp_buffers(socket: &UdpSocket) {
+    const BUFFER_SIZE: usize = 4 * 1024 * 1024;
+    let socket = socket2::SockRef::from(socket);
+    if let Err(e) = socket.set_recv_buffer_size(BUFFER_SIZE) {
+        tracing::warn!("设置 UDP 接收缓冲失败: {e}");
+    }
+    if let Err(e) = socket.set_send_buffer_size(BUFFER_SIZE) {
+        tracing::warn!("设置 UDP 发送缓冲失败: {e}");
+    }
+}
+
 /// 单端口绑定：优先固定端口（对外可发现/可连），被占用则回退临时端口。
 /// 回环演示中 Client 与 Host 同机，Host 已占 48010，Client 自动走临时端口。
 fn bind_preferred(ip: &str, port: u16) -> Result<UdpSocket> {
@@ -567,84 +740,136 @@ fn bind_preferred(ip: &str, port: u16) -> Result<UdpSocket> {
         .map_err(|e| HermitixError::Network(format!("绑定 {ip}:{port} 失败: {e}")))
 }
 
-/// GPU 捕获是实验 opt-in：初始化成功并不等于真实驱动能持续产出可解码帧。
-#[cfg(windows)]
-fn gpu_capture_enabled() -> bool {
-    std::env::var("HT_GPU").is_ok_and(|value| value == "1")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureFlow {
+    /// 停止或本客户端会话结束。
+    Stop,
+    /// 设置快照变化，只重建采集/编码，不拆除输入、音频和网络会话。
+    Reconfigure,
 }
 
-/// Host 捕获循环（默认 CPU 兼容路径；HT_GPU=1 时启用三级 GPU 链）：
-/// - Tier1 GPU 纹理直送：DXGI 桌面纹理 → VideoProcessor 缩放/色彩转换 →
-///   MF H.264 编码器 D3D 纹理样本（零 CPU 像素拷贝，编码器 D3D-aware 时）；
-/// - Tier2 GPU 转换 + NV12 回读：编码器非 D3D-aware 时回读喂 CPU 样本
-///   （缩放/色彩转换仍在 GPU，省掉 GDI 捕获与 CPU resize）；
-/// - Tier3 现有 GDI 捕获 + CPU resize + 软编（任何一级中断/不可用即降级）。
-/// 非 Windows 平台直接走 CPU 路径。
+fn settings_changed(shared: &Arc<Mutex<VideoSettings>>, applied: &VideoSettings) -> bool {
+    shared
+        .lock()
+        .map(|current| *current != *applied)
+        .unwrap_or(true)
+}
+
+/// Host 捕获循环：CPU 是可靠基线；设置页选择 GPU 时启用三级 GPU 链。
+/// GPU 初始化、编码或持续产帧失败自动回退 CPU。设置变化在当前会话内重建，
+/// 不向客户端发送断流，也不要求重启应用。
 fn run_host_capture(
-    stop: Arc<AtomicBool>, session_stop: Arc<AtomicBool>, last_seen: Arc<AtomicU64>,
-    socket: Arc<UdpSocket>, target: &str, fps: u32, quality: u8,
-    ctx: SessionContext, tx: &async_channel::Sender<UiMessage>,
+    stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
+    last_seen: Arc<AtomicU64>,
+    socket: Arc<UdpSocket>,
+    target: &str,
+    ctx: SessionContext,
+    tx: &async_channel::Sender<UiMessage>,
+    video_settings: Arc<Mutex<VideoSettings>>,
 ) -> Result<()> {
-    #[cfg(windows)]
-    {
-        // v0.2.5 可靠性优先：部分 DXGI/硬件 MFT 组合可初始化但持续不产帧。
-        // 默认走每次主动抓屏的 CPU 兼容路径；GPU 仅显式实验启用。
-        if !gpu_capture_enabled() {
-            let _ = tx.send(UiMessage::Status(
-                "使用 CPU 兼容捕获（默认可靠路径；HT_GPU=1 可实验启用 GPU）".into()));
-        } else if let Ok(encoder) = H264Encoder::new(quality) {
-            match HostGpu::start(encoder) {
+    loop {
+        let settings = video_settings.lock().unwrap().clone();
+        #[cfg(windows)]
+        if settings.capture_backend == CaptureBackend::Gpu {
+            let gpu = H264Encoder::new(settings.quality).and_then(|mut encoder| {
+                encoder.set_fps(settings.fps);
+                encoder.set_bitrate_kbps(settings.bitrate_kbps);
+                HostGpu::start(encoder, &settings)
+            });
+            match gpu {
                 Ok(pipe) => {
-                    let r = host_gpu_loop(
-                        pipe, stop.clone(), session_stop.clone(), last_seen.clone(),
-                        socket.clone(), target, fps, ctx.clone(), tx,
-                    );
-                    match r {
-                        Ok(()) => return Ok(()),
+                    match host_gpu_loop(
+                        pipe,
+                        stop.clone(),
+                        session_stop.clone(),
+                        last_seen.clone(),
+                        socket.clone(),
+                        target,
+                        settings.clone(),
+                        ctx.clone(),
+                        tx,
+                        video_settings.clone(),
+                    ) {
+                        Ok(CaptureFlow::Reconfigure) => continue,
+                        Ok(CaptureFlow::Stop) => return Ok(()),
                         Err(e) => {
-                            let _ = tx.send(UiMessage::Status(format!(
-                                "GPU 管线中断，回退 CPU 路径（{e}）")));
+                            let _ = tx.send_blocking(UiMessage::Status(format!(
+                                "GPU 管线中断，回退 CPU 路径（{e}）"
+                            )));
                         }
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(UiMessage::Status(format!(
-                        "GPU 管线不可用，回退 CPU 路径（{e}）")));
+                    let _ = tx.send_blocking(UiMessage::Status(format!(
+                        "GPU 管线不可用，回退 CPU 路径（{e}）"
+                    )));
                 }
             }
         }
+        match host_cpu_loop(
+            stop.clone(),
+            session_stop.clone(),
+            last_seen.clone(),
+            socket.clone(),
+            target,
+            settings,
+            ctx.clone(),
+            tx,
+            video_settings.clone(),
+        )? {
+            CaptureFlow::Reconfigure => continue,
+            CaptureFlow::Stop => return Ok(()),
+        }
     }
-    host_cpu_loop(stop, session_stop, last_seen, socket, target, fps, quality, ctx, tx)
 }
 
 /// Host CPU 捕获路径（Tier3，全平台）：抓屏→缩放→按 MediaKind 编码→加密分片发送
 /// （目标=握手来源地址）。编码器由 `auto_encoder` 能力探测：Windows MF H.264
 /// （含硬件）优先，JPEG 软编回退。
 fn host_cpu_loop(
-    stop: Arc<AtomicBool>, session_stop: Arc<AtomicBool>, last_seen: Arc<AtomicU64>,
-    socket: Arc<UdpSocket>, target: &str, fps: u32, quality: u8,
-    ctx: SessionContext, tx: &async_channel::Sender<UiMessage>,
-) -> Result<()> {
-    let mut capturer = Capturer::new(quality)?;
-    let mut encoder = auto_encoder(quality);
+    stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
+    last_seen: Arc<AtomicU64>,
+    socket: Arc<UdpSocket>,
+    target: &str,
+    settings: VideoSettings,
+    ctx: SessionContext,
+    tx: &async_channel::Sender<UiMessage>,
+    video_settings: Arc<Mutex<VideoSettings>>,
+) -> Result<CaptureFlow> {
+    let mut capturer = Capturer::new(settings.quality)?;
+    let mut encoder =
+        auto_encoder_with_settings(settings.quality, settings.fps, settings.bitrate_kbps);
     let mut encoder_started = Instant::now();
     let mut encoder_has_output = false;
     let mut sender = SecureFrameSender::shared(socket, ctx);
-    let interval = Duration::from_millis(1000 / fps.max(1) as u64);
+    let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
     let mut ticker = HostTicker::new();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
-    let _ = tx.send(UiMessage::Status(format!(
+    let _ = tx.send_blocking(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，编码器 {}（能力: {}）",
-        capturer.size().0, capturer.size().1, encoder.name(), caps)));
+        capturer.size().0,
+        capturer.size().1,
+        encoder.name(),
+        caps
+    )));
     let mut preview_tick = 0u64;
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
+        if settings_changed(&video_settings, &settings) {
+            let _ = tx.send_blocking(UiMessage::Status(
+                "视频设置已变化，正在重建采集/编码管线（客户端保持连接）".into(),
+            ));
+            return Ok(CaptureFlow::Reconfigure);
+        }
         if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
-            let _ = tx.send(UiMessage::Status(
-                "客户端超时未活动，本会话结束——等待重连或新客户端…".into()));
-            return Ok(());
+            let _ = tx.send_blocking(UiMessage::Status(
+                "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
+            ));
+            return Ok(CaptureFlow::Stop);
         }
         let t0 = Instant::now();
-        let (rgba, w, h) = capturer.capture_rgba_scaled(1280)?;
+        let (rgba, w, h) = capture_cpu_frame(&mut capturer, &settings)?;
         let mut encoded = encoder.encode(&rgba, w, h);
         let stalled = matches!(&encoded, Ok((_, media)) if media.is_empty())
             && !encoder_has_output
@@ -654,9 +879,11 @@ fn host_cpu_loop(
                 Err(e) => format!("编码失败：{e}"),
                 Ok(_) => "连续 2 秒未产出视频帧".into(),
             };
-            let _ = tx.send(UiMessage::Status(format!(
-                "{} 不可用（{reason}），自动切换 JPEG 兼容编码", encoder.name())));
-            encoder = Box::new(hermitix_media::encoder::JpegEncoder::new(quality));
+            let _ = tx.send_blocking(UiMessage::Status(format!(
+                "{} 不可用（{reason}），自动切换 JPEG 兼容编码",
+                encoder.name()
+            )));
+            encoder = Box::new(hermitix_media::encoder::JpegEncoder::new(settings.quality));
             encoder_started = Instant::now();
             encoder_has_output = false;
             encoded = encoder.encode(&rgba, w, h);
@@ -671,12 +898,14 @@ fn host_cpu_loop(
             preview_tick += 1;
             if preview_tick % 20 == 1 {
                 let bgra = rgba_to_bgra(&rgba);
-                let _ = tx.send(UiMessage::Frame(0, bgra, w as u32, h as u32));
+                let _ = tx.send_blocking(UiMessage::Frame(0, bgra, w as u32, h as u32));
             }
         }
-        if used < interval { std::thread::sleep(interval - used); }
+        if used < interval {
+            std::thread::sleep(interval - used);
+        }
     }
-    Ok(())
+    Ok(CaptureFlow::Stop)
 }
 
 /// GPU Host 管线（Windows，Tier1/Tier2）：DXGI 捕获器 + VideoProcessor 转换器 +
@@ -695,16 +924,27 @@ struct HostGpu {
 #[cfg(windows)]
 impl HostGpu {
     /// 探测并组装 GPU 管线；任一级不可用即 Err（上层回退 CPU 路径）。
-    fn start(mut encoder: H264Encoder) -> Result<Self> {
-        let mut dx = DxgiCapturer::new()?;
+    fn start(mut encoder: H264Encoder, settings: &VideoSettings) -> Result<Self> {
+        let mut dx = DxgiCapturer::new_with_adapter(settings.gpu_adapter)?;
         let in_size = dx.current_size();
-        let out_size = target_size(in_size.0, in_size.1);
+        let out_size = target_size_for(in_size.0, in_size.1, settings);
         let texture = encoder.enable_d3d(dx.d3d_device());
         let conv = GpuConverter::new(
-            dx.d3d_device(), dx.d3d_context(),
-            in_size.0, in_size.1, out_size.0, out_size.1,
+            dx.d3d_device(),
+            dx.d3d_context(),
+            in_size.0,
+            in_size.1,
+            out_size.0,
+            out_size.1,
         )?;
-        Ok(Self { dx, conv: Some(conv), in_size, out_size, encoder, texture })
+        Ok(Self {
+            dx,
+            conv: Some(conv),
+            in_size,
+            out_size,
+            encoder,
+            texture,
+        })
     }
 }
 
@@ -713,58 +953,91 @@ impl HostGpu {
 /// （resource 纹理仅在两次 ReleaseFrame 之间有效）。
 #[cfg(windows)]
 fn host_gpu_loop(
-    mut pipe: HostGpu, stop: Arc<AtomicBool>, session_stop: Arc<AtomicBool>,
-    last_seen: Arc<AtomicU64>, socket: Arc<UdpSocket>, target: &str,
-    fps: u32, ctx: SessionContext, tx: &async_channel::Sender<UiMessage>,
-) -> Result<()> {
-    let interval = Duration::from_millis(1000 / fps.max(1) as u64);
+    mut pipe: HostGpu,
+    stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
+    last_seen: Arc<AtomicU64>,
+    socket: Arc<UdpSocket>,
+    target: &str,
+    settings: VideoSettings,
+    ctx: SessionContext,
+    tx: &async_channel::Sender<UiMessage>,
+    video_settings: Arc<Mutex<VideoSettings>>,
+) -> Result<CaptureFlow> {
+    let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
     let mut sender = SecureFrameSender::shared(socket, ctx);
     let mut ticker = HostTicker::new();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
-    let path = if pipe.texture { "GPU 纹理直送" } else { "GPU VP 转换 + NV12 回读" };
-    let _ = tx.send(UiMessage::Status(format!(
+    let path = if pipe.texture {
+        "GPU 纹理直送"
+    } else {
+        "GPU VP 转换 + NV12 回读"
+    };
+    let _ = tx.send_blocking(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，{}，编码器 {}（能力: {}）",
-        pipe.out_size.0, pipe.out_size.1, path, pipe.encoder.name(), caps)));
+        pipe.out_size.0,
+        pipe.out_size.1,
+        path,
+        pipe.encoder.name(),
+        caps
+    )));
     let mut preview_tick = 0u64;
     let mut last_gpu_output = Instant::now();
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
+        if settings_changed(&video_settings, &settings) {
+            let _ = tx.send_blocking(UiMessage::Status(
+                "视频设置已变化，正在重建 GPU 管线（客户端保持连接）".into(),
+            ));
+            return Ok(CaptureFlow::Reconfigure);
+        }
         if last_gpu_output.elapsed() >= Duration::from_secs(2) {
             return Err(HermitixError::Capture(
                 "GPU 连续 2 秒未产出新帧（静止桌面或编码器不产出），切换 CPU".into(),
             ));
         }
         if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
-            let _ = tx.send(UiMessage::Status(
-                "客户端超时未活动，本会话结束——等待重连或新客户端…".into()));
-            return Ok(());
+            let _ = tx.send_blocking(UiMessage::Status(
+                "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
+            ));
+            return Ok(CaptureFlow::Stop);
         }
         let t0 = Instant::now();
         let tex = match pipe.dx.frame_texture() {
             Ok(Some(t)) => t,
-            Ok(None) => { std::thread::sleep(Duration::from_millis(3)); continue; }
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(3));
+                continue;
+            }
             Err(e) => return Err(e),
         };
         // 分辨率切换：转换器 CONTENT_DESC 绑定输入尺寸，必须重建（编码器自动重配）。
         let cur = pipe.dx.current_size();
         if cur != pipe.in_size || pipe.conv.is_none() {
-            let out = target_size(cur.0, cur.1);
+            let out = target_size_for(cur.0, cur.1, &settings);
             match GpuConverter::new(
-                pipe.dx.d3d_device(), pipe.dx.d3d_context(),
-                cur.0, cur.1, out.0, out.1,
+                pipe.dx.d3d_device(),
+                pipe.dx.d3d_context(),
+                cur.0,
+                cur.1,
+                out.0,
+                out.1,
             ) {
                 Ok(c) => {
                     pipe.conv = Some(c);
                     pipe.in_size = cur;
                     pipe.out_size = out;
-                    let _ = tx.send(UiMessage::Status(format!(
-                        "分辨率变化 → GPU 管线重建（输入 {cur:?} → 输出 {out:?}）")));
+                    let _ = tx.send_blocking(UiMessage::Status(format!(
+                        "分辨率变化 → GPU 管线重建（输入 {cur:?} → 输出 {out:?}）"
+                    )));
                 }
                 Err(e) => return Err(e),
             }
         }
         let (tw, th) = pipe.out_size;
         // GPU 转换：环池纹理引用（编码器持有期由 4 环池隔离）。
-        let nv12 = pipe.conv.as_mut()
+        let nv12 = pipe
+            .conv
+            .as_mut()
             .ok_or_else(|| HermitixError::Capture("GPU 转换器缺失".into()))?
             .convert(&tex)?;
         // 编码：Tier1 纹理直送；失败降级 Tier2 NV12 回读（CPU 样本）。
@@ -772,8 +1045,9 @@ fn host_gpu_loop(
             match pipe.encoder.encode_texture(nv12, tw, th) {
                 Ok(m) => m,
                 Err(e) => {
-                    let _ = tx.send(UiMessage::Status(format!(
-                        "GPU 纹理编码失败，降级 NV12 回读（{e}）")));
+                    let _ = tx.send_blocking(UiMessage::Status(format!(
+                        "GPU 纹理编码失败，降级 NV12 回读（{e}）"
+                    )));
                     pipe.texture = false;
                     tier2_encode(&mut pipe, tw, th)?
                 }
@@ -799,30 +1073,72 @@ fn host_gpu_loop(
                     let y_len = (tw * th) as usize;
                     if bytes.len() >= y_len + y_len / 2 {
                         let bgra = hermitix_media::nv12::nv12_to_bgra(
-                            &bytes[..y_len], &bytes[y_len..y_len + y_len / 2], tw, th);
-                        let _ = tx.send(UiMessage::Frame(0, bgra, tw, th));
+                            &bytes[..y_len],
+                            &bytes[y_len..y_len + y_len / 2],
+                            tw,
+                            th,
+                        );
+                        let _ = tx.send_blocking(UiMessage::Frame(0, bgra, tw, th));
                     }
                 }
             }
         }
-        if used < interval { std::thread::sleep(interval - used); }
+        if used < interval {
+            std::thread::sleep(interval - used);
+        }
     }
-    Ok(())
+    Ok(CaptureFlow::Stop)
 }
 
 /// Tier2 编码：NV12 回读（GPU→CPU）→ CPU 样本编码。
 #[cfg(windows)]
 fn tier2_encode(pipe: &mut HostGpu, tw: u32, th: u32) -> Result<Vec<u8>> {
-    let (bytes, _pitch) = pipe.conv.as_mut()
+    let (bytes, _pitch) = pipe
+        .conv
+        .as_mut()
         .ok_or_else(|| HermitixError::Capture("GPU 转换器缺失".into()))?
         .readback_nv12()?;
     pipe.encoder.encode_nv12(&bytes, tw, th)
 }
 
-/// 流目标尺寸：超过 1280 宽等比缩窄；宽高取偶（NV12 要求）。
-fn target_size(w: u32, h: u32) -> (u32, u32) {
-    let (w, h) = if w > 1280 { (1280u32, h * 1280 / w) } else { (w, h) };
-    (w & !1, h & !1)
+/// 流目标尺寸：宽=0 为原生；高=0 按宽度等比缩窄；宽和高均非 0 时精确输出。
+/// 宽高始终取偶，满足 NV12/H.264；最小 2×2。
+fn target_size_for(w: u32, h: u32, settings: &VideoSettings) -> (u32, u32) {
+    let even = |value: u32| value.max(2) & !1;
+    if settings.stream_width == 0 {
+        return (even(w), even(h));
+    }
+    if settings.stream_height > 0 {
+        return (even(settings.stream_width), even(settings.stream_height));
+    }
+    let max_width = settings.stream_width.max(2);
+    let (w, h) = if w > max_width {
+        (max_width, h.saturating_mul(max_width) / w.max(1))
+    } else {
+        (w, h)
+    };
+    (even(w), even(h))
+}
+
+/// CPU 主动采集并按同一目标尺寸规则缩放；GPU 与 CPU 的设置语义一致。
+fn capture_cpu_frame(
+    capturer: &mut Capturer,
+    settings: &VideoSettings,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let target = target_size_for(capturer.size().0, capturer.size().1, settings);
+    let (bytes, w, h) = capturer.capture_rgba()?;
+    if (w, h) == target {
+        return Ok((bytes, w, h));
+    }
+    let image = image::RgbaImage::from_raw(w, h, bytes)
+        .ok_or_else(|| HermitixError::Capture("捕获 RGBA 缓冲尺寸异常".into()))?;
+    let resized = image::imageops::resize(
+        &image,
+        target.0,
+        target.1,
+        image::imageops::FilterType::Nearest,
+    );
+    Ok((resized.into_raw(), target.0, target.1))
 }
 
 /// Host 侧每秒统计上报器（GPU/CPU 路径共用）：攒帧数/字节/分片数，每秒一次
@@ -836,7 +1152,12 @@ struct HostTicker {
 
 impl HostTicker {
     fn new() -> Self {
-        Self { frames: 0, bytes: 0, chunks: 0, last: Instant::now() }
+        Self {
+            frames: 0,
+            bytes: 0,
+            chunks: 0,
+            last: Instant::now(),
+        }
     }
 
     fn tick(
@@ -851,18 +1172,22 @@ impl HostTicker {
         self.chunks += chunk_n as u64;
         let now = Instant::now();
         let elapsed = now.duration_since(self.last);
-        if elapsed < Duration::from_secs(1) { return; }
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
         let secs = elapsed.as_secs_f64().max(1e-6);
-        let _ = tx.send(UiMessage::Stats(StreamStats {
+        let _ = tx.send_blocking(UiMessage::Stats(StreamStats {
             host: true,
             fps: self.frames as f64 / secs,
             mbps: self.bytes as f64 * 8.0 / secs / 1e6,
             chunks: self.chunks,
             ..Default::default()
         }));
-        let _ = tx.send(UiMessage::Status(format!(
+        let _ = tx.send_blocking(UiMessage::Status(format!(
             "Host 加密推送 {:.1} fps（帧 #{fid}，分片 {}/s）",
-            self.frames as f64 / secs, self.chunks)));
+            self.frames as f64 / secs,
+            self.chunks
+        )));
         self.last = now;
         self.frames = 0;
         self.bytes = 0;
@@ -870,12 +1195,28 @@ impl HostTicker {
     }
 }
 
+/// 客户端首帧/播放中断诊断：明确区分网络收包、重组认证和解码器输出。
+fn client_video_diagnostic(
+    video_packets: u64,
+    decode_inputs: u64,
+    decode_waiting: u64,
+    decode_errors: u64,
+    rx: hermitix_transport::secure::FrameReceiveStats,
+) -> String {
+    format!(
+        "视频诊断：UDP 分片 {video_packets} · 完整解密 {} · 重组中 {} · 不完整丢弃 {} · 认证失败 {} · 解码输入 {decode_inputs} · 等待输出 {decode_waiting} · 解码错误 {decode_errors}",
+        rx.completed, rx.assembling, rx.incomplete_dropped, rx.auth_failed,
+    )
+}
+
 /// Client 分发循环：同一 socket 收包 → 按 stream_kind 分流：
 /// 视频分片重组解密 → 按 MediaKind 解码 → BGRA8 → UI；音频分片 → 抖动缓冲。
 /// `jitter` 为 Some 时启用音频通道（分发与视频共用同一 UDP 端口）。
 /// 解码器按 MediaKind 懒创建并跨帧复用（H.264 解码器需维持参考帧/SPS 状态）。
 fn run_client_frames(
-    stop: Arc<AtomicBool>, socket: Arc<UdpSocket>, ctx: SessionContext,
+    stop: Arc<AtomicBool>,
+    socket: Arc<UdpSocket>,
+    ctx: SessionContext,
     tx: &async_channel::Sender<UiMessage>,
     jitter: Option<(Arc<Mutex<AudioJitterBuffer>>, Arc<AtomicBool>)>,
 ) -> Result<()> {
@@ -883,9 +1224,13 @@ fn run_client_frames(
     let mut audio_rx = jitter.as_ref().map(|_| SecureAudioReceiver::detached(ctx));
     let mut jpeg_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_dec: Option<Box<dyn VideoDecoder>> = None;
-    socket.set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
+    let mut h264_size: Option<(u32, u32)> = None;
+    socket
+        .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
         .map_err(|e| HermitixError::Network(e.to_string()))?;
-    let _ = tx.send(UiMessage::Status("加密 Client 已监听（单端口 48010）".into()));
+    let _ = tx.send_blocking(UiMessage::Status(
+        "加密 Client 已监听（单端口 48010）".into(),
+    ));
     let mut buf = vec![0u8; 65535];
     let mut last_stat = Instant::now();
     let mut frames = 0u64;
@@ -896,19 +1241,44 @@ fn run_client_frames(
     let mut decoder_named = false;
     let started = Instant::now();
     let mut last_decoded: Option<Instant> = None;
+    let mut last_diag = Instant::now();
+    let mut video_packets = 0u64;
+    let mut decode_inputs = 0u64;
+    let mut decode_waiting = 0u64;
+    let mut decode_errors = 0u64;
     while !stop.load(Ordering::Relaxed) {
-        if let Some(reason) = video_stall_reason(started, last_decoded, Instant::now()) {
-            return Err(HermitixError::Network(reason.into()));
+        let now = Instant::now();
+        let diagnostic = client_video_diagnostic(
+            video_packets,
+            decode_inputs,
+            decode_waiting,
+            decode_errors,
+            receiver.stats(),
+        );
+        if last_diag.elapsed() >= Duration::from_secs(2) {
+            let _ = tx.send_blocking(UiMessage::Status(diagnostic.clone()));
+            last_diag = now;
+        }
+        if let Some(reason) = video_stall_reason(started, last_decoded, now) {
+            return Err(HermitixError::Network(format!("{reason}；{diagnostic}")));
         }
         let (n, _) = match socket.recv_from(&mut buf) {
             Ok(v) => v,
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
             Err(e) => return Err(HermitixError::Network(format!("接收加密帧失败: {e}"))),
         };
+        let packet_kind = stream_kind(&buf[..n]);
+        if packet_kind == StreamKind::Video {
+            video_packets += 1;
+        }
         // 音频分流：解密 → 抖动缓冲（seq = 音频帧号，晚到/空洞由缓冲处理）。
         if let Some(audio_rx) = audio_rx.as_mut() {
-            if stream_kind(&buf[..n]) == StreamKind::Audio {
+            if packet_kind == StreamKind::Audio {
                 if let Some((seq, plain)) = audio_rx.feed_packet(&buf[..n]) {
                     audio_frames += 1;
                     if let Some((jb, gate)) = jitter.as_ref() {
@@ -920,10 +1290,11 @@ fn run_client_frames(
                         }
                     }
                     if audio_frames % 100 == 0 {
-                        let level = jitter.as_ref()
+                        let level = jitter
+                            .as_ref()
                             .and_then(|(j, _)| j.lock().ok().map(|g| g.level_ms()))
                             .unwrap_or(0);
-                        let _ = tx.send(UiMessage::AudioLevel(level));
+                        let _ = tx.send_blocking(UiMessage::AudioLevel(level));
                     }
                 }
                 continue;
@@ -934,28 +1305,52 @@ fn run_client_frames(
             let (kind, data) = match unpack_payload(&payload) {
                 Some(v) => v,
                 None => {
-                    let _ = tx.send(UiMessage::Error("视频载荷格式非法（缺 MediaKind 标签）".into()));
+                    let _ = tx.send_blocking(UiMessage::Error(
+                        "视频载荷格式非法（缺 MediaKind 标签）".into(),
+                    ));
                     continue;
                 }
             };
+            if kind == MediaKind::H264 {
+                let annexb = hermitix_media::annexb::lp_to_annexb(data);
+                if let Some(size) = hermitix_media::sps::frame_size(&annexb) {
+                    if h264_size.is_some_and(|old| old != size) {
+                        // MS H.264 MFT 热改输入/输出类型后可能持续 NEED_MORE_INPUT。
+                        // 先释放旧 MFT，再创建新实例；socket、握手和输入线程均保持。
+                        h264_dec = None;
+                        let _ = tx.send_blocking(UiMessage::Status(format!(
+                            "H.264 分辨率变化 {:?} → {size:?}，正在重建解码器",
+                            h264_size.unwrap(),
+                        )));
+                    }
+                    h264_size = Some(size);
+                }
+            }
             let slot = match kind {
                 MediaKind::Jpeg => &mut jpeg_dec,
                 MediaKind::H264 => &mut h264_dec,
             };
-            if slot.is_none() { *slot = Some(auto_decoder(kind)); }
+            if slot.is_none() {
+                *slot = Some(auto_decoder(kind));
+            }
             if let Some(dec) = slot.as_mut() {
                 // 首帧时上报解码器（编码器指示，统计面板常驻信息）。
                 if !decoder_named {
                     decoder_named = true;
-                    let _ = tx.send(UiMessage::Status(format!(
-                        "加密 Client 接收中（解码器 {}）", dec.name())));
+                    let _ = tx.send_blocking(UiMessage::Status(format!(
+                        "加密 Client 接收中（解码器 {}）",
+                        dec.name()
+                    )));
                 }
+                decode_inputs += 1;
                 match dec.decode(data) {
                     Ok(Some((w, h, bgra))) => {
                         last_decoded = Some(Instant::now());
                         // frame_id 跳变 = 丢帧（分片丢失/解密失败/超时清除）。
                         if let Some(p) = prev_fid {
-                            if fid > p + 1 { lost += fid - p - 1; }
+                            if fid > p + 1 {
+                                lost += fid - p - 1;
+                            }
                         }
                         prev_fid = Some(fid);
                         frames += 1;
@@ -969,7 +1364,7 @@ fn run_client_frames(
                                     (g.level_ms(), s.underruns)
                                 })
                                 .unwrap_or((0, 0));
-                            let _ = tx.send(UiMessage::Stats(StreamStats {
+                            let _ = tx.send_blocking(UiMessage::Stats(StreamStats {
                                 host: false,
                                 fps: frames as f64 / secs,
                                 mbps: bytes as f64 * 8.0 / secs / 1e6,
@@ -983,12 +1378,17 @@ fn run_client_frames(
                             lost = 0;
                             bytes = 0;
                         }
-                        let _ = tx.send(UiMessage::Frame(fid, bgra, w, h));
+                        let _ = tx.send_blocking(UiMessage::Frame(fid, bgra, w, h));
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        decode_waiting += 1;
+                    }
                     Err(e) => {
-                        let _ = tx.send(UiMessage::Error(format!(
-                            "{} 解码失败: {e}", kind.label())));
+                        decode_errors += 1;
+                        let _ = tx.send_blocking(UiMessage::Error(format!(
+                            "{} 解码失败: {e}",
+                            kind.label()
+                        )));
                     }
                 }
             }
@@ -999,23 +1399,33 @@ fn run_client_frames(
 
 /// Host 输入分发循环：同一 socket 收包 → 输入事件解密 → 注入系统。
 fn run_host_input(
-    stop: Arc<AtomicBool>, session_stop: Arc<AtomicBool>, last_seen: Arc<AtomicU64>,
-    socket: Arc<UdpSocket>, ctx: SessionContext, peer: &str,
+    stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
+    last_seen: Arc<AtomicU64>,
+    socket: Arc<UdpSocket>,
+    ctx: SessionContext,
+    peer: &str,
     tx: &async_channel::Sender<UiMessage>,
 ) -> Result<()> {
-    let expected_peer = peer.parse::<std::net::SocketAddr>()
+    let expected_peer = peer
+        .parse::<std::net::SocketAddr>()
         .map_err(|e| HermitixError::Protocol(format!("非法对端地址 {peer}: {e}")))?;
     let mut receiver = SecureInputReceiver::detached(ctx);
     let mut injector = Injector::new()?;
-    socket.set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
+    socket
+        .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
         .map_err(|e| HermitixError::Network(e.to_string()))?;
-    let _ = tx.send(UiMessage::Status("输入注入已就绪（单端口）".into()));
+    let _ = tx.send_blocking(UiMessage::Status("输入注入已就绪（单端口）".into()));
     let mut buf = vec![0u8; 4096];
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         let (n, from) = match socket.recv_from(&mut buf) {
             Ok(v) => v,
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
             Err(e) => return Err(HermitixError::Network(format!("接收加密输入失败: {e}"))),
         };
         // 仅当前对端且 AEAD 认证通过的输入包刷新存活时钟；旧会话尾巴、
@@ -1026,27 +1436,34 @@ fn run_host_input(
         if let Some(event) = receiver.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
             if let Err(e) = injector.apply(&event) {
-                let _ = tx.send(UiMessage::Error(format!("注入失败: {e}")));
+                let _ = tx.send_blocking(UiMessage::Error(format!("注入失败: {e}")));
             }
         }
     }
     Ok(())
 }
 
-fn hex4(b: [u8; 4]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+fn hex4(b: [u8; 4]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
 
 /// Host 音频采集线程：WASAPI loopback（系统混音）→ 定长 10ms PCM → 加密分片发送。
 /// read_frame 返回 None = 当前无音频活动（静默期不上传，省带宽；Client 侧补静音）。
 fn run_host_audio(
-    stop: Arc<AtomicBool>, session_stop: Arc<AtomicBool>, socket: Arc<UdpSocket>, target: &str,
-    ctx: SessionContext, tx: &async_channel::Sender<UiMessage>,
+    stop: Arc<AtomicBool>,
+    session_stop: Arc<AtomicBool>,
+    socket: Arc<UdpSocket>,
+    target: &str,
+    ctx: SessionContext,
+    tx: &async_channel::Sender<UiMessage>,
     audio_on: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut capturer = AudioCapturer::new()?;
     let fmt = capturer.device_format();
-    let _ = tx.send(UiMessage::AudioStatus(format!(
+    let _ = tx.send_blocking(UiMessage::AudioStatus(format!(
         "音频采集中（loopback {}Hz {}ch，48k 立体声 i16/10ms）",
-        fmt.sample_rate, fmt.channels)));
+        fmt.sample_rate, fmt.channels
+    )));
     let mut sender = SecureAudioSender::shared(socket, ctx);
     let mut frames = 0u64;
     let mut last_stat = Instant::now();
@@ -1065,18 +1482,21 @@ fn run_host_audio(
             }
             Ok(None) => { /* 静默/未到周期：稍等再读 */ }
             Err(e) => {
-                let _ = tx.send(UiMessage::Error(format!("音频采集失败: {e}")));
+                let _ = tx.send_blocking(UiMessage::Error(format!("音频采集失败: {e}")));
                 break;
             }
         }
         if last_stat.elapsed() >= Duration::from_secs(1) {
             let f = frames as f64 / last_stat.elapsed().as_secs_f64();
-            let _ = tx.send(UiMessage::AudioStatus(format!("音频推送 {f:.1} fps")));
-            last_stat = Instant::now(); frames = 0;
+            let _ = tx.send_blocking(UiMessage::AudioStatus(format!("音频推送 {f:.1} fps")));
+            last_stat = Instant::now();
+            frames = 0;
         }
         // 节奏控制：一帧 10ms；读耗时超过则立即继续（追帧）。
         let used = t0.elapsed();
-        if used < AUDIO_TICK { std::thread::sleep(AUDIO_TICK - used); }
+        if used < AUDIO_TICK {
+            std::thread::sleep(AUDIO_TICK - used);
+        }
     }
     Ok(())
 }
@@ -1084,37 +1504,46 @@ fn run_host_audio(
 /// Client 音频播放线程：抖动缓冲 pop → WASAPI 渲染（独立 10ms 节奏）。
 /// 欠载/未起播时写静音，保持设备时钟连续；音量由 UI 经 AtomicU32 实时调整。
 fn run_client_audio(
-    stop: Arc<AtomicBool>, session_done: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    session_done: Arc<AtomicBool>,
     jitter: Arc<Mutex<AudioJitterBuffer>>,
-    volume: Arc<AtomicU32>, tx: &async_channel::Sender<UiMessage>,
+    volume: Arc<AtomicU32>,
+    tx: &async_channel::Sender<UiMessage>,
     audio_on: Arc<AtomicBool>,
+    jitter_frames: Arc<AtomicU32>,
 ) -> Result<()> {
     let mut player = AudioPlayer::new()?;
-    let _ = tx.send(UiMessage::AudioStatus("音频播放中（默认输出设备）".into()));
+    let _ = tx.send_blocking(UiMessage::AudioStatus("音频播放中（默认输出设备）".into()));
     let silence = vec![0i16; AUDIO_FRAME_SAMPLES];
     let mut last_level = Instant::now();
     while !stop.load(Ordering::Relaxed) && !session_done.load(Ordering::Relaxed) {
         let t0 = Instant::now();
         let gain = f32::from_bits(volume.load(Ordering::Relaxed));
-        let frame = if !audio_on.load(Ordering::Relaxed) {
-            // 关闭期间：不消费缓冲（防清空）、写静音保设备时钟连续。
-            None
-        } else {
-            let mut jb = jitter.lock()
+        let frame = {
+            let mut jb = jitter
+                .lock()
                 .map_err(|_| HermitixError::Protocol("音频抖动缓冲锁被污染".into()))?;
-            jb.pop()
+            jb.set_prefill_frames(jitter_frames.load(Ordering::Relaxed) as usize);
+            if !audio_on.load(Ordering::Relaxed) {
+                // 关闭期间：不消费缓冲（防清空）、写静音保设备时钟连续。
+                None
+            } else {
+                jb.pop()
+            }
         };
         if let Err(e) = player.write_frame(&frame.unwrap_or_else(|| silence.clone()), gain) {
-            let _ = tx.send(UiMessage::Error(format!("音频播放失败: {e}")));
+            let _ = tx.send_blocking(UiMessage::Error(format!("音频播放失败: {e}")));
             break;
         }
         if last_level.elapsed() >= Duration::from_millis(500) {
             let level = jitter.lock().map(|g| g.level_ms()).unwrap_or(0);
-            let _ = tx.send(UiMessage::AudioLevel(level));
+            let _ = tx.send_blocking(UiMessage::AudioLevel(level));
             last_level = Instant::now();
         }
         let used = t0.elapsed();
-        if used < AUDIO_TICK { std::thread::sleep(AUDIO_TICK - used); }
+        if used < AUDIO_TICK {
+            std::thread::sleep(AUDIO_TICK - used);
+        }
     }
     Ok(())
 }
@@ -1127,17 +1556,229 @@ mod tests {
     fn video_watchdog_distinguishes_first_frame_and_playback_stall() {
         let started = Instant::now();
         assert_eq!(video_stall_reason(started, None, started), None);
-        assert!(video_stall_reason(started, None, started + FIRST_FRAME_TIMEOUT)
-            .is_some_and(|reason| reason.contains("首帧")));
+        assert!(
+            video_stall_reason(started, None, started + FIRST_FRAME_TIMEOUT)
+                .is_some_and(|reason| reason.contains("首帧"))
+        );
 
         let decoded = started + Duration::from_secs(2);
         assert_eq!(video_stall_reason(started, Some(decoded), decoded), None);
-        assert!(video_stall_reason(started, Some(decoded), decoded + FRAME_GAP_TIMEOUT)
-            .is_some_and(|reason| reason.contains("中断")));
+        assert!(
+            video_stall_reason(started, Some(decoded), decoded + FRAME_GAP_TIMEOUT)
+                .is_some_and(|reason| reason.contains("中断"))
+        );
         // 有新解码帧后，首帧超时不能误杀正常会话。
         assert_eq!(
             video_stall_reason(started, Some(decoded), started + FIRST_FRAME_TIMEOUT),
             None
         );
+    }
+
+    #[test]
+    fn target_sizes_cover_native_scaled_custom_and_even_alignment() {
+        let native = VideoSettings {
+            stream_width: 0,
+            stream_height: 0,
+            ..Default::default()
+        };
+        assert_eq!(target_size_for(1921, 1081, &native), (1920, 1080));
+
+        let scaled = VideoSettings {
+            stream_width: 1280,
+            stream_height: 0,
+            ..Default::default()
+        };
+        assert_eq!(target_size_for(1920, 1080, &scaled), (1280, 720));
+        // 已有尺寸小于目标宽度时不放大，沿用旧版“只缩窄”语义。
+        assert_eq!(target_size_for(1024, 768, &scaled), (1024, 768));
+
+        let custom = VideoSettings {
+            stream_width: 1601,
+            stream_height: 901,
+            ..Default::default()
+        };
+        assert_eq!(target_size_for(1920, 1080, &custom), (1600, 900));
+        let tiny = VideoSettings {
+            stream_width: 1,
+            stream_height: 1,
+            ..Default::default()
+        };
+        assert_eq!(target_size_for(1, 1, &tiny), (2, 2));
+    }
+
+    #[test]
+    fn settings_snapshot_changes_are_detected_atomically() {
+        let applied = VideoSettings::default();
+        let shared = Arc::new(Mutex::new(applied.clone()));
+        assert!(!settings_changed(&shared, &applied));
+        *shared.lock().unwrap() = VideoSettings {
+            stream_width: 640,
+            stream_height: 360,
+            fps: 60,
+            bitrate_kbps: 2000,
+            ..applied.clone()
+        };
+        assert!(settings_changed(&shared, &applied));
+    }
+
+    /// 将 TOFU 写入隔离到 target，避免测试改写真实用户信任库。
+    #[cfg(windows)]
+    struct TestHome {
+        path: std::path::PathBuf,
+        userprofile: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+    }
+
+    #[cfg(windows)]
+    impl TestHome {
+        fn new() -> Self {
+            let path = std::path::PathBuf::from("target/runtime-ui-test-home").join(format!(
+                "{}-{}",
+                std::process::id(),
+                now_millis()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            let userprofile = std::env::var_os("USERPROFILE");
+            let home = std::env::var_os("HOME");
+            // SAFETY：本测试二进制中只有看门狗测试并行运行，它不读取或修改环境。
+            unsafe {
+                std::env::set_var("USERPROFILE", &path);
+                std::env::set_var("HOME", &path);
+            }
+            Self {
+                path,
+                userprofile,
+                home,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            // SAFETY：与 new 相同，测试进程内没有并发环境访问。
+            unsafe {
+                match &self.userprofile {
+                    Some(value) => std::env::set_var("USERPROFILE", value),
+                    None => std::env::remove_var("USERPROFILE"),
+                }
+                match &self.home {
+                    Some(value) => std::env::set_var("HOME", value),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[cfg(windows)]
+    fn next_ui_frame(
+        rx: &async_channel::Receiver<UiMessage>,
+        label: &str,
+        timeout: Duration,
+        expected_size: Option<(u32, u32)>,
+    ) -> (u64, Vec<u8>, u32, u32) {
+        let deadline = Instant::now() + timeout;
+        let mut messages = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "{label} 超时；消息：{messages:?}");
+            match rx.try_recv() {
+                Ok(UiMessage::Frame(id, bytes, w, h)) => {
+                    assert!(w >= 2 && h >= 2, "{label} 尺寸异常：{w}x{h}");
+                    assert_eq!(bytes.len(), (w * h * 4) as usize, "{label} BGRA 长度错误");
+                    assert!(
+                        bytes.chunks_exact(4).any(|px| px[..3] != [0, 0, 0]),
+                        "{label} 收到全黑 RGB 帧"
+                    );
+                    if expected_size.is_none_or(|expected| expected == (w, h)) {
+                        return (id, bytes, w, h);
+                    }
+                }
+                Ok(UiMessage::Failed(kind, message)) => {
+                    panic!("{label} 运行失败：{kind:?} {message}；消息：{messages:?}")
+                }
+                Ok(UiMessage::Status(message)) | Ok(UiMessage::Error(message)) => {
+                    messages.push(message);
+                }
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20).min(remaining));
+                }
+                Err(e) => panic!("{label} 消息通道关闭：{e}；消息：{messages:?}"),
+            }
+        }
+    }
+
+    /// 真实 Runtime 闭环：主机等待预览和客户端首帧都必须形成可渲染 UI 帧。
+    #[cfg(windows)]
+    #[test]
+    fn runtime_ui_messages_deliver_host_preview_and_client_first_frame() {
+        let _home = TestHome::new();
+        let (host_tx, host_rx) = async_channel::unbounded();
+        let (client_tx, client_rx) = async_channel::unbounded();
+        let mut host = Runtime::new();
+        let device = DeviceInfo {
+            id: "runtime-host".into(),
+            name: "runtime-host".into(),
+            addr: "127.0.0.1".into(),
+            port: consts::DEFAULT_PORT,
+            caps: String::new(),
+            last_seen: 0,
+        };
+        // 故意选择不存在的 DXGI 适配器：远端首帧必须来自自动 CPU 回退，
+        // 不能因用户选错 GPU 或 GPU 初始化失败而只剩握手和黑屏。
+        let settings = VideoSettings {
+            capture_backend: CaptureBackend::Gpu,
+            gpu_adapter: u32::MAX,
+            fps: 30,
+            quality: 80,
+            ..VideoSettings::default()
+        };
+        host.start_host(host_tx, device, settings, "246810", false)
+            .unwrap();
+        let (_, _, hw, hh) = next_ui_frame(&host_rx, "主机预览", Duration::from_secs(8), None);
+
+        let mut client = Runtime::new();
+        client
+            .start_client(
+                client_tx,
+                "127.0.0.1",
+                "runtime-host",
+                "246810",
+                false,
+                "runtime-client",
+                8,
+            )
+            .unwrap();
+        let (_, _, cw, ch) = next_ui_frame(
+            &client_rx,
+            "GPU 回退后的客户端首帧",
+            Duration::from_secs(20),
+            None,
+        );
+        eprintln!("Runtime UI 闭环：主机预览 {hw}x{hh}，GPU 回退后客户端首帧 {cw}x{ch}");
+
+        // 同一个 Client 不重建、不重新握手；主机热应用精确分辨率/fps/码率。
+        host.set_video_settings(VideoSettings {
+            capture_backend: CaptureBackend::Cpu,
+            gpu_adapter: 0,
+            stream_width: 640,
+            stream_height: 360,
+            fps: 15,
+            quality: 75,
+            bitrate_kbps: 2000,
+        });
+        let (_, _, rw, rh) = next_ui_frame(
+            &client_rx,
+            "热更新后的客户端帧",
+            Duration::from_secs(20),
+            Some((640, 360)),
+        );
+        assert_eq!((rw, rh), (640, 360));
+        eprintln!("Runtime 热更新闭环：原客户端不断线收到 {rw}x{rh}");
+
+        client.stop();
+        host.stop();
     }
 }

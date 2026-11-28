@@ -25,6 +25,8 @@ fn mf_h264_encode_decode_roundtrip() {
     }
 
     let mut enc = H264Encoder::new(80).unwrap_or_else(|e| panic!("编码器不可用: {e}"));
+    enc.set_fps(30);
+    enc.set_bitrate_kbps(2_000);
     let mut dec = H264Decoder::new().unwrap_or_else(|e| panic!("解码器不可用: {e}"));
     eprintln!("编码器: {}", enc.name());
     eprintln!("解码器: {}", dec.name());
@@ -70,6 +72,49 @@ fn mf_h264_encode_decode_roundtrip() {
     assert!(saw_idr, "首帧应为 IDR（帧号 0 恒关键帧）");
     let (dw, dh) = decoded.expect("10 帧合成内容应至少解出一帧");
     assert_eq!((dw, dh), (w & !1, h & !1), "解码尺寸应与输入一致");
+
+    // 编码器按 Runtime 路径重建；同一个 H264Decoder 必须由新 SPS 触发内部恢复。
+    drop(enc);
+    let mut enc = H264Encoder::new(75).unwrap_or_else(|e| panic!("热更新编码器不可用: {e}"));
+    enc.set_fps(15);
+    enc.set_bitrate_kbps(2_000);
+    let (new_w, new_h) = (640u32, 360u32);
+    let mut resized_rgba = vec![0u8; (new_w * new_h * 4) as usize];
+    for px in resized_rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&[0x40, 0xa0, 0xe0, 0xff]);
+    }
+    let mut decoded_resized = false;
+    for i in 0..20 {
+        let (_, data) = enc
+            .encode(&resized_rgba, new_w, new_h)
+            .unwrap_or_else(|e| panic!("热更新后第 {i} 帧编码失败: {e}"));
+        if data.is_empty() {
+            continue;
+        }
+        let parsed_size =
+            hermitix_media::sps::frame_size(&hermitix_media::annexb::lp_to_annexb(&data));
+        if let Some(size) = parsed_size {
+            assert_eq!(size, (new_w, new_h), "热更新后 SPS 尺寸（第 {i} 帧）");
+        }
+        eprintln!(
+            "热更新第 {i} 帧：{}B，编码器尺寸 {:?}，SPS {parsed_size:?}，NAL {:?}",
+            data.len(),
+            enc.size(),
+            nal_types(&data),
+        );
+        match dec.decode(&data) {
+            Ok(Some((dw, dh, bgra))) => {
+                assert_eq!((dw, dh), (new_w, new_h), "热更新后的解码尺寸");
+                assert_eq!(bgra.len(), (new_w * new_h * 4) as usize);
+                decoded_resized = true;
+                eprintln!("同一解码器热切换 {w}x{h} → {new_w}x{new_h} 成功（第 {i} 帧）");
+                break;
+            }
+            Ok(None) => {}
+            Err(e) => panic!("热更新后第 {i} 帧解码失败: {e}"),
+        }
+    }
+    assert!(decoded_resized, "分辨率变化后 20 帧内应恢复解码输出");
 }
 
 /// Annex-B 起始码扫描 → NAL 单元类型列表（1=P、5=IDR、7=SPS、8=PPS、9=AUD）。

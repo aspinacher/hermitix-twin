@@ -2,7 +2,19 @@
 
 use crate::{Result, RoleMode};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+/// 主机视频采集后端。GPU 失败时运行时始终可回退 CPU 主动抓屏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureBackend {
+    /// 可靠基线：CPU 主动采集 + CPU 图像转换/渲染。
+    #[default]
+    Cpu,
+    /// 指定显卡执行 DXGI 采集/转换；初始化或持续产帧失败自动回退 CPU。
+    Gpu,
+}
 
 /// 应用配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,13 +39,51 @@ pub struct Config {
     /// 客户端音频起播缓冲（毫秒，10 的倍数；容量=4×）。默认 30ms（3 帧）。
     #[serde(default = "default_jitter_ms")]
     pub jitter_ms: u32,
+    /// 视频采集后端，默认 CPU 兼容路径。
+    #[serde(default)]
+    pub capture_backend: CaptureBackend,
+    /// DXGI 显卡索引；仅在 GPU 后端启用时使用。
+    #[serde(default)]
+    pub gpu_adapter: u32,
+    /// 输出宽度；1280 沿用旧版行为，0 表示原生尺寸。
+    #[serde(default = "default_stream_width")]
+    pub stream_width: u32,
+    /// 输出高度；0 表示按宽度等比缩放，非 0 时输出精确宽×高。
+    #[serde(default)]
+    pub stream_height: u32,
+    /// H.264 码率（kbps）；0 表示按分辨率与画质自动估算。
+    #[serde(default)]
+    pub bitrate_kbps: u32,
+    /// 关闭主窗口时隐藏到任务栏而非退出；菜单「退出」始终真正退出。
+    #[serde(default = "default_minimize_on_close")]
+    pub minimize_on_close: bool,
+    /// 客户端按键映射：本地规范键名 → 远端规范键名。
+    /// Ctrl/Alt/Shift/Win 仍作为独立事件回传，因此可与映射键组成快捷键。
+    #[serde(default)]
+    pub keymap: BTreeMap<String, String>,
 }
 
-fn default_audio_enabled() -> bool { true }
-fn default_audio_volume() -> f32 { 0.8 }
-fn default_auto_discover() -> bool { true }
-fn default_single_instance() -> bool { true }
-fn default_jitter_ms() -> u32 { 30 }
+fn default_audio_enabled() -> bool {
+    true
+}
+fn default_audio_volume() -> f32 {
+    0.8
+}
+fn default_auto_discover() -> bool {
+    true
+}
+fn default_single_instance() -> bool {
+    true
+}
+fn default_jitter_ms() -> u32 {
+    30
+}
+fn default_stream_width() -> u32 {
+    1280
+}
+fn default_minimize_on_close() -> bool {
+    true
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -48,6 +98,13 @@ impl Default for Config {
             auto_discover: default_auto_discover(),
             single_instance: default_single_instance(),
             jitter_ms: default_jitter_ms(),
+            capture_backend: CaptureBackend::Cpu,
+            gpu_adapter: 0,
+            stream_width: default_stream_width(),
+            stream_height: 0,
+            bitrate_kbps: 0,
+            minimize_on_close: default_minimize_on_close(),
+            keymap: BTreeMap::new(),
         }
     }
 }
@@ -58,7 +115,10 @@ impl Config {
         let home = std::env::var("USERPROFILE")
             .or_else(|_| std::env::var("HOME"))
             .unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(".config").join("hermitix-twin").join("config.json")
+        PathBuf::from(home)
+            .join(".config")
+            .join("hermitix-twin")
+            .join("config.json")
     }
 
     /// 读取配置；文件不存在或损坏时安全回退默认值。
@@ -80,5 +140,33 @@ impl Config {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| crate::HermitixError::Config(e.to_string()))?;
         std::fs::write(&path, text).map_err(|e| crate::HermitixError::Config(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_gets_safe_video_and_keymap_defaults() {
+        let cfg: Config = serde_json::from_str(
+            r#"{"device_name":"legacy","port":48010,"role":"Dual","fps":20,"jpeg_quality":72}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.capture_backend, CaptureBackend::Cpu);
+        assert_eq!(cfg.stream_width, 1280);
+        assert_eq!(cfg.stream_height, 0);
+        assert_eq!(cfg.bitrate_kbps, 0);
+        assert!(cfg.minimize_on_close);
+        assert!(cfg.keymap.is_empty());
+    }
+
+    #[test]
+    fn keymap_roundtrip_preserves_bindings() {
+        let mut cfg = Config::default();
+        cfg.keymap.insert("f1".into(), "ctrl".into());
+        cfg.keymap.insert("f12".into(), "delete".into());
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.keymap.get("f12"), Some(&"delete".to_string()));
     }
 }

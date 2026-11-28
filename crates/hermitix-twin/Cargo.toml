@@ -20,6 +20,7 @@ hermitix-audio.workspace = true
 gtk4.workspace = true
 glib.workspace = true
 async-channel.workspace = true
+socket2.workspace = true
 image.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

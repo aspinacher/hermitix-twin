@@ -6,13 +6,20 @@
 //! 握手（HXP1）/ 视频 / 输入，对齐设计裁决的「单端口 48010」语义。
 
 use hermitix_core::{
-    CHUNK_PAYLOAD_MAX, HermitixError, InputEvent, Result, FRAME_MAGIC, SECURE_MAGIC,
+    CHUNK_PAYLOAD_MAX, FRAME_MAGIC, HermitixError, InputEvent, Result, SECURE_MAGIC,
 };
 use hermitix_crypto::{AeadContext, CipherKind};
 use hermitix_session::SessionContext;
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// 每发送 8 个视频分片短暂让出一次，避免整帧无间隔打满对端 UDP 接收队列。
+const VIDEO_BURST_LEN: u16 = 8;
+const VIDEO_BURST_PAUSE: Duration = Duration::from_micros(250);
+/// 最多保留 8 个相邻帧的重组状态；足以覆盖常见的跨帧乱序，同时避免内存无限增长。
+const MAX_ASSEMBLING_FRAMES: u64 = 8;
 
 /// 视频流标识（AAD 的 stream 字段与包头第 5 字节共用同一取值）。
 pub const STREAM_VIDEO: u8 = 0;
@@ -76,31 +83,38 @@ impl SecureFrameSender {
     pub fn bind(addr: &str, session: SessionContext) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定加密发送端失败: {e}")))?;
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
-        Ok(Self { socket: Arc::new(socket), cipher, session, frame_id: 0 })
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
+        Ok(Self {
+            socket: Arc::new(socket),
+            cipher,
+            session,
+            frame_id: 0,
+        })
     }
 
     /// 与分发循环共享同一 socket 的发送器（单端口模式）。
     pub fn shared(socket: Arc<UdpSocket>, session: SessionContext) -> Self {
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
-        Self { socket, cipher, session, frame_id: 0 }
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
+        Self {
+            socket,
+            cipher,
+            session,
+            frame_id: 0,
+        }
     }
 
     /// 加密并发送一帧。
     pub fn send_frame(&mut self, plaintext: &[u8], target: &str) -> Result<(u64, u16)> {
         self.frame_id = self.frame_id.wrapping_add(1);
         let aad = AeadContext::build_aad(
-            self.session.session_id, self.session.epoch, STREAM_VIDEO, self.frame_id,
+            self.session.session_id,
+            self.session.epoch,
+            STREAM_VIDEO,
+            self.frame_id,
         );
-        let ciphertext = self.cipher.encrypt_at(plaintext, &aad, self.frame_id)
+        let ciphertext = self
+            .cipher
+            .encrypt_at(plaintext, &aad, self.frame_id)
             .map_err(|e| HermitixError::Encode(format!("帧加密失败: {e}")))?;
 
         let total = ciphertext.len().div_ceil(CHUNK_PAYLOAD_MAX).max(1);
@@ -121,8 +135,12 @@ impl SecureFrameSender {
             pkt.extend_from_slice(&self.session.epoch.to_be_bytes());
             pkt.extend_from_slice(&(payload.len() as u16).to_be_bytes());
             pkt.extend_from_slice(payload);
-            self.socket.send_to(&pkt, target)
+            self.socket
+                .send_to(&pkt, target)
                 .map_err(|e| HermitixError::Network(format!("发送加密分片失败: {e}")))?;
+            if (idx + 1) % VIDEO_BURST_LEN == 0 && idx + 1 < total {
+                std::thread::sleep(VIDEO_BURST_PAUSE);
+            }
         }
         Ok((self.frame_id, total))
     }
@@ -135,13 +153,38 @@ struct Assembler {
     received: u16,
 }
 
+/// 视频重组/解密的累计诊断计数。计数从会话开始累计，UI 定期取快照。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameReceiveStats {
+    /// 魔数与流类型匹配的视频数据报。
+    pub packets: u64,
+    /// 包头、长度、epoch 或分片总数非法。
+    pub malformed: u64,
+    /// 已输出帧之前的迟到分片，或超出重组窗口的旧分片。
+    pub stale: u64,
+    /// 同一分片重复到达。
+    pub duplicates: u64,
+    /// 因输出更新帧或超出有界窗口而清除的未完成帧。
+    pub incomplete_dropped: u64,
+    /// 完整重组且 AEAD 认证成功的帧。
+    pub completed: u64,
+    /// 完整重组但 AEAD 认证失败的帧。
+    pub auth_failed: u64,
+    /// 当前仍在重组的帧数。
+    pub assembling: usize,
+    /// 已见到的最大帧号。
+    pub newest_frame: u64,
+}
+
 /// 加密视频帧接收器。
 pub struct SecureFrameReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
     assembling: HashMap<u64, Assembler>,
-    current_frame: u64,
+    newest_frame: u64,
+    last_emitted: Option<u64>,
+    stats: FrameReceiveStats,
 }
 
 impl SecureFrameReceiver {
@@ -149,39 +192,54 @@ impl SecureFrameReceiver {
     pub fn bind(addr: &str, session: SessionContext, timeout_ms: u64) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定加密接收端失败: {e}")))?;
-        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
             .map_err(|e| HermitixError::Network(e.to_string()))?;
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
         Ok(Self {
-            socket: Some(socket), cipher, session,
+            socket: Some(socket),
+            cipher,
+            session,
             assembling: HashMap::new(),
-            current_frame: 0,
+            newest_frame: 0,
+            last_emitted: None,
+            stats: FrameReceiveStats::default(),
         })
     }
 
     /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
     pub fn detached(session: SessionContext) -> Self {
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
         Self {
-            socket: None, cipher, session,
+            socket: None,
+            cipher,
+            session,
             assembling: HashMap::new(),
-            current_frame: 0,
+            newest_frame: 0,
+            last_emitted: None,
+            stats: FrameReceiveStats::default(),
         }
     }
 
+    /// 当前重组/解密诊断快照。
+    pub fn stats(&self) -> FrameReceiveStats {
+        let mut stats = self.stats;
+        stats.assembling = self.assembling.len();
+        stats.newest_frame = self.newest_frame;
+        stats
+    }
+
     /// 喂入一个数据报；是视频分片则尝试重组解密，完整则返回 (frame_id, 明文)。
+    ///
+    /// 重组窗口保留相邻多帧：下一帧的分片先到时，不再清空上一帧的进度。
+    /// 一旦更新帧已完整输出，更旧帧即使随后收齐也不会倒序送往解码器。
     pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<(u64, Vec<u8>)> {
-        if pkt.len() < SECURE_VIDEO_HEADER_LEN
-            || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_VIDEO
-        {
+        if pkt.len() < 5 || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_VIDEO {
+            return None;
+        }
+        self.stats.packets += 1;
+        if pkt.len() < SECURE_VIDEO_HEADER_LEN {
+            self.stats.malformed += 1;
             return None;
         }
         let frame_id = u64::from_be_bytes(pkt[5..13].try_into().unwrap());
@@ -189,36 +247,71 @@ impl SecureFrameReceiver {
         let total = u16::from_be_bytes(pkt[15..17].try_into().unwrap());
         let epoch = u32::from_be_bytes(pkt[17..21].try_into().unwrap());
         let len = u16::from_be_bytes(pkt[21..23].try_into().unwrap()) as usize;
-        if total == 0 || idx >= total
-            || SECURE_VIDEO_HEADER_LEN + len > pkt.len()
+        if total == 0
+            || idx >= total
+            || SECURE_VIDEO_HEADER_LEN + len != pkt.len()
             || epoch != self.session.epoch
         {
+            self.stats.malformed += 1;
             return None;
         }
-        if frame_id < self.current_frame { return None; }
-        if frame_id > self.current_frame {
-            self.current_frame = frame_id;
-            self.assembling.clear();
+        if self.last_emitted.is_some_and(|last| frame_id <= last) {
+            self.stats.stale += 1;
+            return None;
         }
-        let asm = self.assembling.entry(frame_id).or_insert_with(|| Assembler {
-            parts: vec![None; total as usize], received: 0,
-        });
-        if idx as usize >= asm.parts.len() || asm.parts[idx as usize].is_some() { return None; }
+        self.newest_frame = self.newest_frame.max(frame_id);
+        let oldest_kept = self.newest_frame.saturating_sub(MAX_ASSEMBLING_FRAMES - 1);
+        if frame_id < oldest_kept {
+            self.stats.stale += 1;
+            return None;
+        }
+        let before = self.assembling.len();
+        self.assembling.retain(|id, _| *id >= oldest_kept);
+        self.stats.incomplete_dropped += (before - self.assembling.len()) as u64;
+
+        let asm = self
+            .assembling
+            .entry(frame_id)
+            .or_insert_with(|| Assembler {
+                parts: vec![None; total as usize],
+                received: 0,
+            });
+        if asm.parts.len() != total as usize {
+            self.stats.malformed += 1;
+            return None;
+        }
+        if asm.parts[idx as usize].is_some() {
+            self.stats.duplicates += 1;
+            return None;
+        }
         asm.parts[idx as usize] =
             Some(pkt[SECURE_VIDEO_HEADER_LEN..SECURE_VIDEO_HEADER_LEN + len].to_vec());
         asm.received += 1;
-        if asm.received < total { return None; }
-        let mut ct = Vec::new();
-        for p in asm.parts.iter() {
-            if let Some(x) = p { ct.extend_from_slice(x); }
+        if asm.received < total {
+            return None;
         }
-        self.assembling.remove(&frame_id);
-        let aad = AeadContext::build_aad(
-            self.session.session_id, epoch, STREAM_VIDEO, frame_id,
-        );
+
+        let asm = self.assembling.remove(&frame_id).expect("完整帧必须存在");
+        if self.last_emitted.is_some_and(|last| frame_id <= last) {
+            self.stats.stale += 1;
+            return None;
+        }
+        let mut ct = Vec::new();
+        for part in asm.parts.into_iter().flatten() {
+            ct.extend_from_slice(&part);
+        }
+        let aad = AeadContext::build_aad(self.session.session_id, epoch, STREAM_VIDEO, frame_id);
         match self.cipher.decrypt_at(&ct, &aad, frame_id) {
-            Ok(pt) => Some((frame_id, pt)),
+            Ok(pt) => {
+                self.stats.completed += 1;
+                self.last_emitted = Some(frame_id);
+                let before = self.assembling.len();
+                self.assembling.retain(|id, _| *id > frame_id);
+                self.stats.incomplete_dropped += (before - self.assembling.len()) as u64;
+                Some((frame_id, pt))
+            }
             Err(e) => {
+                self.stats.auth_failed += 1;
                 tracing::warn!(frame_id, "密文认证失败，丢弃帧: {}", e);
                 None
             }
@@ -232,13 +325,20 @@ impl SecureFrameReceiver {
             let (n, _) = {
                 let socket = match self.socket.as_ref() {
                     Some(s) => s,
-                    None => return Err(HermitixError::Protocol(
-                        "detached 接收器无 socket，请用 feed_packet".into())),
+                    None => {
+                        return Err(HermitixError::Protocol(
+                            "detached 接收器无 socket，请用 feed_packet".into(),
+                        ));
+                    }
                 };
                 match socket.recv_from(&mut buf) {
                     Ok(v) => v,
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
                     Err(e) => return Err(HermitixError::Network(format!("接收加密帧失败: {e}"))),
                 }
             };
@@ -263,17 +363,31 @@ impl SecureInputSender {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定加密输入发送端失败: {e}")))?;
         let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm, session.input_key(), session.session_id,
+            CipherKind::Aes256Gcm,
+            session.input_key(),
+            session.session_id,
         );
-        Ok(Self { socket: Arc::new(socket), cipher, session, seq: 0 })
+        Ok(Self {
+            socket: Arc::new(socket),
+            cipher,
+            session,
+            seq: 0,
+        })
     }
 
     /// 与分发循环共享同一 socket 的发送器（单端口模式）。
     pub fn shared(socket: Arc<UdpSocket>, session: SessionContext) -> Self {
         let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm, session.input_key(), session.session_id,
+            CipherKind::Aes256Gcm,
+            session.input_key(),
+            session.session_id,
         );
-        Self { socket, cipher, session, seq: 0 }
+        Self {
+            socket,
+            cipher,
+            session,
+            seq: 0,
+        }
     }
 
     pub fn send(&mut self, event: &InputEvent, target: &str) -> Result<()> {
@@ -282,9 +396,14 @@ impl SecureInputSender {
         let seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
         let aad = AeadContext::build_aad(
-            self.session.session_id, self.session.epoch, STREAM_INPUT, seq,
+            self.session.session_id,
+            self.session.epoch,
+            STREAM_INPUT,
+            seq,
         );
-        let (ct, _) = self.cipher.encrypt(&json, &aad)
+        let (ct, _) = self
+            .cipher
+            .encrypt(&json, &aad)
             .map_err(|e| HermitixError::Protocol(format!("输入加密失败: {e}")))?;
         let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
         pkt.extend_from_slice(&SECURE_MAGIC);
@@ -293,7 +412,8 @@ impl SecureInputSender {
         pkt.extend_from_slice(&seq.to_be_bytes());
         pkt.extend_from_slice(&(ct.len() as u16).to_be_bytes());
         pkt.extend_from_slice(&ct);
-        self.socket.send_to(&pkt, target)
+        self.socket
+            .send_to(&pkt, target)
             .map_err(|e| HermitixError::Network(format!("发送加密输入失败: {e}")))?;
         Ok(())
     }
@@ -312,13 +432,18 @@ impl SecureInputReceiver {
     pub fn bind(addr: &str, session: SessionContext, timeout_ms: u64) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定加密输入接收端失败: {e}")))?;
-        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
             .map_err(|e| HermitixError::Network(e.to_string()))?;
         let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm, session.input_key(), session.session_id,
+            CipherKind::Aes256Gcm,
+            session.input_key(),
+            session.session_id,
         );
         Ok(Self {
-            socket: Some(socket), cipher, session,
+            socket: Some(socket),
+            cipher,
+            session,
             last_seq: None,
         })
     }
@@ -326,30 +451,39 @@ impl SecureInputReceiver {
     /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
     pub fn detached(session: SessionContext) -> Self {
         let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm, session.input_key(), session.session_id,
+            CipherKind::Aes256Gcm,
+            session.input_key(),
+            session.session_id,
         );
-        Self { socket: None, cipher, session, last_seq: None }
+        Self {
+            socket: None,
+            cipher,
+            session,
+            last_seq: None,
+        }
     }
 
     /// 喂入一个数据报；是合法输入事件（seq 严格递增、认证通过）则返回。
     pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<InputEvent> {
-        if pkt.len() < SECURE_INPUT_HEADER_LEN
-            || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_INPUT
+        if pkt.len() < SECURE_INPUT_HEADER_LEN || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_INPUT
         {
             return None;
         }
         let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
         let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
         let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
-        if SECURE_INPUT_HEADER_LEN + len > pkt.len() || epoch != self.session.epoch
+        if SECURE_INPUT_HEADER_LEN + len > pkt.len()
+            || epoch != self.session.epoch
             || self.last_seq.map(|last| seq <= last).unwrap_or(false)
         {
             return None; // 重放防护：seq 必须严格递增
         }
-        let aad = AeadContext::build_aad(
-            self.session.session_id, epoch, STREAM_INPUT, seq,
-        );
-        match self.cipher.decrypt_at(&pkt[SECURE_INPUT_HEADER_LEN..SECURE_INPUT_HEADER_LEN + len], &aad, seq) {
+        let aad = AeadContext::build_aad(self.session.session_id, epoch, STREAM_INPUT, seq);
+        match self.cipher.decrypt_at(
+            &pkt[SECURE_INPUT_HEADER_LEN..SECURE_INPUT_HEADER_LEN + len],
+            &aad,
+            seq,
+        ) {
             Ok(json) => {
                 self.last_seq = Some(seq);
                 match serde_json::from_slice(&json) {
@@ -373,13 +507,20 @@ impl SecureInputReceiver {
         let (n, _) = {
             let socket = match self.socket.as_ref() {
                 Some(s) => s,
-                None => return Err(HermitixError::Protocol(
-                    "detached 接收器无 socket，请用 feed_packet".into())),
+                None => {
+                    return Err(HermitixError::Protocol(
+                        "detached 接收器无 socket，请用 feed_packet".into(),
+                    ));
+                }
             };
             match socket.recv_from(&mut buf) {
                 Ok(v) => v,
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut => return Ok(None),
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Ok(None);
+                }
                 Err(e) => return Err(HermitixError::Network(format!("接收加密输入失败: {e}"))),
             }
         };
@@ -401,31 +542,38 @@ impl SecureAudioSender {
     pub fn bind(addr: &str, session: SessionContext) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定加密音频发送端失败: {e}")))?;
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
-        Ok(Self { socket: Arc::new(socket), cipher, session, frame_id: 0 })
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
+        Ok(Self {
+            socket: Arc::new(socket),
+            cipher,
+            session,
+            frame_id: 0,
+        })
     }
 
     /// 与分发循环共享同一 socket 的发送器（单端口模式）。
     pub fn shared(socket: Arc<UdpSocket>, session: SessionContext) -> Self {
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
-        Self { socket, cipher, session, frame_id: 0 }
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
+        Self {
+            socket,
+            cipher,
+            session,
+            frame_id: 0,
+        }
     }
 
     /// 加密并发送一个音频帧（自动分片）。返回 (帧号, 分片数)。
     pub fn send_frame(&mut self, plaintext: &[u8], target: &str) -> Result<(u64, u16)> {
         self.frame_id = self.frame_id.wrapping_add(1);
         let aad = AeadContext::build_aad(
-            self.session.session_id, self.session.epoch, STREAM_AUDIO, self.frame_id,
+            self.session.session_id,
+            self.session.epoch,
+            STREAM_AUDIO,
+            self.frame_id,
         );
-        let ciphertext = self.cipher.encrypt_at(plaintext, &aad, self.frame_id)
+        let ciphertext = self
+            .cipher
+            .encrypt_at(plaintext, &aad, self.frame_id)
             .map_err(|e| HermitixError::Encode(format!("音频帧加密失败: {e}")))?;
 
         let total = ciphertext.len().div_ceil(CHUNK_PAYLOAD_MAX).max(1);
@@ -446,7 +594,8 @@ impl SecureAudioSender {
             pkt.extend_from_slice(&self.session.epoch.to_be_bytes());
             pkt.extend_from_slice(&(payload.len() as u16).to_be_bytes());
             pkt.extend_from_slice(payload);
-            self.socket.send_to(&pkt, target)
+            self.socket
+                .send_to(&pkt, target)
                 .map_err(|e| HermitixError::Network(format!("发送加密音频分片失败: {e}")))?;
         }
         Ok((self.frame_id, total))
@@ -467,15 +616,14 @@ impl SecureAudioReceiver {
     pub fn bind(addr: &str, session: SessionContext, timeout_ms: u64) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定加密音频接收端失败: {e}")))?;
-        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
             .map_err(|e| HermitixError::Network(e.to_string()))?;
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
         Ok(Self {
-            socket: Some(socket), cipher, session,
+            socket: Some(socket),
+            cipher,
+            session,
             assembling: HashMap::new(),
             current_frame: 0,
         })
@@ -483,13 +631,11 @@ impl SecureAudioReceiver {
 
     /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
     pub fn detached(session: SessionContext) -> Self {
-        let cipher = AeadContext::new(
-            CipherKind::Aes256Gcm,
-            session.av_key(),
-            session.session_id,
-        );
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
         Self {
-            socket: None, cipher, session,
+            socket: None,
+            cipher,
+            session,
             assembling: HashMap::new(),
             current_frame: 0,
         }
@@ -497,8 +643,7 @@ impl SecureAudioReceiver {
 
     /// 喂入一个数据报；是音频分片则尝试重组解密，完整则返回 (帧号, 明文)。
     pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<(u64, Vec<u8>)> {
-        if pkt.len() < SECURE_AUDIO_HEADER_LEN
-            || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_AUDIO
+        if pkt.len() < SECURE_AUDIO_HEADER_LEN || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_AUDIO
         {
             return None;
         }
@@ -507,34 +652,45 @@ impl SecureAudioReceiver {
         let total = u16::from_be_bytes(pkt[15..17].try_into().unwrap());
         let epoch = u32::from_be_bytes(pkt[17..21].try_into().unwrap());
         let len = u16::from_be_bytes(pkt[21..23].try_into().unwrap()) as usize;
-        if total == 0 || idx >= total
+        if total == 0
+            || idx >= total
             || SECURE_AUDIO_HEADER_LEN + len > pkt.len()
             || epoch != self.session.epoch
         {
             return None;
         }
         // 音频按序播放：晚于当前重组目标的帧直接丢弃（与视频一致的延迟优先策略）。
-        if frame_id < self.current_frame { return None; }
+        if frame_id < self.current_frame {
+            return None;
+        }
         if frame_id > self.current_frame {
             self.current_frame = frame_id;
             self.assembling.clear();
         }
-        let asm = self.assembling.entry(frame_id).or_insert_with(|| Assembler {
-            parts: vec![None; total as usize], received: 0,
-        });
-        if idx as usize >= asm.parts.len() || asm.parts[idx as usize].is_some() { return None; }
+        let asm = self
+            .assembling
+            .entry(frame_id)
+            .or_insert_with(|| Assembler {
+                parts: vec![None; total as usize],
+                received: 0,
+            });
+        if idx as usize >= asm.parts.len() || asm.parts[idx as usize].is_some() {
+            return None;
+        }
         asm.parts[idx as usize] =
             Some(pkt[SECURE_AUDIO_HEADER_LEN..SECURE_AUDIO_HEADER_LEN + len].to_vec());
         asm.received += 1;
-        if asm.received < total { return None; }
+        if asm.received < total {
+            return None;
+        }
         let mut ct = Vec::new();
         for p in asm.parts.iter() {
-            if let Some(x) = p { ct.extend_from_slice(x); }
+            if let Some(x) = p {
+                ct.extend_from_slice(x);
+            }
         }
         self.assembling.remove(&frame_id);
-        let aad = AeadContext::build_aad(
-            self.session.session_id, epoch, STREAM_AUDIO, frame_id,
-        );
+        let aad = AeadContext::build_aad(self.session.session_id, epoch, STREAM_AUDIO, frame_id);
         match self.cipher.decrypt_at(&ct, &aad, frame_id) {
             Ok(pt) => Some((frame_id, pt)),
             Err(e) => {
@@ -551,14 +707,23 @@ impl SecureAudioReceiver {
             let (n, _) = {
                 let socket = match self.socket.as_ref() {
                     Some(s) => s,
-                    None => return Err(HermitixError::Protocol(
-                        "detached 音频接收器无 socket，请用 feed_packet".into())),
+                    None => {
+                        return Err(HermitixError::Protocol(
+                            "detached 音频接收器无 socket，请用 feed_packet".into(),
+                        ));
+                    }
                 };
                 match socket.recv_from(&mut buf) {
                     Ok(v) => v,
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => continue,
-                    Err(e) => return Err(HermitixError::Network(format!("接收加密音频帧失败: {e}"))),
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(HermitixError::Network(format!("接收加密音频帧失败: {e}")));
+                    }
                 }
             };
             if let Some(v) = self.feed_packet(&buf[..n]) {
@@ -583,9 +748,36 @@ mod tests {
         let shared = alice.diffie_hellman(bob.public_bytes());
         let keys = derive_session_keys(b"test-salt-000000", &shared).unwrap();
         let mk = || SessionContext {
-            session_id: [1, 2, 3, 4], epoch: 1, keys: keys.clone(), peer_pubkey: [0u8; 32],
+            session_id: [1, 2, 3, 4],
+            epoch: 1,
+            keys: keys.clone(),
+            peer_pubkey: [0u8; 32],
         };
         (mk(), mk())
+    }
+
+    /// 通过真实发送器生成线格式分片，但不依赖接收端重组顺序。
+    fn capture_video_packets(
+        session: SessionContext,
+        frames: &[Vec<u8>],
+    ) -> Vec<(u64, Vec<Vec<u8>>)> {
+        let raw = UdpSocket::bind("127.0.0.1:0").unwrap();
+        raw.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let target = raw.local_addr().unwrap().to_string();
+        let mut tx = SecureFrameSender::bind("127.0.0.1:0", session).unwrap();
+        let mut result = Vec::new();
+        for frame in frames {
+            let (fid, chunks) = tx.send_frame(frame, &target).unwrap();
+            let mut packets = Vec::new();
+            for _ in 0..chunks {
+                let mut buf = vec![0u8; 65535];
+                let (n, _) = raw.recv_from(&mut buf).unwrap();
+                buf.truncate(n);
+                packets.push(buf);
+            }
+            result.push((fid, packets));
+        }
+        result
     }
 
     /// 加密帧往返：单分片 + 多分片。
@@ -593,7 +785,8 @@ mod tests {
     fn secure_frame_roundtrip() {
         let (send_ctx, recv_ctx) = paired_sessions();
         let port = 49301;
-        let mut rx = SecureFrameReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 2000).unwrap();
+        let mut rx =
+            SecureFrameReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 2000).unwrap();
         let mut tx = SecureFrameSender::bind("127.0.0.1:0", send_ctx).unwrap();
 
         // 小帧
@@ -603,7 +796,9 @@ mod tests {
         assert_eq!(got, small);
 
         // 大帧（多分片）
-        let big: Vec<u8> = (0..CHUNK_PAYLOAD_MAX * 2 + 321).map(|i| (i % 200) as u8).collect();
+        let big: Vec<u8> = (0..CHUNK_PAYLOAD_MAX * 2 + 321)
+            .map(|i| (i % 200) as u8)
+            .collect();
         let (_, chunks) = tx.send_frame(&big, &format!("127.0.0.1:{port}")).unwrap();
         assert!(chunks >= 3);
         let (_, got) = rx.recv_frame().unwrap();
@@ -615,9 +810,13 @@ mod tests {
     fn secure_input_roundtrip() {
         let (send_ctx, recv_ctx) = paired_sessions();
         let port = 49302;
-        let mut rx = SecureInputReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 1000).unwrap();
+        let mut rx =
+            SecureInputReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 1000).unwrap();
         let mut tx = SecureInputSender::bind("127.0.0.1:0", send_ctx).unwrap();
-        let ev = InputEvent::Key { key: "w".into(), down: true };
+        let ev = InputEvent::Key {
+            key: "w".into(),
+            down: true,
+        };
         tx.send(&ev, &format!("127.0.0.1:{port}")).unwrap();
         let got = rx.recv().unwrap().unwrap();
         assert_eq!(got, ev);
@@ -628,9 +827,13 @@ mod tests {
     fn secure_input_replay_rejected() {
         let (send_ctx, recv_ctx) = paired_sessions();
         let port = 49303;
-        let mut rx = SecureInputReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 1000).unwrap();
+        let mut rx =
+            SecureInputReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 1000).unwrap();
         let mut tx = SecureInputSender::bind("127.0.0.1:0", send_ctx).unwrap();
-        let ev = InputEvent::MouseButton { button: 0, down: true };
+        let ev = InputEvent::MouseButton {
+            button: 0,
+            down: true,
+        };
         // 第一次正常
         tx.send(&ev, &format!("127.0.0.1:{port}")).unwrap();
         assert!(rx.recv().unwrap().is_some());
@@ -649,19 +852,26 @@ mod tests {
         let hs_socket = UdpSocket::bind(format!("127.0.0.1:{hs_port}")).unwrap();
         let host_thread = thread::spawn(move || {
             let (ctx, _, _) = responder.accept(&hs_socket).unwrap();
-            let mut rx = SecureFrameReceiver::bind(
-                &format!("127.0.0.1:{stream_port}"), ctx, 3000).unwrap();
+            let mut rx =
+                SecureFrameReceiver::bind(&format!("127.0.0.1:{stream_port}"), ctx, 3000).unwrap();
             rx.recv_frame().unwrap()
         });
 
         thread::sleep(Duration::from_millis(50));
         let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let initiator = HandshakeInitiator::new().unwrap();
-        let ctx = initiator.handshake(&client_socket, &format!("127.0.0.1:{hs_port}"), "回环客户端").unwrap();
+        let ctx = initiator
+            .handshake(
+                &client_socket,
+                &format!("127.0.0.1:{hs_port}"),
+                "回环客户端",
+            )
+            .unwrap();
         let mut tx = SecureFrameSender::bind("127.0.0.1:0", ctx).unwrap();
         thread::sleep(Duration::from_millis(50));
         let frame = b"frame-after-handshake".to_vec();
-        tx.send_frame(&frame, &format!("127.0.0.1:{stream_port}")).unwrap();
+        tx.send_frame(&frame, &format!("127.0.0.1:{stream_port}"))
+            .unwrap();
 
         let (_, got) = host_thread.join().unwrap();
         assert_eq!(got, frame);
@@ -681,11 +891,11 @@ mod tests {
         let mut video = Vec::new();
         video.extend_from_slice(&SECURE_MAGIC);
         video.push(STREAM_VIDEO);
-        video.extend_from_slice(&7u64.to_be_bytes());   // frame_id
-        video.extend_from_slice(&0u16.to_be_bytes());   // idx
-        video.extend_from_slice(&1u16.to_be_bytes());   // total
-        video.extend_from_slice(&1u32.to_be_bytes());   // epoch
-        video.extend_from_slice(&(10u16).to_be_bytes());// len
+        video.extend_from_slice(&7u64.to_be_bytes()); // frame_id
+        video.extend_from_slice(&0u16.to_be_bytes()); // idx
+        video.extend_from_slice(&1u16.to_be_bytes()); // total
+        video.extend_from_slice(&1u32.to_be_bytes()); // epoch
+        video.extend_from_slice(&(10u16).to_be_bytes()); // len
         video.extend_from_slice(&[0u8; 10]);
         assert_eq!(stream_kind(&video), StreamKind::Video);
 
@@ -693,8 +903,8 @@ mod tests {
         let mut input = Vec::new();
         input.extend_from_slice(&SECURE_MAGIC);
         input.push(STREAM_INPUT);
-        input.extend_from_slice(&1u32.to_be_bytes());   // epoch
-        input.extend_from_slice(&0u64.to_be_bytes());   // seq
+        input.extend_from_slice(&1u32.to_be_bytes()); // epoch
+        input.extend_from_slice(&0u64.to_be_bytes()); // seq
         input.extend_from_slice(&(4u16).to_be_bytes()); // len
         input.extend_from_slice(&[0u8; 4]);
         assert_eq!(stream_kind(&input), StreamKind::Input);
@@ -703,11 +913,11 @@ mod tests {
         let mut audio = Vec::new();
         audio.extend_from_slice(&SECURE_MAGIC);
         audio.push(STREAM_AUDIO);
-        audio.extend_from_slice(&9u64.to_be_bytes());   // frame_id
-        audio.extend_from_slice(&0u16.to_be_bytes());   // idx
-        audio.extend_from_slice(&1u16.to_be_bytes());   // total
-        audio.extend_from_slice(&1u32.to_be_bytes());   // epoch
-        audio.extend_from_slice(&(10u16).to_be_bytes());// len
+        audio.extend_from_slice(&9u64.to_be_bytes()); // frame_id
+        audio.extend_from_slice(&0u16.to_be_bytes()); // idx
+        audio.extend_from_slice(&1u16.to_be_bytes()); // total
+        audio.extend_from_slice(&1u32.to_be_bytes()); // epoch
+        audio.extend_from_slice(&(10u16).to_be_bytes()); // len
         audio.extend_from_slice(&[0u8; 10]);
         assert_eq!(stream_kind(&audio), StreamKind::Audio);
 
@@ -721,7 +931,8 @@ mod tests {
     fn secure_audio_roundtrip() {
         let (send_ctx, recv_ctx) = paired_sessions();
         let port = 49306;
-        let mut rx = SecureAudioReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 2000).unwrap();
+        let mut rx =
+            SecureAudioReceiver::bind(&format!("127.0.0.1:{port}"), recv_ctx, 2000).unwrap();
         let mut tx = SecureAudioSender::bind("127.0.0.1:0", send_ctx).unwrap();
         // 真实音频帧：960 立体声样本 i16 交错 = 1920B。
         let frame: Vec<u8> = (0..1920u32).map(|i| (i % 256) as u8).collect();
@@ -741,9 +952,13 @@ mod tests {
         let video_port = 49307;
         // 视频发送到 video_port，用一个裸 socket 抓原始密文包。
         let raw_rx = UdpSocket::bind(format!("127.0.0.1:{video_port}")).unwrap();
-        raw_rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        raw_rx
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let mut video_tx = SecureFrameSender::bind("127.0.0.1:0", send_ctx).unwrap();
-        video_tx.send_frame(b"cross-stream-frame", &format!("127.0.0.1:{video_port}")).unwrap();
+        video_tx
+            .send_frame(b"cross-stream-frame", &format!("127.0.0.1:{video_port}"))
+            .unwrap();
         let mut buf = vec![0u8; 2048];
         let (n, _) = raw_rx.recv_from(&mut buf).unwrap();
         let raw = &buf[..n];
@@ -771,7 +986,9 @@ mod tests {
             let audio: Vec<u8> = (0..1920u32).map(|i| i as u8).collect();
             audio_tx.send_frame(&audio, &peer).unwrap();
             let mut input_rx = SecureInputReceiver::detached(ctx.clone());
-            host_sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            host_sock
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             let mut buf = vec![0u8; 4096];
             loop {
                 let (n, _) = host_sock.recv_from(&mut buf).unwrap();
@@ -783,11 +1000,18 @@ mod tests {
 
         thread::sleep(Duration::from_millis(50));
         let client_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
-        let ctx = HandshakeInitiator::new().unwrap()
-            .handshake(&client_sock, &format!("127.0.0.1:{port}"), "回环客户端").unwrap();
-        client_sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let ctx = HandshakeInitiator::new()
+            .unwrap()
+            .handshake(&client_sock, &format!("127.0.0.1:{port}"), "回环客户端")
+            .unwrap();
+        client_sock
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let mut input_tx = SecureInputSender::shared(client_sock.clone(), ctx.clone());
-        let ev = InputEvent::Key { key: "a".into(), down: true };
+        let ev = InputEvent::Key {
+            key: "a".into(),
+            down: true,
+        };
         input_tx.send(&ev, &format!("127.0.0.1:{port}")).unwrap();
         // 分发循环：视频 / 音频各一路 detached 接收器。
         let mut video_rx = SecureFrameReceiver::detached(ctx.clone());
@@ -812,6 +1036,70 @@ mod tests {
         }
     }
 
+    /// 跨帧乱序：第 2 帧先到一个分片，不得清掉即将收齐的第 1 帧。
+    #[test]
+    fn secure_frame_reassembly_survives_cross_frame_reordering() {
+        let (send_ctx, recv_ctx) = paired_sessions();
+        let frames = vec![
+            vec![0x11; CHUNK_PAYLOAD_MAX * 2 + 17],
+            vec![0x22; CHUNK_PAYLOAD_MAX * 2 + 19],
+        ];
+        let captured = capture_video_packets(send_ctx, &frames);
+        let (fid1, first) = &captured[0];
+        let (fid2, second) = &captured[1];
+        assert!(first.len() >= 3 && second.len() >= 3);
+        let mut rx = SecureFrameReceiver::detached(recv_ctx);
+
+        for pkt in &first[..first.len() - 1] {
+            assert!(rx.feed_packet(pkt).is_none());
+        }
+        assert!(rx.feed_packet(&second[0]).is_none());
+        let (got_id, got) = rx.feed_packet(first.last().unwrap()).unwrap();
+        assert_eq!((got_id, got), (*fid1, frames[0].clone()));
+        let mut decoded_second = None;
+        for pkt in &second[1..] {
+            if let Some(frame) = rx.feed_packet(pkt) {
+                decoded_second = Some(frame);
+            }
+        }
+        assert_eq!(decoded_second, Some((*fid2, frames[1].clone())));
+        let stats = rx.stats();
+        assert_eq!(stats.completed, 2);
+        assert_eq!(stats.packets, 6);
+        assert_eq!(stats.assembling, 0);
+    }
+
+    /// 丢片只放弃受损帧；后续完整帧仍可解密，迟到旧片不会倒序输出。
+    #[test]
+    fn secure_frame_loss_recovers_on_next_complete_frame() {
+        let (send_ctx, recv_ctx) = paired_sessions();
+        let frames = vec![
+            vec![0x33; CHUNK_PAYLOAD_MAX * 2 + 23],
+            vec![0x44; CHUNK_PAYLOAD_MAX * 2 + 29],
+        ];
+        let captured = capture_video_packets(send_ctx, &frames);
+        let (_, first) = &captured[0];
+        let (fid2, second) = &captured[1];
+        let mut rx = SecureFrameReceiver::detached(recv_ctx);
+        for (idx, pkt) in first.iter().enumerate() {
+            if idx != 1 {
+                assert!(rx.feed_packet(pkt).is_none());
+            }
+        }
+        let mut recovered = None;
+        for pkt in second {
+            if let Some(frame) = rx.feed_packet(pkt) {
+                recovered = Some(frame);
+            }
+        }
+        assert_eq!(recovered, Some((*fid2, frames[1].clone())));
+        assert!(rx.feed_packet(&first[1]).is_none());
+        let stats = rx.stats();
+        assert_eq!(stats.completed, 1);
+        assert_eq!(stats.incomplete_dropped, 1);
+        assert_eq!(stats.stale, 1);
+    }
+
     /// 单端口集成：握手 + 视频 + 输入全部复用同一个 UDP 端口（M2-T01 核心验收）。
     #[test]
     fn single_port_handshake_video_and_input() {
@@ -828,7 +1116,9 @@ mod tests {
             video_tx.send_frame(&frame, &peer).unwrap();
             // 再经分发循环收一个输入事件。
             let mut input_rx = SecureInputReceiver::detached(ctx.clone());
-            host_sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            host_sock
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             let mut buf = vec![0u8; 4096];
             loop {
                 let (n, _) = host_sock.recv_from(&mut buf).unwrap();
@@ -841,11 +1131,18 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         // Client：一个 socket 同时用于握手、发输入、收视频。
         let client_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
-        let ctx = HandshakeInitiator::new().unwrap()
-            .handshake(&client_sock, &format!("127.0.0.1:{port}"), "回环客户端").unwrap();
-        client_sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let ctx = HandshakeInitiator::new()
+            .unwrap()
+            .handshake(&client_sock, &format!("127.0.0.1:{port}"), "回环客户端")
+            .unwrap();
+        client_sock
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         let mut input_tx = SecureInputSender::shared(client_sock.clone(), ctx.clone());
-        let ev = InputEvent::Key { key: "f".into(), down: true };
+        let ev = InputEvent::Key {
+            key: "f".into(),
+            down: true,
+        };
         input_tx.send(&ev, &format!("127.0.0.1:{port}")).unwrap();
         // 分发循环：只认视频包。
         let mut video_rx = SecureFrameReceiver::detached(ctx.clone());

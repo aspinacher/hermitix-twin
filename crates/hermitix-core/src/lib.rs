@@ -6,12 +6,12 @@ pub mod consts;
 pub mod error;
 pub mod model;
 
+pub use config::{CaptureBackend, Config};
 pub use consts::{
-    CHUNK_PAYLOAD_MAX, DEFAULT_PORT, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, FRAME_HEADER_LEN,
+    CHUNK_PAYLOAD_MAX, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, DEFAULT_PORT, FRAME_HEADER_LEN,
     FRAME_MAGIC, SECURE_MAGIC, SERVICE_TYPE,
 };
-pub use config::Config;
 pub use error::{HermitixError, Result};
 pub use model::{
-    tag_payload, unpack_payload, DeviceInfo, FrameHeader, InputEvent, MediaKind, RoleMode,
+    DeviceInfo, FrameHeader, InputEvent, MediaKind, RoleMode, tag_payload, unpack_payload,
 };
