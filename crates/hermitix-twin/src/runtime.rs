@@ -32,6 +32,10 @@ use std::time::{Duration, Instant};
 const DISPATCH_TIMEOUT_MS: u64 = 200;
 /// 对端存活判定：超过该时长未收到当前对端的认证输入包（含 keepalive）视为断开。
 const PEER_STALE_MS: u64 = 8000;
+/// 握手成功后仍无首帧，不能无限黑屏等待。
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// 已有画面后长时间无新帧，判定视频流中断并允许重连。
+const FRAME_GAP_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// 当前 Unix 毫秒（对端存活时钟用）。
 fn now_millis() -> u64 {
@@ -121,6 +125,21 @@ fn is_timeout_message(message: &str) -> bool {
         || lower.contains("timed out")
         || lower.contains("10060")
         || lower.contains("10035")
+}
+
+/// 客户端视频看门狗：区分“从未出首帧”和“播放中断”，避免观看页无限等待。
+fn video_stall_reason(
+    started: Instant, last_decoded: Option<Instant>, now: Instant,
+) -> Option<&'static str> {
+    match last_decoded {
+        None if now.duration_since(started) >= FIRST_FRAME_TIMEOUT => Some(
+            "已连接但 10 秒未收到可解码的首帧。请查看主机页的采集/编码状态；本次会话已退出，可修复后重连",
+        ),
+        Some(last) if now.duration_since(last) >= FRAME_GAP_TIMEOUT => Some(
+            "视频流已中断超过 12 秒。请检查网络或主机采集状态后重新连接",
+        ),
+        _ => None,
+    }
 }
 
 /// 每秒流统计快照：Host 填推送侧字段，Client 填接收侧 + 音频字段。
@@ -221,6 +240,8 @@ impl Runtime {
                 let responder = HandshakeResponder::with_pin(&pin)?;
                 // 把本机 PIN 交给 UI 展示。
                 let _ = tx_cap.send(UiMessage::Pin(pin.clone()));
+                // 主机页在等待客户端时也应能看到真实桌面，而不是只有黑色画布。
+                send_host_preview_snapshot(&tx_cap, quality);
 
                 loop {
                     if stop_cap.load(Ordering::Relaxed) {
@@ -512,16 +533,20 @@ impl Drop for Runtime {
     fn drop(&mut self) { self.stop(); }
 }
 
-/// 会话建立时强制产生初始桌面帧：静止桌面下 DXGI DuplicateOutput 不产帧，
-/// 客户端将一直黑屏。通过注入 ±0.15% 的光标微移强制合成器刷新两次（约 1px）。
-/// 仅在会话建立瞬间执行一次，不影响后续正常帧节奏。
-fn force_initial_frames() {
-    if let Ok(mut inj) = hermitix_input::Injector::new() {
-        let _ = inj.apply(&InputEvent::MouseMove { nx: 0.5000, ny: 0.5000 });
-        std::thread::sleep(Duration::from_millis(200));
-        let _ = inj.apply(&InputEvent::MouseMove { nx: 0.5015, ny: 0.5020 });
-        std::thread::sleep(Duration::from_millis(120));
-        let _ = inj.apply(&InputEvent::MouseMove { nx: 0.5000, ny: 0.5000 });
+/// 等待连接时抓取一张真实桌面供主机页预览。预览失败不阻止客户端尝试连接，
+/// 但必须把原因显示出来，不再用无说明的黑色画布掩盖采集故障。
+fn send_host_preview_snapshot(tx: &async_channel::Sender<UiMessage>, quality: u8) {
+    let result = Capturer::new(quality)
+        .and_then(|mut capturer| capturer.capture_rgba_scaled(1280));
+    match result {
+        Ok((rgba, w, h)) => {
+            let _ = tx.send(UiMessage::Frame(0, rgba_to_bgra(&rgba), w, h));
+        }
+        Err(e) => {
+            let _ = tx.send(UiMessage::Status(format!(
+                "本机预览采集失败：{e}。请检查桌面会话/锁屏状态，客户端连接后会再次尝试采集"
+            )));
+        }
     }
 }
 
@@ -542,7 +567,13 @@ fn bind_preferred(ip: &str, port: u16) -> Result<UdpSocket> {
         .map_err(|e| HermitixError::Network(format!("绑定 {ip}:{port} 失败: {e}")))
 }
 
-/// Host 捕获循环（M2-T03 三级降级链，Windows）：
+/// GPU 捕获是实验 opt-in：初始化成功并不等于真实驱动能持续产出可解码帧。
+#[cfg(windows)]
+fn gpu_capture_enabled() -> bool {
+    std::env::var("HT_GPU").is_ok_and(|value| value == "1")
+}
+
+/// Host 捕获循环（默认 CPU 兼容路径；HT_GPU=1 时启用三级 GPU 链）：
 /// - Tier1 GPU 纹理直送：DXGI 桌面纹理 → VideoProcessor 缩放/色彩转换 →
 ///   MF H.264 编码器 D3D 纹理样本（零 CPU 像素拷贝，编码器 D3D-aware 时）；
 /// - Tier2 GPU 转换 + NV12 回读：编码器非 D3D-aware 时回读喂 CPU 样本
@@ -556,7 +587,12 @@ fn run_host_capture(
 ) -> Result<()> {
     #[cfg(windows)]
     {
-        if let Ok(encoder) = H264Encoder::new(quality) {
+        // v0.2.5 可靠性优先：部分 DXGI/硬件 MFT 组合可初始化但持续不产帧。
+        // 默认走每次主动抓屏的 CPU 兼容路径；GPU 仅显式实验启用。
+        if !gpu_capture_enabled() {
+            let _ = tx.send(UiMessage::Status(
+                "使用 CPU 兼容捕获（默认可靠路径；HT_GPU=1 可实验启用 GPU）".into()));
+        } else if let Ok(encoder) = H264Encoder::new(quality) {
             match HostGpu::start(encoder) {
                 Ok(pipe) => {
                     let r = host_gpu_loop(
@@ -591,6 +627,8 @@ fn host_cpu_loop(
 ) -> Result<()> {
     let mut capturer = Capturer::new(quality)?;
     let mut encoder = auto_encoder(quality);
+    let mut encoder_started = Instant::now();
+    let mut encoder_has_output = false;
     let mut sender = SecureFrameSender::shared(socket, ctx);
     let interval = Duration::from_millis(1000 / fps.max(1) as u64);
     let mut ticker = HostTicker::new();
@@ -598,7 +636,6 @@ fn host_cpu_loop(
     let _ = tx.send(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，编码器 {}（能力: {}）",
         capturer.size().0, capturer.size().1, encoder.name(), caps)));
-    force_initial_frames();
     let mut preview_tick = 0u64;
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
@@ -608,10 +645,26 @@ fn host_cpu_loop(
         }
         let t0 = Instant::now();
         let (rgba, w, h) = capturer.capture_rgba_scaled(1280)?;
-        let (kind, media) = encoder.encode(&rgba, w, h)?;
+        let mut encoded = encoder.encode(&rgba, w, h);
+        let stalled = matches!(&encoded, Ok((_, media)) if media.is_empty())
+            && !encoder_has_output
+            && encoder_started.elapsed() >= Duration::from_secs(2);
+        if encoded.is_err() || stalled {
+            let reason = match &encoded {
+                Err(e) => format!("编码失败：{e}"),
+                Ok(_) => "连续 2 秒未产出视频帧".into(),
+            };
+            let _ = tx.send(UiMessage::Status(format!(
+                "{} 不可用（{reason}），自动切换 JPEG 兼容编码", encoder.name())));
+            encoder = Box::new(hermitix_media::encoder::JpegEncoder::new(quality));
+            encoder_started = Instant::now();
+            encoder_has_output = false;
+            encoded = encoder.encode(&rgba, w, h);
+        }
+        let (kind, media) = encoded?;
         let used = t0.elapsed();
-        // 编码器尚未产出（如 MF 需缓冲）时跳过发送。
         if !media.is_empty() {
+            encoder_has_output = true;
             let payload = tag_payload(kind, &media);
             let (fid, chunk_n) = sender.send_frame(&payload, target)?;
             ticker.tick(payload.len(), chunk_n, fid, tx);
@@ -672,9 +725,14 @@ fn host_gpu_loop(
     let _ = tx.send(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，{}，编码器 {}（能力: {}）",
         pipe.out_size.0, pipe.out_size.1, path, pipe.encoder.name(), caps)));
-    force_initial_frames();
     let mut preview_tick = 0u64;
+    let mut last_gpu_output = Instant::now();
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
+        if last_gpu_output.elapsed() >= Duration::from_secs(2) {
+            return Err(HermitixError::Capture(
+                "GPU 连续 2 秒未产出新帧（静止桌面或编码器不产出），切换 CPU".into(),
+            ));
+        }
         if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
             let _ = tx.send(UiMessage::Status(
                 "客户端超时未活动，本会话结束——等待重连或新客户端…".into()));
@@ -726,6 +784,7 @@ fn host_gpu_loop(
         pipe.dx.release_frame();
         let used = t0.elapsed();
         if !media.is_empty() {
+            last_gpu_output = Instant::now();
             let payload = tag_payload(MediaKind::H264, &media);
             let (fid, chunk_n) = sender.send_frame(&payload, target)?;
             ticker.tick(payload.len(), chunk_n, fid, tx);
@@ -835,7 +894,12 @@ fn run_client_frames(
     let mut prev_fid: Option<u64> = None;
     let mut audio_frames = 0u64;
     let mut decoder_named = false;
+    let started = Instant::now();
+    let mut last_decoded: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
+        if let Some(reason) = video_stall_reason(started, last_decoded, Instant::now()) {
+            return Err(HermitixError::Network(reason.into()));
+        }
         let (n, _) = match socket.recv_from(&mut buf) {
             Ok(v) => v,
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
@@ -888,6 +952,7 @@ fn run_client_frames(
                 }
                 match dec.decode(data) {
                     Ok(Some((w, h, bgra))) => {
+                        last_decoded = Some(Instant::now());
                         // frame_id 跳变 = 丢帧（分片丢失/解密失败/超时清除）。
                         if let Some(p) = prev_fid {
                             if fid > p + 1 { lost += fid - p - 1; }
@@ -1052,4 +1117,27 @@ fn run_client_audio(
         if used < AUDIO_TICK { std::thread::sleep(AUDIO_TICK - used); }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_watchdog_distinguishes_first_frame_and_playback_stall() {
+        let started = Instant::now();
+        assert_eq!(video_stall_reason(started, None, started), None);
+        assert!(video_stall_reason(started, None, started + FIRST_FRAME_TIMEOUT)
+            .is_some_and(|reason| reason.contains("首帧")));
+
+        let decoded = started + Duration::from_secs(2);
+        assert_eq!(video_stall_reason(started, Some(decoded), decoded), None);
+        assert!(video_stall_reason(started, Some(decoded), decoded + FRAME_GAP_TIMEOUT)
+            .is_some_and(|reason| reason.contains("中断")));
+        // 有新解码帧后，首帧超时不能误杀正常会话。
+        assert_eq!(
+            video_stall_reason(started, Some(decoded), started + FIRST_FRAME_TIMEOUT),
+            None
+        );
+    }
 }

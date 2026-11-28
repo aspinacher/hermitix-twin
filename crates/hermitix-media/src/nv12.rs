@@ -8,7 +8,7 @@
 
 /// RGBA8（R,G,B,A 逐像素）→ NV12（Y 平面 + 半分辨率交错 UV 平面）。
 /// 返回 (y_plane, uv_plane, stride=width)。
-/// UV 交错布局：每行 u 在前 v 在后（MF/H.264 惯例：uv[2i]=V, uv[2i+1]=U，转换对称不影响）。
+/// UV 交错布局遵循 NV12 标准：uv[2i]=U，uv[2i+1]=V。
 pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, Vec<u8>, usize) {
     let w = width as usize;
     let h = height as usize;
@@ -41,8 +41,8 @@ pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, Vec<u8>, 
             let b = px[2] as i32;
             let uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
             let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-            out[i * 2] = vv.clamp(16, 240) as u8;
-            out[i * 2 + 1] = uu.clamp(16, 240) as u8;
+            out[i * 2] = uu.clamp(16, 240) as u8;
+            out[i * 2 + 1] = vv.clamp(16, 240) as u8;
         }
     }
     (y, uv, stride)
@@ -69,8 +69,8 @@ pub fn nv12_to_bgra(y: &[u8], uv: &[u8], width: u32, height: u32) -> Vec<u8> {
         }
         // 尾部/其他架构：标量参考。
         for col in col..w {
-            let vv = uv_row[col / 2 * 2] as i32 - 128; // V
-            let uu = uv_row[col / 2 * 2 + 1] as i32 - 128; // U
+            let uu = uv_row[col / 2 * 2] as i32 - 128; // U
+            let vv = uv_row[col / 2 * 2 + 1] as i32 - 128; // V
             let c = (y_row[col] as i32 - 16).max(0);
             let r = (298 * c + 409 * vv + 128) >> 8;
             let g = (298 * c - 100 * uu - 208 * vv + 128) >> 8;
@@ -118,18 +118,18 @@ unsafe fn nv12_bgra_row_sse2(y_row: &[u8], uv_row: &[u8], out_row: &mut [u8]) ->
         let y16 = _mm_unpacklo_epi8(y4, zeros); // i16×4
         let c_vec = _mm_subs_epu16(y16, c_16); // i16×4，每像素 C
 
-        // UV：4 字节 [v0,u0,v1,u1] → V 广播 [v0,v0,v1,v1]、U 广播 [u0,u0,u1,u1]。
+        // UV：4 字节 [u0,v0,u1,v1] → V 广播 [v0,v0,v1,v1]、U 广播 [u0,u0,u1,u1]。
         let uv4 = _mm_cvtsi32_si128(i32::from_le_bytes([
             uv_row[col / 2 * 2],
             uv_row[col / 2 * 2 + 1],
             uv_row[col / 2 * 2 + 2],
             uv_row[col / 2 * 2 + 3],
         ]));
-        let uv16 = _mm_unpacklo_epi8(uv4, zeros); // [v0,u0,v1,u1]
+        let uv16 = _mm_unpacklo_epi8(uv4, zeros); // [u0,v0,u1,v1]
         // 立即数直接给字面量（_MM_SHUFFLE 在 stable stdarch 不可用）：
-        // lane 序 (0,0,2,2) = 0xA0；(1,1,3,3) = 0xF5。
-        let v_rep = _mm_shufflelo_epi16(uv16, 0xA0);
-        let u_rep = _mm_shufflelo_epi16(uv16, 0xF5);
+        // U lane 序 (0,0,2,2) = 0xA0；V lane 序 (1,1,3,3) = 0xF5。
+        let u_rep = _mm_shufflelo_epi16(uv16, 0xA0);
+        let v_rep = _mm_shufflelo_epi16(uv16, 0xF5);
         // V/U 为 (byte - 128)：直接对 i16 广播向量减 128。
         let v_rep = _mm_sub_epi16(v_rep, c_uv_off);
         let u_rep = _mm_sub_epi16(u_rep, c_uv_off);
@@ -201,6 +201,17 @@ mod tests {
         assert!(bgra[0] < 6, "蓝色分量应低, got {}", bgra[0]);
     }
 
+    /// 标准 NV12 字节序必须为 U,V；纯红的 U≈90、V≈240 不能反解。
+    #[test]
+    fn nv12_standard_uv_order_red() {
+        let y = vec![81u8; 4];
+        let uv = vec![90u8, 240u8];
+        let bgra = nv12_to_bgra(&y, &uv, 2, 2);
+        assert!(bgra[2] > 200, "R={}", bgra[2]);
+        assert!(bgra[0] < 80, "B={}", bgra[0]);
+        assert!(bgra[1] < 80, "G={}", bgra[1]);
+    }
+
     /// NV12 → BGRA：中性灰（Y=235, U=V=128）应接近白。
     #[test]
     fn nv12_gray_passthrough() {
@@ -267,8 +278,8 @@ mod tests {
                         let uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                         let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
                         let base = (row / 2) * uv_w * 2 + col / 2 * 2;
-                        assert_eq!(uv[base], vv.clamp(16, 240) as u8, "V@({row},{col})");
-                        assert_eq!(uv[base + 1], uu.clamp(16, 240) as u8, "U@({row},{col})");
+                        assert_eq!(uv[base], uu.clamp(16, 240) as u8, "U@({row},{col})");
+                        assert_eq!(uv[base + 1], vv.clamp(16, 240) as u8, "V@({row},{col})");
                     }
                 }
             }
@@ -279,8 +290,8 @@ mod tests {
                 for col in 0..rw {
                     let yv = y[row * rw + col] as i32;
                     let uv_base = (row / 2) * uv_w * 2 + (col / 2) * 2;
-                    let vv = uv[uv_base] as i32 - 128;
-                    let uu = uv[uv_base + 1] as i32 - 128;
+                    let uu = uv[uv_base] as i32 - 128;
+                    let vv = uv[uv_base + 1] as i32 - 128;
                     let c = (yv - 16).max(0);
                     let r = (298 * c + 409 * vv + 128) >> 8;
                     let g = (298 * c - 100 * uu - 208 * vv + 128) >> 8;
