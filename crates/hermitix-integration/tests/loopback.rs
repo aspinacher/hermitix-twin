@@ -1,4 +1,4 @@
-//! Hermitix Twin 同机回环集成测试套件（M2-T06：IT-01 ~ IT-10）。
+//! Hermitix Twin 同机回环集成测试套件（M2-T06：IT-01 ~ IT-13）。
 //!
 //! 两种干净模式（均为零外部依赖的真实 UDP 回环）：
 //! - 模式 A（纯协议层）：tx_sock = bind(:0)，rx_sock = bind(:0) 取端口 P，
@@ -7,10 +7,10 @@
 //!   Client bind(:0) 握手后同 socket 收发。
 //!
 //! 覆盖：握手一致性 / PIN 门控 / 视频分片 / 输入 / 音频 / 单端口四流 /
-//!       跨会话拒绝 / 抖动缓冲 / 缺片重组 / TOFU 信任状态机。
+//!       跨会话拒绝 / 抖动缓冲 / 缺片重组 / TOFU / 重接受与保活。
 
 use hermitix_audio::{frame_from_bytes, frame_to_bytes, AudioJitterBuffer, AUDIO_FRAME_SAMPLES};
-use hermitix_core::InputEvent;
+use hermitix_core::{HermitixError, InputEvent};
 use hermitix_crypto::{derive_session_keys, IdentityKeypair};
 use hermitix_session::{HandshakeInitiator, HandshakeResponder, SessionContext, TrustStore};
 use hermitix_transport::secure::{
@@ -183,7 +183,7 @@ fn it03_secure_video_two_fragments_roundtrip() {
 
 // ---------------------------------------------------------------- IT-04
 
-/// IT-04：输入事件四类（移动/按键/滚轮/键盘）加密往返。
+/// IT-04：输入事件五类（移动/按键/滚轮/键盘/保活）加密往返。
 #[test]
 fn it04_input_events_roundtrip() {
     let (host_ctx, client_ctx) = paired_sessions();
@@ -199,6 +199,7 @@ fn it04_input_events_roundtrip() {
         InputEvent::MouseButton { button: 2, down: false },
         InputEvent::Scroll { dx: 0, dy: -3 },
         InputEvent::Key { key: "F5".into(), down: true },
+        InputEvent::Keepalive,
     ];
     let mut tx = SecureInputSender::shared(Arc::new(tx_sock), client_ctx);
     let mut rx = SecureInputReceiver::detached(host_ctx);
@@ -517,3 +518,117 @@ fn it10_trust_tofu_with_real_handshake() {
     assert_ne!(ctx.peer_pubkey, [0u8; 32]);
     let _ = host_pub;
 }
+// ---------------------------------------------------------------- IT-11
+
+/// IT-11：主机重接受——同一 socket 上先后两个客户端会话。
+/// ① 客户端 A 连接成功后断开；② 向主机 socket 注入残留包（旧会话密文尾巴）；
+/// ③ 客户端 B 再连接——必须成功（主机容错 accept 不被残留包卡死）。
+#[test]
+fn it11_host_reaccepts_sequential_sessions() {
+    let port = {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port()
+    };
+    let responder = HandshakeResponder::with_pin("111111").unwrap();
+    let host = thread::spawn(move || {
+        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut names = Vec::new();
+        loop {
+            match responder.accept(&sock) {
+                Ok((ctx, _peer, name)) => {
+                    names.push((hex(&ctx.session_id), name));
+                    if names.len() == 2 {
+                        break names;
+                    }
+                }
+                Err(HermitixError::Protocol(m)) if m.contains("非法 HELLO") => {
+                    continue; // 残留包：容忍（重接受循环的核心语义）
+                }
+                Err(e) => panic!("accept 意外失败: {e}"),
+            }
+        }
+    });
+    thread::sleep(Duration::from_millis(50));
+
+    // 客户端 A：连接成功后立即弃用 socket（模拟断开）。
+    let sock_a = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let _ctx_a = HandshakeInitiator::with_pin("111111")
+        .unwrap()
+        .handshake(&sock_a, &format!("127.0.0.1:{port}"), "客户端A")
+        .unwrap();
+
+    // 残留包：用 A 的旧会话发一个输入帧尾巴到主机 socket（模拟旧密文尾巴）。
+    // 主机 accept 读到它必须判「非法 HELLO」并继续等。
+    let garbage = [b'X'; 40];
+    let _ = sock_a.send_to(&garbage, format!("127.0.0.1:{port}"));
+
+    // 客户端 B：必须能正常建立第二会话。
+    let sock_b = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let ctx_b = HandshakeInitiator::with_pin("111111")
+        .unwrap()
+        .handshake(&sock_b, &format!("127.0.0.1:{port}"), "客户端B")
+        .unwrap();
+
+    let names = host.join().unwrap();
+    assert_eq!(names.len(), 2);
+    assert_eq!(names[0].1, "客户端A");
+    assert_eq!(names[1].1, "客户端B");
+    assert_ne!(names[0].0, hex(&ctx_b.session_id), "两次会话 ID 必须不同");
+}
+
+/// IT-12：accept 尊重调用方读超时，常驻 Host 可周期性响应停止标志。
+#[test]
+fn it12_accept_honors_socket_read_timeout() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .unwrap();
+    let responder = HandshakeResponder::new().unwrap();
+    let started = std::time::Instant::now();
+    let err = responder
+        .accept(&socket)
+        .err()
+        .expect("无 HELLO 时必须按 socket 超时返回");
+    assert!(matches!(err, HermitixError::Network(_)), "实际错误: {err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "accept 不得覆盖调用方超时并永久阻塞"
+    );
+}
+
+
+/// IT-13：旧会话的 Keepalive 密文不能通过新会话认证；当前会话心跳正常往返。
+#[test]
+fn it13_stale_session_keepalive_rejected() {
+    let (_old_host, old_client) = paired_sessions();
+    let (new_host, new_client) = paired_sessions();
+    let old_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+    let new_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+    let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx_sock
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
+    let mut rx = SecureInputReceiver::detached(new_host);
+    let mut buf = [0u8; 1024];
+
+    let mut old_tx = SecureInputSender::shared(old_sock, old_client);
+    old_tx.send(&InputEvent::Keepalive, &target).unwrap();
+    let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+    assert!(
+        rx.feed_packet(&buf[..n]).is_none(),
+        "旧会话 Keepalive 不得被新会话接受或用于续期"
+    );
+
+    let mut new_tx = SecureInputSender::shared(new_sock, new_client);
+    new_tx.send(&InputEvent::Keepalive, &target).unwrap();
+    let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+    assert_eq!(
+        rx.feed_packet(&buf[..n]),
+        Some(InputEvent::Keepalive),
+        "当前会话 Keepalive 必须正常解密"
+    );
+}
+
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }

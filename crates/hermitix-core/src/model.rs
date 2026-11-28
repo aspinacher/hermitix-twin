@@ -53,6 +53,8 @@ pub enum InputEvent {
     Scroll { dx: i32, dy: i32 },
     /// 键盘按键：key 为键名字符串，down=true 按下。
     Key { key: String, down: bool },
+    /// 保活心跳（客户端每 2s 发送；注入器忽略，仅用于主机对端存活检测）。
+    Keepalive,
 }
 
 /// 视频帧头（原始二进制布局见 consts::FRAME_HEADER_LEN）。

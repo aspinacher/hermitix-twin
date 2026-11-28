@@ -407,7 +407,14 @@ impl App {
                 self.page.set(PAGE_WATCH);
                 self.stack.set_visible_child_name(PAGE_WATCH);
             }
-            UiMessage::Phase(Phase::Connecting { .. }) | UiMessage::Phase(Phase::HostWaiting) => {}
+            UiMessage::Phase(Phase::HostWaiting) => {
+                self.header_status.set_text("主机 · 等待连接");
+                self.host_status.set_text("客户端已断开，等待下一个连接…");
+                self.host_detail.set_text("共享服务仍在运行；可让原客户端重连，或由新客户端输入配对码连接。");
+                self.host_overlay_hint.set_text("等待客户端连接…");
+                self.host_stats.set_text("");
+            }
+            UiMessage::Phase(Phase::Connecting { .. }) => {}
             UiMessage::Pin(p) => self.host_pin.set_text(&p),
             UiMessage::Failed(kind, m) => self.on_failed(kind, &m),
             UiMessage::Status(s) => {

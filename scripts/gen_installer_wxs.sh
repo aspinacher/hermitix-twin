@@ -14,6 +14,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 BUNDLE=${1:-$(ls -d dist/hermitix-twin-*-win64 | head -1)}
 OUT=${2:-packaging/windows/hermitix.wxs}
+TMP_OUT="${OUT}.tmp"
+trap 'rm -f "$TMP_OUT"' EXIT
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 [[ -d $BUNDLE ]] || { echo "bundle 不存在: $BUNDLE（先跑 scripts/make_windows_bundle.sh）" >&2; exit 1; }
 
@@ -145,7 +147,11 @@ emit_dirs() {
     echo "    </Component>"
     echo "  </Fragment>"
     echo "</Wix>"
-} > "$OUT"
+} > "$TMP_OUT"
+
+# 完整生成后再原子替换，避免中断留下截断的 WXS。
+mv -f "$TMP_OUT" "$OUT"
+trap - EXIT
 
 echo "生成 $OUT"
 echo "  版本 $VERSION.0 / UpgradeCode {$UPGRADE_CODE} / $(grep -c '<Component ' "$OUT") 个 Component"

@@ -51,6 +51,9 @@ impl Injector {
                         .map_err(|e| HermitixError::Input(format!("纵向滚动失败: {e}")))?;
                 }
             }
+            InputEvent::Keepalive => {
+                // 心跳：不注入任何系统输入，仅被主机的对端存活检测消费。
+            }
             InputEvent::Key { key, down } => {
                 let k = key_from_name(key)
                     .ok_or_else(|| HermitixError::InvalidArgument(format!("未知键名: {key}")))?;

@@ -219,11 +219,11 @@ impl HandshakeResponder {
 
     /// 接受握手，返回（会话上下文，对端地址，客户端设备名）。
     ///
+    /// 尊重调用方预设的 socket 读超时：默认阻塞等待；常驻 Host 可设置短超时，
+    /// 周期性检查停止标志，避免“停止共享”卡在等待 HELLO。
     /// 客户端配对码错误（校验往返解不开）时返回 [`HermitixError::PinMismatch`]，
     /// 主机不会进入串流状态。
     pub fn accept(&self, socket: &UdpSocket) -> Result<(SessionContext, String, String)> {
-        socket.set_read_timeout(None)
-            .map_err(|e| HermitixError::Network(e.to_string()))?;
         let mut buf = [0u8; 512];
         let (n, from) = socket.recv_from(&mut buf)
             .map_err(|e| HermitixError::Network(format!("等待 HELLO 失败: {e}")))?;
