@@ -1,6 +1,6 @@
 # Hermitix Twin UI 手动验收清单（v0.2.0 交互）
 
-> 当前验收制品：`dist/hermitix-twin-v0.3.1-win64-portable.zip`（v0.3.1 现场报障修复版，39 文件）。完整解压后进入 `hermitix-twin-0.3.1-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。
+> 当前验收制品：`dist/hermitix-twin-v0.3.2-win64-portable.zip`（v0.3.2 三项现场修复版：C 盘禁写路径治理 + GPU 虚拟适配器纯色修复 + GPU 纯性质检/UI 帧合并，39 文件）。完整解压后进入 `hermitix-twin-0.3.2-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
 > 自动验证基线：全 workspace 130/130；真实 Runtime 闭环验证无效 GPU 自动回退 CPU、主机预览与客户端非全黑首帧、原客户端不重新握手收到热更新后的 640×360 画面、**观看中断线自动重连**；真实 Media Foundation 回环覆盖 320×240 → 640×360。ZIP 校验结果与 SHA-256 见文末“本轮制品记录”。
 > **v0.2.7 待真人验收项**：两台 Windows 执行 B3/B4/B9、C3/C9/C10 和 D6～D13，确认跨机首帧、发现列表稳定性、实体 GPU 选择、设置交互、按键远端注入和窗口行为；同时回归 B7/B8/C8/D5。观看中断线后的自动重连仍未实现。
 > **v0.2.8 新增待验收项**：A5（启动只出现一个窗口——此前发布 exe 为 CONSOLE 子系统，会额外弹一个控制台窗口，已修）、D14～D16（底部状态栏与日志面板：默认折叠、可手动展开/收起，按级别着色并自动滚到底）。
@@ -104,6 +104,14 @@
 | F6 | 本机自动验证边界 | 真实桌面 E2E 通过不代表用户双机 GTK 页面已验收；B3/B4/B9、C3/C9 必须真人复测 |
 
 ## 本轮制品记录
+
+- 文件：`dist/hermitix-twin-v0.3.2-win64-portable.zip`（v0.3.2）
+- 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.2-win64/`。
+- 大小：16,014,071 bytes；ZIP 完整性 unzip -t 通过（首条目 `hermitix-twin-0.3.2-win64/`）。
+- SHA-256：`930d901e9e2b4fe4ecf93e5066c952d8d5a6159e5288e7225ea8dcdd07f255c6`。
+- MSI：`dist/hermitix-twin-v0.3.2-x64.msi`（12,443,648 bytes；SHA-256 `12d26694c76ac012619cb1467d5c5a9c4f4f2e3f588a389107d8ae20e1f868a9`；per-user、可选安装位置；未签名，RK-05 待证书）。
+- 状态：本地已生成；Gitee Release 附件上传待 GITEE_TOKEN（脚本 exit 42 前已完成 manifest/tag/main 推送）。
+- 本版特有验证：全 workspace 149/149（新增 6 个 `gpu_adapter_plan` 裁决单测）；现场实证：本机 DXGI 枚举含 IDD 虚拟显示适配器（向日葵/AweSun），v0.3.2 起会标注并不再被选为桌面复制源。
 
 - 文件：`dist/hermitix-twin-v0.3.1-win64-portable.zip`（v0.3.1）
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.1-win64/`。

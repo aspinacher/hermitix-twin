@@ -1399,7 +1399,8 @@ fn host_gpu_loop(
                 if !uniform_alerted && uniform_desktop_alert(since.elapsed().as_millis() as u64) {
                     uniform_alerted = true;
                     let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "GPU 采集画面已持续 2 秒为纯色——所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏；请检查设置页「显卡/显示器」选择，画面本身在如实推流"
+                        "GPU 采集画面已持续 2 秒为纯色（显卡 #{} 输出 {}）——所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏；请检查设置页「显卡/显示器」选择，画面本身在如实推流",
+                        pipe.adapter_index, pipe.output_index
                     )));
                 }
             } else {
