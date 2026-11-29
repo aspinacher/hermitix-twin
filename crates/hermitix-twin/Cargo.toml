@@ -30,6 +30,8 @@ serde_json.workspace = true
 ureq = "2"
 # 制品 SHA-256 校验。
 sha2 = "0.10"
+# 暂存解压（发布 zip 为 deflate，用标准库解压）。
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 # Windows 资源嵌入（图标/版本信息），见 build.rs。

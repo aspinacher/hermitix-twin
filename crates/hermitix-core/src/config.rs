@@ -70,6 +70,9 @@ pub struct Config {
     /// 更新通道：stable / beta（beta 制品线尚未开放，仅预留）。
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    /// 上次成功检查更新的 Unix  epoch 秒（0 = 从未检查；启动据此判定周期是否到期）。
+    #[serde(default)]
+    pub last_update_check: u64,
 }
 
 fn default_audio_enabled() -> bool {
@@ -123,6 +126,7 @@ impl Default for Config {
             update_interval_hours: default_update_interval_hours(),
             auto_download: false,
             update_channel: default_update_channel(),
+            last_update_check: 0,
         }
     }
 }
@@ -181,6 +185,13 @@ mod tests {
         assert_eq!(cfg.update_interval_hours, 24);
         assert!(!cfg.auto_download);
         assert_eq!(cfg.update_channel, "stable");
+        assert_eq!(cfg.last_update_check, 0);
+        // roundtrip 保持 last_update_check（设置页“上次检查”的数据源）。
+        let mut cfg2 = cfg.clone();
+        cfg2.last_update_check = 1_700_000_000;
+        let json = serde_json::to_string(&cfg2).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.last_update_check, 1_700_000_000);
     }
 
     #[test]

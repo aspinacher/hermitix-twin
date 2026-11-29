@@ -11,6 +11,7 @@
 //! 不是外部进程；本文件只是其 UI 接线。
 
 use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
+use crate::updater::{self, UpdatePhase};
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, CssProvider,
@@ -23,6 +24,8 @@ use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// 页面标识（Stack 子项名）。
@@ -79,6 +82,14 @@ struct App {
 
     // ---- 更新（设置页「更新」分区状态）----
     update_status: Label,
+    /// 周期检查线程停止标志（设置页改周期/仅手动时换新停旧）。
+    update_stop: RefCell<Arc<std::sync::atomic::AtomicBool>>,
+    /// 最近一次检查时间戳（Unix 秒；与 config.last_update_check 同步）。
+    last_check: Arc<std::sync::atomic::AtomicU64>,
+    /// 检查/下载任务在飞标志：防止周期线程与手动按钮重复触发。
+    update_busy: Arc<AtomicBool>,
+    /// 最近一次已知的最新版本（设置页「最新版本」行与下载按钮联动的数据源）。
+    latest_known: RefCell<Option<String>>,
 }
 
 type AppRef = Rc<App>;
@@ -127,6 +138,7 @@ pub fn build(app: &Application, config: Config) {
     stack.set_hexpand(true);
 
     let audio_enabled = Cell::new(config.audio_enabled);
+    let last_update_check = config.last_update_check;
     let app = Rc::new(App {
         config: RefCell::new(config),
         stack: stack.clone(),
@@ -167,6 +179,10 @@ pub fn build(app: &Application, config: Config) {
         volume_scale: Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.05),
 
         update_status: Label::new(None),
+        update_stop: RefCell::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
+        last_check: Arc::new(AtomicU64::new(last_update_check)),
+        update_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        latest_known: RefCell::new(None),
     });
     app.host_audio.set_active(audio_enabled.get());
     app.client_audio.set_active(audio_enabled.get());
@@ -252,6 +268,12 @@ pub fn build(app: &Application, config: Config) {
             app_msg.handle_message(msg, &weak_pic);
         }
     });
+
+    // ---- 自动更新周期检查线程（interval=0 仅手动；启动即查一次见 spawn_update_thread）----
+    if let Some(tx) = app.tx.borrow().as_ref() {
+        let _ = tx.send_blocking(UiMessage::Update(UpdatePhase::Idle));
+    }
+    app.spawn_update_thread();
 
     // ---- 设备发现定时器（客户端页可见且 auto_discover 时生效；进程内 mdns-sd）----
     let app_disc = app.clone();
@@ -438,6 +460,83 @@ impl App {
         self.client_error.set_text(&format!("{prefix} {msg}"));
     }
 
+    // ---- 自动更新（impl App 方法）----
+
+    /// （重）启动周期检查线程：停旧起新；interval=0 表示仅手动（线程即退）。
+    /// 启动时若从未检查或已到期，先查一次；之后每 interval 小时一次，
+    /// 每 60s 分段睡眠以便及时响应停止标志（设置页改周期立即生效）。
+    fn spawn_update_thread(&self) {
+        let old = self.update_stop.borrow().clone();
+        old.store(true, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.update_stop.borrow_mut() = stop.clone();
+
+        let interval_hours = self.config.borrow().update_interval_hours;
+        if interval_hours == 0 {
+            return; // 仅手动检查
+        }
+        let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
+            return;
+        };
+        let busy = self.update_busy.clone();
+        let last_check = self.last_check.clone();
+        let auto_download = self.config.borrow().auto_download;
+        std::thread::spawn(move || {
+            let now = updater::unix_now();
+            let last = last_check.load(Ordering::SeqCst);
+            if updater::due_for_check(last, interval_hours, now) {
+                check_once(&tx, &busy, &last_check, auto_download);
+            }
+            let period = interval_hours as u64 * 3600;
+            let mut waited = 0u64;
+            while waited < period {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(60));
+                waited += 60;
+            }
+            if !stop.load(Ordering::SeqCst) {
+                check_once(&tx, &busy, &last_check, auto_download);
+            }
+        });
+    }
+
+    /// 手动触发一次检查（设置页「立即检查更新」按钮）。
+    fn check_update_now(&self) {
+        if self.update_busy.swap(true, Ordering::SeqCst) {
+            self.update_status.set_text("正在检查或下载更新，请稍候…");
+            return;
+        }
+        let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
+            self.update_busy.store(false, Ordering::SeqCst);
+            return;
+        };
+        let busy = self.update_busy.clone();
+        let last_check = self.last_check.clone();
+        let auto_download = self.config.borrow().auto_download;
+        std::thread::spawn(move || {
+            check_once(&tx, &busy, &last_check, auto_download);
+        });
+    }
+
+    /// 手动触发下载（设置页「下载并更新」按钮）；发现新版本且勾选自动下载时由检查线程调用。
+    /// busy 已占用则提示，避免与周期检查/另一个下载并发写同一文件。
+    fn download_update_now(&self) {
+        if self.update_busy.swap(true, Ordering::SeqCst) {
+            self.update_status.set_text("正在检查或下载更新，请稍候…");
+            return;
+        }
+        let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
+            self.update_busy.store(false, Ordering::SeqCst);
+            return;
+        };
+        let busy = self.update_busy.clone();
+        std::thread::spawn(move || {
+            download_once(&tx, &busy);
+        });
+    }
+
     fn handle_message(&self, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
@@ -516,9 +615,26 @@ impl App {
             UiMessage::AudioLevel(ms) => self
                 .watch_audio_info
                 .set_text(&format!("播放中 · 缓冲 {ms}ms")),
-            UiMessage::UpdateStatus(s) => self
-                .update_status
-                .set_text(&s),
+            UiMessage::Update(phase) => {
+                // 缓存「最新版本」供设置页「最新版本」行与下载按钮联动。
+                match &phase {
+                    UpdatePhase::NewAvailable { latest } => {
+                        *self.latest_known.borrow_mut() = Some(latest.clone());
+                    }
+                    UpdatePhase::UpToDate => {
+                        *self.latest_known.borrow_mut() = Some(env!("CARGO_PKG_VERSION").into());
+                    }
+                    _ => {}
+                }
+                self.update_status.set_text(&phase.describe());
+            }
+            UiMessage::UpdateCheckStamp(ts) => {
+                self.last_check.store(ts, Ordering::SeqCst);
+                self.config.borrow_mut().last_update_check = ts;
+                if let Err(e) = self.config.borrow().save() {
+                    eprintln!("[update] 保存 last_update_check 失败: {e}");
+                }
+            }
             UiMessage::Error(e) => {
                 if self.page.get() == PAGE_WATCH {
                     self.watch_stats.set_text(&format!("⚠ {e}"));
@@ -551,6 +667,62 @@ impl App {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- 自动更新（线程侧）
+
+/// 执行一次检查（线程入口）：Checking → 结果 → 回写时间戳；auto_download 时接下载。
+/// busy 占用的释放统一放在本函数出口（含自动下载路径），调用方进入前已 swap 占用。
+fn check_once(
+    tx: &async_channel::Sender<UiMessage>,
+    busy: &AtomicBool,
+    last_check: &AtomicU64,
+    auto_download: bool,
+) {
+    let _ = tx.send_blocking(UiMessage::Update(UpdatePhase::Checking));
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let phase = updater::check_update(&current);
+    let _ = tx.send_blocking(UiMessage::Update(phase.clone()));
+    // 检查结束（无论成败）都记录时间戳：失败也写，避免每次启动反复重试。
+    let now = updater::unix_now();
+    last_check.store(now, Ordering::SeqCst);
+    let _ = tx.send_blocking(UiMessage::UpdateCheckStamp(now));
+    if matches!(phase, UpdatePhase::NewAvailable { .. }) && auto_download {
+        download_once(tx, busy);
+    }
+    busy.store(false, Ordering::SeqCst);
+}
+
+/// 下载 + 校验 + 暂存（线程入口）：进度/失败经 UiMessage 回主线程；
+/// 出口统一释放 busy（本函数不自行占用，进入前调用方已占用）。
+fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &AtomicBool) {
+    let send = |phase: &UpdatePhase| {
+        let _ = tx.send_blocking(UiMessage::Update(phase.clone()));
+    };
+    // 下载需要资产直链：重新拉清单（检查结果只带版本号，不带 URL）。
+    let asset = match updater::Manifest::fetch(updater::MANIFEST_URL).and_then(|m| {
+        m.win64_asset()
+            .cloned()
+            .ok_or_else(|| hermitix_core::HermitixError::Protocol("更新清单中没有 Windows 制品".into()))
+    }) {
+        Ok(a) => a,
+        Err(e) => {
+            send(&UpdatePhase::Failed {
+                reason: e.to_string(),
+            });
+            busy.store(false, Ordering::SeqCst);
+            return;
+        }
+    };
+    match updater::download_and_verify(&asset, &mut |p| send(&p)) {
+        Ok(_staging) => {
+            // Staged 文案已由 on_phase 发出；U3 落地退出-替换-重启后再补「应用」入口。
+        }
+        Err(e) => send(&UpdatePhase::Failed {
+            reason: e.to_string(),
+        }),
+    }
+    busy.store(false, Ordering::SeqCst);
 }
 
 // ---------------------------------------------------------------- P1 角色首屏
@@ -1039,6 +1211,23 @@ fn setting_row(form: &Box, label: &str, widget: &impl IsA<gtk4::Widget>) -> Box 
     row
 }
 
+/// 「上次检查」文案：epoch 秒 → 本地无关的相对时长（尚未引入时区/日历依赖）。
+fn describe_last_check(ts: u64) -> String {
+    if ts == 0 {
+        return "从未检查".into();
+    }
+    let elapsed = updater::unix_now().saturating_sub(ts);
+    if elapsed < 90 {
+        "刚刚".into()
+    } else if elapsed < 3600 {
+        format!("{} 分钟前", elapsed / 60)
+    } else if elapsed < 86_400 {
+        format!("{} 小时前", elapsed / 3600)
+    } else {
+        format!("{} 天前", elapsed / 86_400)
+    }
+}
+
 fn parse_bounded_number(text: &str, label: &str, min: u32, max: u32) -> Result<u32, String> {
     let value = text
         .trim()
@@ -1344,6 +1533,106 @@ fn open_settings(app: &AppRef) {
     let jitter_val = Label::new(None);
     drop(cfg);
 
+    // ---- 更新分区（自动更新）----
+    let update_title = Label::new(Some("自动更新"));
+    update_title.set_xalign(0.0);
+    update_title.set_css_classes(&["role-title"]);
+    form.append(&update_title);
+    let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    setting_row(&form, "当前版本", &current_label);
+    let latest_label = Label::new(Some("未检查"));
+    setting_row(&form, "最新版本", &latest_label);
+    let last_check_label = Label::new(Some(&describe_last_check(app.last_check.load(Ordering::SeqCst))));
+    setting_row(&form, "上次检查", &last_check_label);
+    let interval_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("0", "仅手动检查"),
+        ("1", "每 1 小时"),
+        ("6", "每 6 小时"),
+        ("12", "每 12 小时"),
+        ("24", "每 24 小时（默认）"),
+        ("168", "每 7 天"),
+    ] {
+        interval_combo.append(Some(id), label);
+    }
+    {
+        let cfg = app.config.borrow();
+        interval_combo.set_active_id(Some(&cfg.update_interval_hours.to_string()));
+        if interval_combo.active().is_none() {
+            interval_combo.set_active_id(Some("24"));
+        }
+    }
+    setting_row(&form, "检查周期", &interval_combo);
+    let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
+    auto_dl_check.set_active(app.config.borrow().auto_download);
+    form.append(&auto_dl_check);
+    let update_btn_row = Box::new(Orientation::Horizontal, 8);
+    let check_btn = Button::with_label("立即检查更新");
+    let download_btn = Button::with_label("下载并更新");
+    download_btn.set_visible(false);
+    update_btn_row.append(&check_btn);
+    update_btn_row.append(&download_btn);
+    form.append(&update_btn_row);
+    let status_label = app.update_status.clone();
+    status_label.set_wrap(true);
+    status_label.set_xalign(0.0);
+    status_label.set_max_width_chars(48);
+    if status_label.text().is_empty() {
+        status_label.set_text("尚未检查更新");
+    }
+    form.append(&status_label);
+    // 弹窗存活期轮询：检查/下载在后台线程跑（状态经 UiMessage 直达 status_label），
+    // 这里只把「最新版本」行与下载按钮联动到 App 缓存；控件销毁即停。
+    {
+        let app_poll = app.clone();
+        let weak_latest = latest_label.downgrade();
+        let weak_last = last_check_label.downgrade();
+        let weak_btn = download_btn.downgrade();
+        glib::timeout_add_local(Duration::from_millis(1000), move || {
+            let (Some(latest), Some(last), Some(btn)) =
+                (weak_latest.upgrade(), weak_last.upgrade(), weak_btn.upgrade())
+            else {
+                return glib::ControlFlow::Break;
+            };
+            let known = app_poll.latest_known.borrow().clone();
+            let current = env!("CARGO_PKG_VERSION").to_string();
+            let newer = known
+                .as_deref()
+                .map(|v| updater::version_newer(v, &current))
+                .unwrap_or(false);
+            match &known {
+                Some(v) => latest.set_text(&format!("v{v}")),
+                None => latest.set_text("未检查"),
+            }
+            let busy = app_poll.update_busy.load(Ordering::SeqCst);
+            btn.set_visible(newer);
+            btn.set_sensitive(newer && !busy);
+            last.set_text(&describe_last_check(app_poll.last_check.load(Ordering::SeqCst)));
+            glib::ControlFlow::Continue
+        });
+    }
+    {
+        let app_btn = app.clone();
+        check_btn.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let app_btn2 = app_btn.clone();
+            let b2 = b.clone();
+            // 300ms 后恢复按钮（检查本身是异步线程， busy 未起效前给视觉反馈即可）。
+            glib::timeout_add_local(Duration::from_millis(300), move || {
+                b2.set_sensitive(true);
+                glib::ControlFlow::Break
+            });
+            app_btn2.update_status.set_text("正在检查更新…");
+            app_btn2.check_update_now();
+        });
+        let app_dl = app.clone();
+        let download_btn2 = download_btn.clone();
+        download_btn2.connect_clicked(move |_| {
+            app_dl.update_status.set_text("正在下载更新…");
+            app_dl.download_update_now();
+        });
+    }
+
     let error_label = Label::new(None);
     error_label.set_wrap(true);
     error_label.set_xalign(0.0);
@@ -1409,6 +1698,10 @@ fn open_settings(app: &AppRef) {
                 };
                 let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
                 jitter_val.set_text(&format!("{jitter_ms} ms"));
+                let update_interval_hours = interval_combo
+                    .active_id()
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .unwrap_or(24);
                 {
                     let mut cfg = app.config.borrow_mut();
                     cfg.device_name = name_entry.text().trim().to_string();
@@ -1428,6 +1721,8 @@ fn open_settings(app: &AppRef) {
                     cfg.single_instance = single_check.is_active();
                     cfg.minimize_on_close = close_check.is_active();
                     cfg.jitter_ms = jitter_ms;
+                    cfg.update_interval_hours = update_interval_hours;
+                    cfg.auto_download = auto_dl_check.is_active();
                     cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
                 }
                 let video = VideoSettings::from(&*app.config.borrow());
@@ -1438,6 +1733,21 @@ fn open_settings(app: &AppRef) {
                 app.host_audio.set_active(app.config.borrow().audio_enabled);
                 app.client_audio
                     .set_active(app.config.borrow().audio_enabled);
+                // 周期改动即时生效（停旧线程起新线程）。
+                app.spawn_update_thread();
+                // 勾选自动下载且已知有新版本：立即触发一次下载。
+                let known_newer = app
+                    .latest_known
+                    .borrow()
+                    .as_deref()
+                    .map(|v| updater::version_newer(v, env!("CARGO_PKG_VERSION")))
+                    .unwrap_or(false);
+                if app.config.borrow().auto_download
+                    && known_newer
+                    && !app.update_busy.load(Ordering::SeqCst)
+                {
+                    app.download_update_now();
+                }
                 Ok(())
             })();
             if let Err(message) = result {
@@ -1618,7 +1928,7 @@ fn show_about(app: &AppRef) {
     let ver = Label::new(Some(concat!(
         "版本 ",
         env!("CARGO_PKG_VERSION"),
-        " · 协议 v1 · 单端口 48010"
+        " · 协议 v1"
     )));
     ver.set_css_classes(&["muted"]);
     let desc = Label::new(Some(

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 
 /// 清单固定来源：仓库 `dist/manifest.json`（git raw 302 后匿名可读，
 /// ureq 默认跟随跳转；内容与 Release 附件中的 manifest 保持同步）。
@@ -124,7 +125,7 @@ fn is_semver(v: &str) -> bool {
 pub fn download_asset(
     asset: &Asset,
     dest: &Path,
-    on_progress: impl Fn(u64, u64),
+    mut on_progress: impl FnMut(u64, u64),
 ) -> Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
@@ -188,6 +189,142 @@ pub fn verify_asset(path: &Path, expected_sha256: &str) -> Result<()> {
 
 fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 更新状态机（与《自动更新机制详细设计》4.2 一致；UI 文案单点映射见 describe）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdatePhase {
+    /// 未开始（未检查 / 已取消）。
+    Idle,
+    /// 正在检查清单。
+    Checking,
+    /// 已是最新版本。
+    UpToDate,
+    /// 发现新版本（latest 版本号）。
+    NewAvailable { latest: String },
+    /// 下载中（已接收字节 / 总字节；总量为 0 表示清单未给 size）。
+    Downloading { recv: u64, total: u64 },
+    /// 下载完成，正在做 SHA-256 校验。
+    Verifying,
+    /// 已下载并校验通过，暂存就绪（等 U3 的退出-替换-重启应用）。
+    Staged { latest: String },
+    /// 失败（中文原因，直接展示给用户）。
+    Failed { reason: String },
+}
+
+impl UpdatePhase {
+    /// 状态 → 用户可见文案（单一映射点，设置页状态标签与主窗口提示同源）。
+    pub fn describe(&self) -> String {
+        match self {
+            UpdatePhase::Idle => "尚未检查更新".into(),
+            UpdatePhase::Checking => "正在检查更新…".into(),
+            UpdatePhase::UpToDate => {
+                format!("已是最新版本 v{}", env!("CARGO_PKG_VERSION"))
+            }
+            UpdatePhase::NewAvailable { latest } => {
+                format!("发现新版本 v{latest}（当前 v{}）", env!("CARGO_PKG_VERSION"))
+            }
+            UpdatePhase::Downloading { recv, total } => {
+                if *total > 0 {
+                    let pct = (recv * 100 / total).min(100);
+                    format!("下载中 {pct}%（{:.1}/{:.1} MB）", *recv as f64 / 1048576.0, *total as f64 / 1048576.0)
+                } else {
+                    format!("下载中 {:.1} MB", *recv as f64 / 1048576.0)
+                }
+            }
+            UpdatePhase::Verifying => "正在校验完整性…".into(),
+            UpdatePhase::Staged { latest } => {
+                format!("v{latest} 已下载并通过校验，暂存就绪")
+            }
+            UpdatePhase::Failed { reason } => format!("更新失败：{reason}"),
+        }
+    }
+}
+
+/// 当前 Unix 秒（上次检查时间戳 / 周期到期判定共用）。
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 周期到期判定：interval_hours = 0 表示仅手动；last = 0 表示从未检查（视为到期）。
+/// 用秒数差值判定，不受跨天/时区影响（设计 D10）。
+pub fn due_for_check(last: u64, interval_hours: u32, now: u64) -> bool {
+    if interval_hours == 0 {
+        return false;
+    }
+    let elapsed = now.saturating_sub(last);
+    elapsed >= interval_hours as u64 * 3600
+}
+
+/// 执行一次检查：拉清单 → 比较版本 → 结构化状态。
+/// 网络/协议/清单解析失败统一为 Failed{中文原因}（UI 不再需要分辨错误类型）。
+pub fn check_update(current: &str) -> UpdatePhase {
+    match Manifest::fetch(MANIFEST_URL) {
+        Ok(manifest) => {
+            if manifest.has_newer_than(current) {
+                UpdatePhase::NewAvailable { latest: manifest.latest.clone() }
+            } else {
+                UpdatePhase::UpToDate
+            }
+        }
+        Err(e) => UpdatePhase::Failed { reason: e.to_string() },
+    }
+}
+
+/// 下载 + 校验全链路：zip 落 `%TEMP%/hermitix-update/`，SHA-256 通过后解压到 staging/。
+/// `on_phase` 用于把 Downloading / Verifying / Staged / Failed 送回 UI。
+pub fn download_and_verify(
+    asset: &Asset,
+    on_phase: &mut dyn FnMut(UpdatePhase),
+) -> Result<std::path::PathBuf> {
+    let dest = download_dir().join(&asset.name);
+    let mut last_emit = std::time::Instant::now();
+    on_phase(UpdatePhase::Downloading { recv: 0, total: asset.size_bytes });
+    download_asset(asset, &dest, |recv, total| {
+        // 节流：每 250ms 或完成时回一次，避免 UI 被刷爆。
+        if last_emit.elapsed() >= Duration::from_millis(250) || recv >= total {
+            last_emit = std::time::Instant::now();
+            on_phase(UpdatePhase::Downloading { recv, total });
+        }
+    })?;
+    on_phase(UpdatePhase::Verifying);
+    verify_asset(&dest, &asset.sha256)?;
+    let staging = download_dir().join("staging");
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    extract_zip(&dest, &staging)?;
+    on_phase(UpdatePhase::Staged { latest: latest_of(&asset.name) });
+    Ok(staging)
+}
+
+/// 从制品名解出版本号（`hermitix-twin-v0.3.0-win64-portable.zip` → `0.3.0`）。
+fn latest_of(name: &str) -> String {
+    name.split('-')
+        .find_map(|part| part.strip_prefix('v'))
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// 更新工作目录：`%TEMP%/hermitix-update/`（设计 5.4）。
+pub fn download_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("hermitix-update")
+}
+
+/// 解压 zip 到目标目录（zip crate，deflate 即发布包实际压缩方式）。
+fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<()> {
+    use hermitix_core::HermitixError;
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| HermitixError::Config(format!("读取 {} 失败: {e}", zip_path.display())))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| HermitixError::Protocol(format!("打开 zip 失败: {e}")))?;
+    archive
+        .extract(dest)
+        .map_err(|e| HermitixError::Config(format!("解压到 {} 失败: {e}", dest.display())))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -290,5 +427,49 @@ mod tests {
         );
         assert!(is_semver(&manifest.latest));
         assert!(manifest.win64_asset().is_some());
+    }
+
+    #[test]
+    fn phase_describe_maps_every_state_to_user_text() {
+        assert!(UpdatePhase::Checking.describe().contains("正在检查"));
+        assert!(UpdatePhase::UpToDate.describe().contains("已是最新版本"));
+        assert!(UpdatePhase::NewAvailable { latest: "0.3.0".into() }
+            .describe()
+            .contains("发现新版本 v0.3.0"));
+        assert!(
+            UpdatePhase::Downloading { recv: 5_242_880, total: 10_485_760 }
+                .describe()
+                .contains("下载中 50%")
+        );
+        assert!(UpdatePhase::Verifying.describe().contains("校验"));
+        assert!(UpdatePhase::Staged { latest: "0.3.0".into() }
+            .describe()
+            .contains("暂存就绪"));
+        let failed = UpdatePhase::Failed { reason: "网络不可达".into() };
+        assert!(failed.describe().starts_with("更新失败：网络不可达"));
+    }
+
+    #[test]
+    fn due_for_check_respects_interval_and_never_checked() {
+        let now = 1_700_000_000;
+        // 0 = 仅手动：任何情况都不自动查。
+        assert!(!due_for_check(0, 0, now));
+        assert!(!due_for_check(now - 999_999, 0, now));
+        // 从未检查（last=0）视为到期。
+        assert!(due_for_check(0, 24, now));
+        // 24h 周期：23h59m 不到期，正好 24h 到期。
+        assert!(!due_for_check(now - 24 * 3600 + 60, 24, now));
+        assert!(due_for_check(now - 24 * 3600, 24, now));
+        // 时钟回拨（last 在未来）不会误判为到期。
+        assert!(!due_for_check(now + 3600, 1, now));
+    }
+
+    #[test]
+    fn latest_of_extracts_version_from_asset_name() {
+        assert_eq!(
+            latest_of("hermitix-twin-v0.3.0-win64-portable.zip"),
+            "0.3.0"
+        );
+        assert_eq!(latest_of("hermitix-twin-v1.2.3-win64-portable.zip"), "1.2.3");
     }
 }
