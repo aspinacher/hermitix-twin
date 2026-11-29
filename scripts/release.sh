@@ -97,7 +97,7 @@ if [[ -f dist/manifest.json ]]; then
     if ! awk -v a="$CURRENT_LATEST" -v b="$VERSION" 'BEGIN{
       split(a,x,"."); split(b,y,".");
       for(i=1;i<=3;i++){ if(x[i]+0<y[i]+0) exit 0; if(x[i]+0>y[i]+0) exit 1 }
-      exit 1
+      exit 0
     }'; then
       die "manifest.latest=$CURRENT_LATEST 高于新版本 $VERSION（版本号只进不退，改版本请升号）"
     fi
