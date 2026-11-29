@@ -277,6 +277,7 @@ pub fn build(app: &Application, config: Config) {
     // ---- ☰ 主菜单（常驻：设置 / 关于 / 退出）----
     let menu = gio::Menu::new();
     menu.append(Some("设置…"), Some("win.settings"));
+    menu.append(Some("检查更新…"), Some("win.update"));
     menu.append(Some("诊断…"), Some("win.diag"));
     menu.append(Some("关于 Hermitix Twin"), Some("win.about"));
     menu.append(Some("退出"), Some("win.quit"));
@@ -408,6 +409,15 @@ pub fn build(app: &Application, config: Config) {
     let act_settings = gio::SimpleAction::new("settings", None);
     act_settings.connect_activate(move |_, _| open_settings(&a_settings));
     actions.add_action(&act_settings);
+    // 「检查更新…」：打开设置弹窗（更新分区置顶，按钮与配置一步可见）
+    // 并立即触发一次检查——下载/应用按钮按检查结果自动出现。
+    let a_update = app.clone();
+    let act_update = gio::SimpleAction::new("update", None);
+    act_update.connect_activate(move |_, _| {
+        open_settings(&a_update);
+        a_update.check_update_now();
+    });
+    actions.add_action(&act_update);
     let a_about = app.clone();
     let act_diag = gio::SimpleAction::new("diag", None);
     {
@@ -1726,6 +1736,129 @@ fn open_settings(app: &AppRef) {
     scroll.set_child(Some(&form));
     outer.append(&scroll);
 
+    // ---- 更新分区（自动更新）：置顶排放 ----
+    // 用户常找不到更新入口（此前埋在设置最底部，默认 760px 窗口一屏放不下）。
+    // 置顶后打开设置即可见「立即检查更新」与全部更新配置项。
+    let update_title = Label::new(Some("自动更新"));
+    update_title.set_xalign(0.0);
+    update_title.set_css_classes(&["role-title"]);
+    form.append(&update_title);
+    let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    setting_row(&form, "当前版本", &current_label);
+    let latest_label = Label::new(Some("未检查"));
+    setting_row(&form, "最新版本", &latest_label);
+    let last_check_label = Label::new(Some(&describe_last_check(
+        app.last_check.load(Ordering::SeqCst),
+    )));
+    setting_row(&form, "上次检查", &last_check_label);
+    let interval_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("0", "仅手动检查"),
+        ("1", "每 1 小时"),
+        ("6", "每 6 小时"),
+        ("12", "每 12 小时"),
+        ("24", "每 24 小时（默认）"),
+        ("168", "每 7 天"),
+    ] {
+        interval_combo.append(Some(id), label);
+    }
+    {
+        let cfg = app.config.borrow();
+        interval_combo.set_active_id(Some(&cfg.update_interval_hours.to_string()));
+        if interval_combo.active().is_none() {
+            interval_combo.set_active_id(Some("24"));
+        }
+    }
+    setting_row(&form, "检查周期", &interval_combo);
+    let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
+    auto_dl_check.set_active(app.config.borrow().auto_download);
+    form.append(&auto_dl_check);
+    let update_btn_row = Box::new(Orientation::Horizontal, 8);
+    let check_btn = Button::with_label("立即检查更新");
+    let download_btn = Button::with_label("下载并更新");
+    download_btn.set_visible(false);
+    let apply_btn = Button::with_label("应用并重启");
+    apply_btn.set_visible(false);
+    apply_btn.set_css_classes(&["suggested-action"]);
+    update_btn_row.append(&check_btn);
+    update_btn_row.append(&download_btn);
+    update_btn_row.append(&apply_btn);
+    form.append(&update_btn_row);
+    let status_label = app.update_status.clone();
+    status_label.set_wrap(true);
+    status_label.set_xalign(0.0);
+    status_label.set_max_width_chars(48);
+    if status_label.text().is_empty() {
+        status_label.set_text("尚未检查更新");
+    }
+    form.append(&status_label);
+    // 弹窗存活期轮询：检查/下载在后台线程跑（状态经 UiMessage 直达 status_label），
+    // 这里只把「最新版本」行与下载按钮联动到 App 缓存；控件销毁即停。
+    {
+        let app_poll = app.clone();
+        let weak_latest = latest_label.downgrade();
+        let weak_last = last_check_label.downgrade();
+        let weak_btn = download_btn.downgrade();
+        let weak_apply = apply_btn.downgrade();
+        glib::timeout_add_local(Duration::from_millis(1000), move || {
+            let (Some(latest), Some(last), Some(btn), Some(apply)) = (
+                weak_latest.upgrade(),
+                weak_last.upgrade(),
+                weak_btn.upgrade(),
+                weak_apply.upgrade(),
+            ) else {
+                return glib::ControlFlow::Break;
+            };
+            let known = app_poll.latest_known.borrow().clone();
+            let current = env!("CARGO_PKG_VERSION").to_string();
+            let newer = known
+                .as_deref()
+                .map(|v| updater::version_newer(v, &current))
+                .unwrap_or(false);
+            match &known {
+                Some(v) => latest.set_text(&format!("v{v}")),
+                None => latest.set_text("未检查"),
+            }
+            let busy = app_poll.update_busy.load(Ordering::SeqCst);
+            let staged = app_poll.staged_dir.borrow().is_some();
+            btn.set_visible(newer);
+            btn.set_sensitive(newer && !busy);
+            apply.set_visible(staged);
+            apply.set_sensitive(!busy);
+            last.set_text(&describe_last_check(
+                app_poll.last_check.load(Ordering::SeqCst),
+            ));
+            glib::ControlFlow::Continue
+        });
+    }
+    {
+        let app_btn = app.clone();
+        check_btn.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let app_btn2 = app_btn.clone();
+            let b2 = b.clone();
+            // 300ms 后恢复按钮（检查本身是异步线程， busy 未起效前给视觉反馈即可）。
+            glib::timeout_add_local(Duration::from_millis(300), move || {
+                b2.set_sensitive(true);
+                glib::ControlFlow::Break
+            });
+            app_btn2.update_status.set_text("正在检查更新…");
+            app_btn2.check_update_now();
+        });
+        let download_btn2 = download_btn.clone();
+        let app_dl = app.clone();
+        download_btn2.connect_clicked(move |_| {
+            app_dl.update_status.set_text("正在下载更新…");
+            app_dl.download_update_now();
+        });
+        let apply_btn2 = apply_btn.clone();
+        let app_dl = app.clone();
+        apply_btn2.connect_clicked(move |_| {
+            app_dl.update_status.set_text("正在应用更新，即将重启…");
+            app_dl.apply_update_now();
+        });
+    }
+
     let cfg = app.config.borrow();
     let name_entry = Entry::new();
     name_entry.set_text(&cfg.device_name);
@@ -1937,123 +2070,6 @@ fn open_settings(app: &AppRef) {
     setting_row(&form, "音频起播缓冲（ms）", &jitter_row);
     let jitter_val = Label::new(None);
     drop(cfg);
-
-    // ---- 更新分区（自动更新）----
-    let update_title = Label::new(Some("自动更新"));
-    update_title.set_xalign(0.0);
-    update_title.set_css_classes(&["role-title"]);
-    form.append(&update_title);
-    let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
-    setting_row(&form, "当前版本", &current_label);
-    let latest_label = Label::new(Some("未检查"));
-    setting_row(&form, "最新版本", &latest_label);
-    let last_check_label = Label::new(Some(&describe_last_check(app.last_check.load(Ordering::SeqCst))));
-    setting_row(&form, "上次检查", &last_check_label);
-    let interval_combo = ComboBoxText::new();
-    for (id, label) in [
-        ("0", "仅手动检查"),
-        ("1", "每 1 小时"),
-        ("6", "每 6 小时"),
-        ("12", "每 12 小时"),
-        ("24", "每 24 小时（默认）"),
-        ("168", "每 7 天"),
-    ] {
-        interval_combo.append(Some(id), label);
-    }
-    {
-        let cfg = app.config.borrow();
-        interval_combo.set_active_id(Some(&cfg.update_interval_hours.to_string()));
-        if interval_combo.active().is_none() {
-            interval_combo.set_active_id(Some("24"));
-        }
-    }
-    setting_row(&form, "检查周期", &interval_combo);
-    let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
-    auto_dl_check.set_active(app.config.borrow().auto_download);
-    form.append(&auto_dl_check);
-    let update_btn_row = Box::new(Orientation::Horizontal, 8);
-    let check_btn = Button::with_label("立即检查更新");
-    let download_btn = Button::with_label("下载并更新");
-    download_btn.set_visible(false);
-    let apply_btn = Button::with_label("应用并重启");
-    apply_btn.set_visible(false);
-    apply_btn.set_css_classes(&["suggested-action"]);
-    update_btn_row.append(&check_btn);
-    update_btn_row.append(&download_btn);
-    update_btn_row.append(&apply_btn);
-    form.append(&update_btn_row);
-    let status_label = app.update_status.clone();
-    status_label.set_wrap(true);
-    status_label.set_xalign(0.0);
-    status_label.set_max_width_chars(48);
-    if status_label.text().is_empty() {
-        status_label.set_text("尚未检查更新");
-    }
-    form.append(&status_label);
-    // 弹窗存活期轮询：检查/下载在后台线程跑（状态经 UiMessage 直达 status_label），
-    // 这里只把「最新版本」行与下载按钮联动到 App 缓存；控件销毁即停。
-    {
-        let app_poll = app.clone();
-        let weak_latest = latest_label.downgrade();
-        let weak_last = last_check_label.downgrade();
-        let weak_btn = download_btn.downgrade();
-        let weak_apply = apply_btn.downgrade();
-        glib::timeout_add_local(Duration::from_millis(1000), move || {
-            let (Some(latest), Some(last), Some(btn), Some(apply)) = (
-                weak_latest.upgrade(),
-                weak_last.upgrade(),
-                weak_btn.upgrade(),
-                weak_apply.upgrade(),
-            ) else {
-                return glib::ControlFlow::Break;
-            };
-            let known = app_poll.latest_known.borrow().clone();
-            let current = env!("CARGO_PKG_VERSION").to_string();
-            let newer = known
-                .as_deref()
-                .map(|v| updater::version_newer(v, &current))
-                .unwrap_or(false);
-            match &known {
-                Some(v) => latest.set_text(&format!("v{v}")),
-                None => latest.set_text("未检查"),
-            }
-            let busy = app_poll.update_busy.load(Ordering::SeqCst);
-            let staged = app_poll.staged_dir.borrow().is_some();
-            btn.set_visible(newer);
-            btn.set_sensitive(newer && !busy);
-            apply.set_visible(staged);
-            apply.set_sensitive(!busy);
-            last.set_text(&describe_last_check(app_poll.last_check.load(Ordering::SeqCst)));
-            glib::ControlFlow::Continue
-        });
-    }
-    {
-        let app_btn = app.clone();
-        check_btn.connect_clicked(move |b| {
-            b.set_sensitive(false);
-            let app_btn2 = app_btn.clone();
-            let b2 = b.clone();
-            // 300ms 后恢复按钮（检查本身是异步线程， busy 未起效前给视觉反馈即可）。
-            glib::timeout_add_local(Duration::from_millis(300), move || {
-                b2.set_sensitive(true);
-                glib::ControlFlow::Break
-            });
-            app_btn2.update_status.set_text("正在检查更新…");
-            app_btn2.check_update_now();
-        });
-        let download_btn2 = download_btn.clone();
-        let app_dl = app.clone();
-        download_btn2.connect_clicked(move |_| {
-            app_dl.update_status.set_text("正在下载更新…");
-            app_dl.download_update_now();
-        });
-        let apply_btn2 = apply_btn.clone();
-        let app_dl = app.clone();
-        apply_btn2.connect_clicked(move |_| {
-            app_dl.update_status.set_text("正在应用更新，即将重启…");
-            app_dl.apply_update_now();
-        });
-    }
 
     let error_label = Label::new(None);
     error_label.set_wrap(true);
