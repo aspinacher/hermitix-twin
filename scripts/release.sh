@@ -187,7 +187,9 @@ mkdir -p dist/releases
   echo
   echo "$NOTES"
 } > "dist/releases/$TAG.md"
-git add dist/manifest.json "dist/releases/$TAG.md"
+# 注意 -f：.gitignore 有 /dist/ 规则；manifest.json 与发布记录是**有意跟踪**的
+# （manifest 是自动更新的单一事实源，updater 从 dist/manifest.json 读取）。
+git add -f dist/manifest.json "dist/releases/$TAG.md"
 git commit -q -m "release: $TAG manifest 与发布记录"
 git tag -a "$TAG" -m "Release $VERSION"
 git push "$REMOTE" "$BRANCH"
