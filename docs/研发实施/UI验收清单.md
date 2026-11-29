@@ -1,6 +1,6 @@
 # Hermitix Twin UI 手动验收清单（v0.2.0 交互）
 
-> 当前验收制品：`dist/hermitix-twin-v0.3.4-win64-portable.zip`（v0.3.4 Tier2 转换链根因修复版：VP 源矩形空渲染修复 + 纯色质检双链采样；v0.3.3 GPU 三层证据闭环：虚拟显示驱动名称识别 + 启动试采验证 + 运行期 8s 纯色自动改选 + 本机预览纯色诊断，39 文件）。完整解压后进入 `hermitix-twin-0.3.4-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
+> 当前验收制品：`dist/hermitix-twin-v0.3.5-win64-portable.zip`（v0.3.5 观看沉浸模式版：全屏/无边框窗口 + F11/ESC/☰ 菜单切换 + 离页自动还原 + 连接后自动进入设置项；更新 404 报障可读化 + 发布页出口。v0.3.4 Tier2 转换链根因修复版：VP 源矩形空渲染修复 + 纯色质检双链采样；v0.3.3 GPU 三层证据闭环：虚拟显示驱动名称识别 + 启动试采验证 + 运行期 8s 纯色自动改选 + 本机预览纯色诊断，39 文件）。完整解压后进入 `hermitix-twin-0.3.5-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
 > 自动验证基线：全 workspace 130/130；真实 Runtime 闭环验证无效 GPU 自动回退 CPU、主机预览与客户端非全黑首帧、原客户端不重新握手收到热更新后的 640×360 画面、**观看中断线自动重连**；真实 Media Foundation 回环覆盖 320×240 → 640×360。ZIP 校验结果与 SHA-256 见文末“本轮制品记录”。
 > **v0.2.7 待真人验收项**：两台 Windows 执行 B3/B4/B9、C3/C9/C10 和 D6～D13，确认跨机首帧、发现列表稳定性、实体 GPU 选择、设置交互、按键远端注入和窗口行为；同时回归 B7/B8/C8/D5。观看中断线后的自动重连仍未实现。
 > **v0.2.8 新增待验收项**：A5（启动只出现一个窗口——此前发布 exe 为 CONSOLE 子系统，会额外弹一个控制台窗口，已修）、D14～D16（底部状态栏与日志面板：默认折叠、可手动展开/收起，按级别着色并自动滚到底）。
@@ -110,6 +110,14 @@
 | F6 | 本机自动验证边界 | 真实桌面 E2E 通过不代表用户双机 GTK 页面已验收；B3/B4/B9、C3/C9 必须真人复测 |
 
 ## 本轮制品记录
+
+- 文件：`dist/hermitix-twin-v0.3.5-win64-portable.zip`（v0.3.5）
+- 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.5-win64/`。
+- 大小：16,031,815 bytes；ZIP 完整性 unzip -l 通过（47 条目，首条目 `hermitix-twin-0.3.5-win64/`）。
+- SHA-256：`9c6f97f9acb20e5b0696d1dbb2e7bafd249079c1315b3038d1f639909fe19ae4`。
+- MSI：`dist/hermitix-twin-v0.3.5-x64.msi`（12,472,320 bytes；SHA-256 `d32828de3345317e57c72518b4f68925a91ebf206a9ffb8986c82d9a128c55f3`；per-user、可选安装位置；未签名，RK-05 待证书；UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变；wxs 由 gen_installer_wxs.sh 按 0.3.5 bundle 重新生成，版本 0.3.5.0）。
+- 状态：本地已生成；tag v0.3.5 与 main 已推 gitee（7aacc74 代码 / 137352f lock / aa657a3 manifest 与发布记录）；Gitee Release 附件上传待 GITEE_TOKEN（脚本 exit 42 前已完成 zip/manifest(latest=0.3.5)/main/tag 推送；MSI 为发布后手工构建补齐，待下次 release 记录一并上传）。
+- 本版特有验证：全 workspace 161/161（新增 3 单测：沉浸模式配置往返/快捷键语义 + HTTP 失败文案映射）；GTK/双机层待真人按 D33/D34/D35 走查（沉浸模式为新增 GTK 交互，自动测试不覆盖）。
 
 - 文件：`dist/hermitix-twin-v0.3.4-win64-portable.zip`（v0.3.4）
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.4-win64/`。
