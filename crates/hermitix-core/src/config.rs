@@ -69,6 +69,11 @@ pub struct Config {
     /// 下次展开按该高度恢复。范围 180–640，越界由 UI 钳制。
     #[serde(default = "default_log_panel_height")]
     pub log_panel_height: u32,
+    /// 日志区域可见性：false = 完全隐藏（默认；☰ 菜单「显示日志区域」打开），
+    /// true = 显示底部状态栏 + 可拖拽高度的日志面板（☰ 菜单「隐藏日志区域」收起）。
+    /// 与 v0.3.0 及以前「折叠成一条状态栏」的形态不同：关闭态不留任何底部残条。
+    #[serde(default = "default_log_area_visible")]
+    pub log_area_visible: bool,
     /// 客户端按键映射：本地规范键名 → 远端规范键名。
     /// Ctrl/Alt/Shift/Win 仍作为独立事件回传，因此可与映射键组成快捷键。
     #[serde(default)]
@@ -114,6 +119,11 @@ fn default_minimize_to_tray() -> bool {
 fn default_log_panel_height() -> u32 {
     240
 }
+/// 日志区域默认**完全隐藏**（v0.3.1 起）：☰ 菜单「显示日志区域」按需打开。
+/// 旧版（≤v0.3.0）折叠态会在底部留一条状态栏残条，用户反馈不可接受。
+fn default_log_area_visible() -> bool {
+    false
+}
 fn default_update_interval_hours() -> u32 {
     24
 }
@@ -143,6 +153,7 @@ impl Default for Config {
             minimize_on_close: default_minimize_on_close(),
             minimize_to_tray: default_minimize_to_tray(),
             log_panel_height: default_log_panel_height(),
+            log_area_visible: default_log_area_visible(),
             keymap: BTreeMap::new(),
             update_interval_hours: default_update_interval_hours(),
             auto_download: false,
@@ -207,6 +218,9 @@ mod tests {
         assert!(cfg.keymap.is_empty());
         // 日志面板高度同样向后兼容：旧配置缺省即取默认 240px（v0.2.9 起可拖拽持久化）。
         assert_eq!(cfg.log_panel_height, 240);
+        // 日志区域可见性向后兼容：旧配置缺省 = 完全隐藏（v0.3.1 起 ☰ 菜单控制，
+        // 不再默认折叠成底部残条）。
+        assert!(!cfg.log_area_visible);
         // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 24h/手动下载/stable）。
         assert_eq!(cfg.update_interval_hours, 24);
         assert!(!cfg.auto_download);
@@ -235,5 +249,15 @@ mod tests {
         cfg.log_panel_height = 320;
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.log_panel_height, 320);
+    }
+
+    #[test]
+    fn log_area_visibility_roundtrip_and_default_hidden() {
+        // 默认完全隐藏：☰ 菜单打开前窗口底部没有任何日志残条。
+        assert!(!Config::default().log_area_visible);
+        let mut cfg = Config::default();
+        cfg.log_area_visible = true;
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(decoded.log_area_visible);
     }
 }

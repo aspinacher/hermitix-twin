@@ -96,30 +96,36 @@ struct App {
     /// 已暂存就绪的更新目录（设置页「应用并重启」按钮的数据源）。
     staged_dir: RefCell<Option<std::path::PathBuf>>,
 
-    // ---- 底部状态栏 + 日志面板（默认折叠；可展开/收起，分隔条可拖拽调高度）----
+    // ---- 底部状态栏 + 日志面板（默认完全隐藏；☰ 菜单「显示/隐藏日志区域」开关）----
     /// 状态栏摘要：logsink 最近一行（无日志时占位「状态：就绪」）。
     log_status: Label,
-    /// 展开/收起切换按钮（文案在「查看日志 ▾ / 收起日志 ▴」间切换）。
+    /// 收起日志区域按钮（打开态可见；☰ 菜单亦可开关，双入口同一动作）。
     log_toggle: Button,
-    /// 日志滚动面板容器（展开时才可见，默认隐藏）。
+    /// 日志滚动面板容器（日志区域打开时可见；隐藏态整体不占布局）。
     log_panel: ScrolledWindow,
     /// 日志文本视图（只读、等宽、按级别着色）。
     log_view: TextView,
-    /// 面板是否展开。
-    log_expanded: Cell<bool>,
+    /// 日志区域当前是否打开（菜单/收起按钮共同改写；持久化到 config.log_area_visible）。
+    /// 与 ≤v0.3.0 的「折叠成一条状态栏残条」不同：关闭态底部**完全隐藏**。
+    log_area_visible: Cell<bool>,
     /// 已渲染到面板的 logsink 行数（增量追加；行数回退=缓冲被清空需重建）。
     log_rendered: Cell<usize>,
     /// 内容区 / 底部状态栏的分隔面板：拖动分隔条（sash）手工调整日志面板高度。
     log_pane: Paned,
-    /// 日志面板当前高度（像素；= 折叠静息位 - 分隔位置；持久化到 config.log_panel_height）。
+    /// 底部状态栏容器（状态行 + 日志面板）：日志区域开关直接切它的可见性。
+    status_bar: Box,
+    /// 日志面板当前高度（像素；= 面板可见高度；持久化到 config.log_panel_height）。
     log_height: Cell<u32>,
-    /// 折叠态分隔位置（日志面板高度为 0 时的 sash 位置；随窗口缩放自愈）。
-    /// 所有高度换算的基准：展开位置 = 本值 - 日志面板高度。
-    log_pos_collapsed: Cell<i32>,
     /// 程序内 set_position 时置真：避免自我触发 position-notify 的拖拽逻辑。
     log_sash_guard: Cell<bool>,
     /// 持久化代际：拖动停顿 800ms 后才写配置（防每像素一次磁盘写）。
-    log_save_gen: Cell<u64>,
+    log_save_gen: Cell<u32>,
+    /// ☰ 主菜单（含随状态改文案的「显示/隐藏日志区域」项；切换时整体重建）。
+    main_menu: RefCell<Option<gio::Menu>>,
+    /// 观看页「收到的画面持续纯色」识别起始时刻（None = 当前画面非纯色）。
+    watch_uniform: RefCell<Option<std::time::Instant>>,
+    /// 纯色画面提示是否已发出（恢复后复位，允许下次再提示）。
+    watch_uniform_hint: Cell<bool>,
 
     // ---- 主窗口与系统托盘 ----
     /// 主窗口引用：关闭按钮→隐藏窗口驻留托盘、托盘→恢复窗口都要用它。
@@ -135,16 +141,37 @@ type AppRef = Rc<App>;
 const LOG_HEIGHT_MIN: i32 = 180;
 /// 日志面板高度上限（像素）：再大就喧宾夺主，视频/内容区至少保留一屏可观。
 const LOG_HEIGHT_MAX: i32 = 640;
-/// 折叠态下分隔条被拖出超过此间隙即视为「要展开日志」（防布局噪声误触发）。
-const LOG_DRAG_OPEN_PX: i32 = 24;
+/// 底部区域余量（像素）：状态行（摘要+收起按钮）+ Box 间距 + 底边距。
+/// sash 位置 = 分隔面板总高 - 面板高度 - 本值；面板可见高度 = 总高 - sash - 本值。
+const LOG_AREA_EXTRA_PX: i32 = 48;
 
-/// 日志面板切换按钮文案（纯函数，单测覆盖两种状态）。
-fn log_toggle_label(expanded: bool) -> &'static str {
-    if expanded {
+/// 日志区域切换按钮文案（纯函数，单测覆盖两种状态）。
+fn log_toggle_label(visible: bool) -> &'static str {
+    if visible {
         "收起日志 ▴"
     } else {
-        "查看日志 ▾"
+        "显示日志 ▾"
     }
+}
+
+/// 重建 ☰ 主菜单（日志区域项文案随当前开关态切换）。
+/// 用 remove_all + 重新 append：菜单模型变更即时反映到 MenuButton。
+fn rebuild_main_menu(app: &App) {
+    let Some(menu) = app.main_menu.borrow().clone() else {
+        return;
+    };
+    menu.remove_all();
+    menu.append(Some("设置…"), Some("win.settings"));
+    let log_label = if app.log_area_visible.get() {
+        "隐藏日志区域"
+    } else {
+        "显示日志区域"
+    };
+    menu.append(Some(log_label), Some("win.logs"));
+    menu.append(Some("检查更新…"), Some("win.update"));
+    menu.append(Some("诊断…"), Some("win.diag"));
+    menu.append(Some("关于 Hermitix Twin"), Some("win.about"));
+    menu.append(Some("退出"), Some("win.quit"));
 }
 
 /// 日志面板高度钳制（像素）：界于 [LOG_HEIGHT_MIN, LOG_HEIGHT_MAX]（纯函数，单测覆盖）。
@@ -198,24 +225,27 @@ pub fn build(app: &Application, config: Config) {
     stack.set_hexpand(true);
 
     // ---- 内容区 / 底部状态栏分隔面板（先建控件：App 需持有它，供切换与拖拽共用）----
-    // 日志面板不再是 Box 里的固定块，而是 Paned 的末端窗格：分隔条（sash）
-    // 可手工拖动调整高度，窗口拉伸时长大的永远是内容区。
+    // 日志区域打开时，日志面板是 Paned 的末端窗格：分隔条（sash）可手工拖动
+    // 调整高度，窗口拉伸时长大的永远是内容区。
     let log_pane = Paned::new(Orientation::Vertical);
     log_pane.set_wide_handle(true); // 加宽 sash：拖高度更好抓
     log_pane.set_resize_start_child(true); // 窗口拉伸增量给内容区
     log_pane.set_resize_end_child(false); // 日志面板保持用户拖出的高度
 
-    // 底部状态栏 + 可折叠日志面板（默认折叠；展开后可拖分隔条手工调整高度）。
+    // 底部状态栏 + 可隐藏日志面板（默认完全隐藏；☰ 菜单「显示日志区域」打开）。
     // 面板数据源 = logsink（tracing 事件 + UI 状态），发布版无控制台可查，
-    // 这里是唯一的运行日志出口。默认收起只占一行状态摘要。
+    // 这里是唯一的运行日志出口。关闭态底部不留任何残条（v0.3.1 用户明确要求）。
     let status_bar = Box::new(Orientation::Vertical, 4);
     status_bar.set_margin_start(10);
     status_bar.set_margin_end(10);
     status_bar.set_margin_bottom(6);
+    status_bar.set_visible(config.log_area_visible);
     let status_row = Box::new(Orientation::Horizontal, 8);
 
     let audio_enabled = Cell::new(config.audio_enabled);
     let last_update_check = config.last_update_check;
+    // App 构造会移走 config；日志区域初始可见性提前取样（底部默认完全隐藏）。
+    let log_area_init = config.log_area_visible;
     let log_height = clamp_log_height(config.log_panel_height as i32);
     let app = Rc::new(App {
         config: RefCell::new(config),
@@ -267,13 +297,16 @@ pub fn build(app: &Application, config: Config) {
         log_toggle: Button::new(),
         log_panel: ScrolledWindow::new(),
         log_view: TextView::new(),
-        log_expanded: Cell::new(false),
+        log_area_visible: Cell::new(log_area_init),
         log_rendered: Cell::new(0),
         log_pane: log_pane.clone(),
+        status_bar: status_bar.clone(),
         log_height: Cell::new(log_height),
-        log_pos_collapsed: Cell::new(0),
         log_sash_guard: Cell::new(false),
         log_save_gen: Cell::new(0),
+        main_menu: RefCell::new(None),
+        watch_uniform: RefCell::new(None),
+        watch_uniform_hint: Cell::new(false),
         win: win.clone(),
         tray: RefCell::new(None),
     });
@@ -283,14 +316,11 @@ pub fn build(app: &Application, config: Config) {
         .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
     app.volume_scale.set_width_request(140);
 
-    // ---- ☰ 主菜单（常驻：设置 / 关于 / 退出）----
-    let menu = gio::Menu::new();
-    menu.append(Some("设置…"), Some("win.settings"));
-    menu.append(Some("检查更新…"), Some("win.update"));
-    menu.append(Some("诊断…"), Some("win.diag"));
-    menu.append(Some("关于 Hermitix Twin"), Some("win.about"));
-    menu.append(Some("退出"), Some("win.quit"));
-    let menu_btn = gtk4::MenuButton::new();
+// ---- ☰ 主菜单（常驻；日志区域项随状态改文案，切换时整体重建）----
+let menu = gio::Menu::new();
+*app.main_menu.borrow_mut() = Some(menu.clone());
+rebuild_main_menu(&app);
+let menu_btn = gtk4::MenuButton::new();
     menu_btn.set_icon_name("open-menu-symbolic");
     menu_btn.set_tooltip_text(Some("菜单"));
     menu_btn.set_menu_model(Some(&menu));
@@ -325,7 +355,7 @@ pub fn build(app: &Application, config: Config) {
     app.log_status.set_xalign(0.0);
     app.log_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     app.log_status.set_text(&logsink::latest_status());
-    app.log_toggle.set_label(log_toggle_label(false));
+    app.log_toggle.set_label(log_toggle_label(log_area_init));
     app.log_toggle.add_css_class("flat");
     app.log_toggle.set_tooltip_text(Some(
         "展开/收起日志面板；展开后也可拖动上方分隔条手工调整高度",
@@ -348,33 +378,32 @@ pub fn build(app: &Application, config: Config) {
             &[("foreground", &"#e53935"), ("weight", &700i32)],
         );
         buffer.create_tag(Some("log-warn"), &[("foreground", &"#e08a00")]);
-        buffer.create_tag(Some("log-info"), &[("foreground", &"")]);
+        // info 不设前景色（空串触发 Gtk-WARNING "Don't know color ''"，0.2.9 起每次启动都报）。
+        buffer.create_tag(Some("log-info"), &[]);
         buffer.create_tag(Some("log-debug"), &[("foreground", &"#9aa0a6")]);
     }
     let log_frame = Frame::new(None);
     log_frame.set_child(Some(&app.log_view));
     app.log_panel.set_child(Some(&log_frame));
-    app.log_panel.set_visible(false); // 默认折叠
-    app.log_panel.set_vexpand(false);
+    // 日志区域默认**完全隐藏**：面板随底部状态栏整体不可见（无折叠残条）。
+    app.log_panel.set_visible(log_area_init);
+    app.log_panel.set_vexpand(log_area_init);
     app.log_panel.set_min_content_height(180);
     status_bar.append(&app.log_panel);
     {
-        // 切换按钮与分隔条拖拽共用 set_log_expanded（展开高度统一走 log_height）。
+        // 收起按钮与 ☰ 菜单项共用 toggle_log_area。
         // 先 clone 控件再挂闭包：闭包要 move 整个 AppRef，不能同时借 app.log_toggle。
         let toggle = app.log_toggle.clone();
         let app = app.clone();
-        toggle.connect_clicked(move |_| {
-            let expanded = !app.log_expanded.get();
-            app.set_log_expanded(expanded);
-        });
+        toggle.connect_clicked(move |_| app.toggle_log_area());
     }
     // 状态栏摘要 400ms 轮询（logsink 是 Mutex 快照，开销可忽略）；
-    // 展开时才增量追加面板文本。
+    // 仅日志区域打开时才增量追加面板文本。
     {
         let app_log = app.clone();
         glib::timeout_add_local(Duration::from_millis(400), move || {
             app_log.log_status.set_text(&logsink::latest_status());
-            if app_log.log_expanded.get() {
+            if app_log.log_area_visible.get() {
                 app_log.refresh_log_panel();
             }
             glib::ControlFlow::Continue
@@ -382,13 +411,13 @@ pub fn build(app: &Application, config: Config) {
     }
 
     // 内容区（上）+ 底部状态栏/日志面板（下）装入分隔面板：
-    // 用户拖动中间的分隔条即可手工调整日志面板高度。
+    // 日志区域打开后，拖动中间的分隔条即可手工调整日志面板高度。
     log_pane.set_start_child(Some(&stack));
     log_pane.set_end_child(Some(&status_bar));
     win.set_child(Some(&log_pane));
     {
-        // 分隔条拖拽（position-notify）：折叠态拖出间隙即展开；
-        // 展开态实时换算并持久化高度。
+        // 分隔条拖拽（position-notify）：仅日志区域打开时换算高度并持久化；
+        // 隐藏态没有 sash 可见，不会触发。
         let app = app.clone();
         log_pane.connect_position_notify(move |_| {
             if app.on_log_sash_dragged() {
@@ -396,15 +425,14 @@ pub fn build(app: &Application, config: Config) {
             }
         });
     }
-    // 初始布局：把分隔条收到状态行上沿（折叠位）。position 一旦显式设定，
-    // 之后的窗口拉伸都保持「内容区吃增量、日志面板保持用户拖出的高度」。
-    // 窗口未映射时高度为 0，重试至布局完成（最多 ~2s）。
-    {
+    // 初始布局：配置记住上次打开状态时才显示底部区域；窗口未映射时高度为 0，
+    // 显示位置（sash）重试至布局完成（最多 ~2s）。关闭态什么都不做——完全隐藏。
+    if log_area_init {
         let app = app.clone();
         let mut tries = 0u32;
         glib::timeout_add_local(Duration::from_millis(50), move || {
             tries += 1;
-            if app.snap_log_sash_to_collapsed() || tries >= 40 {
+            if app.snap_log_sash_to_log_height() || tries >= 40 {
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
@@ -444,6 +472,12 @@ pub fn build(app: &Application, config: Config) {
         a_quit.exit_app();
     });
     actions.add_action(&act_quit);
+    // 「显示/隐藏日志区域」：底部日志区默认完全隐藏（v0.3.1 起），按需从菜单打开；
+    // 打开后可拖分隔条调高度，关闭即整体隐藏、不留残条。
+    let a_logs = app.clone();
+    let act_logs = gio::SimpleAction::new("logs", None);
+    act_logs.connect_activate(move |_, _| a_logs.toggle_log_area());
+    actions.add_action(&act_logs);
     win.insert_action_group("win", Some(&actions));
 
     // ---- UI 消息泵（async-channel；glib 0.22 无 MainContext::channel）----
@@ -556,80 +590,84 @@ impl App {
         }
     }
 
-    // ---- 日志面板高度（分隔条拖拽 / 展开收起共用）----
+    // ---- 日志区域显示/隐藏（☰ 菜单与收起按钮共用）----
 
-    /// 展开/收起日志面板。展开位置 = 折叠静息位 - 日志面板高度；
-    /// 高度来自用户拖拽结果（持久化在 config.log_panel_height）。
-    fn set_log_expanded(&self, expanded: bool) {
-        if self.log_expanded.get() == expanded {
+/// 打开/关闭底部日志区域。打开 = 状态行 + 日志面板整体可见（高度按
+/// config.log_panel_height 恢复，分隔条可再拖）；关闭 = 整体隐藏，
+/// 底部**完全不留残条**（v0.3.1 用户明确要求，取代旧的折叠成一条状态栏）。
+fn set_log_area_visible(&self, visible: bool) {
+        if self.log_area_visible.get() == visible {
             return;
         }
-        self.log_expanded.set(expanded);
-        self.log_panel.set_visible(expanded);
-        // 分隔面板里末端 Box 不会自动拉伸子部件：展开时必须让日志面板
-        // vexpand 吃掉分隔条划出的高度，否则底部会留一条空白带。
-        self.log_panel.set_vexpand(expanded);
-        self.log_toggle.set_label(log_toggle_label(expanded));
-        if expanded {
-            let base = self.log_pos_collapsed.get();
-            let pos = if base > 0 {
-                base - self.log_height.get() as i32
-            } else {
-                // 兜底：折叠位还没量到（极端时序），用窗口高减面板高估算。
-                self.log_pane.height().max(1) - self.log_height.get() as i32
-            };
-            let pos = pos.clamp(
-                self.log_pane.min_position(),
-                self.log_pane.max_position().max(self.log_pane.min_position()),
-            );
-            self.log_sash_guard.set(true);
-            self.log_pane.set_position(pos);
-            self.log_sash_guard.set(false);
+        self.log_area_visible.set(visible);
+        // 持久化：菜单点击是低频操作，同步落盘（失败仅记日志，不阻断交互）。
+        self.config.borrow_mut().log_area_visible = visible;
+        if let Err(e) = self.config.borrow().save() {
+            logsink::push_ui(LogLevel::Warn, &format!("保存日志区域状态失败：{e}"));
+        }
+        self.status_bar.set_visible(visible);
+        self.log_panel.set_visible(visible);
+        // 分隔面板末端 Box 不会自动拉伸子部件：打开时必须让面板 vexpand
+        // 吃掉分隔条划出的高度，否则底部会留一条空白带。
+        self.log_panel.set_vexpand(visible);
+        if visible {
+            self.snap_log_sash_to_log_height();
             self.refresh_log_panel();
         }
+        rebuild_main_menu(self);
+        logsink::push_ui(
+            LogLevel::Info,
+            if visible {
+                "日志区域已打开（拖动上方分隔条可调高度）"
+            } else {
+                "日志区域已隐藏（☰ 菜单可随时重新打开）"
+            },
+        );
+    }
+
+    /// ☰ 菜单项与收起按钮共用的开关。
+    fn toggle_log_area(&self) {
+        self.set_log_area_visible(!self.log_area_visible.get());
     }
 
     /// 分隔条拖拽回调（position-notify，由持有 AppRef 的信号回调驱动）：
-    /// - 折叠态：拖出超过 `LOG_DRAG_OPEN_PX` 的间隙即按拖出高度展开
-    ///   （不用先点「查看日志」，拖一下就开）；
-    /// - 展开态：以折叠静息位为基准换算当前日志面板高度。
-    /// 返回 true = 高度/展开态有变化，调用方应安排持久化。
+    /// 仅日志区域打开时有 sash 可见；以「总高 - sash 位置 - 底部余量」
+    /// 换算当前面板高度。返回 true = 高度有变化，调用方应安排持久化。
     fn on_log_sash_dragged(&self) -> bool {
         if self.log_sash_guard.get() {
             return false; // 程序内 set_position：非用户拖拽
         }
-        if self.log_pane.height() <= 1 {
+        if !self.log_area_visible.get() {
+            return false; // 隐藏态无 sash
+        }
+        let total = self.log_pane.height();
+        if total <= 1 {
             return false; // 布局未完成
         }
         let pos = self.log_pane.position();
-        let max_pos = self.log_pane.max_position();
-        if self.log_expanded.get() {
-            let log_h = clamp_log_height(self.log_pos_collapsed.get() - pos);
-            if self.log_height.get() != log_h {
-                self.log_height.set(log_h);
-                return true;
-            }
-        } else if pos < max_pos && max_pos - pos > LOG_DRAG_OPEN_PX {
-            // 折叠态被直接拖开：按拖出的间隙展开（下限仍为最小高度）。
-            self.log_height.set(clamp_log_height(max_pos - pos));
-            self.set_log_expanded(true);
+        let log_h = clamp_log_height(total - pos - LOG_AREA_EXTRA_PX);
+        if self.log_height.get() != log_h as u32 {
+            self.log_height.set(log_h as u32);
             return true;
-        } else if pos >= max_pos {
-            // 折叠静息位（sash 贴着状态行上沿）：随窗口缩放自愈，作为高度基准。
-            self.log_pos_collapsed.set(pos);
         }
         false
     }
 
-    /// 把分隔条收回到折叠位（状态行上沿）。返回是否已完成布局；
-    /// 未完成（窗口未映射/高度为 0）时返回 false 供调用方稍后重试。
-    fn snap_log_sash_to_collapsed(&self) -> bool {
+    /// 打开态：把分隔条放到「面板可见高度 = log_height」的位置。
+    /// 面板可见高度 = 分隔面板总高 - sash 位置 - 底部余量（状态行+间距+边距）。
+    /// 布局未完成（窗口未映射/高度为 0）时返回 false 供调用方稍后重试。
+    fn snap_log_sash_to_log_height(&self) -> bool {
         let total = self.log_pane.height();
         if total <= 1 {
             return false;
         }
-        let pos = self.log_pane.max_position();
-        self.log_pos_collapsed.set(pos);
+        let want = self.log_height.get() as i32 + LOG_AREA_EXTRA_PX;
+        let lo = self.log_pane.min_position();
+        // 上界用 max_position：GTK 已按末端窗格最小高度折算，钳到它可保证
+        // 底部区域拿到不低于最小内容的高度（历史教训：越界分配会触发
+        // "Allocation height too small" 并把状态栏挤没——用户报障原点）。
+        let hi = self.log_pane.max_position().max(lo);
+        let pos = (total - want).clamp(lo, hi);
         self.log_sash_guard.set(true);
         self.log_pane.set_position(pos);
         self.log_sash_guard.set(false);
@@ -1109,6 +1147,29 @@ impl App {
                     self.host_overlay_hint.set_text("");
                     self.host_picture.downgrade()
                 } else {
+                    // 客户端纯色画面识别：主机锁屏/冻屏/远程客户端最小化或采集
+                    // 异常时收到的帧会是纯色（无错误码，画面照推）。持续 3s 提示
+                    // 一次，画面恢复即清除——用户现场报障「推流纯色背景」的
+                    // 客户端可见出口（主机侧另有状态栏/日志告警）。
+                    if crate::runtime::frame_is_uniform(&bgra) {
+                        let since = *self
+                            .watch_uniform
+                            .borrow_mut()
+                            .get_or_insert_with(std::time::Instant::now);
+                        if !self.watch_uniform_hint.get()
+                            && since.elapsed() >= std::time::Duration::from_secs(3)
+                        {
+                            self.watch_uniform_hint.set(true);
+                            self.client_error.set_text(
+                                "收到的画面持续为纯色——主机桌面可能处于锁屏/冻屏/远程客户端最小化状态，或主机采集异常；请让主机方恢复桌面显示后重试",
+                            );
+                        }
+                    } else {
+                        *self.watch_uniform.borrow_mut() = None;
+                        if self.watch_uniform_hint.replace(false) {
+                            self.client_error.set_text("");
+                        }
+                    }
                     weak_pic.clone()
                 };
                 if let Some(pic) = target.upgrade() {
@@ -2851,9 +2912,9 @@ mod tests {
     }
 
     #[test]
-    fn log_toggle_switches_between_view_and_collapse_labels() {
-        // 默认折叠：按钮引导用户「查看」；展开后引导「收起」。
-        assert_eq!(log_toggle_label(false), "查看日志 ▾");
+    fn log_toggle_switches_between_show_and_hide_labels() {
+        // 关闭（完全隐藏）态：按钮引导「显示」；打开态引导「收起」。
+        assert_eq!(log_toggle_label(false), "显示日志 ▾");
         assert_eq!(log_toggle_label(true), "收起日志 ▴");
     }
 

@@ -27,13 +27,13 @@ pub fn desktop_automation_available() -> bool {
 // ---- Windows 实现 -------------------------------------------------------------
 
 #[cfg(windows)]
-fn is_remote_session() -> bool {
+pub fn is_remote_session() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
     unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
 }
 
 #[cfg(windows)]
-fn on_secure_desktop() -> bool {
+pub fn on_secure_desktop() -> bool {
     use windows::Win32::System::StationsAndDesktops::{
         DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
     };
@@ -63,12 +63,12 @@ fn session_id() -> u32 {
 // ---- 非 Windows 平台：统一报「本地控制台」（其他平台的会话语义另论）----
 
 #[cfg(not(windows))]
-fn is_remote_session() -> bool {
+pub fn is_remote_session() -> bool {
     false
 }
 
 #[cfg(not(windows))]
-fn on_secure_desktop() -> bool {
+pub fn on_secure_desktop() -> bool {
     false
 }
 

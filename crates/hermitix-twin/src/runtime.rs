@@ -906,6 +906,13 @@ pub fn classify_gpu_failure(err: &HermitixError) -> GpuFailure {
             "显卡驱动重置(TDR)/设备移除——驱动恢复后自动切回 GPU".into(),
         );
     }
+    // DXGI DuplicateOutput 初始化「灾难性故障」(0x8000FFFF)：远程会话现场实测
+    // （RDP 下适配器不可桌面复制即此形态）。同为环境性：回本地控制台即恢复。
+    if msg.contains("灾难性故障") || msg.contains("0x8000FFFF") || msg.contains("0x8000ffff") {
+        return GpuFailure::Environmental(
+            "DXGI 桌面复制在远程会话/驱动异常下初始化失败——回到本地控制台会话即恢复".into(),
+        );
+    }
     // 其余（枚举适配器/D3D11 设备创建失败、未知错误）视为永久。
     GpuFailure::Permanent(
         "非环境性失败——请检查设置页「显卡」选择与驱动，或改用 CPU 后端".into(),
@@ -949,6 +956,41 @@ pub fn gpu_encode_stuck(frames_since_encode: u64, fps: u32, since_output: Durati
     frames_since_encode >= frame_threshold && since_output >= Duration::from_secs(3)
 }
 
+/// 帧是否为「纯色」：稀疏采样（4096 字节步长）至多出现 2 种字节值即判纯色。
+/// 用途：识别「不报错但无效」的采集形态——远程会话（RDP 客户端最小化/冻屏）下
+/// 合成器只输出纯色，DXGI/GDI 都会如实拿到纯色帧并成功编码推出（现场症状：
+/// 推流画面纯色背景、无任何错误日志）。CPU 路径每帧自带完整像素，检测零成本。
+/// 注意：真实桌面（哪怕纯色壁纸）通常带光标/部件，采样值会超过 2 种。
+pub fn frame_is_uniform(buf: &[u8]) -> bool {
+    if buf.is_empty() {
+        return false;
+    }
+    let first = buf[0];
+    let mut second: Option<u8> = None;
+    let mut i = 1024usize;
+    while i < buf.len() {
+        let v = buf[i];
+        if v != first {
+            match second {
+                None => second = Some(v),
+                Some(s) if s != v => return false,
+                _ => {}
+            }
+        }
+        i += 4096;
+    }
+    true
+}
+
+/// 连续纯色多久才值得告警（毫秒）。瞬时纯色（切换瞬间）不告警；
+/// 真正纯色的桌面也只提示不阻断——画面如实推流。
+pub const UNIFORM_DESKTOP_ALERT_MS: u64 = 2000;
+
+/// 纯色桌面告警策略（纯函数，单测覆盖）：连续纯色达到阈值返回 true。
+pub fn uniform_desktop_alert(uniform_ms: u64) -> bool {
+    uniform_ms >= UNIFORM_DESKTOP_ALERT_MS
+}
+
 /// Host 捕获循环：CPU 是可靠基线；设置页选择 GPU 时启用三级 GPU 链。
 /// GPU 失败不再是一次性降级：环境性失败（RDP/锁屏/驱动重置）保持 CPU 推流并
 /// 后台按 2s→30s 指数退避自动重试 GPU，恢复即切回；永久失败只降级不重试。
@@ -969,35 +1011,52 @@ fn run_host_capture(
         let mut gpu_retry = false;
         #[cfg(windows)]
         if settings.capture_backend == CaptureBackend::Gpu {
-            match start_gpu_pipe(&settings) {
-                Ok(pipe) => {
-                    match host_gpu_loop(
-                        pipe,
-                        stop.clone(),
-                        session_stop.clone(),
-                        last_seen.clone(),
-                        socket.clone(),
-                        target,
-                        settings.clone(),
-                        ctx.clone(),
-                        tx,
-                        video_settings.clone(),
-                    ) {
-                        Ok(CaptureFlow::Reconfigure) => continue,
-                        Ok(CaptureFlow::Stop) => return Ok(()),
-                        Err(e) => {
-                            // 运行期管线中断：环境性 → CPU 兜底 + 自动重试。
-                            let (msg, retry) = describe_gpu_failure(&e);
-                            let _ = tx.send_blocking(UiMessage::Status(msg));
-                            gpu_retry = retry;
+            // 远程会话（RDP 等）下 DXGI Desktop Duplication 不可用：现场实测两种形态
+            // ——初始化即失败（0x8000FFFF 灾难性故障），或初始化成功但持续输出
+            // 纯色帧（远程客户端最小化/冻屏时合成器只给纯色，且**不报错**）。
+            // 两种形态都会把无效画面推给客户端（症状：推流画面纯色背景）。
+            // 处置：远程会话一律走 CPU(GDI)——GDI BitBlt 拿的是会话桌面位图，
+            // 客户端恢复显示后画面即恢复；回到本地控制台会话再自动/手动回 GPU。
+            if crate::winsession::is_remote_session() {
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "检测到远程会话（{}）：DXGI 桌面复制在 RDP 下不可用（初始化失败或输出纯色无效帧），本次主机改用 CPU(GDI) 采集——回到本地控制台会话后再保存设置即可恢复 GPU 管线",
+                    crate::winsession::session_kind()
+                )));
+                tracing::info!(
+                    "远程会话：GPU(DXGI) 采集不可用，主机改用 CPU(GDI) —— {}",
+                    crate::winsession::session_kind()
+                );
+            } else {
+                match start_gpu_pipe(&settings) {
+                    Ok(pipe) => {
+                        match host_gpu_loop(
+                            pipe,
+                            stop.clone(),
+                            session_stop.clone(),
+                            last_seen.clone(),
+                            socket.clone(),
+                            target,
+                            settings.clone(),
+                            ctx.clone(),
+                            tx,
+                            video_settings.clone(),
+                        ) {
+                            Ok(CaptureFlow::Reconfigure) => continue,
+                            Ok(CaptureFlow::Stop) => return Ok(()),
+                            Err(e) => {
+                                // 运行期管线中断：环境性 → CPU 兜底 + 自动重试。
+                                let (msg, retry) = describe_gpu_failure(&e);
+                                let _ = tx.send_blocking(UiMessage::Status(msg));
+                                gpu_retry = retry;
+                            }
                         }
                     }
-                }
-                Err(e) => {
-                    // 初始化即失败：环境性 → CPU 兜底 + 自动重试。
-                    let (msg, retry) = describe_gpu_failure(&e);
-                    let _ = tx.send_blocking(UiMessage::Status(msg));
-                    gpu_retry = retry;
+                    Err(e) => {
+                        // 初始化即失败：环境性 → CPU 兜底 + 自动重试。
+                        let (msg, retry) = describe_gpu_failure(&e);
+                        let _ = tx.send_blocking(UiMessage::Status(msg));
+                        gpu_retry = retry;
+                    }
                 }
             }
         }
@@ -1053,6 +1112,10 @@ fn host_cpu_loop(
         caps
     )));
     let mut preview_tick = 0u64;
+    // 纯色桌面识别（远程会话「无错误失效」形态）：连续纯色 ≥2s 才提示一次，
+    // 画面恢复即复位；仅提示不阻断（画面如实推流，主机侧可查日志区域确认）。
+    let mut uniform_since: Option<std::time::Instant> = None;
+    let mut uniform_alerted = false;
     // GPU 后台重试探测：仅在环境性失败进入本路径时激活；指数退避 2s→30s 封顶，
     // 探测 = 完整初始化一遍 GPU 管线（成功即 Reconfigure 切回，失败管道丢弃，
     // 下次继续——初始化成本 <100ms，对推流循环无感）。
@@ -1087,6 +1150,22 @@ fn host_cpu_loop(
         }
         let t0 = Instant::now();
         let (rgba, w, h) = capture_cpu_frame(&mut capturer, &settings)?;
+        // 纯色帧识别：远程客户端最小化/冻屏、屏幕关闭（黑帧）都会走到这里。
+        if frame_is_uniform(&rgba) {
+            let since = *uniform_since.get_or_insert_with(Instant::now);
+            if !uniform_alerted
+                && uniform_desktop_alert(since.elapsed().as_millis() as u64)
+            {
+                uniform_alerted = true;
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "主机桌面已持续 2 秒为纯色画面（当前会话：{}）——远程客户端最小化/冻屏、屏幕关闭或 RDP 合成器只输出纯色时会这样；画面如实推流，恢复主机桌面显示即正常",
+                    crate::winsession::session_kind()
+                )));
+            }
+        } else {
+            uniform_since = None;
+            uniform_alerted = false;
+        }
         let mut encoded = encoder.encode(&rgba, w, h);
         let stalled = matches!(&encoded, Ok((_, media)) if media.is_empty())
             && !encoder_has_output
@@ -1831,6 +1910,17 @@ mod tests {
                 "显卡驱动重置(TDR)/设备移除——驱动恢复后自动切回 GPU".into()
             )
         );
+        // RDP 现场实测：DuplicateOutput 初始化「灾难性故障 (0x8000FFFF)」——
+        // 同为环境性（回本地控制台即恢复），不得误判为永久失败。
+        let catastrophic = HermitixError::Capture(
+            "适配器 0 输出 0 的 DuplicateOutput 失败: 灾难性故障。(0x8000FFFF)".into(),
+        );
+        assert_eq!(
+            classify_gpu_failure(&catastrophic),
+            GpuFailure::Environmental(
+                "DXGI 桌面复制在远程会话/驱动异常下初始化失败——回到本地控制台会话即恢复".into()
+            )
+        );
         // 枚举/设备创建失败与未知错误：永久，不自动重试。
         let enum_err = HermitixError::Capture("枚举适配器 1 失败: 找不到适配器".into());
         assert_eq!(
@@ -1857,6 +1947,37 @@ mod tests {
         let permanent = HermitixError::Capture("枚举适配器 0 失败".into());
         let (_, retry) = describe_gpu_failure(&permanent);
         assert!(!retry, "永久失败不得自动重试");
+    }
+
+    #[test]
+    fn frame_is_uniform_detects_solid_color_without_error() {
+        // 现场形态：RDP 客户端最小化/冻屏 —— 帧正常到达、无错误码，内容纯色。
+        let solid = vec![0x10u8; 1280 * 720 * 4];
+        assert!(frame_is_uniform(&solid));
+        // 全黑（屏幕关闭同样走到这里）。
+        assert!(frame_is_uniform(&vec![0u8; 640 * 360 * 4]));
+        // 两种字节值（含 Alpha 差异的纯色边缘）仍算纯色（采样点 1024 处不同）。
+        let mut two = vec![0x10u8; 4096 * 8];
+        two[1024] = 0x11;
+        assert!(frame_is_uniform(&two));
+        // 真实桌面（哪怕纯色壁纸 + 光标）：三种以上值 → 非纯色。
+        let mut real = vec![0x10u8; 4096 * 8];
+        real[1024] = 0x22;
+        real[5120] = 0x33;
+        assert!(!frame_is_uniform(&real));
+        // 渐变（测试帧/正常画面）→ 非纯色（缓冲区要大于采样步长，覆盖多个采样点）。
+        let grad: Vec<u8> = (0..65536u32).map(|i| (i % 251) as u8).collect();
+        assert!(!frame_is_uniform(&grad));
+        // 空缓冲（采集失败路径）不告警。
+        assert!(!frame_is_uniform(&[]));
+    }
+
+    #[test]
+    fn uniform_desktop_alert_requires_persistence() {
+        assert!(!uniform_desktop_alert(0));
+        assert!(!uniform_desktop_alert(500));
+        assert!(uniform_desktop_alert(UNIFORM_DESKTOP_ALERT_MS));
+        assert!(uniform_desktop_alert(UNIFORM_DESKTOP_ALERT_MS + 1));
     }
 
     #[test]
