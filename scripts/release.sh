@@ -56,12 +56,14 @@ json_escape() {
 }
 
 # 读取 zip 首个条目名（unzip → Windows 自带 tar.exe；两者都是随环境必有件）。
+# 注意用 sed 全量消费输入：`| head -1` 会让上游提前收到 SIGPIPE，
+# 在 set -o pipefail 下偶发把退出码变成 141（时序竞态，v0.2.8 实测复现）。
 zip_first_entry() {
   local zip_path=$1
   if command -v unzip >/dev/null 2>&1; then
-    unzip -Z1 "$zip_path" | head -1
+    unzip -Z1 "$zip_path" | sed -n '1p'
   elif [[ -x /c/Windows/System32/tar.exe ]]; then
-    /c/Windows/System32/tar.exe -tf "$(cygpath -w "$zip_path" 2>/dev/null || echo "$zip_path")" | head -1
+    /c/Windows/System32/tar.exe -tf "$(cygpath -w "$zip_path" 2>/dev/null || echo "$zip_path")" | sed -n '1p'
   else
     die "没有可用的 zip 读取工具（unzip / tar.exe 均缺失）"
   fi
