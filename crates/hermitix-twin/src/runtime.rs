@@ -88,6 +88,8 @@ pub enum Phase {
     Connecting { target: String },
     /// 客户端：观看中（P4）。
     Watching,
+    /// 客户端：观看中会话因网络中断，正在自动重连（保持观看页）。
+    Reconnecting { target: String, attempt: u32 },
 }
 
 /// 启动期失败分类（对应原型 P5 异常态）。
@@ -121,6 +123,23 @@ fn classify_failure(e: &HermitixError) -> (FailKind, String) {
         ),
         other => (FailKind::Other, format!("{other}")),
     }
+}
+
+/// 确定性错误：重试不会变好（配对码/指纹/协议参数），只报错不自动重连。
+fn is_permanent_error(e: &HermitixError) -> bool {
+    matches!(
+        e,
+        HermitixError::PinMismatch
+            | HermitixError::Protocol(_)
+            | HermitixError::InvalidArgument(_)
+            | HermitixError::Config(_)
+    )
+}
+
+/// 观看中会话断线后的自动重连退避：1s 起翻倍，8s 封顶（attempt 从 1 开始）。
+fn reconnect_backoff(attempt: u32) -> Duration {
+    let shift = attempt.saturating_sub(1).min(3);
+    Duration::from_secs(1 << shift)
 }
 
 /// accept/handshake 的暂态超时（含 Windows WSAETIMEDOUT / WSAEWOULDBLOCK）。
@@ -495,12 +514,14 @@ impl Runtime {
                     // 确定性错误（配对码不一致/参数非法/指纹变更）不重试——重试不会变好。
                     // 会话建立后（Phase::Watching）不再自动重试：会话中断线重连需要
                     // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
+                    // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
+                    // connect_once 内部闭包作用域遮挡。
+                    let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
                     let connect_once =
                     |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext)> {
                         let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
                         tune_udp_buffers(&socket);
                         let initiator = HandshakeInitiator::with_pin(&pin)?;
-                        let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
                         let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
                             target: hs_target.clone(),
                         }));
@@ -555,7 +576,14 @@ impl Runtime {
                         }
                     };
 
-                    let result = established.and_then(|(socket, ctx)| {
+                    // 单次会话体（循环复用）：握手产物 → 输入/音频/keepalive → 视频分发。
+                    // `ever_watched` 在 Phase::Watching 后置 true，用于区分
+                    // 「黑屏中失败」与「已观看后断线」的重连语义。
+                    let run_session =
+                        |established: Result<(UdpSocket, SessionContext)>,
+                         ever_watched: &mut bool|
+                         -> Result<()> {
+                            let (socket, ctx) = established?;
                         let _ = tx_recv.send_blocking(UiMessage::Secured(format!(
                             "已连接 {host}，会话 {}",
                             hex4(ctx.session_id)
@@ -610,6 +638,7 @@ impl Runtime {
                             audio_handles.push(at);
                         }
                         let _ = tx_recv.send_blocking(UiMessage::Phase(Phase::Watching));
+                        *ever_watched = true;
 
                         // keepalive 心跳线程：每 2s 经同一加密输入通道发 Keepalive，
                         // 供主机做对端存活检测（超过 8s 无认证输入包 → 会话结束、回到 accept）。
@@ -651,7 +680,7 @@ impl Runtime {
                         }
 
                         let r = run_client_frames(
-                            stop,
+                            stop.clone(),
                             sock,
                             ctx,
                             &tx_recv,
@@ -665,8 +694,78 @@ impl Runtime {
                             let _ = kt.join();
                         }
                         r
-                    });
-                    if let Err(e) = result {
+                    };
+
+                    // 会话循环：初次连接成功后进入。已观看（Phase::Watching）的会话
+                    // 因网络中断结束时自动重新握手续看——退避 1s 起翻倍、8s 封顶，
+                    // 仅手动断开（stop）或确定性错误（配对码/指纹/协议）能终止。
+                    // 首帧都未看到时的失败保持一次性语义：直接上报 Failed，不在
+                    // 黑屏观看页反复重连（初期连接本身已有 ≤3 次重试）。
+                    let mut first_connect = Some(established);
+                    let mut ever_watched = false;
+                    let mut reconnect_attempt = 0u32;
+                    let outcome = loop {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let connect_result = match first_connect.take() {
+                            Some(r) => r,
+                            None => {
+                                reconnect_attempt += 1;
+                                let backoff = reconnect_backoff(reconnect_attempt);
+                                let _ = tx_recv.send_blocking(UiMessage::Phase(
+                                    Phase::Reconnecting {
+                                        target: hs_target.clone(),
+                                        attempt: reconnect_attempt,
+                                    },
+                                ));
+                                // 分段睡眠：手动断开（stop）后最多 100ms 内退出。
+                                let mut slept = Duration::ZERO;
+                                while slept < backoff && !stop.load(Ordering::Relaxed) {
+                                    let step =
+                                        Duration::from_millis(100).min(backoff - slept);
+                                    std::thread::sleep(step);
+                                    slept += step;
+                                }
+                                connect_once(&tx_recv)
+                            }
+                        };
+                        let result = match connect_result {
+                            Ok(v) => v,
+                            Err(e) => {
+                                if stop.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                if is_permanent_error(&e) || !ever_watched {
+                                    // 确定性错误 / 首帧前失败：不自动重连。
+                                    break Err(e);
+                                }
+                                let _ = tx_recv.send_blocking(UiMessage::Status(format!(
+                                    "重连失败（{e}）；{} 秒后自动重试…",
+                                    reconnect_backoff(reconnect_attempt).as_secs()
+                                )));
+                                continue;
+                            }
+                        };
+                        let r = run_session(Ok(result), &mut ever_watched);
+                        // 会话线程已结束：立即释放输入句柄（keepalive 线程据此退出），
+                        // 每轮重连都会重建输入发送器/音频线程/抖动缓冲。
+                        *input_handle.lock().unwrap() = None;
+                        if let Err(ref e) = r {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if is_permanent_error(e) {
+                                break r;
+                            }
+                        }
+                        if !ever_watched {
+                            // 一次都没看到画面：保持原语义，直接失败。
+                            break r;
+                        }
+                        // 已观看会话断线：回到循环顶部自动重连。
+                    };
+                    if let Err(e) = outcome {
                         let (kind, msg) = classify_failure(&e);
                         let _ = tx_recv.send_blocking(UiMessage::Failed(kind, msg));
                     }
@@ -893,7 +992,15 @@ fn host_cpu_loop(
         if !media.is_empty() {
             encoder_has_output = true;
             let payload = tag_payload(kind, &media);
-            let (fid, chunk_n) = sender.send_frame(&payload, target)?;
+            let (fid, chunk_n) = match sender.send_frame(&payload, target) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = tx.send_blocking(UiMessage::Error(format!(
+                        "发送视频分片失败（目标 {target}）：{e}——本会话结束，客户端将自动重连或报错"
+                    )));
+                    return Err(e);
+                }
+            };
             ticker.tick(payload.len(), chunk_n, fid, tx);
             preview_tick += 1;
             if preview_tick % 20 == 1 {
@@ -1060,7 +1167,15 @@ fn host_gpu_loop(
         if !media.is_empty() {
             last_gpu_output = Instant::now();
             let payload = tag_payload(MediaKind::H264, &media);
-            let (fid, chunk_n) = sender.send_frame(&payload, target)?;
+            let (fid, chunk_n) = match sender.send_frame(&payload, target) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = tx.send_blocking(UiMessage::Error(format!(
+                        "发送视频分片失败（目标 {target}）：{e}——本会话结束，客户端将自动重连或报错"
+                    )));
+                    return Err(e);
+                }
+            };
             ticker.tick(payload.len(), chunk_n, fid, tx);
             // 主机本机预览：约每 20 帧回读一帧送 UI（NV12→BGRA），让投屏方
             // 也能看到画面（单人试用/自检场景），带宽零成本（不进网络）。
@@ -1672,11 +1787,59 @@ mod tests {
     }
 
     #[cfg(windows)]
+    /// 本机有 hermitix-twin 实例正在运行（占用 UDP 48010）时跳过集成回归。
+    /// CI/无人值守环境不会命中该分支；开发机跑着应用时给出明确提示而非假通过。
+    fn port_48010_busy() -> bool {
+        // 必须与 start_host 的 bind 目标一致（0.0.0.0）：探测 127.0.0.1 在
+        // Windows 上会被允许与通配地址共存，漏过正在运行的实例。
+        std::net::UdpSocket::bind("0.0.0.0:48010").is_err()
+    }
+
+    /// 等待并命中首个满足条件的阶段消息；等待期间产生的旧帧会被消费掉
+    /// （断线静默期后排空积压帧，避免把第一段会话的尾巴误判为第二段）。
+    fn wait_for_phase(
+        rx: &async_channel::Receiver<UiMessage>,
+        label: &str,
+        timeout: Duration,
+        phases: &mut Vec<Phase>,
+        hit: impl Fn(&Phase) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "{label} 超时；阶段序列：{phases:?}");
+            match rx.try_recv() {
+                Ok(UiMessage::Phase(p)) => {
+                    let matched = hit(&p);
+                    phases.push(p);
+                    if matched {
+                        return true;
+                    }
+                }
+                Ok(UiMessage::Failed(kind, message)) => {
+                    panic!("{label} 运行失败：{kind:?} {message}；阶段序列：{phases:?}")
+                }
+                Ok(UiMessage::Status(message)) | Ok(UiMessage::Error(message)) => {
+                    phases.push(Phase::Connecting {
+                        target: format!("(status) {message}"),
+                    });
+                }
+                // 其余消息（含第一段会话积压的 Frame）在静默期等待中被消费掉。
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20).min(remaining));
+                }
+                Err(e) => panic!("{label} 消息通道关闭：{e}；阶段序列：{phases:?}"),
+            }
+        }
+    }
+
     fn next_ui_frame(
         rx: &async_channel::Receiver<UiMessage>,
         label: &str,
         timeout: Duration,
         expected_size: Option<(u32, u32)>,
+        phases: &mut Vec<Phase>,
     ) -> (u64, Vec<u8>, u32, u32) {
         let deadline = Instant::now() + timeout;
         let mut messages = Vec::new();
@@ -1701,6 +1864,7 @@ mod tests {
                 Ok(UiMessage::Status(message)) | Ok(UiMessage::Error(message)) => {
                     messages.push(message);
                 }
+                Ok(UiMessage::Phase(p)) => phases.push(p),
                 Ok(_) => {}
                 Err(async_channel::TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(20).min(remaining));
@@ -1715,6 +1879,12 @@ mod tests {
     #[test]
     fn runtime_ui_messages_deliver_host_preview_and_client_first_frame() {
         let _home = TestHome::new();
+        if port_48010_busy() {
+            eprintln!(
+                "跳过：UDP 48010 被占用（本机 hermitix-twin 实例正在运行），退出该实例后可跑本条回归"
+            );
+            return;
+        }
         let (host_tx, host_rx) = async_channel::unbounded();
         let (client_tx, client_rx) = async_channel::unbounded();
         let mut host = Runtime::new();
@@ -1737,7 +1907,8 @@ mod tests {
         };
         host.start_host(host_tx, device, settings, "246810", false)
             .unwrap();
-        let (_, _, hw, hh) = next_ui_frame(&host_rx, "主机预览", Duration::from_secs(8), None);
+        let (_, _, hw, hh) =
+            next_ui_frame(&host_rx, "主机预览", Duration::from_secs(8), None, &mut Vec::new());
 
         let mut client = Runtime::new();
         client
@@ -1756,6 +1927,7 @@ mod tests {
             "GPU 回退后的客户端首帧",
             Duration::from_secs(20),
             None,
+            &mut Vec::new(),
         );
         eprintln!("Runtime UI 闭环：主机预览 {hw}x{hh}，GPU 回退后客户端首帧 {cw}x{ch}");
 
@@ -1774,11 +1946,135 @@ mod tests {
             "热更新后的客户端帧",
             Duration::from_secs(20),
             Some((640, 360)),
+            &mut Vec::new(),
         );
         assert_eq!((rw, rh), (640, 360));
         eprintln!("Runtime 热更新闭环：原客户端不断线收到 {rw}x{rh}");
 
         client.stop();
         host.stop();
+    }
+
+    /// 真实 Runtime 回归：观看中断线后，同一个 Client Runtime 不重建、
+    /// 不重新调用 start_client，自动重新握手并恢复可渲染画面；
+    /// 手动 stop 后立即停止重连，不再产出画面或重连阶段。
+    #[cfg(windows)]
+    #[test]
+    fn runtime_client_auto_reconnects_after_watching_session_breaks() {
+        let _home = TestHome::new();
+        if port_48010_busy() {
+            eprintln!(
+                "跳过：UDP 48010 被占用（本机 hermitix-twin 实例正在运行），退出该实例后可跑本条回归"
+            );
+            return;
+        }
+        let mk_device = |name: &str| DeviceInfo {
+            id: name.into(),
+            name: name.into(),
+            addr: "127.0.0.1".into(),
+            port: consts::DEFAULT_PORT,
+            caps: String::new(),
+            last_seen: 0,
+        };
+        let settings = VideoSettings {
+            capture_backend: CaptureBackend::Cpu,
+            gpu_adapter: 0,
+            fps: 20,
+            quality: 70,
+            ..VideoSettings::default()
+        };
+
+        let (host_tx, host_rx) = async_channel::unbounded();
+        let mut host = Runtime::new();
+        host.start_host(host_tx, mk_device("runtime-host-a"), settings.clone(), "135790", false)
+            .unwrap();
+        // 等主机预览帧：证明 48010 已绑定（否则客户端 bind_preferred 会抢走端口，
+        // 客户端 HELLO 发回自己，被判「非法握手响应」）。
+        let _ = next_ui_frame(
+            &host_rx,
+            "主机预览（等待 48010 就绪）",
+            Duration::from_secs(8),
+            None,
+            &mut Vec::new(),
+        );
+
+        let (client_tx, client_rx) = async_channel::unbounded();
+        let mut client = Runtime::new();
+        client
+            .start_client(
+                client_tx,
+                "127.0.0.1",
+                "runtime-host-a",
+                "135790",
+                false,
+                "runtime-client",
+                8,
+            )
+            .unwrap();
+        // 第一段会话必须先真正看到画面：区分“已观看后断线”（无限自动重连）
+        // 与“黑屏中失败”（一次性上报）的重连语义。
+        let _ = next_ui_frame(
+            &client_rx,
+            "重连前首帧",
+            Duration::from_secs(20),
+            None,
+            &mut Vec::new(),
+        );
+
+        // 中断当前观看会话：主机下线。客户端不重建 Runtime、不重新 connect。
+        host.stop();
+
+        // 新主机上线。清空信任库以绕过 TOFU 指纹变更——主机重启产生新身份
+        // 被 Changed 拒绝是预期安全语义（真实断线重连场景主机不重启则不受影响），
+        // 本测试聚焦自动重连本身。
+        let _ = std::fs::remove_file(TrustStore::path());
+        let (host2_tx, host2_rx) = async_channel::unbounded();
+        let mut host2 = Runtime::new();
+        host2.start_host(host2_tx, mk_device("runtime-host-b"), settings, "135790", false)
+            .unwrap();
+        let _ = next_ui_frame(
+            &host2_rx,
+            "第二台主机预览（等待重连目标就绪）",
+            Duration::from_secs(8),
+            None,
+            &mut Vec::new(),
+        );
+
+        // 等待自动重连阶段：12s 无帧判定 + 1s 退避后才出现；等待期间第一段
+        // 会话积压的旧帧被消费掉，不会把断线前的尾巴误判为重连后的画面。
+        let mut phases = Vec::new();
+        let reconnecting = wait_for_phase(
+            &client_rx,
+            "自动重连阶段",
+            Duration::from_secs(30),
+            &mut phases,
+            |p| matches!(p, Phase::Reconnecting { .. }),
+        );
+        assert!(reconnecting, "未观察到自动重连阶段，阶段序列：{phases:?}");
+
+        // 重连成功后的第二段会话帧。
+        let (_, _, rw, rh) = next_ui_frame(
+            &client_rx,
+            "自动重连后的首帧",
+            Duration::from_secs(30),
+            None,
+            &mut phases,
+        );
+        eprintln!("Runtime 自动重连闭环：重连后恢复 {rw}x{rh} 画面");
+
+        // 手动断开：stop 后不得再有画面或重连阶段产出。
+        client.stop();
+        let mut saw_frame_after_stop = false;
+        let mut saw_reconnect_after_stop = false;
+        while let Ok(msg) = client_rx.try_recv() {
+            match msg {
+                UiMessage::Frame(..) => saw_frame_after_stop = true,
+                UiMessage::Phase(Phase::Reconnecting { .. }) => saw_reconnect_after_stop = true,
+                _ => {}
+            }
+        }
+        assert!(!saw_frame_after_stop, "手动断开后仍产出画面");
+        assert!(!saw_reconnect_after_stop, "手动断开后仍继续重连");
+        host2.stop();
     }
 }

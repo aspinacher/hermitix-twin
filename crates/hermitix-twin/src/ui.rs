@@ -460,6 +460,15 @@ impl App {
                 self.host_stats.set_text("");
             }
             UiMessage::Phase(Phase::Connecting { .. }) => {}
+            UiMessage::Phase(Phase::Reconnecting { target, attempt }) => {
+                // 断线自动重连：留在观看页，明确告知后台正在重连（不闪回连接页）。
+                self.header_status.set_text("客户端 · 自动重连中");
+                self.watch_title.set_text("正在自动重连…");
+                self.watch_stats.set_text(&format!("第 {attempt} 次重连 → {target}"));
+                self.watch_stats.set_tooltip_text(Some(&format!(
+                    "与 {target} 的连接中断，正在自动重新握手；可点击「返回角色选择」手动停止"
+                )));
+            }
             UiMessage::Pin(p) => self.host_pin.set_text(&p),
             UiMessage::Failed(kind, m) => self.on_failed(kind, &m),
             UiMessage::Status(s) => {
@@ -829,6 +838,8 @@ fn build_client_page(app: &AppRef) -> Box {
         let list = app.device_list.clone();
         list.connect_row_selected(move |_, row| {
             if let Some(row) = row {
+                // 行与 app.devices 同序（refresh_devices 按 devices 顺序 append，
+                // 刷新同步完成才处理点击），index 关联在该时点安全。
                 let idx = row.index() as usize;
                 let dev = app.devices.borrow().get(idx).cloned();
                 if let Some(d) = dev {
@@ -917,6 +928,23 @@ fn build_watch_page(app: &AppRef) -> Box {
 // ---------------------------------------------------------------- 辅助
 
 /// 刷新设备列表（进程内 mdns-sd 轮询）。
+/// 整表刷新后按设备 id 定位新行位置：None = 未选中或选中目标已消失。
+/// 不按 index 恢复——mDNS 顺序在刷新间可能变化，index 恢复会把选中
+/// 跳成别的设备（或跳回首行默认项）。
+fn restore_selection_position(devices: &[DeviceInfo], selected_id: Option<&str>) -> Option<usize> {
+    let id = selected_id?;
+    devices.iter().position(|d| d.id == id)
+}
+
+/// 「本机回环」条目只用于同机双实例测试：正式发布版（release）不显示，
+/// 测试机可通过环境变量显式打开（或直接跑 debug 构建）。
+fn loopback_entry_visible() -> bool {
+    static SHOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHOW.get_or_init(|| {
+        cfg!(debug_assertions) || std::env::var_os("HT_SHOW_LOOPBACK").is_some()
+    })
+}
+
 fn refresh_devices(app: &AppRef) {
     if app.discoverer.borrow().is_none() {
         match Discoverer::start() {
@@ -934,20 +962,24 @@ fn refresh_devices(app: &AppRef) {
         .as_mut()
         .and_then(|d| d.poll().ok())
         .unwrap_or_default();
-    // 固定首行：本机回环（同机双实例测试的主路径，不依赖 mDNS/防火墙）。
-    devices.insert(
-        0,
-        DeviceInfo {
-            id: "loopback-local".into(),
-            name: "本机回环（同机测试）".into(),
-            addr: "127.0.0.1".into(),
-            port: consts::DEFAULT_PORT,
-            caps: "role=host".into(),
-            last_seen: 0,
-        },
-    );
-    // 清掉已消失的旧条目（mdns-sd 的 Remove 事件由 poll 内部处理）。
+    // 首行本机回环：仅测试开关可见（同机双实例测试主路径，不依赖 mDNS/防火墙）。
+    if loopback_entry_visible() {
+        devices.insert(
+            0,
+            DeviceInfo {
+                id: "loopback-local".into(),
+                name: "本机回环（同机测试）".into(),
+                addr: "127.0.0.1".into(),
+                port: consts::DEFAULT_PORT,
+                caps: "role=host".into(),
+                last_seen: 0,
+            },
+        );
+    }
     *app.devices.borrow_mut() = devices.clone();
+    // 记住当前选中的设备 id：整表重建后按 id 恢复选中，不再跳回首行默认项。
+    let selected_id = app.selected_host.borrow().as_ref().map(|d| d.id.clone());
+    // 清掉已消失的旧条目（mdns-sd 的 Remove 事件由 poll 内部处理）。
     while let Some(child) = app.device_list.first_child() {
         app.device_list.remove(&child);
     }
@@ -959,6 +991,10 @@ fn refresh_devices(app: &AppRef) {
         empty.set_margin_top(12);
         empty.set_margin_bottom(12);
         app.device_list.append(&empty);
+        // 选中目标已消失：清掉引用，避免连接按钮连到已下线的设备。
+        if selected_id.is_some() {
+            *app.selected_host.borrow_mut() = None;
+        }
         return;
     }
     for dev in devices {
@@ -977,6 +1013,20 @@ fn refresh_devices(app: &AppRef) {
         row_box.append(&addr);
         row.set_child(Some(&row_box));
         app.device_list.append(&row);
+    }
+    // 按设备 id 恢复选中（mDNS 顺序可能变化，不能按旧 index 恢复）。
+    if let Some(id) = selected_id {
+        match restore_selection_position(&app.devices.borrow(), Some(&id)) {
+            Some(pos) => {
+                if let Some(row) = app.device_list.row_at_index(pos as i32) {
+                    app.device_list.select_row(Some(&row));
+                }
+                if let Some(d) = app.devices.borrow().get(pos).cloned() {
+                    *app.selected_host.borrow_mut() = Some(d);
+                }
+            }
+            None => *app.selected_host.borrow_mut() = None,
+        }
     }
 }
 
@@ -1843,6 +1893,38 @@ fn key_name(key: &gtk4::gdk::Key) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mk_device(id: &str, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            name: name.into(),
+            addr: "10.0.0.1".into(),
+            port: consts::DEFAULT_PORT,
+            caps: "role=host".into(),
+            last_seen: 0,
+        }
+    }
+
+    /// 用户选中远程主机后，发现列表每 3 秒整表重建；mDNS 顺序可能变化。
+    /// 恢复选中必须按设备 id 找到新位置，不能按旧 index（会跳成别的设备
+    /// 或跳回首行默认项）——「选远程主机自动跳默认」的回归防线。
+    #[test]
+    fn selection_restores_by_id_across_reordered_refresh() {
+        let first = vec![mk_device("mdns-A", "主机A"), mk_device("mdns-B", "主机B")];
+        let reordered = vec![mk_device("mdns-B", "主机B"), mk_device("mdns-A", "主机A")];
+        let host_c = mk_device("mdns-C", "主机C");
+        // 旧列表选中 index 0（主机A）；刷新后顺序反转 → id 在新列表的位置应变 1。
+        let selected = first.first().map(|d| d.id.as_str());
+        assert_eq!(restore_selection_position(&reordered, selected), Some(1));
+
+        // 选中目标下线：恢复函数返回 None（上层按此清除选中，不连已消失设备）。
+        assert_eq!(
+            restore_selection_position(&[host_c.clone()], selected),
+            None
+        );
+        // 没有选中目标时不得恢复任何行。
+        assert_eq!(restore_selection_position(&reordered, None), None);
+    }
 
     #[test]
     fn bounded_numbers_accept_edges_and_reject_invalid_input() {
