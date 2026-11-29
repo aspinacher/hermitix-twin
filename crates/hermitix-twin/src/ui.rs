@@ -273,15 +273,15 @@ pub fn build(app: &Application, config: Config) {
     });
 
     // ---- 自动更新周期检查线程（interval=0 仅手动；启动即查一次见 spawn_update_thread）----
-    if let Some(tx) = app.tx.borrow().as_ref() {
-        let _ = tx.send_blocking(UiMessage::Update(UpdatePhase::Idle));
-    }
-    // U3：归并 helper 事件 → update-history.jsonl，并展示上次更新结论；
-    // 备份只留最新 3 份，旧 staging 清掉（已应用或已回滚都不再需要）。
+    // U3：先归并 helper 事件拿上次更新结论；有结论就别再发 Idle 覆盖它（消息泵异步，
+    // 后到的 Idle 会把结论冲掉）。
     updater::log_event("info", "app start");
-    if let Some(summary) = updater::reconcile_history(env!("CARGO_PKG_VERSION")) {
+    let startup_summary = updater::reconcile_history(env!("CARGO_PKG_VERSION"));
+    if let Some(summary) = &startup_summary {
         updater::log_event("info", &format!("startup reconcile: {summary}"));
-        app.update_status.set_text(&summary);
+        app.update_status.set_text(summary);
+    } else if let Some(tx) = app.tx.borrow().as_ref() {
+        let _ = tx.send_blocking(UiMessage::Update(UpdatePhase::Idle));
     }
     updater::prune_backups(3);
     updater::prune_staging();
