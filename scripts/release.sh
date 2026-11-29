@@ -24,6 +24,11 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+# 日志/警告/致命错误输出（必须先定义：远端探测等前置逻辑即会调用）。
+log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m[release]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[31m[release]\033[0m %s\n' "$*" >&2; exit 1; }
+
 OWNER=aspinacher
 REPO=hermitix-twin
 BRANCH=main
@@ -38,10 +43,6 @@ if [[ -z $REMOTE ]]; then
 fi
 [[ -n $REMOTE ]] || die "找不到可推送的 git remote（设置 RELEASE_REMOTE 指定）"
 log "远端=$REMOTE  仓库=$OWNER/$REPO  分支=$BRANCH"
-
-log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
-warn() { printf '\033[33m[release]\033[0m %s\n' "$*" >&2; }
-die()  { printf '\033[31m[release]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # JSON 字符串转义（manifest 的 notes 可能含换行/引号/中文）；不依赖 python。
 json_escape() {
