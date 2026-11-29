@@ -46,10 +46,11 @@ pub struct Asset {
 impl Manifest {
     /// 拉取并解析清单；格式/字段非法时给出明确错误（调用方转 UI 文案）。
     pub fn fetch(url: &str) -> Result<Self> {
-        let resp = ureq::get(url)
+        let resp = http_agent()
+            .get(url)
             .set("User-Agent", "hermitix-twin-updater")
             .call()
-            .map_err(|e| HermitixError::Network(format!("拉取更新清单失败: {e}")))?;
+            .map_err(|e| HermitixError::Network(describe_request_failure("拉取更新清单", e)))?;
         if resp.status() != 200 {
             return Err(HermitixError::Network(describe_http_failure(
                 "拉取更新清单", resp.status(),
@@ -133,10 +134,16 @@ pub fn download_asset(
         std::fs::create_dir_all(parent)
             .map_err(|e| HermitixError::Config(format!("创建下载目录失败: {e}")))?;
     }
-    let resp = ureq::get(&asset.url)
+    let resp = http_agent()
+        .get(&asset.url)
         .set("User-Agent", "hermitix-twin-updater")
         .call()
-        .map_err(|e| HermitixError::Network(format!("下载 {} 失败: {e}", asset.name)))?;
+        .map_err(|e| {
+            HermitixError::Network(describe_request_failure(
+                &format!("下载 {}", asset.name),
+                e,
+            ))
+        })?;
     if resp.status() != 200 {
         return Err(HermitixError::Network(describe_http_failure(
             &format!("下载 {}", asset.name),
@@ -218,17 +225,63 @@ pub fn describe_http_failure(what: &str, status: u16) -> String {
 /// 下载前预检：HEAD 式探测资产直链是否可拉（Gitee Release 未创建 = 404）。
 /// 复用 GET 但不读 Body（ureq 连接即关），只取状态码；失败即返回可读原因。
 pub fn probe_asset(asset: &Asset) -> Result<()> {
-    let resp = ureq::get(&asset.url)
+    let resp = http_agent()
+        .get(&asset.url)
         .set("User-Agent", "hermitix-twin-updater")
         .call()
-        .map_err(|e| HermitixError::Network(format!("下载 {} 失败: {e}", asset.name)))?;
+        .map_err(|e| {
+            HermitixError::Network(describe_request_failure(
+                &format!("预检 {}", asset.name),
+                e,
+            ))
+        })?;
     if resp.status() != 200 {
         return Err(HermitixError::Network(describe_http_failure(
-            &format!("下载 {}", asset.name),
+            &format!("预检 {}", asset.name),
             resp.status(),
         )));
     }
     Ok(())
+}
+
+/// 更新用 HTTP 客户端（进程级单例，复用连接）。
+/// **必须显式配置超时**：ureq 的 `timeout_read` 默认为「永不超时」——网络
+/// stall（防火墙丢包/对端假死）时检查线程会永久挂起，状态文本停在
+/// 「正在检查…」且 update_busy 不释放，只能重启应用。连接 10s / 单次读 30s：
+/// 清单（几 KB）与制品（十几 MB，健康链路下每次读都远小于 30s）都够用。
+fn http_agent() -> ureq::Agent {
+    use std::sync::OnceLock;
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(10))
+                .timeout_read(Duration::from_secs(30))
+                .build()
+        })
+        .clone()
+}
+
+/// 请求失败 → 可读中文：HTTP 状态码走 [`describe_http_failure`]；
+/// 传输层失败单列「网络超时」（连接阶段 10s / 读取阶段 30s 各一次机会）。
+/// 必须显式识别 TimedOut：Windows 的 WSAETIMEDOUT 本地化文案不含
+/// timeout/timed out 字样，靠字符串匹配会漏判（诊断黑屏）。
+fn describe_request_failure(what: &str, e: ureq::Error) -> String {
+    match &e {
+        ureq::Error::Status(code, _) => describe_http_failure(what, *code),
+        ureq::Error::Transport(t) => {
+            let timed_out = std::error::Error::source(t)
+                .and_then(|s| s.downcast_ref::<std::io::Error>())
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
+            if timed_out {
+                format!(
+                    "{what}失败：网络超时（连接 10s / 读取 30s 内无响应）。请检查网络、代理或防火墙设置后重试"
+                )
+            } else {
+                format!("{what}失败：{e}。请检查网络连接后重试")
+            }
+        }
+    }
 }
 
 /// 更新状态机（与《自动更新机制详细设计》4.2 一致；UI 文案单点映射见 describe）。

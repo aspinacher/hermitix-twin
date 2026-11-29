@@ -174,6 +174,14 @@ fn is_timeout_message(message: &str) -> bool {
         || lower.contains("10035")
 }
 
+/// 配对码规范化：trim 后恰为 6 位 ASCII 数字才接受（纯函数，单测覆盖）。
+/// 客户端入口校验与主机 set_host_pin 共用同一把尺，杜绝「显示与校验两套标准」。
+pub fn normalize_pin6(pin: &str) -> Option<String> {
+    let trimmed = pin.trim();
+    (trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| trimmed.to_string())
+}
+
 /// 客户端视频看门狗：区分“从未出首帧”和“播放中断”，避免观看页无限等待。
 fn video_stall_reason(
     started: Instant,
@@ -286,6 +294,10 @@ pub struct Runtime {
     video_settings: Arc<Mutex<VideoSettings>>,
     /// 客户端音频起播预填充帧数（10ms/帧），活动会话播放线程每次 tick 读取。
     audio_jitter_frames: Arc<AtomicU32>,
+    /// 主机当前生效配对码（v0.4.0「刷新配对码」）：accept 循环每次握手前读取，
+    /// UI 刷新/自动轮换写这里——下一个客户端即时用上新码，在途会话不受影响。
+    /// 值恒为 6 位数字（normalize_pin6 校验后写入）。
+    host_pin: Arc<Mutex<String>>,
 }
 
 impl Runtime {
@@ -301,6 +313,7 @@ impl Runtime {
             input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT))),
             video_settings: Arc::new(Mutex::new(VideoSettings::default())),
             audio_jitter_frames: Arc::new(AtomicU32::new(3)),
+            host_pin: Arc::new(Mutex::new(String::new())),
         }
     }
 
@@ -335,6 +348,23 @@ impl Runtime {
     /// 设置页保存后调用：主机在下一帧边界重建采集/编码管线，客户端无需重连。
     pub fn set_video_settings(&self, settings: VideoSettings) {
         *self.video_settings.lock().unwrap() = settings;
+    }
+
+    /// v0.4.0「刷新配对码」：UI 的手动刷新按钮与 30s 自动轮换调用。
+    /// 写入后由 accept 循环在下一次握手前读取——**在途会话不受影响**
+    /// （正在推流的客户端继续用旧码直到断开；下一个客户端必须用新码）。
+    /// 非法值（非 6 位数字）拒绝写入，UI 按钮入口已由 random_pin6 保证合法。
+    pub fn set_host_pin(&self, pin: &str) -> Result<()> {
+        let normalized = normalize_pin6(pin)
+            .ok_or_else(|| HermitixError::Protocol("配对码必须是 6 位数字".into()))?;
+        *self.host_pin.lock().unwrap_or_else(|e| e.into_inner()) = normalized;
+        Ok(())
+    }
+
+    /// 当前生效的主机配对码（诊断/测试查询用；客户端侧为空串）。
+    #[allow(dead_code)]
+    pub fn host_pin(&self) -> String {
+        self.host_pin.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// UI 调用：发送一个输入事件（加密回传）。
@@ -397,6 +427,10 @@ impl Runtime {
         let audio_on = self.audio_on.clone();
         audio_on.store(audio_enabled, Ordering::Relaxed);
         let pin = pin.to_string();
+        // v0.4.0：初始配对码入库——accept 循环与「刷新配对码」共用这把锁，
+        // 保证线程内读到的永远是当前生效码（而非启动时快照）。
+        *self.host_pin.lock().unwrap_or_else(|e| e.into_inner()) = pin.clone();
+        let host_pin = self.host_pin.clone();
         let tx_cap = tx.clone();
         let stop_cap = stop.clone();
         let h = std::thread::Builder::new()
@@ -410,11 +444,6 @@ impl Runtime {
                             .map_err(|e| HermitixError::Network(format!("绑定 48010 失败: {e}")))?,
                     );
                     tune_udp_buffers(socket.as_ref());
-                    // M4-A（v0.3.6）：装会话状态探针——每次 accept 取一次本机
-                    // 会话环境（控制台/RDP/安全桌面），随 ACK 尾部回传客户端，
-                    // 驱动 M4-B 登录引导（旧客户端忽略该字节，行为不变）。
-                    let responder = HandshakeResponder::with_pin(&pin)?
-                        .with_state_probe(crate::winsession::host_session_state);
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
                     // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
                     tracing::info!("运行环境：{}", crate::winsession::session_kind());
@@ -433,6 +462,16 @@ impl Runtime {
                             "主机 {} 等待客户端握手（单端口 48010）…",
                             device.name
                         )));
+
+                        // v0.4.0「刷新配对码」：responder 每次 accept 前按当前生效码
+                        // 重建（M4-A 的会话状态探针一并重装）——UI 刷新/自动轮换后，
+                        // 下一个客户端即时用上新码；在途会话用旧码直到断开，不受影响。
+                        let pin_now = host_pin
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        let responder = HandshakeResponder::with_pin(&pin_now)?
+                            .with_state_probe(crate::winsession::host_session_state);
 
                         // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
                         let (ctx, peer, client_name) = loop {
@@ -580,9 +619,12 @@ impl Runtime {
         let tx_recv = tx.clone();
         let host = host_addr.to_string();
         let name = host_name.to_string();
-        let pin = pin.to_string();
+        // 配对码规范化与 UI 入口同一把尺（normalize_pin6）：非法码不进握手，
+        // 由 UI 提前拦截（这里兜底，防未来别的调用点绕过 UI 校验）。
+        let pin = normalize_pin6(pin)
+            .ok_or_else(|| HermitixError::Protocol("配对码必须是 6 位数字".into()))?;
         let input_handle = self.input_handle.clone();
-let cred_handle = self.cred_handle.clone();
+        let cred_handle = self.cred_handle.clone();
         let display_handle = self.display_handle.clone();
         let input_target_for_client = self.input_target.clone();
         let audio_volume = self.audio_volume.clone();
@@ -599,8 +641,7 @@ let cred_handle = self.cred_handle.clone();
                     // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
                     // connect_once 内部闭包作用域遮挡。
                     let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
-                    let connect_once =
-                    |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
+                    let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
                         let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
                         tune_udp_buffers(&socket);
                         let initiator = HandshakeInitiator::with_pin(&pin)?;
@@ -898,6 +939,11 @@ let cred_handle = self.cred_handle.clone();
         *self.input_handle.lock().unwrap() = None;
         *self.cred_handle.lock().unwrap() = None;
         *self.display_handle.lock().unwrap() = None;
+        // v0.4.0：配对码随会话清空（下次启动必是新码，绝不复用旧码）。
+        self.host_pin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         for h in self.handles.drain(..) {
             let _ = h.join();
         }
@@ -908,15 +954,6 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// RGBA → BGRA（Watch 页面纹理着色前的通道转换：捕获输出为 RGBA，GDK 纹理要 B8g8r8a8）。
-fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
-    let mut bgra = rgba.to_vec();
-    for px in bgra.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    bgra
 }
 
 /// 扩大 UDP 内核队列，降低一帧几十个分片突发到达时的接收溢出概率。
@@ -1355,7 +1392,6 @@ fn host_cpu_loop(
         caps,
         crate::winsession::session_kind()
     )));
-    let mut preview_tick = 0u64;
     // 纯色桌面识别（远程会话「无错误失效」形态）：连续纯色 ≥2s 才提示一次，
     // 画面恢复即复位；仅提示不阻断（画面如实推流，主机侧可查日志区域确认）。
     let mut uniform_since: Option<std::time::Instant> = None;
@@ -1443,11 +1479,6 @@ fn host_cpu_loop(
                 }
             };
             ticker.tick(payload.len(), chunk_n, fid, tx);
-            preview_tick += 1;
-            if preview_tick % 20 == 1 {
-                let bgra = rgba_to_bgra(&rgba);
-                let _ = tx.send_blocking(UiMessage::Frame(0, bgra, w as u32, h as u32));
-            }
         }
         if used < interval {
             std::thread::sleep(interval - used);
@@ -1553,7 +1584,6 @@ fn host_gpu_loop(
             .map(|n| format!("——{n}"))
             .unwrap_or_default()
     )));
-    let mut preview_tick = 0u64;
     let mut frames_since_encode: u64 = 0;
     let mut last_encode_out = Instant::now();
     let mut last_texture_seen = Instant::now();
@@ -1767,26 +1797,6 @@ fn host_gpu_loop(
                 }
             };
             ticker.tick(payload.len(), chunk_n, fid, tx);
-            // 主机本机预览：约每 20 帧回读一帧送 UI（NV12→BGRA），让投屏方
-            // 也能看到画面（单人试用/自检场景），带宽零成本（不进网络）。
-            preview_tick += 1;
-            if preview_tick % 20 == 1 {
-                if let Ok((bytes, _pitch)) =
-                    pipe.conv.as_mut().expect("GPU 转换器缺失").readback_nv12()
-                {
-                    let (tw, th) = pipe.out_size;
-                    let y_len = (tw * th) as usize;
-                    if bytes.len() >= y_len + y_len / 2 {
-                        let bgra = hermitix_media::nv12::nv12_to_bgra(
-                            &bytes[..y_len],
-                            &bytes[y_len..y_len + y_len / 2],
-                            tw,
-                            th,
-                        );
-                        let _ = tx.send_blocking(UiMessage::Frame(0, bgra, tw, th));
-                    }
-                }
-            }
         }
         if used < interval {
             std::thread::sleep(interval - used);
@@ -2341,6 +2351,31 @@ fn run_client_audio(
 mod tests {
     use super::*;
 
+    /// v0.4.0「刷新配对码」：规范化函数是显示与校验的唯一标准——
+    /// 恰 6 位 ASCII 数字（容忍首尾空白）才接受；其余长度/字符一律拒绝。
+    #[test]
+    fn normalize_pin6_accepts_exactly_six_digits() {
+        assert_eq!(normalize_pin6("123456"), Some("123456".into()));
+        assert_eq!(normalize_pin6(" 000000 "), Some("000000".into()));
+        for bad in [
+            "", "12345", "1234567", "12345a", "abcdef", "1234-6", "+12345", " 1234 ", "١٢٣٤٥٦",
+        ] {
+            assert_eq!(normalize_pin6(bad), None, "应拒绝: {bad:?}");
+        }
+    }
+
+    /// set_host_pin：合法码写入后可读回；非法码拒绝且原值不被污染
+    /// （刷新入口绝不允许把会话码改成空/坏值）。
+    #[test]
+    fn set_host_pin_writes_valid_and_rejects_invalid() {
+        let rt = Runtime::new();
+        assert!(rt.set_host_pin("246810").is_ok());
+        assert_eq!(rt.host_pin(), "246810");
+        assert!(rt.set_host_pin("abc").is_err());
+        assert!(rt.set_host_pin("12345").is_err());
+        assert_eq!(rt.host_pin(), "246810", "非法刷新不得覆盖现有配对码");
+    }
+
     #[test]
     fn gpu_failure_classification_separates_environmental_from_permanent() {
         // 现场同源：DXGI 桌面复制在 RDP/锁屏/安全桌面下的拒绝访问。
@@ -2621,8 +2656,9 @@ mod tests {
     }
 
     #[cfg(windows)]
-    /// 本机有 hermitix-twin 实例正在运行（占用 UDP 48010）时跳过集成回归。
-    /// CI/无人值守环境不会命中该分支；开发机跑着应用时给出明确提示而非假通过。
+    /// 本机有应用（含另一实例 hermitix-twin 或其他串流软件如 Sunshine）
+    /// 占用 UDP/TCP 48010 时跳过集成回归。CI/无人值守环境不会命中该分支；
+    /// 开发机被占端口时给出明确提示而非假通过。
     fn port_48010_busy() -> bool {
         // 必须与 start_host 的 bind 目标一致（0.0.0.0）：探测 127.0.0.1 在
         // Windows 上会被允许与通配地址共存，漏过正在运行的实例。
@@ -2753,7 +2789,7 @@ mod tests {
         let _home = TestHome::new();
         if port_48010_busy() {
             eprintln!(
-                "跳过：UDP 48010 被占用（本机 hermitix-twin 实例正在运行），退出该实例后可跑本条回归"
+                "跳过：48010 被本机其他应用占用（另一实例 hermitix-twin 或其他串流软件如 Sunshine），退出占用该端口的应用后可跑本条回归"
             );
             return;
         }
@@ -2843,7 +2879,7 @@ mod tests {
         let _home = TestHome::new();
         if port_48010_busy() {
             eprintln!(
-                "跳过：UDP 48010 被占用（本机 hermitix-twin 实例正在运行），退出该实例后可跑本条回归"
+                "跳过：48010 被本机其他应用占用（另一实例 hermitix-twin 或其他串流软件如 Sunshine），退出占用该端口的应用后可跑本条回归"
             );
             return;
         }

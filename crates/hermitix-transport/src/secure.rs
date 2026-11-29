@@ -869,7 +869,7 @@ pub struct SecureAudioReceiver {
     cipher: AeadContext,
     session: SessionContext,
     assembling: HashMap<u64, Assembler>,
-    current_frame: u64,
+    newest_frame: u64,
 }
 
 impl SecureAudioReceiver {
@@ -886,7 +886,7 @@ impl SecureAudioReceiver {
             cipher,
             session,
             assembling: HashMap::new(),
-            current_frame: 0,
+            newest_frame: 0,
         })
     }
 
@@ -898,11 +898,14 @@ impl SecureAudioReceiver {
             cipher,
             session,
             assembling: HashMap::new(),
-            current_frame: 0,
+            newest_frame: 0,
         }
     }
 
     /// 喂入一个数据报；是音频分片则尝试重组解密，完整则返回 (帧号, 明文)。
+    ///
+    /// 重组窗口保留相邻多帧（与视频一致）：下一帧的分片先到时，不清空上一帧的进度；
+    /// 乱序输出由音频抖动缓冲按 seq 排序补偿。
     pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<(u64, Vec<u8>)> {
         if pkt.len() < SECURE_AUDIO_HEADER_LEN || pkt[..4] != SECURE_MAGIC || pkt[4] != STREAM_AUDIO
         {
@@ -920,14 +923,14 @@ impl SecureAudioReceiver {
         {
             return None;
         }
-        // 音频按序播放：晚于当前重组目标的帧直接丢弃（与视频一致的延迟优先策略）。
-        if frame_id < self.current_frame {
+        // 有界多帧窗口（与视频一致）：下一帧的分片先到时，不再清空上一帧的进度；
+        // 乱序输出交由音频抖动缓冲按 seq 排序补偿（播放时钟前的帧由该缓冲丢弃）。
+        self.newest_frame = self.newest_frame.max(frame_id);
+        let oldest_kept = self.newest_frame.saturating_sub(MAX_ASSEMBLING_FRAMES - 1);
+        if frame_id < oldest_kept {
             return None;
         }
-        if frame_id > self.current_frame {
-            self.current_frame = frame_id;
-            self.assembling.clear();
-        }
+        self.assembling.retain(|id, _| *id >= oldest_kept);
         let asm = self
             .assembling
             .entry(frame_id)
@@ -1405,6 +1408,54 @@ mod tests {
         let (got_id, got) = rx.recv_frame().unwrap();
         assert_eq!(got_id, fid);
         assert_eq!(got, frame);
+    }
+
+    /// 跨帧乱序重组：两帧各 2 分片、按「帧1片0、帧2片0、帧1片1、帧2片1」交错喂入，
+    /// 两帧都必须完整输出。旧策略「新帧到达即清空在途帧」会整帧丢弃第一帧
+    /// （帧1 片1 到达时 current_frame 已是 2 → 直接丢弃，帧1 永远缺片）。
+    #[test]
+    fn secure_audio_reorders_across_frames() {
+        let (send_ctx, recv_ctx) = paired_sessions();
+        let port = 49312;
+        let raw_rx = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
+        raw_rx
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut tx = SecureAudioSender::bind("127.0.0.1:0", send_ctx).unwrap();
+        let frame_a: Vec<u8> = (0..1920u32).map(|i| (i % 251) as u8).collect();
+        let frame_b: Vec<u8> = (0..1920u32).map(|i| ((i + 7) % 251) as u8).collect();
+        let (fid_a, chunks_a) = tx.send_frame(&frame_a, &format!("127.0.0.1:{port}")).unwrap();
+        let (fid_b, chunks_b) = tx.send_frame(&frame_b, &format!("127.0.0.1:{port}")).unwrap();
+        assert_eq!((fid_a, chunks_a), (1, 2));
+        assert_eq!((fid_b, chunks_b), (2, 2));
+
+        // 收齐 4 个原始分片（回环保序：a0,a1,b0,b1）。
+        let mut datagrams = Vec::new();
+        for _ in 0..4 {
+            let mut buf = vec![0u8; 2048];
+            let (n, _) = raw_rx.recv_from(&mut buf).unwrap();
+            datagrams.push(buf[..n].to_vec());
+        }
+        let fid_of = |d: &[u8]| u64::from_be_bytes(d[5..13].try_into().unwrap());
+        let idx_of = |d: &[u8]| u16::from_be_bytes(d[13..15].try_into().unwrap());
+
+        // 按帧间交错顺序喂入：帧1片0 → 帧2片0 → 帧1片1 → 帧2片1。
+        let mut audio_rx = SecureAudioReceiver::detached(recv_ctx);
+        let mut got = Vec::new();
+        for (want_id, want_idx) in [(1u64, 0u16), (2, 0), (1, 1), (2, 1)] {
+            let d = datagrams
+                .iter()
+                .find(|d| fid_of(d) == want_id && idx_of(d) == want_idx)
+                .expect("分片必须存在");
+            if let Some(out) = audio_rx.feed_packet(d) {
+                got.push(out);
+            }
+        }
+        assert_eq!(got.len(), 2, "两帧都必须完整重组");
+        assert_eq!(got[0].0, fid_a);
+        assert_eq!(got[0].1, frame_a);
+        assert_eq!(got[1].0, fid_b);
+        assert_eq!(got[1].1, frame_b);
     }
 
     /// 音频与视频 AAD 域分隔：同一个真实视频密文包，视频接收器能解开、

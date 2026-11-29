@@ -4,6 +4,8 @@
 //! - 预填充：攒够 `prefill_frames`（默认 3 = 30ms）才开始播放，吸收网络抖动；
 //! - 容量上限 `capacity_frames`（默认 40 = 400ms）：超出丢弃最早（追齐实时）；
 //! - 晚到帧（seq ≤ 已播最大 seq）直接丢弃（重排窗口外无意义）；
+//! - 乱序到达（未过播放时钟）：按 seq 有序插入队列，不产生额外空洞；
+//! - 重复帧（同一 seq 二次入队）：忽略（上游每帧仅输出一次，防御性处理）；
 //! - 空洞（中间缺帧）：若下一帧 seq 不连续，按缺口补静音帧数，保持播放时钟连续，
 //!   计入 `gaps` 统计（UI 可展示「卡顿 N 次」）；
 //! - 欠载（队列空）：由播放端补静音并计 `underruns`。
@@ -73,11 +75,16 @@ impl AudioJitterBuffer {
         self.stats.queued = self.queue.len();
     }
 
-    /// 推入一帧（seq 单调递增由发送端保证）。
+    /// 推入一帧。容忍上游乱序输出（加密重组按帧完成而非按片完成）：
+    /// 未过播放时钟的帧按 seq 有序插入；同一 seq 只保留首个。
     pub fn push(&mut self, seq: u64, frame: AudioFrame) {
         // 晚到帧：不超过已播放位置即丢弃。
         if self.started && seq < self.next_seq {
             self.stats.late_dropped += 1;
+            return;
+        }
+        // 重复帧防御：同一 seq 只入队一次（正常不会触发）。
+        if self.queue.iter().any(|(s, _)| *s == seq) {
             return;
         }
         // 容量保护：满则丢最早（保实时）。
@@ -85,7 +92,11 @@ impl AudioJitterBuffer {
             self.queue.pop_front();
             self.stats.overflow_dropped += 1;
         }
-        self.queue.push_back((seq, frame));
+        // 有序插入：落在首个更大 seq 之前，否则追加队尾。
+        match self.queue.iter().position(|(s, _)| *s > seq) {
+            Some(i) => self.queue.insert(i, (seq, frame)),
+            None => self.queue.push_back((seq, frame)),
+        }
         self.stats.pushed += 1;
         self.stats.queued = self.queue.len();
     }
@@ -215,6 +226,31 @@ mod tests {
         jb.push(0, frame(99)); // 晚到
         assert_eq!(jb.stats().late_dropped, 1);
         assert_eq!(jb.pop(), Some(frame(1)));
+    }
+
+    #[test]
+    fn out_of_order_push_plays_in_order() {
+        // 上游重组按帧完成：晚到的低 seq 帧仍应顺序播放，不补静音。
+        let mut jb = AudioJitterBuffer::with_limits(3, 40);
+        jb.push(2, frame(2));
+        jb.push(0, frame(0));
+        jb.push(1, frame(1));
+        assert_eq!(jb.pop(), Some(frame(0)));
+        assert_eq!(jb.pop(), Some(frame(1)));
+        assert_eq!(jb.pop(), Some(frame(2)));
+        assert_eq!(jb.stats().silence_frames, 0);
+        assert_eq!(jb.stats().late_dropped, 0);
+    }
+
+    #[test]
+    fn duplicate_push_ignored() {
+        let mut jb = AudioJitterBuffer::with_limits(2, 40);
+        jb.push(0, frame(1));
+        jb.push(0, frame(99)); // 同一 seq 重复入队：忽略首个之后的
+        jb.push(1, frame(2));
+        assert_eq!(jb.stats().pushed, 2);
+        assert_eq!(jb.pop(), Some(frame(1)));
+        assert_eq!(jb.pop(), Some(frame(2)));
     }
 
     #[test]

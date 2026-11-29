@@ -99,6 +99,24 @@ impl TrustStore {
 
     /// 是否为空。
     pub fn is_empty(&self) -> bool { self.devices.is_empty() }
+
+    /// 枚举全部互信设备（v0.4.0 设备页数据源）：(设备 ID = 公钥指纹, 记录)。
+    /// 按首次信任时间升序（老设备在前）；UI 列表展示与「直接连接」据此构建。
+    /// 同一毫秒内连续信任（同一批次测试/快速重连）时间戳相同，
+    /// 用指纹（key）做稳定的次级排序——否则枚举顺序不确定，UI 会随机跳动。
+    pub fn entries(&self) -> Vec<(String, TrustedDevice)> {
+        let mut out: Vec<_> = self
+            .devices
+            .iter()
+            .map(|(id, t)| (id.clone(), t.clone()))
+            .collect();
+        out.sort_by(|a, b| {
+            a.1.first_seen
+                .cmp(&b.1.first_seen)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        out
+    }
 }
 
 #[cfg(test)]
@@ -123,5 +141,16 @@ mod tests {
         assert_eq!(TrustStore::fingerprint(&pubkey(1)), TrustStore::fingerprint(&pubkey(1)));
         assert_ne!(TrustStore::fingerprint(&pubkey(1)), TrustStore::fingerprint(&pubkey(2)));
         assert_eq!(TrustStore::fingerprint(&pubkey(1)).len(), 32);
+    }
+
+    #[test]
+    fn entries_returns_all_trusted_devices_sorted_by_first_seen() {
+        let mut store = TrustStore::default();
+        store.trust("dev-b", &pubkey(2), "主机B").unwrap();
+        store.trust("dev-a", &pubkey(1), "主机A").unwrap();
+        let entries = store.entries();
+        assert_eq!(entries.len(), 2, "枚举应覆盖全部互信设备");
+        assert_eq!(entries[0].0, "dev-a", "应按首次信任时间升序");
+        assert_eq!(entries[1].1.name, "主机B");
     }
 }
