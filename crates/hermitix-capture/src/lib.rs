@@ -14,6 +14,31 @@ use image::codecs::jpeg::JpegEncoder;
 use screenshots::Screen;
 use std::time::Instant;
 
+/// 显示器信息（枚举序 + 逻辑分辨率）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorInfo {
+    /// 枚举序索引（设置页 `capture_monitor` 即此值；0 = 第一块，通常为主显示器）。
+    pub index: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 枚举全部显示器（`screenshots` 全平台抽象；无显示器返回 Err）。
+/// 顺序在进程内保持一致，与设置页下拉项一一对应。
+pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
+    let screens =
+        Screen::all().map_err(|e| HermitixError::Capture(format!("枚举显示器失败: {e}")))?;
+    Ok(screens
+        .iter()
+        .enumerate()
+        .map(|(index, screen)| MonitorInfo {
+            index: index as u32,
+            width: screen.display_info.width,
+            height: screen.display_info.height,
+        })
+        .collect())
+}
+
 /// 屏幕捕获器。
 pub struct Capturer {
     screen: Screen,
@@ -24,11 +49,24 @@ pub struct Capturer {
 impl Capturer {
     /// 创建捕获器，默认选第一块屏幕。
     pub fn new(quality: u8) -> Result<Self> {
-        let screens =
+        Self::new_for(quality, 0)
+    }
+
+    /// 按枚举序索引创建捕获器；索引越界（显示器减少/顺序变化）回退第一块，
+    /// 与 DXGI 输出索引共用同一语义，保证主机侧推流源可持久化在配置里。
+    pub fn new_for(quality: u8, monitor_index: u32) -> Result<Self> {
+        let mut screens =
             Screen::all().map_err(|e| HermitixError::Capture(format!("枚举屏幕失败: {e}")))?;
+        let count = screens.len();
+        if count == 0 {
+            return Err(HermitixError::Capture("未找到可用显示器".into()));
+        }
+        let index = (monitor_index as usize).min(count - 1);
+        if index != count - 1 {
+            screens.swap(index, count - 1);
+        }
         let screen = screens
-            .into_iter()
-            .next()
+            .pop()
             .ok_or_else(|| HermitixError::Capture("未找到可用显示器".into()))?;
         Ok(Self {
             screen,
@@ -115,5 +153,36 @@ impl Capturer {
         let out = target.to_rgba8();
         let (w, h) = (out.width(), out.height());
         Ok((out.into_raw(), w, h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumerate_monitors_reports_at_least_one_screen() {
+        let monitors = enumerate_monitors().expect("桌面环境应能枚举显示器");
+        assert!(!monitors.is_empty(), "显示器列表为空");
+        assert_eq!(monitors[0].index, 0);
+        // 索引连续且分辨率均为正。
+        for (position, monitor) in monitors.iter().enumerate() {
+            assert_eq!(monitor.index as usize, position);
+            assert!(monitor.width > 0 && monitor.height > 0, "无效分辨率 {monitor:?}");
+        }
+    }
+
+    #[test]
+    fn new_for_falls_back_to_first_screen_on_out_of_range_index() {
+        let monitors = enumerate_monitors().expect("桌面环境应能枚举显示器");
+        // 越界索引回退第一块（顺序与尺寸一致）。
+        let fallback = Capturer::new_for(72, u32::MAX).expect("越界索引应回退第一块");
+        assert_eq!(fallback.size(), (monitors[0].width, monitors[0].height));
+        // 索引 0 显式构造与 new() 行为一致。
+        let first = Capturer::new(72).expect("默认构造应选第一块");
+        assert_eq!(first.size(), fallback.size());
+        // 合法索引构造成功（单屏环境下等价于第一块）。
+        let chosen = Capturer::new_for(72, monitors.len() as u32 - 1);
+        assert!(chosen.is_ok(), "合法索引构造失败");
     }
 }

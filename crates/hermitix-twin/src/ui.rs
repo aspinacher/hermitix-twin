@@ -1518,6 +1518,16 @@ fn adapter_choices() -> Vec<(u32, String, u64)> {
     }
 }
 
+/// 捕获显示器候选项（全平台）：枚举序索引 + 分辨率标签。
+/// 与 `hermitix_capture::enumerate_monitors` 一一对应，供设置页下拉与配置持久化。
+fn monitor_choices() -> Vec<(u32, String)> {
+    hermitix_capture::enumerate_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.index, format!("#{} {}×{}", m.index, m.width, m.height)))
+        .collect()
+}
+
 /// 设置弹窗：所有新字段均有旧配置默认值，保存后视频管线热重建。
 fn open_settings(app: &AppRef) {
     let win = Window::builder()
@@ -1557,6 +1567,23 @@ fn open_settings(app: &AppRef) {
         hermitix_core::CaptureBackend::Gpu => "gpu",
     }));
     setting_row(&form, "采集后端", &backend_combo);
+
+    let monitor_combo = ComboBoxText::new();
+    let monitors = monitor_choices();
+    if monitors.is_empty() {
+        monitor_combo.append(Some("0"), "未检测到显示器（将回退第一块屏幕）");
+    } else {
+        for (position, (index, label)) in monitors.iter().enumerate() {
+            monitor_combo.append(Some(&index.to_string()), label);
+            if *index == cfg.capture_monitor {
+                monitor_combo.set_active(Some(position as u32));
+            }
+        }
+    }
+    if monitor_combo.active().is_none() {
+        monitor_combo.set_active(Some(0));
+    }
+    setting_row(&form, "捕获显示器（主机推流源）", &monitor_combo);
 
     let gpu_combo = ComboBoxText::new();
     let adapters = adapter_choices();
@@ -1915,6 +1942,10 @@ fn open_settings(app: &AppRef) {
                     .active_id()
                     .and_then(|id| id.parse::<u32>().ok())
                     .unwrap_or(0);
+                let capture_monitor = monitor_combo
+                    .active_id()
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .unwrap_or(0);
                 let capture_backend = match backend_combo.active_id().as_deref() {
                     Some("gpu") => hermitix_core::CaptureBackend::Gpu,
                     _ => hermitix_core::CaptureBackend::Cpu,
@@ -1933,6 +1964,7 @@ fn open_settings(app: &AppRef) {
                     }
                     cfg.capture_backend = capture_backend;
                     cfg.gpu_adapter = gpu_adapter;
+                    cfg.capture_monitor = capture_monitor;
                     cfg.stream_width = stream_width;
                     cfg.stream_height = stream_height;
                     cfg.fps = fps;

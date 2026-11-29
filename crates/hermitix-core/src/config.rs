@@ -45,6 +45,10 @@ pub struct Config {
     /// DXGI 显卡索引；仅在 GPU 后端启用时使用。
     #[serde(default)]
     pub gpu_adapter: u32,
+    /// 捕获的显示器索引（`hermitix_capture::enumerate_monitors` 枚举序；
+    /// 0 = 第一块，通常为主显示器）。主机推流源，越界时运行时回退第一块。
+    #[serde(default)]
+    pub capture_monitor: u32,
     /// 输出宽度；1280 沿用旧版行为，0 表示原生尺寸。
     #[serde(default = "default_stream_width")]
     pub stream_width: u32,
@@ -118,6 +122,7 @@ impl Default for Config {
             jitter_ms: default_jitter_ms(),
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
+            capture_monitor: 0,
             stream_width: default_stream_width(),
             stream_height: 0,
             bitrate_kbps: 0,
@@ -176,6 +181,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.capture_backend, CaptureBackend::Cpu);
+        assert_eq!(cfg.capture_monitor, 0);
         assert_eq!(cfg.stream_width, 1280);
         assert_eq!(cfg.stream_height, 0);
         assert_eq!(cfg.bitrate_kbps, 0);

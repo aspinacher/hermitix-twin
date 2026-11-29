@@ -98,8 +98,15 @@ impl DxgiCapturer {
         Self::new_with_adapter(0)
     }
 
-    /// 使用指定 DXGI 适配器初始化桌面复制捕获。
+    /// 使用指定 DXGI 适配器初始化桌面复制捕获（取该适配器第一个输出）。
     pub fn new_with_adapter(adapter_index: u32) -> Result<Self> {
+        Self::new_with_adapter_output(adapter_index, 0)
+    }
+
+    /// 使用指定 DXGI 适配器 + 输出索引初始化桌面复制捕获。
+    /// `output_index` 与 `hermitix_capture::enumerate_monitors` 的索引语义一致
+    /// （单显卡多屏时直接对应；多显卡时以该适配器内输出为准，失败由上层回退 CPU 路径）。
+    pub fn new_with_adapter_output(adapter_index: u32, output_index: u32) -> Result<Self> {
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| {
                 HermitixError::Capture(format!("创建适配器 {adapter_index} 的 DXGI 工厂失败: {e}"))
@@ -141,24 +148,31 @@ impl DxgiCapturer {
                     "获取适配器 {adapter_index} 的 D3D11 上下文失败: {e}"
                 ))
             })?;
-            let output: IDXGIOutput = adapter.EnumOutputs(0).map_err(|e| {
-                HermitixError::Capture(format!("枚举适配器 {adapter_index} 的输出 0 失败: {e}"))
-            })?;
+            let output: IDXGIOutput = adapter
+                .EnumOutputs(output_index)
+                .map_err(|e| {
+                    HermitixError::Capture(format!(
+                        "枚举适配器 {adapter_index} 的输出 {output_index} 失败: {e}"
+                    ))
+                })?;
             let output1: IDXGIOutput1 = output.cast().map_err(|e| {
                 HermitixError::Capture(format!(
-                    "转换适配器 {adapter_index} 输出 0 的 IDXGIOutput1 失败: {e}"
+                    "转换适配器 {adapter_index} 输出 {output_index} 的 IDXGIOutput1 失败: {e}"
                 ))
             })?;
             let desc = output.GetDesc().map_err(|e| {
-                HermitixError::Capture(format!("获取适配器 {adapter_index} 输出 0 的描述失败: {e}"))
+                HermitixError::Capture(format!(
+                    "获取适配器 {adapter_index} 输出 {output_index} 的描述失败: {e}"
+                ))
             })?;
             let rect = desc.DesktopCoordinates;
             let w = (rect.right - rect.left).max(1) as u32;
             let h = (rect.bottom - rect.top).max(1) as u32;
-            let duplication: IDXGIOutputDuplication =
-                output1.DuplicateOutput(&device).map_err(|e| {
+            let duplication: IDXGIOutputDuplication = output1
+                .DuplicateOutput(&device)
+                .map_err(|e| {
                     HermitixError::Capture(format!(
-                        "适配器 {adapter_index} 输出 0 的 DuplicateOutput 失败: {e}"
+                        "适配器 {adapter_index} 输出 {output_index} 的 DuplicateOutput 失败: {e}"
                     ))
                 })?;
             let staging = make_staging(&device, w, h)?;

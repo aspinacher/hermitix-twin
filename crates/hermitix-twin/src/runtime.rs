@@ -198,6 +198,8 @@ pub struct StreamStats {
 pub struct VideoSettings {
     pub capture_backend: CaptureBackend,
     pub gpu_adapter: u32,
+    /// 捕获显示器索引（0 = 第一块，通常为主显示器；CPU/DXGI 输出共用语义）。
+    pub monitor_index: u32,
     pub stream_width: u32,
     pub stream_height: u32,
     pub fps: u32,
@@ -210,6 +212,7 @@ impl Default for VideoSettings {
         Self {
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
+            monitor_index: 0,
             stream_width: 1280,
             stream_height: 0,
             fps: consts::DEFAULT_FPS,
@@ -224,6 +227,7 @@ impl From<&Config> for VideoSettings {
         Self {
             capture_backend: cfg.capture_backend,
             gpu_adapter: cfg.gpu_adapter,
+            monitor_index: cfg.capture_monitor,
             stream_width: cfg.stream_width,
             stream_height: cfg.stream_height,
             fps: cfg.fps,
@@ -799,7 +803,7 @@ impl Drop for Runtime {
 /// 等待连接时抓取一张真实桌面供主机页预览。预览失败不阻止客户端尝试连接，
 /// 但必须把原因显示出来，不再用无说明的黑色画布掩盖采集故障。
 fn send_host_preview_snapshot(tx: &async_channel::Sender<UiMessage>, settings: &VideoSettings) {
-    let result = Capturer::new(settings.quality)
+    let result = Capturer::new_for(settings.quality, settings.monitor_index)
         .and_then(|mut capturer| capture_cpu_frame(&mut capturer, settings));
     match result {
         Ok((rgba, w, h)) => {
@@ -941,7 +945,7 @@ fn host_cpu_loop(
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
 ) -> Result<CaptureFlow> {
-    let mut capturer = Capturer::new(settings.quality)?;
+    let mut capturer = Capturer::new_for(settings.quality, settings.monitor_index)?;
     let mut encoder =
         auto_encoder_with_settings(settings.quality, settings.fps, settings.bitrate_kbps);
     let mut encoder_started = Instant::now();
@@ -1035,8 +1039,13 @@ struct HostGpu {
 #[cfg(windows)]
 impl HostGpu {
     /// 探测并组装 GPU 管线；任一级不可用即 Err（上层回退 CPU 路径）。
+    /// `monitor_index` 作为 DXGI 输出索引：单显卡多屏直接对应所选显示器，
+    /// 多显卡/索引越界时上层按 Tier3 回退 CPU（同样带 monitor_index）。
     fn start(mut encoder: H264Encoder, settings: &VideoSettings) -> Result<Self> {
-        let mut dx = DxgiCapturer::new_with_adapter(settings.gpu_adapter)?;
+        let mut dx = DxgiCapturer::new_with_adapter_output(
+            settings.gpu_adapter,
+            settings.monitor_index,
+        )?;
         let in_size = dx.current_size();
         let out_size = target_size_for(in_size.0, in_size.1, settings);
         let texture = encoder.enable_d3d(dx.d3d_device());
@@ -1672,6 +1681,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn video_settings_carry_monitor_index_from_config() {
+        let mut cfg = Config::default();
+        assert_eq!(VideoSettings::from(&cfg).monitor_index, 0);
+        cfg.capture_monitor = 2;
+        let settings = VideoSettings::from(&cfg);
+        assert_eq!(settings.monitor_index, 2);
+        assert_eq!(settings.gpu_adapter, cfg.gpu_adapter);
+    }
+
+    #[test]
     fn video_watchdog_distinguishes_first_frame_and_playback_stall() {
         let started = Instant::now();
         assert_eq!(video_stall_reason(started, None, started), None);
@@ -1939,6 +1958,7 @@ mod tests {
         host.set_video_settings(VideoSettings {
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
+            monitor_index: 0,
             stream_width: 640,
             stream_height: 360,
             fps: 15,

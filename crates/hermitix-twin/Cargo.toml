@@ -3,6 +3,8 @@ name = "hermitix-twin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# 作者信息只落在实际发布的二进制包上（workspace.package 无人继承会告警）。
+authors = ["aspinacher <aspinacher@qq.com>"]
 
 # 包名 = 可执行文件名 = 项目名（Hermitix Twin）。
 # src/main.rs 自动映射为 bin "hermitix-twin"，无需 [[bin]] 声明。
