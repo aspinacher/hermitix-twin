@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.3.6",
-  "min_supported": "0.3.6",
-  "published_at": "2026-11-29T19:53:56+08:00",
+  "latest": "0.3.7",
+  "min_supported": "0.3.7",
+  "published_at": "2026-11-29T21:29:10+08:00",
   "channel": "stable",
   "notes": "见仓库提交历史与 RELEASE 记录。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.3.6-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.3.6/hermitix-twin-v0.3.6-win64-portable.zip",
-      "sha256": "623f3a7e566db445292ac434c4024e9ca48471c15b3210562d325652feaeec8d",
-      "size_bytes": 16051415
+      "name": "hermitix-twin-v0.3.7-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.3.7/hermitix-twin-v0.3.7-win64-portable.zip",
+      "sha256": "0182cbca2cf304b19761120e6823954a535b2dde584b15014a20e404c05c04f5",
+      "size_bytes": 16086701
     }
   ]
 }
