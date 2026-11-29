@@ -1500,22 +1500,60 @@ fn host_gpu_loop(
             ));
             return Ok(CaptureFlow::Reconfigure);
         }
-        // 周期性纯色质检：借一帧 staging 只读采样（capture_bgra 自带 Acquire
-        // 生命周期，调用方负责 release_frame；幂等，异常路径也不会卡住下一帧）。
+        // 周期性纯色质检：v0.3.4 起双链采样——
+        // ① 内容链（VP→NV12→BGRA，即 Tier2 编码实际喂的像素）：权威信号；
+        //    原始 BGRA 桌面纹理顺带采样，用于区分「桌面本身纯色（远端/锁屏）」
+        //    与「转换链损坏（VP 源矩形空渲染等中间层缺陷）」。
+        // v0.3.3 及以前只读原始 BGRA，对中间层纯色完全失明（现场：主机日志
+        // 无任何告警，客户端与本机预览却全纯色——VP 空源矩形实锤，见 gpu.rs）。
         if uniform_probe_at.elapsed() >= Duration::from_secs(2) {
             uniform_probe_at = Instant::now();
-            let sampled = match pipe.dx.capture_bgra() {
-                Ok(Some(bgra)) => Some(frame_is_uniform(&bgra)),
-                _ => None, // 超时无帧 = 桌面静止，不算纯色
+            let raw = match pipe.dx.capture_bgra() {
+                Ok(Some(bgra)) => {
+                    let u = frame_is_uniform(&bgra);
+                    pipe.dx.release_frame();
+                    Some(u)
+                }
+                _ => {
+                    pipe.dx.release_frame();
+                    None // 超时无帧 = 桌面静止，不算纯色
+                }
             };
-            pipe.dx.release_frame();
+            // 内容链：回读最近一次转换的 NV12 → BGRA（与主机预览同一路径）。
+            let chain = pipe.conv.as_mut().and_then(|c| {
+                c.readback_nv12().ok().map(|(bytes, _)| {
+                    let (tw, th) = pipe.out_size;
+                    let y_len = (tw * th) as usize;
+                    if bytes.len() >= y_len + y_len / 2 {
+                        let bgra = hermitix_media::nv12::nv12_to_bgra(
+                            &bytes[..y_len],
+                            &bytes[y_len..y_len + y_len / 2],
+                            tw,
+                            th,
+                        );
+                        frame_is_uniform(&bgra)
+                    } else {
+                        true // 长度异常按坏处理
+                    }
+                })
+            });
+            // 判定以内容链为准：回读失败时退回原始 BGRA，再不行按静止不算。
+            let sampled = match chain {
+                Some(u) => Some(u),
+                None => raw,
+            };
             if sampled == Some(true) {
                 let since = *uniform_since.get_or_insert_with(std::time::Instant::now);
                 let uniform_ms = since.elapsed().as_millis() as u64;
                 if !uniform_alerted && uniform_desktop_alert(uniform_ms) {
                     uniform_alerted = true;
+                    let cause = if chain == Some(true) && raw == Some(false) {
+                        "GPU 转换链（VideoProcessor→NV12）输出纯色——转换器异常（如 VP 源矩形空渲染），推给客户端的画面无效"
+                    } else {
+                        "所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏"
+                    };
                     let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "GPU 采集画面已持续 2 秒为纯色（显卡 #{} 输出 {}）——所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏；请检查设置页「显卡/显示器」选择，画面本身在如实推流",
+                        "GPU 采集画面已持续 2 秒为纯色（显卡 #{} 输出 {}）——{cause}；请检查设置页「显卡/显示器」选择，画面本身在如实推流",
                         pipe.adapter_index, pipe.output_index
                     )));
                 }

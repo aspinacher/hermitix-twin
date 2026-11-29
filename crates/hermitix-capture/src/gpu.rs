@@ -33,6 +33,20 @@ use windows::{
     },
 };
 
+/// VP 源矩形：必须覆盖整个输入纹理。
+/// 防回归（v0.3.4 现场根因）：`RECT{0,0,0,0}` 在 D3D11 VideoProcessor
+/// 语义里是**空矩形**（right<=left / bottom<=top），Blt 对该流一像素都不
+/// 渲染，输出整帧被填充为 VP 背景色（整数常量）——表现为「Tier2 编码链 +
+/// 本机预览全纯色，而原始桌面帧正常、纯色质检（读原始 BGRA）不失明」。
+pub fn full_source_rect(in_w: u32, in_h: u32) -> RECT {
+    RECT {
+        left: 0,
+        top: 0,
+        right: in_w as i32,
+        bottom: in_h as i32,
+    }
+}
+
 /// BGRA 输入纹理（DXGI 桌面合成格式）。
 const INPUT_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 /// NV12 输出（MF H.264 编码器的原生输入）。
@@ -61,6 +75,13 @@ pub struct GpuConverter {
     last_written: usize,
     /// NV12 staging 纹理（回读用；尺寸变化重建）。
     readback: Option<(ID3D11Texture2D, u32, u32)>,
+    /// 输入尺寸（BGRA 桌面纹理）：源矩形必须显式给全图——D3D11 语义里
+    /// RECT{0,0,0,0} 是**空矩形**（left==right），VideoProcessorBlt 对该流
+    /// 一个像素都不渲染，输出被 VP 背景色填充（整数常量，v0.3.4 现场实证：
+    /// Tier2 链全纯色均值恒 216.5，而原始桌面帧正常——客户端/预览全纯色
+    /// 而纯色质检（读原始 BGRA）不失明的根因）。
+    in_w: u32,
+    in_h: u32,
     out_w: u32,
     out_h: u32,
 }
@@ -138,6 +159,8 @@ impl GpuConverter {
                 ring: 0,
                 last_written: 0,
                 readback: None,
+                in_w,
+                in_h,
                 out_w,
                 out_h,
             })
@@ -172,8 +195,10 @@ impl GpuConverter {
                 pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
                 ppFutureSurfacesRight: std::ptr::null_mut(),
             }];
-            // 源矩形：全输入（0,0,0,0 = 整个纹理）。
-            let src_rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // 源矩形：全输入（0,0,in_w,in_h）。注意不能用 RECT{0,0,0,0}——
+            // D3D11 语义里零宽高是空矩形，Blt 对该流不渲染，输出整帧是
+            // VP 背景色（v0.3.4 修复：曾导致 Tier2/预览全链纯色）。
+            let src_rect = full_source_rect(self.in_w, self.in_h);
             self.context.VideoProcessorSetStreamSourceRect(
                 &self.processor,
                 0,
@@ -304,4 +329,59 @@ unsafe fn make_nv12_staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3
         .CreateTexture2D(&desc, None, Some(&mut tex))
         .map_err(|e| HermitixError::Media(format!("NV12 staging 创建失败: {e}")))?;
     tex.ok_or_else(|| HermitixError::Media("NV12 staging 为空".into()))
+}
+
+/// 防回归：源矩形必须是非空全图矩形。
+///
+/// v0.3.4 现场根因——`VideoProcessorSetStreamSourceRect` 收到
+/// `RECT{0,0,0,0}` 时 D3D11 语义为**空矩形**（right<=left / bottom<=top），
+/// VideoProcessorBlt 对该流一像素不渲染，输出整帧被 VP 背景色填充（整数常量，
+/// 实测 BGRA 均值恒 216.5）——客户端纯色 + 本机预览纯色，而原始桌面帧正常、
+/// 只读原始 BGRA 的纯色质检完全失明。本测试锁死该形状。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_source_rect_covers_input() {
+        let r = full_source_rect(1280, 800);
+        assert_eq!(r.left, 0);
+        assert_eq!(r.top, 0);
+        assert_eq!(r.right, 1280);
+        assert_eq!(r.bottom, 800);
+    }
+
+    #[test]
+    fn full_source_rect_is_never_empty() {
+        // D3D11 语义：right<=left 或 bottom<=top 即空矩形，Blt 不渲染。
+        for (w, h) in [(1u32, 1u32), (640, 360), (1920, 1080), (3840, 2160)] {
+            let r = full_source_rect(w, h);
+            assert!(
+                r.right > r.left,
+                "源矩形水平为空（w={w}）：left={} right={}",
+                r.left,
+                r.right
+            );
+            assert!(
+                r.bottom > r.top,
+                "源矩形垂直为空（h={h}）：top={} bottom={}",
+                r.top,
+                r.bottom
+            );
+            assert_eq!((r.right - r.left) as u32, w);
+            assert_eq!((r.bottom - r.top) as u32, h);
+        }
+    }
+
+    #[test]
+    fn zero_sized_rect_is_what_caused_the_incident() {
+        // 事故形状存档：确认历史裸字面量确实是空矩形（供未来读者对照）。
+        let bad = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        assert!(!(bad.right > bad.left && bad.bottom > bad.top));
+    }
 }
