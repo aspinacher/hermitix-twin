@@ -61,6 +61,10 @@ pub struct Config {
     /// 关闭主窗口时隐藏到任务栏而非退出；菜单「退出」始终真正退出。
     #[serde(default = "default_minimize_on_close")]
     pub minimize_on_close: bool,
+    /// 日志面板展开高度（像素）：拖动主窗口底部分隔条手工调整后持久化于此，
+    /// 下次展开按该高度恢复。范围 180–640，越界由 UI 钳制。
+    #[serde(default = "default_log_panel_height")]
+    pub log_panel_height: u32,
     /// 客户端按键映射：本地规范键名 → 远端规范键名。
     /// Ctrl/Alt/Shift/Win 仍作为独立事件回传，因此可与映射键组成快捷键。
     #[serde(default)]
@@ -100,6 +104,9 @@ fn default_stream_width() -> u32 {
 fn default_minimize_on_close() -> bool {
     true
 }
+fn default_log_panel_height() -> u32 {
+    240
+}
 fn default_update_interval_hours() -> u32 {
     24
 }
@@ -127,6 +134,7 @@ impl Default for Config {
             stream_height: 0,
             bitrate_kbps: 0,
             minimize_on_close: default_minimize_on_close(),
+            log_panel_height: default_log_panel_height(),
             keymap: BTreeMap::new(),
             update_interval_hours: default_update_interval_hours(),
             auto_download: false,
@@ -187,6 +195,8 @@ mod tests {
         assert_eq!(cfg.bitrate_kbps, 0);
         assert!(cfg.minimize_on_close);
         assert!(cfg.keymap.is_empty());
+        // 日志面板高度同样向后兼容：旧配置缺省即取默认 240px（v0.2.9 起可拖拽持久化）。
+        assert_eq!(cfg.log_panel_height, 240);
         // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 24h/手动下载/stable）。
         assert_eq!(cfg.update_interval_hours, 24);
         assert!(!cfg.auto_download);
@@ -207,5 +217,13 @@ mod tests {
         cfg.keymap.insert("f12".into(), "delete".into());
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.keymap.get("f12"), Some(&"delete".to_string()));
+    }
+
+    #[test]
+    fn log_panel_height_roundtrip_preserves_dragged_size() {
+        let mut cfg = Config::default();
+        cfg.log_panel_height = 320;
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.log_panel_height, 320);
     }
 }
