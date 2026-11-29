@@ -8,7 +8,7 @@
   "assets": [
     {
       "name": "hermitix-twin-v0.2.7-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/raw/master/dist/releases/hermitix-twin-v0.2.7-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.2.7/hermitix-twin-v0.2.7-win64-portable.zip",
       "sha256": "7c0745d60ca0e2ff7b6c01d71ea29b67c65de775678685bed5be42cdea3c7b58",
       "size_bytes": 14910705
     }
