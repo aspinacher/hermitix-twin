@@ -113,11 +113,12 @@
 
 - 文件：`dist/hermitix-twin-v0.3.5-win64-portable.zip`（v0.3.5）
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.5-win64/`。
-- 大小：16,031,815 bytes；ZIP 完整性 unzip -l 通过（47 条目，首条目 `hermitix-twin-0.3.5-win64/`）。
-- SHA-256：`9c6f97f9acb20e5b0696d1dbb2e7bafd249079c1315b3038d1f639909fe19ae4`。
-- MSI：`dist/hermitix-twin-v0.3.5-x64.msi`（12,472,320 bytes；SHA-256 `d32828de3345317e57c72518b4f68925a91ebf206a9ffb8986c82d9a128c55f3`；per-user、可选安装位置；未签名，RK-05 待证书；UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变；wxs 由 gen_installer_wxs.sh 按 0.3.5 bundle 重新生成，版本 0.3.5.0）。
-- 状态：本地已生成；tag v0.3.5 与 main 已推 gitee（7aacc74 代码 / 137352f lock / aa657a3 manifest 与发布记录）；Gitee Release 附件上传待 GITEE_TOKEN（脚本 exit 42 前已完成 zip/manifest(latest=0.3.5)/main/tag 推送；MSI 为发布后手工构建补齐，待下次 release 记录一并上传）。
-- 本版特有验证：全 workspace 161/161（新增 3 单测：沉浸模式配置往返/快捷键语义 + HTTP 失败文案映射）；GTK/双机层待真人按 D33/D34/D35 走查（沉浸模式为新增 GTK 交互，自动测试不覆盖）。
+- 大小：16,032,378 bytes；ZIP 完整性 unzip -l 通过（47 条目，首条目 `hermitix-twin-0.3.5-win64/`）。
+- SHA-256：`54cf4cc2f69e94b1fc2f928a9269e66542605b67cef512c80afe6eccfe93f72d`。
+- MSI：`dist/hermitix-twin-v0.3.5-x64.msi`（12,451,840 bytes；SHA-256 `449d00c4765c98292344dcdef170ae1f3348aad0ad4652dcdeded2ea43a01a80`；per-user、可选安装位置；未签名，RK-05 待证书；UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变；wxs 由 gen_installer_wxs.sh 按 0.3.5 bundle 生成，版本 0.3.5.0）。
+- 状态：tag v0.3.5 与 main 已推 gitee（7aacc74 代码 / 137352f lock / aa657a3 manifest 与发布记录 / 3dc67ab 制品记录）；Gitee Release 附件上传待 GITEE_TOKEN（脚本 exit 42 前已完成 zip/manifest(latest=0.3.5)/main/tag 推送；MSI 为发布后手工构建补齐，待下次 release 记录一并上传）。
+- 本版特有验证：全 workspace 164/164（161 + M4-A 协议层 3 单测）；GTK/双机层待真人按 D33/D34/D35 走查（沉浸模式为新增 GTK 交互，自动测试不覆盖）。
+- **重建留档（清理期异常）**：2026-11-29 存储清理执行期间，dist/ 内**未跟踪**的本版 zip/MSI 被异常删除（git 跟踪的 manifest/releases 已 `git checkout` 完整恢复）。本节 zip/MSI 为按同一 `target/release/hermitix-twin.exe`（18:06 构建，未被清理触及）重建：zip 内 exe 与 release exe **逐字节一致**（sha `39a77a07ce517fde778f3a76f9f8ab85fe76a13b218392a857bcec4279294913`），39 文件闭包同构；因 zip 内嵌文件 mtime 方差不可复现，整包 sha 与原记录（zip `9c6f97f9…` / MSI `d32828de…`，见 git 提交 3dc67ab 之前的制品记录）不同，以本节为准。异常根因分析见《旧制品与过时文件清理方案.md》§11 执行记录。
 
 - 文件：`dist/hermitix-twin-v0.3.4-win64-portable.zip`（v0.3.4）
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.4-win64/`。
