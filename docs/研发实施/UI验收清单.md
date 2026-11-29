@@ -104,8 +104,9 @@
 
 - 文件：`dist/hermitix-twin-v0.3.1-win64-portable.zip`（v0.3.1）
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.1-win64/`。
-- 大小与 SHA-256：见提交 release: v0.3.1 与 dist/manifest.json（latest=0.3.1）。
-- MSI：`dist/hermitix-twin-v0.3.1-x64.msi`（per-user、可选安装位置；未签名，RK-05 待证书）。
+- 大小：16,001,696 bytes；ZIP 完整性 unzip -t 通过（首条目 `hermitix-twin-0.3.1-win64/`）。
+- SHA-256：`b2e8fcb0a0140f24290b3634ea2ed3478e32b5f70dfcd129c018781cd8222074`。
+- MSI：`dist/hermitix-twin-v0.3.1-x64.msi`（12,443,648 bytes；SHA-256 `3edc05069f099448bd969e1d52a396a187e743cd8637a309edee74bcdb0449b2`；per-user、可选安装位置；未签名，RK-05 待证书）。
 - 状态：本地已生成；Gitee Release 附件上传待 GITEE_TOKEN（脚本 exit 42 前已完成 manifest/tag/main 推送）。
 - 本版特有验证：RDP 现场实测 DXGI DuplicateOutput 初始化失败（0x8000FFFF）证明远程会话不可用；content_probe 探针留存（crates/hermitix-capture/examples/content_probe.rs）；全 workspace 139/139。
 
