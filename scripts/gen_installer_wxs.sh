@@ -82,9 +82,11 @@ emit_dirs() {
     echo "<!-- 由 scripts/gen_installer_wxs.sh 自动生成，请勿手改（bundle: $BUNDLE） -->"
     echo "<Wix xmlns=\"http://wixtoolset.org/schemas/v4/wxs\""
     echo "     xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\">"
+    # Codepage="65001"（UTF-8）：Manufacturer 含中文，默认 1252 代码页会报 WIX0311
+    # 并丢字符串（v0.2.8 实测：中文厂牌在 1252 下编译失败、产物损坏）。
     echo "  <Package Name=\"Hermitix Twin\" Language=\"1033\" Version=\"$VERSION.0\""
     echo "           Manufacturer=\"aspinacher (一颗菠菜)\" UpgradeCode=\"{$UPGRADE_CODE}\""
-    echo "           InstallerVersion=\"500\" Scope=\"perUser\">"
+    echo "           Codepage=\"65001\" InstallerVersion=\"500\" Scope=\"perUser\">"
     echo "    <SummaryInformation Description=\"Hermitix Twin Desktop streaming (Host/Client, single port 48010)\" />"
     echo "    <MajorUpgrade DowngradeErrorMessage=\"A newer version of Hermitix Twin is installed. Please uninstall it first.\" />"
     echo "    <Property Id=\"WIXUI_INSTALLDIR\" Value=\"INSTALLFOLDER\" />"

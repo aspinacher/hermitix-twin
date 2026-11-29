@@ -91,9 +91,10 @@
 
 ## 本轮制品记录
 
-- 文件：`dist/hermitix-twin-v0.2.7-win64-portable.zip`
-- 内容：39 个文件，包含主程序、GTK4/VC 运行时、schema 与 pixbuf 加载器；ZIP 根目录仅 `hermitix-twin-0.1.0-win64/`。
-- 自动验证：全 workspace 102/102；真实 Runtime 闭环验证无效 GPU 回退 CPU、主机预览/客户端非全黑首帧及原客户端不断线收到 640×360；真实 MF 热切换回环通过。ZIP 全部条目 CRC 无错误；包内 exe 与 `target/release/hermitix-twin.exe` 逐字节一致。
-- ZIP 大小：14,910,705 bytes。
-- SHA-256：`7c0745d60ca0e2ff7b6c01d71ea29b67c65de775678685bed5be42cdea3c7b58`。
-- 未覆盖：两台 Windows 的跨机首帧和发现列表稳定性、B3/B4/B9、C3/C9/C10、D6～D13、B7/B8/C8/D5 真人验收、有效实体 GPU 选择与持续产帧回退、远端按键注入、观看中断线自动重连和多显示器输出选择。自动测试不能替代这些硬件/GTK 验收。
+- 文件：`dist/hermitix-twin-v0.2.8-win64-portable.zip`（v0.2.8）
+- 内容：47 个条目（39 文件 + 目录），包含主程序、GTK4/VC 运行时（闭包 34 个 DLL）、schema 与 pixbuf 加载器；ZIP 根目录仅 `hermitix-twin-0.2.8-win64/`。
+- 自动验证：全 workspace 130/130；真实 Runtime 闭环验证无效 GPU 回退 CPU、主机预览/客户端非全黑首帧、原客户端不断线收到热更新 640×360、**观看中断线自动重连**；真实 MF 回环通过。ZIP 首条目与大小经 unzip 核验。
+- ZIP 大小：15,950,959 bytes。
+- SHA-256：`ddbf391a29f36ada577584695fb43b3129d551e3cf2dbd608aa4da4395c1c925`。
+- MSI：`dist/hermitix-twin-v0.2.8-x64.msi`（12,390,400 bytes；Manufacturer `aspinacher (一颗菠菜)`；Package Codepage 65001 UTF-8；UpgradeCode 未变）。**未签名**（SmartScreen 提示属预期，RK-05 待证书）。
+- 未覆盖：两台 Windows 跨机首帧/发现稳定性、B3/B4/B9、C3/C9/C10、D 区新版（D6 显示器下拉/D14～D16 日志面板）、B7/B8/C8/D5 真人验收、Tier1 D3D-aware 实体 GPU、远端按键注入。自动测试不能替代这些硬件/GTK 验收。
