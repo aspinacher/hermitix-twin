@@ -3,7 +3,9 @@
 //! 包格式（UDP，前 4 字节均为 FRAME_MAGIC="HXP1"）：
 //! - HELLO     : tag=H | client_pub[32] | salt[16] | name_len[1] | name[name_len]
 //!               （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析）
-//! - HELLO_ACK : tag=R | host_pub[32]   | session[4]
+//! - HELLO_ACK : tag=R | host_pub[32]   | session[4] [| state[1]]
+//!               （M4-A：v0.3.5 起尾部附 1 字节主机会话状态，旧格式 41 字节
+//!                ACK 仍被完整解析——旧客户端只检查最小长度，额外字节被忽略）
 //! - VERIFY    : tag=V | AEAD(input_key, b"HXVERIFY", AAD=b"HXP1-VERIFY", seq=0)
 //! - VERIFY_OK : tag=K | AEAD(av_key,   b"HXOK",     AAD=b"HXP1-VERIFY-OK", seq=0)
 //! - AUTH_FAIL : tag=F（明文 1 字节标记）
@@ -36,6 +38,8 @@ const HELLO_LEN: usize = 4 + 1 + 32 + 16;
 /// 含 name_len 字节的最小 HELLO 长度。
 const HELLO_NAMED_MIN: usize = HELLO_LEN + 1;
 const ACK_LEN: usize = 4 + 1 + 32 + 4;
+/// ACK + M4-A 尾部状态字节（v0.3.5 起 Host 总是发这个长度）。
+const ACK_STATE_LEN: usize = ACK_LEN + 1;
 const HANDSHAKE_TIMEOUT_MS: u64 = 3000;
 /// 配对校验往返：单次等待与重试次数（UDP 丢包容忍）。
 const VERIFY_TIMEOUT_MS: u64 = 1000;
@@ -90,6 +94,73 @@ impl SessionContext {
     pub fn input_key(&self) -> [u8; 32] { self.keys.input }
 }
 
+/// 主机会话状态（M4-A 远程登录，v0.3.5）：ACK 尾部 1 字节回传给客户端，
+/// 客户端据此在「主机桌面不可见」（RDP 占用/锁屏安全桌面）时给出登录引导
+/// （M4-B），而不是静默推纯色画面让用户以为应用坏了。
+///
+/// 语义裁决：字节缺失（旧主机 41 字节 ACK）= [`Available`](HostSessionState::Available)
+/// ——保持旧行为不回归；未知字节 = [`Unknown`](HostSessionState::Unknown)
+/// ——保守引导，不把探测失败当"可用"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostSessionState {
+    /// 本地控制台会话、桌面正常输出（推流可用）。
+    Available,
+    /// RDP 远程会话：主机桌面被远控客户端占用/最小化即冻屏，桌面复制受限。
+    RdpRemote,
+    /// 锁屏 / 安全桌面（UAC、登录界面）：桌面不输出真实内容。
+    SecureDesktop,
+    /// 探测不可用或状态未知（保守引导）。
+    Unknown,
+}
+
+impl HostSessionState {
+    /// 状态 → 线上字节（与 from_byte 往返一致，未知码只出不进）。
+    pub fn to_byte(self) -> u8 {
+        match self {
+            HostSessionState::Available => 0x00,
+            HostSessionState::RdpRemote => 0x01,
+            HostSessionState::SecureDesktop => 0x02,
+            HostSessionState::Unknown => 0x03,
+        }
+    }
+
+    /// 线上字节 → 状态；约定外字节一律 Unknown（宁可多引导，不误报可用）。
+    pub fn from_byte(b: u8) -> Self {
+        match b {
+            0x00 => HostSessionState::Available,
+            0x01 => HostSessionState::RdpRemote,
+            0x02 => HostSessionState::SecureDesktop,
+            _ => HostSessionState::Unknown,
+        }
+    }
+
+    /// 主机是否需要引导用户恢复桌面（不可用/未知都引导）。
+    pub fn needs_guidance(self) -> bool {
+        !matches!(self, HostSessionState::Available)
+    }
+
+    /// 客户端引导卡片用一句话原因（M4-B 文案单点映射）。
+    pub fn reason(self) -> &'static str {
+        match self {
+            HostSessionState::Available => "主机桌面正常",
+            HostSessionState::RdpRemote => "主机正处于 RDP 远程会话——若对端远控窗口被最小化，主机桌面将被冻结（画面停更）",
+            HostSessionState::SecureDesktop => "主机已锁屏或显示安全桌面（UAC/登录界面）——桌面不输出真实内容",
+            HostSessionState::Unknown => "无法确认主机桌面状态（主机未回报会话状态）",
+        }
+    }
+}
+
+/// 从 ACK 帧解析可选尾部状态字节（M4-A）。
+/// `n` = 实际收到的字节数；`n < ACK_STATE_LEN`（旧主机）= Available，
+/// 保持与旧主机互联时的既有行为（无引导卡片）。
+fn parse_ack_state(buf: &[u8], n: usize) -> HostSessionState {
+    if n < ACK_STATE_LEN {
+        HostSessionState::Available
+    } else {
+        HostSessionState::from_byte(buf[ACK_LEN])
+    }
+}
+
 /// 握手发起方（Client）。
 pub struct HandshakeInitiator {
     identity: IdentityKeypair,
@@ -121,6 +192,18 @@ impl HandshakeInitiator {
     /// 成功返回会话上下文；**两端 PIN 不一致时本方法即返回
     /// [`HermitixError::PinMismatch`]**（校验往返保证），不会建立半可用会话。
     pub fn handshake(&self, socket: &UdpSocket, host: &str, client_name: &str) -> Result<SessionContext> {
+        self.handshake_with_state(socket, host, client_name)
+            .map(|(ctx, _state)| ctx)
+    }
+
+    /// 握手 + 主机回报的会话状态（M4-A，v0.3.5）：见 [`HostSessionState`]。
+    /// 状态仅用于客户端引导（M4-B），不影响握手成败与后续加解密。
+    pub fn handshake_with_state(
+        &self,
+        socket: &UdpSocket,
+        host: &str,
+        client_name: &str,
+    ) -> Result<(SessionContext, HostSessionState)> {
         let name_bytes = sanitize_name(client_name);
         let mut hello = Vec::with_capacity(HELLO_NAMED_MIN + name_bytes.len());
         hello.extend_from_slice(&FRAME_MAGIC);
@@ -144,6 +227,8 @@ impl HandshakeInitiator {
         host_pub.copy_from_slice(&buf[5..37]);
         let mut session_id = [0u8; 4];
         session_id.copy_from_slice(&buf[37..41]);
+        // M4-A：ACK 尾部可选状态字节（缺失 = 旧主机，按 Available 保持旧行为）。
+        let host_session_state = parse_ack_state(&buf, n);
 
         let shared = self.identity.diffie_hellman(host_pub);
         let salt = pin_salt(&self.salt, &self.pin);
@@ -172,7 +257,7 @@ impl HandshakeInitiator {
                         return match okctx.decrypt_at(&buf[5..n], VERIFY_OK_AAD, seq) {
                             Ok(p) if p == VERIFY_OK_PLAINTEXT => {
                                 tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), "握手完成（Client，配对校验通过）");
-                                Ok(ctx)
+                                Ok((ctx, host_session_state))
                             }
                             _ => Err(HermitixError::PinMismatch),
                         };
@@ -196,6 +281,10 @@ impl HandshakeInitiator {
 pub struct HandshakeResponder {
     identity: IdentityKeypair,
     pin: String,
+    /// M4-A 会话状态探针（v0.3.5）：accept 时取一次附进 ACK 尾部。
+    /// None = 未配置探针（bench/e2e 等宿主）：按 Available 回报，
+    /// 客户端不弹引导卡片，与旧版行为一致。
+    state_probe: Option<fn() -> HostSessionState>,
 }
 
 impl HandshakeResponder {
@@ -211,7 +300,16 @@ impl HandshakeResponder {
             identity: IdentityKeypair::generate()
                 .map_err(|e| HermitixError::Protocol(format!("生成身份密钥失败: {e}")))?,
             pin: pin.to_string(),
+            state_probe: None,
         })
+    }
+
+    /// 配置会话状态探针（M4-A，v0.3.5）：每次 accept 时调用一次，
+    /// 结果随 ACK 尾部 1 字节回传客户端（驱动 M4-B 登录引导）。
+    /// 用 `fn` 指针而非闭包：responder 跨线程共享，无需生命周期参数。
+    pub fn with_state_probe(mut self, probe: fn() -> HostSessionState) -> Self {
+        self.state_probe = Some(probe);
+        self
     }
 
     /// 本 host 的公钥（供 UI 显示指纹）。
@@ -252,11 +350,15 @@ impl HandshakeResponder {
         let mut session_id = [0u8; 4];
         session_id.copy_from_slice(&salt[0..4]);
 
-        let mut ack = Vec::with_capacity(ACK_LEN);
+        let mut ack = Vec::with_capacity(ACK_STATE_LEN);
         ack.extend_from_slice(&FRAME_MAGIC);
         ack.push(ACK_TAG);
         ack.extend_from_slice(&self.identity.public_bytes());
         ack.extend_from_slice(&session_id);
+        // M4-A：尾部附主机会话状态（探针未配置 = Available）。旧客户端只按
+        // 最小长度解析 ACK，这 1 个额外字节被安全忽略——向后兼容的关键。
+        let state = self.state_probe.map_or(HostSessionState::Available, |p| p());
+        ack.push(state.to_byte());
         socket.send_to(&ack, from)
             .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
 
@@ -397,5 +499,80 @@ mod tests {
     fn invalid_pin_rejected() {
         assert!(HandshakeInitiator::with_pin("12345").is_err());
         assert!(HandshakeResponder::with_pin("abcdef").is_err());
+    }
+
+    /// M4-A 状态字节编解码：三值往返一致；约定外字节一律 Unknown
+    /// （宁可多引导，不把探测失败/恶意字节误报成"可用"）。
+    #[test]
+    fn host_session_state_byte_roundtrip() {
+        for s in [
+            HostSessionState::Available,
+            HostSessionState::RdpRemote,
+            HostSessionState::SecureDesktop,
+            HostSessionState::Unknown,
+        ] {
+            assert_eq!(HostSessionState::from_byte(s.to_byte()), s, "字节 {:02x}", s.to_byte());
+        }
+        for junk in [0x04u8, 0x7f, 0xff] {
+            assert_eq!(HostSessionState::from_byte(junk), HostSessionState::Unknown, "垃圾字节 {junk:#04x}");
+        }
+        assert!(!HostSessionState::Available.needs_guidance());
+        assert!(HostSessionState::RdpRemote.needs_guidance());
+        assert!(HostSessionState::SecureDesktop.needs_guidance());
+        assert!(HostSessionState::Unknown.needs_guidance());
+        for s in [HostSessionState::Available, HostSessionState::RdpRemote, HostSessionState::SecureDesktop, HostSessionState::Unknown] {
+            assert!(!s.reason().is_empty(), "{s:?} 缺引导原因文案");
+        }
+    }
+
+    /// M4-A ACK 解析：旧主机 41 字节 ACK（无尾字节）= Available（旧行为不回归）；
+    /// 42 字节 = 读尾部状态字节。
+    #[test]
+    fn ack_state_parsing_prefers_legacy_compat() {
+        // 旧格式 ACK：magic + tag + host_pub + session，正好 ACK_LEN。
+        let mut legacy = vec![0u8; ACK_LEN];
+        legacy[..4].copy_from_slice(&FRAME_MAGIC);
+        legacy[4] = ACK_TAG;
+        assert_eq!(parse_ack_state(&legacy, legacy.len()), HostSessionState::Available);
+        // 41 字节但尾部是垃圾（不应被读作状态——长度不够）。
+        assert_eq!(parse_ack_state(&legacy, ACK_LEN - 1), HostSessionState::Available);
+        // 新格式：尾部 0x01（RdpRemote）。
+        let mut extended = legacy.clone();
+        extended.push(0x01);
+        assert_eq!(parse_ack_state(&extended, extended.len()), HostSessionState::RdpRemote);
+        // 新格式尾部未知字节 → Unknown（保守引导）。
+        extended[ACK_LEN] = 0x09;
+        assert_eq!(parse_ack_state(&extended, extended.len()), HostSessionState::Unknown);
+    }
+
+    /// M4-A 端到端：探针回报的状态经 ACK 尾字节完整送达客户端；
+    /// 未配置探针 = Available（bench/e2e 宿主不弹引导卡片）。
+    #[test]
+    fn host_state_reaches_client_via_ack_tail() {
+        // 主机探针回报 RdpRemote。
+        let responder = HandshakeResponder::new()
+            .unwrap()
+            .with_state_probe(|| HostSessionState::RdpRemote);
+        let host_socket = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:49217").unwrap());
+        let sock = host_socket.clone();
+        let handle = thread::spawn(move || responder.accept(&sock));
+        thread::sleep(Duration::from_millis(30));
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::new().unwrap();
+        let (_, state) = initiator
+            .handshake_with_state(&client_socket, "127.0.0.1:49217", "引导测试客户端")
+            .unwrap();
+        assert_eq!(state, HostSessionState::RdpRemote, "客户端应收到主机回报的 RDP 状态");
+        handle.join().unwrap().unwrap();
+
+        // 未配置探针：客户端收到的状态 = Available（不误弹引导）。
+        let (handle2, _) = spawn_host("", 49218);
+        let client2 = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let init2 = HandshakeInitiator::new().unwrap();
+        let (_, state2) = init2
+            .handshake_with_state(&client2, "127.0.0.1:49218", "无探针客户端")
+            .unwrap();
+        assert_eq!(state2, HostSessionState::Available);
+        handle2.join().unwrap().unwrap();
     }
 }
