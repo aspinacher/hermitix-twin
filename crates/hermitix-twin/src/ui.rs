@@ -18,8 +18,8 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, CssProvider,
     Entry, EventControllerKey, EventControllerMotion, EventControllerScroll, Frame, GestureClick,
-    Label, ListBox, ListBoxRow, Orientation, Overlay, Paned, Picture, Scale, ScrolledWindow,
-    Separator, Spinner, Stack, StackTransitionType, TextView, Window, gio, glib,
+    HeaderBar, Label, ListBox, ListBoxRow, Orientation, Overlay, Paned, Picture, Scale,
+    ScrolledWindow, Separator, Spinner, Stack, StackTransitionType, TextView, Window, gio, glib,
     style_context_add_provider_for_display,
 };
 use hermitix_core::{Config, DeviceInfo, consts};
@@ -36,6 +36,71 @@ const PAGE_ROLE: &str = "role";
 const PAGE_HOST: &str = "host";
 const PAGE_CLIENT: &str = "client";
 const PAGE_WATCH: &str = "watch";
+
+/// 沉浸模式（观看页）：常规 / 全屏（覆盖任务栏）/ 无边框窗口（去装饰铺满工作区）。
+///
+/// v0.3.5 用户需求「需要支持全屏模式和无边框窗口模式」：串流观看本质是
+/// 「看对端桌面」，窗口边框、标题栏、状态栏都是干扰。两种沉浸态共用同一
+/// 组 UI 收束逻辑（隐藏 HeaderBar/底部/观看页标题行，画面铺满，ESC/F11
+/// 或浮动按钮退出），差别只在窗口形态：
+/// - Fullscreen：`Window::fullscreen()`，覆盖任务栏（独占整屏）；
+/// - Borderless：`set_decorated(false)` + `maximize()`，铺满工作区但任务栏
+///   仍在——alt-tab/点任务栏切回本机或别的窗口最省事（游戏「无边框全屏」同款）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImmersiveMode {
+    Windowed,
+    Fullscreen,
+    Borderless,
+}
+
+impl ImmersiveMode {
+    /// 是否沉浸态（需要收束界面 chrome）。
+    pub fn is_immersive(self) -> bool {
+        !matches!(self, ImmersiveMode::Windowed)
+    }
+
+    /// 配置串 → 模式（未知值回落常规，兼容旧配置）。
+    pub fn from_config(s: &str) -> Self {
+        match s.trim() {
+            "fullscreen" => ImmersiveMode::Fullscreen,
+            "borderless" => ImmersiveMode::Borderless,
+            _ => ImmersiveMode::Windowed,
+        }
+    }
+
+    /// 模式 → 配置串（与 from_config 往返一致）。
+    pub fn to_config(self) -> &'static str {
+        match self {
+            ImmersiveMode::Windowed => "windowed",
+            ImmersiveMode::Fullscreen => "fullscreen",
+            ImmersiveMode::Borderless => "borderless",
+        }
+    }
+
+    /// 模式 → 菜单/提示用中文名。
+    pub fn label(self) -> &'static str {
+        match self {
+            ImmersiveMode::Windowed => "常规窗口",
+            ImmersiveMode::Fullscreen => "全屏",
+            ImmersiveMode::Borderless => "无边框窗口",
+        }
+    }
+}
+
+/// 快捷键语义（纯函数，单测覆盖）：F11 在沉浸态与常规态间往返。
+/// 无边框是第三种形态——从无边框按 F11 先回常规（与「ESC 退出沉浸」一致），
+/// 再按才进全屏：避免用户在无边框态误以为 F11 只能开全屏、关不掉。
+pub fn f11_next_mode(current: ImmersiveMode) -> ImmersiveMode {
+    match current {
+        ImmersiveMode::Windowed => ImmersiveMode::Fullscreen,
+        _ => ImmersiveMode::Windowed,
+    }
+}
+
+/// ESC 语义：仅沉浸态消费（退出沉浸），常规态不消费（交回键鼠回传）。
+pub fn esc_consumed_locally(current: ImmersiveMode) -> bool {
+    current.is_immersive()
+}
 
 /// UI 全局状态。
 struct App {
@@ -127,6 +192,24 @@ struct App {
     /// 纯色画面提示是否已发出（恢复后复位，允许下次再提示）。
     watch_uniform_hint: Cell<bool>,
 
+    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
+    /// 当前模式；切换时收束/还原界面 chrome 并重建菜单文案。
+    immersive: Cell<ImmersiveMode>,
+    /// HeaderBar 引用：沉浸态隐藏（画面铺满），退出时恢复。
+    header: HeaderBar,
+    /// 观看页标题行（「观看中」+ 统计）：沉浸态隐藏，退出时恢复。
+    watch_title_row: Box,
+    /// 观看页底部控制条（音量/断开）：沉浸态隐藏，由浮动退出条替代。
+    watch_controls: Box,
+    /// 观看页根容器：沉浸态去掉页边距让画面贴边。
+    watch_page_root: Box,
+    /// 浮动沉浸提示条（退出按钮 + 快捷键说明），Overlay 顶层，沉浸态可见。
+    immersive_hint: Box,
+    /// 进入沉浸态前底部状态栏/日志区域是否可见（退出时按原样恢复）。
+    chrome_status_was_visible: Cell<bool>,
+    /// F11 键是否交给本动作（设置/连接页不抢 F11；观看页才生效）。
+    immersive_ready: Cell<bool>,
+
     // ---- 主窗口与系统托盘 ----
     /// 主窗口引用：关闭按钮→隐藏窗口驻留托盘、托盘→恢复窗口都要用它。
     win: ApplicationWindow,
@@ -168,6 +251,21 @@ fn rebuild_main_menu(app: &App) {
         "显示日志区域"
     };
     menu.append(Some(log_label), Some("win.logs"));
+    // 沉浸模式项（v0.3.5 全屏 / 无边框窗口）：文案随当前形态切换，等同 F11 快捷键。
+    match app.immersive.get() {
+        ImmersiveMode::Windowed => {
+            menu.append(Some("进入全屏（F11）"), Some("win.immersive-fullscreen"));
+            menu.append(Some("进入无边框窗口"), Some("win.immersive-borderless"));
+        }
+        ImmersiveMode::Fullscreen => {
+            menu.append(Some("退出全屏（F11）"), Some("win.immersive-windowed"));
+            menu.append(Some("切换到无边框窗口"), Some("win.immersive-borderless"));
+        }
+        ImmersiveMode::Borderless => {
+            menu.append(Some("切换到全屏（F11）"), Some("win.immersive-fullscreen"));
+            menu.append(Some("退出无边框窗口"), Some("win.immersive-windowed"));
+        }
+    }
     menu.append(Some("检查更新…"), Some("win.update"));
     menu.append(Some("诊断…"), Some("win.diag"));
     menu.append(Some("关于 Hermitix Twin"), Some("win.about"));
@@ -198,7 +296,26 @@ fn load_css() {
          .app-title { font-size: 15px; font-weight: 700; } \
          .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
          .bar-status { font-size: 12px; opacity: 0.8; } \
-         .log-view { font-size: 12px; }",
+         .log-view { font-size: 12px; } \
+         .app-menu-btn { min-width: 38px; min-height: 38px; padding: 7px; margin: 1px; \
+           border-radius: 11px; border: 1px solid alpha(currentColor, 0.10); \
+           transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease; } \
+         .app-menu-btn:hover { background-color: alpha(currentColor, 0.10); \
+           border-color: alpha(currentColor, 0.22); } \
+         .app-menu-btn:active { background-color: alpha(currentColor, 0.18); } \
+         .app-menu-btn:checked { background-color: alpha(currentColor, 0.16); \
+           border-color: alpha(currentColor, 0.28); } \
+         .app-menu-btn:focus-visible { box-shadow: 0 0 0 2px alpha(@theme_selected_bg_color, 0.55); } \
+         popover.menu > contents { padding: 7px; border-radius: 13px; } \
+         popover.menu modelbutton { margin: 2px 4px; padding: 7px 10px; border-radius: 9px; \
+           transition: background-color 130ms ease; } \
+         popover.menu modelbutton:hover { background-color: alpha(currentColor, 0.10); } \
+         popover.menu separator { margin: 5px 8px; background-color: alpha(currentColor, 0.12); } \
+         .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 12px; \
+           background-color: alpha(currentColor, 0.12); border: 1px solid alpha(currentColor, 0.28); \
+           transition: background-color 150ms ease, border-color 150ms ease; } \
+         .immersive-exit:hover { background-color: alpha(currentColor, 0.24); \
+           border-color: alpha(currentColor, 0.45); }",
     );
     if let Some(display) = gtk4::gdk::Display::default() {
         style_context_add_provider_for_display(
@@ -212,6 +329,7 @@ fn load_css() {
 /// 构建主窗口与全部页面。`config` 由 main() 在单实例检查前加载并传入。
 pub fn build(app: &Application, config: Config) {
     load_css();
+    let gtk_app = app.clone();
     let win = ApplicationWindow::builder()
         .application(app)
         .title("Hermitix Twin")
@@ -247,6 +365,13 @@ pub fn build(app: &Application, config: Config) {
     // App 构造会移走 config；日志区域初始可见性提前取样（底部默认完全隐藏）。
     let log_area_init = config.log_area_visible;
     let log_height = clamp_log_height(config.log_panel_height as i32);
+    // 沉浸模式（v0.3.5）先建空壳容器：App 需要持有，观看页/HeaderBar 稍后往里装内容
+    // （GTK 容器是共享堆对象，先建壳后填子件与后建再填等价）。
+    let header_shell = HeaderBar::new();
+    let watch_root_shell = Box::new(Orientation::Vertical, 8);
+    let watch_title_row_shell = Box::new(Orientation::Horizontal, 10);
+    let watch_controls_shell = Box::new(Orientation::Horizontal, 10);
+    let immersive_hint_shell = Box::new(Orientation::Horizontal, 0);
     let app = Rc::new(App {
         config: RefCell::new(config),
         stack: stack.clone(),
@@ -307,6 +432,14 @@ pub fn build(app: &Application, config: Config) {
         main_menu: RefCell::new(None),
         watch_uniform: RefCell::new(None),
         watch_uniform_hint: Cell::new(false),
+        immersive: Cell::new(ImmersiveMode::Windowed),
+        header: header_shell,
+        watch_title_row: watch_title_row_shell,
+        watch_controls: watch_controls_shell,
+        watch_page_root: watch_root_shell,
+        immersive_hint: immersive_hint_shell,
+        chrome_status_was_visible: Cell::new(log_area_init),
+        immersive_ready: Cell::new(false),
         win: win.clone(),
         tray: RefCell::new(None),
     });
@@ -322,9 +455,10 @@ let menu = gio::Menu::new();
 rebuild_main_menu(&app);
 let menu_btn = gtk4::MenuButton::new();
     menu_btn.set_icon_name("open-menu-symbolic");
+    menu_btn.add_css_class("app-menu-btn");
     menu_btn.set_tooltip_text(Some("菜单"));
     menu_btn.set_menu_model(Some(&menu));
-    let header = gtk4::HeaderBar::new();
+    let header = app.header.clone();
     let title_row = Box::new(Orientation::Horizontal, 0);
     let app_title = Label::new(Some("Hermitix Twin"));
     app_title.set_css_classes(&["app-title"]);
@@ -478,7 +612,29 @@ let menu_btn = gtk4::MenuButton::new();
     let act_logs = gio::SimpleAction::new("logs", None);
     act_logs.connect_activate(move |_, _| a_logs.toggle_log_area());
     actions.add_action(&act_logs);
+    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
+    // F11 走 win.immersive-toggle（沉浸态↔常规态）；菜单另给两个定向动作。
+    let a_fs = app.clone();
+    let act_fs = gio::SimpleAction::new("immersive-fullscreen", None);
+    act_fs.connect_activate(move |_, _| a_fs.set_immersive(ImmersiveMode::Fullscreen));
+    actions.add_action(&act_fs);
+    let a_bl = app.clone();
+    let act_bl = gio::SimpleAction::new("immersive-borderless", None);
+    act_bl.connect_activate(move |_, _| a_bl.set_immersive(ImmersiveMode::Borderless));
+    actions.add_action(&act_bl);
+    let a_win = app.clone();
+    let act_win = gio::SimpleAction::new("immersive-windowed", None);
+    act_win.connect_activate(move |_, _| a_win.set_immersive(ImmersiveMode::Windowed));
+    actions.add_action(&act_win);
+    let a_tg = app.clone();
+    let act_tg = gio::SimpleAction::new("immersive-toggle", None);
+    act_tg.connect_activate(move |_, _| {
+        a_tg.set_immersive(f11_next_mode(a_tg.immersive.get()));
+    });
+    actions.add_action(&act_tg);
     win.insert_action_group("win", Some(&actions));
+    // F11：串流观看的行业默认快捷键；只绑窗口动作，不发给远端（键鼠回传侧显式跳过 F11）。
+    gtk_app.set_accels_for_action("win.immersive-toggle", &["F11"]);
 
     // ---- UI 消息泵（async-channel；glib 0.22 无 MainContext::channel）----
     let (tx, rx) = async_channel::unbounded::<UiMessage>();
@@ -506,6 +662,12 @@ let menu_btn = gtk4::MenuButton::new();
             if let Some(frame) = latest_frame {
                 app_msg.handle_message(frame, &weak_pic);
             }
+            // 沉浸模式（v0.3.5）：离开观看页（回角色页/连接失败/主机侧）即退出沉浸，
+            // 否则隐藏的 HeaderBar/底部会残留到别的页面；并同步系统手势改写的窗口态。
+            if app_msg.page.get() != PAGE_WATCH && app_msg.immersive.get().is_immersive() {
+                app_msg.set_immersive(ImmersiveMode::Windowed);
+            }
+            app_msg.sync_immersive_from_window();
         }
     });
 
@@ -646,6 +808,106 @@ fn set_log_area_visible(&self, visible: bool) {
     /// ☰ 菜单项与收起按钮共用的开关。
     fn toggle_log_area(&self) {
         self.set_log_area_visible(!self.log_area_visible.get());
+    }
+
+    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
+
+    /// 切换沉浸态：窗口形态 + 界面 chrome 同步收束/还原 + 菜单文案重建 + 状态播报。
+    /// 中途态（从全屏到无边框）也走同一路径，避免两条切换路径行为漂移。
+    fn set_immersive(self: &AppRef, mode: ImmersiveMode) {
+        let prev = self.immersive.get();
+        if prev == mode {
+            return;
+        }
+        self.immersive.set(mode);
+        match mode {
+            ImmersiveMode::Fullscreen => {
+                // 无边框→全屏：先恢复装饰再 fullscreen，否则 maximize 态会闪一下。
+                if prev == ImmersiveMode::Borderless {
+                    self.win.unmaximize();
+                    self.win.set_decorated(true);
+                }
+                self.win.fullscreen();
+            }
+            ImmersiveMode::Borderless => {
+                if prev == ImmersiveMode::Fullscreen {
+                    self.win.unfullscreen();
+                }
+                self.win.set_decorated(false);
+                self.win.maximize();
+            }
+            ImmersiveMode::Windowed => {
+                match prev {
+                    ImmersiveMode::Fullscreen => self.win.unfullscreen(),
+                    ImmersiveMode::Borderless => {
+                        self.win.set_decorated(true); // 先恢复装饰，再离开铺满态
+                        self.win.unmaximize();
+                    }
+                    ImmersiveMode::Windowed => {}
+                }
+            }
+        }
+        let immersive = mode.is_immersive();
+        if immersive {
+            // 记下进入前的底部区域可见性：退出时按原样恢复（不是无条件显示）。
+            self.chrome_status_was_visible.set(self.status_bar.is_visible());
+        }
+        self.header.set_visible(!immersive);
+        self.status_bar.set_visible(!immersive && self.chrome_status_was_visible.get());
+        self.watch_title_row.set_visible(!immersive);
+        self.watch_controls.set_visible(!immersive);
+        // 沉浸态画面贴边（去掉页边距），退出时还原。
+        let margin = if immersive { 0 } else { 16 };
+        self.watch_page_root.set_margin_start(margin);
+        self.watch_page_root.set_margin_end(margin);
+        let vmargin = if immersive { 0 } else { 10 };
+        self.watch_page_root.set_margin_top(vmargin);
+        self.watch_page_root.set_margin_bottom(vmargin);
+        self.immersive_hint.set_visible(immersive);
+        rebuild_main_menu(self);
+        if let Some(tx) = self.tx.borrow().as_ref() {
+            let note = if immersive {
+                format!("已进入{}（F11/ESC 或画面右上角按钮退出）", mode.label())
+            } else {
+                "已退出沉浸模式，恢复常规窗口".into()
+            };
+            let _ = tx.send_blocking(UiMessage::Status(note));
+        }
+        if immersive {
+            self.schedule_immersive_hint_fade();
+        }
+    }
+
+    /// 浮动退出条 4 秒后淡出（太长时间挂右上角会挡画面；鼠标移到画面顶部可再唤起
+    /// —— 由 motion 控制器在沉浸态调用本方法重启计时）。
+    fn schedule_immersive_hint_fade(self: &AppRef) {
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_secs(4), move || {
+            // 期间用户可能已退出沉浸：仅仍沉浸才淡出。
+            if app.immersive.get().is_immersive() {
+                app.immersive_hint.set_visible(false);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// 连接成功进入观看页时，按设置应用「自动进入」模式（默认常规，不改变用户习惯）。
+    fn apply_immersive_on_connect(self: &AppRef) {
+        let want = ImmersiveMode::from_config(&self.config.borrow().immersive_on_connect);
+        self.set_immersive(want);
+    }
+
+    /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：
+    /// 模式记录为全屏但窗口已不在全屏 → 回落到常规（chrome 一并还原）。
+    /// 与 set_immersive 同用 `&AppRef` 接收者（E0521 教训：闭包要克隆的是
+    /// Rc 本体而非借用），调用方为消息泵里的 `app_msg: Rc<App>`。
+    fn sync_immersive_from_window(self: &AppRef) {
+        if self.immersive.get() != ImmersiveMode::Fullscreen {
+            return;
+        }
+        if !self.win.is_fullscreen() {
+            self.set_immersive(ImmersiveMode::Windowed);
+        }
     }
 
     /// 分隔条拖拽回调（position-notify，由持有 AppRef 的信号回调驱动）：
@@ -1020,7 +1282,7 @@ fn set_log_area_visible(&self, visible: bool) {
         }
     }
 
-    fn handle_message(&self, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
+    fn handle_message(self: &AppRef, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
                 logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
@@ -1039,6 +1301,8 @@ fn set_log_area_visible(&self, visible: bool) {
                 self.watch_stats.set_text("统计：等待首帧…");
                 self.page.set(PAGE_WATCH);
                 self.stack.set_visible_child_name(PAGE_WATCH);
+                // 沉浸模式（v0.3.5）：按设置的「自动进入」应用（默认常规窗口）。
+                self.apply_immersive_on_connect();
             }
             UiMessage::Phase(Phase::HostWaiting) => {
                 logsink::push_ui(LogLevel::Warn, "主机 · 客户端断开，等待重连");
@@ -1596,13 +1860,14 @@ fn build_client_page(app: &AppRef) -> Box {
 // ---------------------------------------------------------------- P4 观看页
 
 fn build_watch_page(app: &AppRef) -> Box {
-    let page = Box::new(Orientation::Vertical, 8);
+    // 壳容器在 build() 预先建好（App 持有）：装内容等价于现建现填。
+    let page = app.watch_page_root.clone();
     page.set_margin_start(16);
     page.set_margin_end(16);
     page.set_margin_top(10);
     page.set_margin_bottom(10);
 
-    let title_row = Box::new(Orientation::Horizontal, 10);
+    let title_row = app.watch_title_row.clone();
     app.watch_title.set_css_classes(&["big-status"]);
     app.watch_title.set_text("观看中");
     title_row.append(&app.watch_title);
@@ -1614,7 +1879,7 @@ fn build_watch_page(app: &AppRef) -> Box {
     title_row.append(&app.watch_stats);
     page.append(&title_row);
 
-    // 深色画布 + 画面
+    // 深色画布 + 画面；Overlay 顶层挂沉浸态浮动退出条（F11/ESC 之外给鼠标用户出路）。
     let canvas = Box::new(Orientation::Vertical, 0);
     canvas.set_css_classes(&["video-canvas"]);
     canvas.append(&app.watch_picture);
@@ -1625,10 +1890,28 @@ fn build_watch_page(app: &AppRef) -> Box {
     canvas_frame.set_child(Some(&canvas));
     canvas_frame.set_vexpand(true);
     canvas_frame.set_hexpand(true);
-    page.append(&canvas_frame);
+    let overlay = Overlay::new();
+    overlay.set_child(Some(&canvas_frame));
+    let hint = app.immersive_hint.clone();
+    hint.set_halign(Align::End);
+    hint.set_valign(Align::Start);
+    hint.set_margin_top(14);
+    hint.set_margin_end(14);
+    hint.set_visible(false); // 仅沉浸态出现
+    let hint_label = Label::new(Some("沉浸模式 · ESC 退出"));
+    hint_label.set_css_classes(&["muted"]);
+    hint_label.set_margin_end(8);
+    hint_label.set_valign(Align::Center);
+    let exit_btn = Button::with_label("退出");
+    exit_btn.set_css_classes(&["immersive-exit"]);
+    exit_btn.set_tooltip_text(Some("退出全屏/无边框（F11 亦可）"));
+    hint.append(&hint_label);
+    hint.append(&exit_btn);
+    overlay.add_overlay(&hint);
+    page.append(&overlay);
 
-    // 底部控制条：加密信息 / 音量 / 音频状态 / 断开
-    let bar = Box::new(Orientation::Horizontal, 10);
+    // 底部控制条：加密信息 / 音量 / 音频状态 / 断开（沉浸态隐藏，退出时恢复）。
+    let bar = app.watch_controls.clone();
     let sec = Label::new(Some("🔒 已加密"));
     sec.set_css_classes(&["muted"]);
     bar.append(&sec);
@@ -1644,6 +1927,10 @@ fn build_watch_page(app: &AppRef) -> Box {
     {
         let app = app.clone();
         disconnect.connect_clicked(move |_| app.stop_session());
+    }
+    {
+        let app = app.clone();
+        exit_btn.connect_clicked(move |_| app.set_immersive(ImmersiveMode::Windowed));
     }
     {
         let app = app.clone();
@@ -1772,6 +2059,16 @@ fn setting_row(form: &Box, label: &str, widget: &impl IsA<gtk4::Widget>) -> Box 
     row.append(widget);
     form.append(&row);
     row
+}
+
+/// 用系统默认浏览器打开 URL（gio AppInfo；失败仅记日志，不弹错误框打扰）。
+fn open_url(url: &str) {
+    if let Err(e) = gtk4::gio::AppInfo::launch_default_for_uri(
+        url,
+        None::<&gtk4::gio::AppLaunchContext>,
+    ) {
+        logsink::push_ui(LogLevel::Warn, &format!("打开链接失败（{url}）：{e}"));
+    }
 }
 
 /// 「上次检查」文案：epoch 秒 → 本地无关的相对时长（尚未引入时区/日历依赖）。
@@ -1976,18 +2273,29 @@ fn open_settings(app: &AppRef) {
     let apply_btn = Button::with_label("应用并重启");
     apply_btn.set_visible(false);
     apply_btn.set_css_classes(&["suggested-action"]);
+    // 「打开发布页」：制品 404（Release 未创建/附件未上传）时的手动下载出口。
+    let page_btn = Button::with_label("打开发布页");
+    page_btn.set_css_classes(&["flat"]);
+    page_btn.set_tooltip_text(Some(updater::RELEASES_PAGE_URL));
     update_btn_row.append(&check_btn);
     update_btn_row.append(&download_btn);
     update_btn_row.append(&apply_btn);
+    update_btn_row.append(&page_btn);
     form.append(&update_btn_row);
     let status_label = app.update_status.clone();
     status_label.set_wrap(true);
     status_label.set_xalign(0.0);
     status_label.set_max_width_chars(48);
+    // 404/503 等长文案可选中复制（报障时用户需要把 URL 或原因贴给我们）。
+    status_label.set_selectable(true);
     if status_label.text().is_empty() {
         status_label.set_text("尚未检查更新");
     }
     form.append(&status_label);
+    {
+        // 发布页：交系统默认浏览器（gio AppInfo，无额外依赖）。
+        page_btn.connect_clicked(move |_| open_url(updater::RELEASES_PAGE_URL));
+    }
     // 弹窗存活期轮询：检查/下载在后台线程跑（状态经 UiMessage 直达 status_label），
     // 这里只把「最新版本」行与下载按钮联动到 App 缓存；控件销毁即停。
     {
@@ -2059,6 +2367,35 @@ fn open_settings(app: &AppRef) {
     let name_entry = Entry::new();
     name_entry.set_text(&cfg.device_name);
     setting_row(&form, "设备名（对外广播）", &name_entry);
+
+    // 观看连接后的沉浸模式（v0.3.5 全屏 / 无边框窗口）：自动进入的默认值。
+    let immersive_combo = ComboBoxText::new();
+    immersive_combo.append(Some("windowed"), "常规窗口（默认）");
+    immersive_combo.append(Some("fullscreen"), "全屏（覆盖任务栏）");
+    immersive_combo.append(Some("borderless"), "无边框窗口（铺满工作区）");
+    immersive_combo.set_active_id(Some(&cfg.immersive_on_connect));
+    if immersive_combo.active().is_none() {
+        immersive_combo.set_active_id(Some("windowed"));
+    }
+    immersive_combo.set_tooltip_text(Some(
+        "连接成功后自动进入的窗口形态；会话中仍可随时用 F11 / ESC / ☰ 菜单切换",
+    ));
+    setting_row(&form, "观看连接后自动进入", &immersive_combo);
+    {
+        // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
+        let app_cfg = app.clone();
+        let combo = immersive_combo.clone();
+        combo.connect_changed(move |c| {
+            if let Some(id) = c.active_id() {
+                if let Ok(mut c) = app_cfg.config.try_borrow_mut() {
+                    c.immersive_on_connect = id.to_string();
+                    if c.save().is_err() {
+                        logsink::push_ui(LogLevel::Warn, "保存沉浸模式设置失败");
+                    }
+                }
+            }
+        });
+    }
 
     let backend_combo = ComboBoxText::new();
     backend_combo.append(Some("cpu"), "CPU 兼容采集");
@@ -2710,6 +3047,13 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     {
         let app = app.clone();
         motion.connect_motion(move |_, x, y| {
+            // 沉浸态：鼠标一动就重新显示浮动退出条并重启淡出计时（4s 后自动藏）。
+            if app.immersive.get().is_immersive() {
+                if !app.immersive_hint.is_visible() {
+                    app.immersive_hint.set_visible(true);
+                    app.schedule_immersive_hint_fade();
+                }
+            }
             let (nx, ny) = normalize(&app, x, y);
             send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
         });
@@ -2742,6 +3086,16 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     {
         let app = app.clone();
         key.connect_key_pressed(move |_, k, _code, _mods| {
+            // F11：本地窗口快捷键（全屏切换由 win.immersive-toggle 动作处理），
+            // 既本地消费掉也绝不给远端——否则远主机收到莫名按键。
+            if k == gtk4::gdk::Key::F11 {
+                return glib::Propagation::Stop;
+            }
+            // ESC：仅沉浸态消费为「退出沉浸」；常规态照常回传远端（远主机可能需要 ESC）。
+            if esc_consumed_locally(app.immersive.get()) && k == gtk4::gdk::Key::Escape {
+                app.set_immersive(ImmersiveMode::Windowed);
+                return glib::Propagation::Stop;
+            }
             if let Some(name) = key_name(&k) {
                 let mapped = app
                     .config
@@ -2764,6 +3118,13 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     {
         let app = app.clone();
         key.connect_key_released(move |_, k, _code, _mods| {
+            // F11 与沉浸态 ESC 都是本地语义（见 connect_key_pressed），不下发远端。
+            if k == gtk4::gdk::Key::F11 {
+                return;
+            }
+            if esc_consumed_locally(app.immersive.get()) && k == gtk4::gdk::Key::Escape {
+                return;
+            }
             if let Some(name) = key_name(&k) {
                 let mapped = app
                     .config
@@ -3007,5 +3368,56 @@ mod tests {
         assert_eq!(clamp_log_height(321), 321);
         assert_eq!(clamp_log_height(640), LOG_HEIGHT_MAX as u32);
         assert_eq!(clamp_log_height(4_000), LOG_HEIGHT_MAX as u32);
+    }
+
+    /// v0.3.5 沉浸模式配置映射：三值与配置串往返一致；未知值（旧配置/脏数据）
+    /// 一律回落常规窗口——不得因一个脏配置把用户困在全屏里出不来。
+    #[test]
+    fn immersive_mode_config_roundtrip_and_unknown_fallbacks() {
+        for (s, mode) in [
+            ("windowed", ImmersiveMode::Windowed),
+            ("fullscreen", ImmersiveMode::Fullscreen),
+            ("borderless", ImmersiveMode::Borderless),
+        ] {
+            assert_eq!(ImmersiveMode::from_config(s), mode, "配置串 {s:?}");
+            assert_eq!(mode.to_config(), s, "模式 {mode:?}");
+            assert_eq!(ImmersiveMode::from_config(&format!(" {s} ")), mode, "应容错首尾空格");
+        }
+        for bad in ["", "Fullscreen", "maximized", "true", "0"] {
+            assert_eq!(
+                ImmersiveMode::from_config(bad),
+                ImmersiveMode::Windowed,
+                "未知值 {bad:?} 应回落常规"
+            );
+        }
+        assert!(!ImmersiveMode::Windowed.is_immersive());
+        assert!(ImmersiveMode::Fullscreen.is_immersive());
+        assert!(ImmersiveMode::Borderless.is_immersive());
+        assert_eq!(ImmersiveMode::Fullscreen.label(), "全屏");
+        assert_eq!(ImmersiveMode::Borderless.label(), "无边框窗口");
+    }
+
+    /// v0.3.5 快捷键语义：F11 常规↔全屏往返（无边框按 F11 先回常规，不是
+    /// 死胡同——否则用户切到无边框后按 F11 无反应会以为快捷键失灵）；
+    /// ESC 只在沉浸态本地消费（退出沉浸），常规态不占用（照常回传远端）。
+    #[test]
+    fn f11_and_esc_semantics_never_dead_end() {
+        assert_eq!(
+            f11_next_mode(ImmersiveMode::Windowed),
+            ImmersiveMode::Fullscreen
+        );
+        assert_eq!(
+            f11_next_mode(ImmersiveMode::Fullscreen),
+            ImmersiveMode::Windowed
+        );
+        assert_eq!(
+            f11_next_mode(ImmersiveMode::Borderless),
+            ImmersiveMode::Windowed,
+            "无边框按 F11 应回常规，保证「按一次必有变化」"
+        );
+        // ESC：仅沉浸态消费为退出沉浸；常规态交回键鼠回传（远端可能要 ESC）。
+        assert!(!esc_consumed_locally(ImmersiveMode::Windowed));
+        assert!(esc_consumed_locally(ImmersiveMode::Fullscreen));
+        assert!(esc_consumed_locally(ImmersiveMode::Borderless));
     }
 }

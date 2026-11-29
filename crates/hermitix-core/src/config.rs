@@ -90,6 +90,11 @@ pub struct Config {
     /// 上次成功检查更新的 Unix  epoch 秒（0 = 从未检查；启动据此判定周期是否到期）。
     #[serde(default)]
     pub last_update_check: u64,
+    /// 观看连接成功后的沉浸模式（v0.3.5）："windowed"（默认，常规窗口）/
+    /// "fullscreen"（全屏）/ "borderless"（无边框窗口）。仅作「自动进入」默认值，
+    /// 会话中仍可随时用 F11/ESC/☰ 菜单切换；切换不写回本字段。
+    #[serde(default = "default_immersive_on_connect")]
+    pub immersive_on_connect: String,
 }
 
 fn default_audio_enabled() -> bool {
@@ -130,6 +135,9 @@ fn default_update_interval_hours() -> u32 {
 fn default_update_channel() -> String {
     "stable".into()
 }
+fn default_immersive_on_connect() -> String {
+    "windowed".into()
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -159,6 +167,7 @@ impl Default for Config {
             auto_download: false,
             update_channel: default_update_channel(),
             last_update_check: 0,
+            immersive_on_connect: default_immersive_on_connect(),
         }
     }
 }

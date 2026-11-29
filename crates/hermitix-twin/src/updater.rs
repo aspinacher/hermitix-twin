@@ -14,6 +14,9 @@ use std::time::Duration;
 pub const MANIFEST_URL: &str =
     "https://gitee.com/aspinacher/hermitix-twin/raw/main/dist/manifest.json";
 
+/// 发布页（404 时的可操作指引出口：手动下载/查看附件是否上传）。
+pub const RELEASES_PAGE_URL: &str = "https://gitee.com/aspinacher/hermitix-twin/releases";
+
 /// 版本清单（schema = 1）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -48,9 +51,8 @@ impl Manifest {
             .call()
             .map_err(|e| HermitixError::Network(format!("拉取更新清单失败: {e}")))?;
         if resp.status() != 200 {
-            return Err(HermitixError::Network(format!(
-                "拉取更新清单失败：HTTP {}",
-                resp.status()
+            return Err(HermitixError::Network(describe_http_failure(
+                "拉取更新清单", resp.status(),
             )));
         }
         let text = resp
@@ -136,10 +138,9 @@ pub fn download_asset(
         .call()
         .map_err(|e| HermitixError::Network(format!("下载 {} 失败: {e}", asset.name)))?;
     if resp.status() != 200 {
-        return Err(HermitixError::Network(format!(
-            "下载 {} 失败：HTTP {}",
-            asset.name,
-            resp.status()
+        return Err(HermitixError::Network(describe_http_failure(
+            &format!("下载 {}", asset.name),
+            resp.status(),
         )));
     }
     let total = asset.size_bytes;
@@ -189,6 +190,45 @@ pub fn verify_asset(path: &Path, expected_sha256: &str) -> Result<()> {
 
 fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// HTTP 非 200 的单一中文映射点（纯函数，单测覆盖）。
+///
+/// v0.3.5 排障实录：清单 URL 200 正常但制品直链 404——原因是 manifest 的
+/// `assets[].url` 指向 Gitee **Release 附件**，而该 Release 从未创建
+/// （附件上传一直缺 `GITEE_TOKEN`），`releases/download/<tag>/<name>` 对
+/// 未创建的 Release 一律返回 404。旧文案只报「HTTP 404」，用户无法判断
+/// 是网络抖动还是制品缺失、更无处手动下载；本函数把 404/403/5xx 各自
+/// 映射为「带下一步动作」的可读原因，并附发布页链接。
+pub fn describe_http_failure(what: &str, status: u16) -> String {
+    match status {
+        404 => format!(
+            "{what}失败：远端资源不存在（HTTP 404）。若为下载制品，多为该版本的 Gitee Release 尚未创建或附件未上传—— \
+             可打开发布页 {RELEASES_PAGE_URL} 手动下载，或稍后重试"
+        ),
+        403 => format!(
+            "{what}失败：访问被拒绝（HTTP 403）。若为下载制品，多为 Gitee 匿名下载限额/风控——请稍后重试或改从发布页下载"
+        ),
+        429 => format!("{what}失败：请求过于频繁（HTTP 429），请稍后重试"),
+        s if (500..600).contains(&s) => format!("{what}失败：Gitee 服务端错误（HTTP {s}），请稍后重试"),
+        s => format!("{what}失败：HTTP {s}"),
+    }
+}
+
+/// 下载前预检：HEAD 式探测资产直链是否可拉（Gitee Release 未创建 = 404）。
+/// 复用 GET 但不读 Body（ureq 连接即关），只取状态码；失败即返回可读原因。
+pub fn probe_asset(asset: &Asset) -> Result<()> {
+    let resp = ureq::get(&asset.url)
+        .set("User-Agent", "hermitix-twin-updater")
+        .call()
+        .map_err(|e| HermitixError::Network(format!("下载 {} 失败: {e}", asset.name)))?;
+    if resp.status() != 200 {
+        return Err(HermitixError::Network(describe_http_failure(
+            &format!("下载 {}", asset.name),
+            resp.status(),
+        )));
+    }
+    Ok(())
 }
 
 /// 更新状态机（与《自动更新机制详细设计》4.2 一致；UI 文案单点映射见 describe）。
@@ -285,6 +325,9 @@ pub fn download_and_verify(
 ) -> Result<std::path::PathBuf> {
     let dest = download_dir().join(&asset.name);
     let mut last_emit = std::time::Instant::now();
+    // 下载前预检：Release 未创建/附件缺失时 404，提前给出可读原因与发布页出口，
+    // 而不是下到一半才失败（v0.3.5 排障：manifest 200 但 assets 直链 404）。
+    probe_asset(asset)?;
     on_phase(UpdatePhase::Downloading { recv: 0, total: asset.size_bytes });
     download_asset(asset, &dest, |recv, total| {
         // 节流：每 250ms 或完成时回一次，避免 UI 被刷爆。
@@ -697,6 +740,28 @@ mod tests {
             .join(name);
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    /// v0.3.5 排障映射：HTTP 404/403/429/5xx 各自给出带下一步动作的中文原因，
+    /// 且都附发布页出口——旧文案「HTTP 404」让用户无法判断是制品未上传还是网络问题。
+    #[test]
+    fn http_failures_map_to_actionable_reasons() {
+        let not_found = describe_http_failure("下载 hermitix-twin-v0.3.5-win64-portable.zip", 404);
+        assert!(not_found.contains("404"), "应保留状态码: {not_found}");
+        assert!(
+            not_found.contains(RELEASES_PAGE_URL),
+            "404 必须给发布页出口: {not_found}"
+        );
+        assert!(
+            not_found.contains("尚未创建") || not_found.contains("未上传"),
+            "404 应解释 Release 缺失: {not_found}"
+        );
+        for status in [403u16, 429, 502, 503] {
+            let msg = describe_http_failure("拉取更新清单", status);
+            assert!(msg.contains(&status.to_string()), "{status} 未进文案: {msg}");
+        }
+        // 非预期状态码不应编造原因，只报原始码。
+        assert_eq!(describe_http_failure("拉取更新清单", 418), "拉取更新清单失败：HTTP 418");
     }
 
     #[test]
