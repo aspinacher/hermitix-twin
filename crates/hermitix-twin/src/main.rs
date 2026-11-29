@@ -7,6 +7,7 @@
 mod runtime;
 mod single_instance;
 mod ui;
+mod updater;
 
 use gtk4::prelude::*;
 use gtk4::{glib, Application};

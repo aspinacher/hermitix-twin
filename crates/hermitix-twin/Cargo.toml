@@ -24,6 +24,12 @@ socket2.workspace = true
 image.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 自动更新：HTTPS 清单/制品下载（native-tls/schannel，无额外运行时依赖）。
+ureq = "2"
+# 制品 SHA-256 校验。
+sha2 = "0.10"
 
 [build-dependencies]
 # Windows 资源嵌入（图标/版本信息），见 build.rs。

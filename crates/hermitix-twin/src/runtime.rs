@@ -69,6 +69,8 @@ pub enum UiMessage {
     AudioStatus(String),
     /// Client 音频抖动缓冲水位（毫秒）。
     AudioLevel(u32),
+    /// 自动更新状态文本（检查中 / 已是最新 / 发现新版本 / 下载进度 / 失败原因）。
+    UpdateStatus(String),
     /// 会话阶段切换：UI 依此切页并更新大状态文本。
     Phase(Phase),
     /// 启动期失败（带类型，UI 决定展示位与文案）。

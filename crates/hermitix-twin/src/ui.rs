@@ -76,6 +76,9 @@ struct App {
     watch_picture: Picture,
     watch_audio_info: Label,
     volume_scale: Scale,
+
+    // ---- 更新（设置页「更新」分区状态）----
+    update_status: Label,
 }
 
 type AppRef = Rc<App>;
@@ -147,7 +150,7 @@ pub fn build(app: &Application, config: Config) {
         host_overlay_hint: Label::new(None),
         host_stats: Label::new(None),
         host_stop: Button::with_label("停止共享"),
-        host_audio: CheckButton::with_label("共享系统声音（实时生效）"),
+        host_audio: CheckButton::with_label("共享系统声音"),
 
         device_list: ListBox::new(),
         client_error: Label::new(None),
@@ -162,6 +165,8 @@ pub fn build(app: &Application, config: Config) {
         watch_picture: Picture::new(),
         watch_audio_info: Label::new(None),
         volume_scale: Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.05),
+
+        update_status: Label::new(None),
     });
     app.host_audio.set_active(audio_enabled.get());
     app.client_audio.set_active(audio_enabled.get());
@@ -177,7 +182,7 @@ pub fn build(app: &Application, config: Config) {
     menu.append(Some("退出"), Some("win.quit"));
     let menu_btn = gtk4::MenuButton::new();
     menu_btn.set_icon_name("open-menu-symbolic");
-    menu_btn.set_tooltip_text(Some("菜单（设置 / 诊断 / 关于 / 退出）"));
+    menu_btn.set_tooltip_text(Some("菜单"));
     menu_btn.set_menu_model(Some(&menu));
     let header = gtk4::HeaderBar::new();
     let title_row = Box::new(Orientation::Horizontal, 0);
@@ -332,7 +337,7 @@ impl App {
                         self.header_status.set_text("主机 · 等待连接");
                         self.host_status.set_text("共享服务已开启，等待客户端连接…");
                         self.host_detail
-                            .set_text("保持本窗口开启即可；对方选择「我要观看」并输入下方配对码。");
+                            .set_text("对方选择「我要观看」并输入下方配对码。");
                         self.host_pin.set_text(&pin);
                         self.host_ip
                             .set_text(&format!("{ip}:{}", self.config.borrow().port));
@@ -378,7 +383,7 @@ impl App {
         let pin = self.pin_entry.text().trim().to_string();
         if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
             self.client_error
-                .set_text("请输入主机界面大字展示的 6 位数字配对码。");
+                .set_text("请输入 6 位配对码。");
             return;
         }
         self.client_error.set_text("");
@@ -466,7 +471,7 @@ impl App {
                 self.watch_title.set_text("正在自动重连…");
                 self.watch_stats.set_text(&format!("第 {attempt} 次重连 → {target}"));
                 self.watch_stats.set_tooltip_text(Some(&format!(
-                    "与 {target} 的连接中断，正在自动重新握手；可点击「返回角色选择」手动停止"
+                    "与 {target} 的连接中断，正在自动重新握手。"
                 )));
             }
             UiMessage::Pin(p) => self.host_pin.set_text(&p),
@@ -511,6 +516,9 @@ impl App {
             UiMessage::AudioLevel(ms) => self
                 .watch_audio_info
                 .set_text(&format!("播放中 · 缓冲 {ms}ms")),
+            UiMessage::UpdateStatus(s) => self
+                .update_status
+                .set_text(&s),
             UiMessage::Error(e) => {
                 if self.page.get() == PAGE_WATCH {
                     self.watch_stats.set_text(&format!("⚠ {e}"));
@@ -555,12 +563,7 @@ fn build_role_page(app: &AppRef) -> Box {
 
     let title = Label::new(Some("选择你的角色"));
     title.set_css_classes(&["role-title"]);
-    let sub = Label::new(Some(
-        "一台设备，两种角色：把这台电脑的画面共享出去，或观看共享画面。",
-    ));
-    sub.set_css_classes(&["muted"]);
     page.append(&title);
-    page.append(&sub);
 
     let row = Box::new(Orientation::Horizontal, 18);
 
@@ -570,7 +573,7 @@ fn build_role_page(app: &AppRef) -> Box {
     let ht = Label::new(Some("🖥 我要投屏（主机）"));
     ht.set_css_classes(&["role-title"]);
     let hd = Label::new(Some(
-        "把这台电脑的画面与声音共享给局域网内的其他设备。\n点击后立即开启并显示配对码，无需其他操作。",
+        "把这台电脑的画面与声音共享给局域网内的其他设备。",
     ));
     hd.set_wrap(true);
     hd.set_css_classes(&["muted"]);
@@ -609,12 +612,6 @@ fn build_role_page(app: &AppRef) -> Box {
     row.append(&host_card);
     row.append(&client_card);
     page.append(&row);
-
-    let hint = Label::new(Some(
-        "提示：右上角 ☰ 菜单可打开设置（设备名 / 帧率 / 音频 / 发现与单实例开关）。",
-    ));
-    hint.set_css_classes(&["muted"]);
-    page.append(&hint);
     page
 }
 
@@ -685,7 +682,7 @@ fn build_host_page(app: &AppRef) -> Box {
     info_box.append(&app.host_ip);
     info_box.append(&Separator::new(Orientation::Horizontal));
 
-    let pin_cap = Label::new(Some("配对码（让对方在客户端输入）"));
+    let pin_cap = Label::new(Some("配对码"));
     pin_cap.set_css_classes(&["pin-caption"]);
     info_box.append(&pin_cap);
     app.host_pin.set_css_classes(&["pin-code"]);
@@ -754,7 +751,7 @@ fn build_client_page(app: &AppRef) -> Box {
     let cols = Box::new(Orientation::Horizontal, 12);
 
     // 左：设备发现
-    let dev_frame = Frame::new(Some("局域网内的主机（自动发现，每 3 秒刷新）"));
+    let dev_frame = Frame::new(Some("局域网内的主机"));
     let dev_box = Box::new(Orientation::Vertical, 8);
     dev_box.set_margin_start(10);
     dev_box.set_margin_end(10);
@@ -767,7 +764,7 @@ fn build_client_page(app: &AppRef) -> Box {
     let manual_row = Box::new(Orientation::Horizontal, 8);
     manual_row.append(&Label::new(Some("手动连接 IP：")));
     app.manual_entry
-        .set_placeholder_text(Some("如 192.168.1.23（留空则用列表选择）"));
+        .set_placeholder_text(Some("如 192.168.1.23"));
     app.manual_entry.set_hexpand(true);
     manual_row.append(&app.manual_entry);
     dev_box.append(&manual_row);
@@ -784,7 +781,7 @@ fn build_client_page(app: &AppRef) -> Box {
     conn_box.set_margin_top(10);
     conn_box.set_margin_bottom(10);
     conn_box.set_valign(Align::Start);
-    let pin_cap = Label::new(Some("配对码（主机界面大字展示的 6 位数字）"));
+    let pin_cap = Label::new(Some("配对码"));
     pin_cap.set_css_classes(&["pin-caption"]);
     conn_box.append(&pin_cap);
     app.pin_entry.set_max_length(6);
@@ -1158,8 +1155,8 @@ fn open_settings(app: &AppRef) {
     setting_row(&form, "设备名（对外广播）", &name_entry);
 
     let backend_combo = ComboBoxText::new();
-    backend_combo.append(Some("cpu"), "CPU 兼容采集（推荐，可靠兜底）");
-    backend_combo.append(Some("gpu"), "GPU 采集/转换（失败自动回退 CPU）");
+    backend_combo.append(Some("cpu"), "CPU 兼容采集");
+    backend_combo.append(Some("gpu"), "GPU 采集/转换");
     backend_combo.set_active_id(Some(match cfg.capture_backend {
         hermitix_core::CaptureBackend::Cpu => "cpu",
         hermitix_core::CaptureBackend::Gpu => "gpu",
@@ -1305,9 +1302,7 @@ fn open_settings(app: &AppRef) {
     let keymap_title = Label::new(Some("客户端按键映射（每行：本地键=远端键）"));
     keymap_title.set_xalign(0.0);
     form.append(&keymap_title);
-    let keymap_hint = Label::new(Some(
-        "例如 f1=ctrl、f12=delete。支持字母、数字、F1–F12、导航键、小键盘；修饰键会独立回传。",
-    ));
+    let keymap_hint = Label::new(Some("例如 f1=ctrl、f12=delete。"));
     keymap_hint.set_xalign(0.0);
     keymap_hint.set_wrap(true);
     keymap_hint.set_css_classes(&["muted"]);
@@ -1329,7 +1324,7 @@ fn open_settings(app: &AppRef) {
     let audio_check = CheckButton::with_label("共享/播放音频");
     audio_check.set_active(cfg.audio_enabled);
     form.append(&audio_check);
-    let disc_check = CheckButton::with_label("自动发现局域网主机（每 3 秒）");
+    let disc_check = CheckButton::with_label("自动发现局域网主机");
     disc_check.set_active(cfg.auto_discover);
     form.append(&disc_check);
     let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
@@ -1508,7 +1503,6 @@ fn run_diagnostics(report: &Label, allow_btn: &Button, exe_path: &str) {
         lines.push("✗ 防火墙未放行本应用——跨机连接会被拦截（本机回环不受影响）".to_string());
         allow_btn.set_visible(true);
     }
-    lines.push("提示：同机测试直接在设备列表选「本机回环」即可，无需任何网络配置。".to_string());
     report.set_text(&lines.join("\n"));
 }
 
@@ -1628,7 +1622,7 @@ fn show_about(app: &AppRef) {
     )));
     ver.set_css_classes(&["muted"]);
     let desc = Label::new(Some(
-        "单体双角色串流：Moonlight 式 Client + Sunshine 式 Host\nApache-2.0 License",
+        "作者：spinach（aspinacher）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
     ));
     desc.set_justify(gtk4::Justification::Center);
     desc.set_css_classes(&["muted"]);
