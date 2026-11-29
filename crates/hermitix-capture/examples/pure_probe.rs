@@ -152,7 +152,7 @@ fn main() {
                 };
                 // Tier2：NV12 回读 → BGRA。
                 match conv.readback_nv12() {
-                    Ok((bytes, pitch)) => {
+                    Ok((bytes, _pitch)) => {
                         let y_len = (tw * th) as usize;
                         let bgra = hermitix_media::nv12::nv12_to_bgra(
                             &bytes[..y_len],
