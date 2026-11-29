@@ -83,7 +83,7 @@ emit_dirs() {
     echo "<Wix xmlns=\"http://wixtoolset.org/schemas/v4/wxs\""
     echo "     xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\">"
     echo "  <Package Name=\"Hermitix Twin\" Language=\"1033\" Version=\"$VERSION.0\""
-    echo "           Manufacturer=\"Hermitix Twin Contributors\" UpgradeCode=\"{$UPGRADE_CODE}\""
+    echo "           Manufacturer=\"aspinacher (一颗菠菜)\" UpgradeCode=\"{$UPGRADE_CODE}\""
     echo "           InstallerVersion=\"500\" Scope=\"perUser\">"
     echo "    <SummaryInformation Description=\"Hermitix Twin Desktop streaming (Host/Client, single port 48010)\" />"
     echo "    <MajorUpgrade DowngradeErrorMessage=\"A newer version of Hermitix Twin is installed. Please uninstall it first.\" />"

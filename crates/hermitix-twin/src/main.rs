@@ -3,7 +3,15 @@
 //!
 //! 启动序：读配置 → 单实例检查（可被设置页关闭或 HT_ALLOW_MULTI=1 旁路，便于测试多开）
 //! → GApplication activate（已有窗口只聚焦，不重复建窗）→ UI 构建（ui.rs）。
+//!
+//! Windows 双窗口修复：GUI 应用必须声明 `windows_subsystem = "windows"`。
+//! 缺省 PE 子系统是 CONSOLE(3)，进程启动时除主窗口外还会额外弹出一个控制台
+//! 窗口（用户实测「启动时显示两个窗口」即为此）。声明后由 tracing → logsink
+//! 内存环形缓冲 → UI 底部「日志面板」承担原控制台的输出职责。
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod logsink;
 mod runtime;
 mod single_instance;
 mod ui;
@@ -13,14 +21,18 @@ use gtk4::prelude::*;
 use gtk4::{glib, Application};
 use hermitix_core::Config;
 use std::cell::RefCell;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::Layer;
 
 fn main() -> glib::ExitCode {
-    // 初始化日志（尊重 HT_LOG）。
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
-        )
+    // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。
+    // 两层共用同一 EnvFilter；面板消费与 RUST_LOG 过滤一致的行。
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info".into());
+    let _ = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(filter.clone()))
+        .with(logsink::SinkLayer.with_filter(filter))
         .try_init();
 
     // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。

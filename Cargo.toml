@@ -22,7 +22,7 @@ version = "0.2.7"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
-authors = ["Hermitix Twin Contributors"]
+authors = ["aspinacher <aspinacher@qq.com>"]
 
 [workspace.dependencies]
 hermitix-core = { path = "crates/hermitix-core" }

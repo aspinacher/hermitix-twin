@@ -10,6 +10,7 @@
 //! 集成性说明：局域网发现使用 mdns-sd（纯 Rust 进程内实现，线程型 daemon），
 //! 不是外部进程；本文件只是其 UI 接线。
 
+use crate::logsink::{self, LogLevel};
 use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
 use crate::updater::{self, UpdatePhase};
 use gtk4::prelude::*;
@@ -17,7 +18,8 @@ use gtk4::{
     Align, Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, CssProvider,
     Entry, EventControllerKey, EventControllerMotion, EventControllerScroll, Frame, GestureClick,
     Label, ListBox, ListBoxRow, Orientation, Overlay, Picture, Scale, ScrolledWindow, Separator,
-    Spinner, Stack, StackTransitionType, Window, gio, glib, style_context_add_provider_for_display,
+    Spinner, Stack, StackTransitionType, TextView, Window, gio, glib,
+    style_context_add_provider_for_display,
 };
 use hermitix_core::{Config, DeviceInfo, consts};
 use hermitix_crypto::random_pin6;
@@ -92,9 +94,32 @@ struct App {
     latest_known: RefCell<Option<String>>,
     /// 已暂存就绪的更新目录（设置页「应用并重启」按钮的数据源）。
     staged_dir: RefCell<Option<std::path::PathBuf>>,
+
+    // ---- 底部状态栏 + 日志面板（默认折叠；用户可手动展开/收起）----
+    /// 状态栏摘要：logsink 最近一行（无日志时占位「状态：就绪」）。
+    log_status: Label,
+    /// 展开/收起切换按钮（文案在「查看日志 ▾ / 收起日志 ▴」间切换）。
+    log_toggle: Button,
+    /// 日志滚动面板容器（展开时才可见，默认隐藏）。
+    log_panel: ScrolledWindow,
+    /// 日志文本视图（只读、等宽、按级别着色）。
+    log_view: TextView,
+    /// 面板是否展开。
+    log_expanded: Cell<bool>,
+    /// 已渲染到面板的 logsink 行数（增量追加；行数回退=缓冲被清空需重建）。
+    log_rendered: Cell<usize>,
 }
 
 type AppRef = Rc<App>;
+
+/// 日志面板切换按钮文案（纯函数，单测覆盖两种状态）。
+fn log_toggle_label(expanded: bool) -> &'static str {
+    if expanded {
+        "收起日志 ▴"
+    } else {
+        "查看日志 ▾"
+    }
+}
 
 /// 内置样式：配对码大字、角色卡、视频画布深色底（对齐原型 .pin-code/.role-card/.vcan）。
 fn load_css() {
@@ -113,7 +138,9 @@ fn load_css() {
          .pin-caption { opacity: 0.65; font-size: 12px; } \
          headerbar { min-height: 36px; padding-left: 10px; } \
          .app-title { font-size: 15px; font-weight: 700; } \
-         .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; }",
+         .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
+         .bar-status { font-size: 12px; opacity: 0.8; } \
+         .log-view { font-size: 12px; }",
     );
     if let Some(display) = gtk4::gdk::Display::default() {
         style_context_add_provider_for_display(
@@ -186,6 +213,13 @@ pub fn build(app: &Application, config: Config) {
         update_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         latest_known: RefCell::new(None),
         staged_dir: RefCell::new(None),
+
+        log_status: Label::new(None),
+        log_toggle: Button::new(),
+        log_panel: ScrolledWindow::new(),
+        log_view: TextView::new(),
+        log_expanded: Cell::new(false),
+        log_rendered: Cell::new(0),
     });
     app.host_audio.set_active(audio_enabled.get());
     app.client_audio.set_active(audio_enabled.get());
@@ -227,7 +261,83 @@ pub fn build(app: &Application, config: Config) {
     // HeaderBar 必须交给窗口作为真正的标题栏；若 append 到内容区，
     // Windows 会同时保留系统标题栏和应用内标题栏，形成双层标题与额外留白。
     win.set_titlebar(Some(&header));
-    win.set_child(Some(&stack));
+
+    // ---- 底部状态栏 + 可折叠日志面板（默认折叠，双击按钮/点击展开）----
+    // 面板数据源 = logsink（tracing 事件 + UI 状态），发布版无控制台可查，
+    // 这里是唯一的运行日志出口。默认收起只占一行状态摘要。
+    let status_bar = Box::new(Orientation::Vertical, 4);
+    status_bar.set_margin_start(10);
+    status_bar.set_margin_end(10);
+    status_bar.set_margin_bottom(6);
+    let status_row = Box::new(Orientation::Horizontal, 8);
+    app.log_status.set_css_classes(&["bar-status"]);
+    app.log_status.set_hexpand(true);
+    app.log_status.set_xalign(0.0);
+    app.log_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    app.log_status.set_text(&logsink::latest_status());
+    app.log_toggle.set_label(log_toggle_label(false));
+    app.log_toggle.add_css_class("flat");
+    app.log_toggle.set_tooltip_text(Some("展开/收起日志面板：启动、连接、错误都会记录在这里"));
+    status_row.append(&app.log_status);
+    status_row.append(&app.log_toggle);
+    status_bar.append(&status_row);
+    app.log_view.set_editable(false);
+    app.log_view.set_cursor_visible(false);
+    app.log_view.set_monospace(true);
+    app.log_view.set_top_margin(6);
+    app.log_view.set_bottom_margin(6);
+    app.log_view.set_left_margin(8);
+    app.log_view.set_right_margin(8);
+    app.log_view.add_css_class("log-view");
+    {
+        let buffer = app.log_view.buffer();
+        buffer.create_tag(
+            Some("log-error"),
+            &[("foreground", &"#e53935"), ("weight", &700i32)],
+        );
+        buffer.create_tag(Some("log-warn"), &[("foreground", &"#e08a00")]);
+        buffer.create_tag(Some("log-info"), &[("foreground", &"")]);
+        buffer.create_tag(Some("log-debug"), &[("foreground", &"#9aa0a6")]);
+    }
+    let log_frame = Frame::new(None);
+    log_frame.set_child(Some(&app.log_view));
+    app.log_panel.set_child(Some(&log_frame));
+    app.log_panel.set_visible(false); // 默认折叠
+    app.log_panel.set_vexpand(false);
+    app.log_panel.set_min_content_height(180);
+    status_bar.append(&app.log_panel);
+    {
+        let app = app.clone();
+        let toggle = app.log_toggle.clone();
+        toggle.connect_clicked(move |btn| {
+            let expanded = !app.log_expanded.get();
+            app.log_expanded.set(expanded);
+            app.log_panel.set_visible(expanded);
+            app.log_panel.set_vexpand(expanded);
+            btn.set_label(log_toggle_label(expanded));
+            if expanded {
+                app.refresh_log_panel();
+            }
+        });
+    }
+    // 状态栏摘要 400ms 轮询（logsink 是 Mutex 快照，开销可忽略）；
+    // 展开时才增量追加面板文本。
+    {
+        let app_log = app.clone();
+        glib::timeout_add_local(Duration::from_millis(400), move || {
+            app_log.log_status.set_text(&logsink::latest_status());
+            if app_log.log_expanded.get() {
+                app_log.refresh_log_panel();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // Stack 内容区 + 底部状态栏 一起作为窗口子部件。
+    let outer = Box::new(Orientation::Vertical, 0);
+    outer.append(&stack);
+    outer.append(&status_bar);
+    win.set_child(Some(&outer));
 
     // ---- 窗口动作（菜单项落点）----
     let actions = gio::SimpleActionGroup::new();
@@ -276,6 +386,10 @@ pub fn build(app: &Application, config: Config) {
     // U3：先归并 helper 事件拿上次更新结论；有结论就别再发 Idle 覆盖它（消息泵异步，
     // 后到的 Idle 会把结论冲掉）。
     updater::log_event("info", "app start");
+    logsink::push_ui(
+        LogLevel::Info,
+        &format!("Hermitix Twin {} 已启动", env!("CARGO_PKG_VERSION")),
+    );
     let startup_summary = updater::reconcile_history(env!("CARGO_PKG_VERSION"));
     if let Some(summary) = &startup_summary {
         updater::log_event("info", &format!("startup reconcile: {summary}"));
@@ -319,6 +433,36 @@ pub fn build(app: &Application, config: Config) {
 }
 
 impl App {
+    /// 日志面板展开时调用：把 logsink 中未渲染的新行按级别着色追加到日志视图，
+    /// 并滚动到底部。缓冲行数回退（被清空）时整体重建。
+    fn refresh_log_panel(&self) {
+        let lines = logsink::snapshot();
+        let mut rendered = self.log_rendered.get();
+        if lines.len() < rendered {
+            self.log_view.buffer().set_text("");
+            rendered = 0;
+        }
+        if lines.len() > rendered {
+            let buffer = self.log_view.buffer();
+            let mut end = buffer.end_iter();
+            for line in lines.iter().skip(rendered) {
+                buffer.insert_with_tags_by_name(
+                    &mut end,
+                    &logsink::render(line),
+                    &[line.level.tag_name()],
+                );
+                buffer.insert(&mut end, "\n");
+            }
+            self.log_rendered.set(lines.len());
+            // 追加后滚到底：adjustment 上限在本轮 layout 后才更新，迟一帧再置值。
+            let adj = self.log_panel.vadjustment();
+            glib::idle_add_local(move || {
+                adj.set_value(adj.upper() - adj.page_size());
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
     /// 停止当前会话并回到角色首屏（菜单「退出」与两个停止按钮共用）。
     fn stop_session(&self) {
         if let Some(mut rt) = self.runtime.borrow_mut().take() {
@@ -579,6 +723,7 @@ impl App {
     fn handle_message(&self, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
+                logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
                 self.header_status
                     .set_text(&format!("主机 · 推流中（{client}）"));
                 self.host_status
@@ -588,6 +733,7 @@ impl App {
                 self.host_overlay_hint.set_text("");
             }
             UiMessage::Phase(Phase::Watching) => {
+                logsink::push_ui(LogLevel::Info, "客户端 · 进入观看页");
                 self.header_status.set_text("客户端 · 观看中");
                 self.watch_title.set_text("观看中");
                 self.watch_stats.set_text("统计：等待首帧…");
@@ -595,6 +741,7 @@ impl App {
                 self.stack.set_visible_child_name(PAGE_WATCH);
             }
             UiMessage::Phase(Phase::HostWaiting) => {
+                logsink::push_ui(LogLevel::Warn, "主机 · 客户端断开，等待重连");
                 self.header_status.set_text("主机 · 等待连接");
                 self.host_status.set_text("客户端已断开，等待下一个连接…");
                 self.host_detail
@@ -604,6 +751,10 @@ impl App {
             }
             UiMessage::Phase(Phase::Connecting { .. }) => {}
             UiMessage::Phase(Phase::Reconnecting { target, attempt }) => {
+                logsink::push_ui(
+                    LogLevel::Warn,
+                    &format!("客户端 · 自动重连第 {attempt} 次 → {target}"),
+                );
                 // 断线自动重连：留在观看页，明确告知后台正在重连（不闪回连接页）。
                 self.header_status.set_text("客户端 · 自动重连中");
                 self.watch_title.set_text("正在自动重连…");
@@ -613,8 +764,15 @@ impl App {
                 )));
             }
             UiMessage::Pin(p) => self.host_pin.set_text(&p),
-            UiMessage::Failed(kind, m) => self.on_failed(kind, &m),
+            UiMessage::Failed(kind, m) => {
+                logsink::push_ui(
+                    LogLevel::Error,
+                    &format!("失败[{kind:?}] {m}"),
+                );
+                self.on_failed(kind, &m)
+            }
             UiMessage::Status(s) => {
+                logsink::push_ui(LogLevel::Info, &s);
                 if self.page.get() == PAGE_HOST {
                     self.host_detail.set_text(&s);
                 } else if self.page.get() == PAGE_WATCH {
@@ -623,6 +781,7 @@ impl App {
                 }
             }
             UiMessage::Secured(s) => {
+                logsink::push_ui(LogLevel::Info, &format!("加密通道已建立（{s}）"));
                 if self.page.get() == PAGE_WATCH {
                     self.watch_title.set_text(&format!("观看中 · {s}"));
                 }
@@ -655,6 +814,7 @@ impl App {
                 .watch_audio_info
                 .set_text(&format!("播放中 · 缓冲 {ms}ms")),
             UiMessage::Update(phase) => {
+                logsink::push_ui(LogLevel::Info, &format!("更新：{}", phase.describe()));
                 // 缓存「最新版本」供设置页「最新版本」行与下载按钮联动。
                 match &phase {
                     UpdatePhase::NewAvailable { latest } => {
@@ -674,10 +834,14 @@ impl App {
                 self.last_check.store(ts, Ordering::SeqCst);
                 self.config.borrow_mut().last_update_check = ts;
                 if let Err(e) = self.config.borrow().save() {
-                    eprintln!("[update] 保存 last_update_check 失败: {e}");
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        &format!("保存 last_update_check 失败：{e}"),
+                    );
                 }
             }
             UiMessage::Error(e) => {
+                logsink::push_ui(LogLevel::Error, &e);
                 if self.page.get() == PAGE_WATCH {
                     self.watch_stats.set_text(&format!("⚠ {e}"));
                 } else if self.page.get() == PAGE_HOST {
@@ -1789,6 +1953,7 @@ fn open_settings(app: &AppRef) {
                     runtime.set_video_settings(video);
                     runtime.set_audio_jitter_ms(jitter_ms);
                 }
+                logsink::push_ui(LogLevel::Info, "设置已保存（活动会话内热生效）");
                 app.host_audio.set_active(app.config.borrow().audio_enabled);
                 app.client_audio
                     .set_active(app.config.borrow().audio_enabled);
@@ -1991,7 +2156,7 @@ fn show_about(app: &AppRef) {
     )));
     ver.set_css_classes(&["muted"]);
     let desc = Label::new(Some(
-        "作者：spinach（aspinacher）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
+        "作者：aspinacher（一颗菠菜）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
     ));
     desc.set_justify(gtk4::Justification::Center);
     desc.set_css_classes(&["muted"]);
@@ -2354,5 +2519,12 @@ mod tests {
         for name in ["", "f0", "f13", "kp_10", "page_up", "ctrl+a"] {
             assert!(!valid_key_name(name), "不应接受键名: {name}");
         }
+    }
+
+    #[test]
+    fn log_toggle_switches_between_view_and_collapse_labels() {
+        // 默认折叠：按钮引导用户「查看」；展开后引导「收起」。
+        assert_eq!(log_toggle_label(false), "查看日志 ▾");
+        assert_eq!(log_toggle_label(true), "收起日志 ▴");
     }
 }

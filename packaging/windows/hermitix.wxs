@@ -3,7 +3,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Hermitix Twin" Language="1033" Version="0.1.0.0"
-           Manufacturer="Hermitix Twin Contributors" UpgradeCode="{1E556DBD-0F62-6654-6DAD-718C60483AB8}"
+           Manufacturer="aspinacher (一颗菠菜)" UpgradeCode="{1E556DBD-0F62-6654-6DAD-718C60483AB8}"
            InstallerVersion="500" Scope="perUser">
     <SummaryInformation Description="Hermitix Twin Desktop streaming (Host/Client, single port 48010)" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Hermitix Twin is installed. Please uninstall it first." />
