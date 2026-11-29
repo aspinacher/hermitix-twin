@@ -14,19 +14,21 @@ use hermitix_capture::dxgi::DxgiCapturer;
 #[cfg(windows)]
 use hermitix_capture::gpu::GpuConverter;
 use hermitix_core::{
-    CaptureBackend, Config, DeviceInfo, HermitixError, InputEvent, MediaKind, Result, consts,
-    tag_payload, unpack_payload,
+    CaptureBackend, Config, DeviceInfo, HermitixError, HostCredential, InputEvent, LoginReport,
+    MediaKind, Result, consts, tag_payload, unpack_payload,
 };
 use hermitix_input::Injector;
 #[cfg(windows)]
 use hermitix_media::mf::H264Encoder;
 use hermitix_media::{VideoDecoder, VideoEncoder, auto_decoder, auto_encoder_with_settings};
 use hermitix_session::{
-    HandshakeInitiator, HandshakeResponder, SessionContext, TrustCheck, TrustStore,
+    HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext, TrustCheck,
+    TrustStore,
 };
 use hermitix_transport::secure::{
-    SecureAudioReceiver, SecureAudioSender, SecureFrameReceiver, SecureFrameSender,
-    SecureInputReceiver, SecureInputSender, StreamKind, stream_kind,
+    CredFlow, CredPacket, SecureAudioReceiver, SecureAudioSender, SecureCredentialReceiver,
+    SecureCredentialSender, SecureFrameReceiver, SecureFrameSender, SecureInputReceiver,
+    SecureInputSender, StreamKind, stream_kind,
 };
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -75,6 +77,13 @@ pub enum UiMessage {
     UpdateCheckStamp(u64),
     /// 会话阶段切换：UI 依此切页并更新大状态文本。
     Phase(Phase),
+    /// 主机回报的会话状态（M4-A/v0.3.6）：客户端据此在主机桌面不可见
+    /// （RDP 占用/锁屏安全桌面/未知）时弹出 M4-B 登录引导卡片，
+    /// 而不是静默推纯色画面让用户以为应用坏了。
+    HostState(HostSessionState),
+    /// M4-C 凭证登录结果（Host 校验后回传 / 主机侧自身留痕）：
+    /// 客户端据此更新引导卡片状态行与下一步动作。
+    LoginReport(LoginReport),
     /// 启动期失败（带类型，UI 决定展示位与文案）。
     Failed(FailKind, String),
     /// 运行期非致命错误（注入失败/解码失败等，仅状态栏提示）。
@@ -244,12 +253,19 @@ impl From<&Config> for VideoSettings {
 /// UI 侧发送输入事件的共享句柄。
 pub type InputHandle = Arc<Mutex<Option<SecureInputSender>>>;
 
+/// M4-C：客户端发送主机凭证的共享句柄（Client → Host，input_key 域）。
+/// 与 InputHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
+pub type CredHandle = Arc<Mutex<Option<SecureCredentialSender>>>;
+
 /// 运行时句柄，Drop 时通知所有线程停止。
 pub struct Runtime {
     stop: Arc<AtomicBool>,
     handles: Vec<std::thread::JoinHandle<()>>,
     /// Client 握手成功后填入，UI 通过 send_input 发送事件。
     input_handle: InputHandle,
+    /// M4-C：Client 握手成功后填入，UI 通过 send_credential 发送主机凭证
+    /// （凭证登录；仅在引导卡片可见的会话内有效）。
+    cred_handle: CredHandle,
     /// 播放音量（f32 位模式存 AtomicU32，UI 滑块实时更新）。
     audio_volume: Arc<AtomicU32>,
     /// 音频开关（会话中热切换：采集/播放线程按需出声，线程常驻）。
@@ -268,6 +284,7 @@ impl Runtime {
             stop: Arc::new(AtomicBool::new(false)),
             handles: Vec::new(),
             input_handle: Arc::new(Mutex::new(None)),
+            cred_handle: Arc::new(Mutex::new(None)),
             audio_volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             audio_on: Arc::new(AtomicBool::new(true)),
             input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT))),
@@ -321,6 +338,22 @@ impl Runtime {
         }
     }
 
+    /// M4-C：发送主机凭证（Client → Host，AEAD 加密通道；不落客户端盘）。
+    /// UI 在引导卡片点击「发送凭证登录」时调用；凭证经 input_key 域发出，
+    /// 主机校验后经 av_key 域回传 `LoginReport`。
+    pub fn send_credential(&self, cred: &HostCredential, target: &str) -> Result<()> {
+        let mut guard = self
+            .cred_handle
+            .lock()
+            .map_err(|_| HermitixError::Protocol("凭证句柄锁被污染".into()))?;
+        match guard.as_mut() {
+            Some(sender) => sender.send_credential(cred, target),
+            None => Err(HermitixError::Protocol(
+                "会话未建立，凭证通道不可用——请先连接主机".into(),
+            )),
+        }
+    }
+
     /// 启动真实 Host：绑定 48010 → 等待握手 → 加密捕获 + 输入注入（复用同一 socket）。
     /// `audio_enabled` 控制握手成功后是否派生音频采集线程（loopback 系统混音）。
     pub fn start_host(
@@ -350,7 +383,11 @@ impl Runtime {
                             .map_err(|e| HermitixError::Network(format!("绑定 48010 失败: {e}")))?,
                     );
                     tune_udp_buffers(socket.as_ref());
-                    let responder = HandshakeResponder::with_pin(&pin)?;
+                    // M4-A（v0.3.6）：装会话状态探针——每次 accept 取一次本机
+                    // 会话环境（控制台/RDP/安全桌面），随 ACK 尾部回传客户端，
+                    // 驱动 M4-B 登录引导（旧客户端忽略该字节，行为不变）。
+                    let responder = HandshakeResponder::with_pin(&pin)?
+                        .with_state_probe(crate::winsession::host_session_state);
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
                     // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
                     tracing::info!("运行环境：{}", crate::winsession::session_kind());
@@ -521,6 +558,7 @@ impl Runtime {
         let name = host_name.to_string();
         let pin = pin.to_string();
         let input_handle = self.input_handle.clone();
+let cred_handle = self.cred_handle.clone();
         let input_target_for_client = self.input_target.clone();
         let audio_volume = self.audio_volume.clone();
         let audio_on = self.audio_on.clone();
@@ -537,14 +575,19 @@ impl Runtime {
                     // connect_once 内部闭包作用域遮挡。
                     let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
                     let connect_once =
-                    |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext)> {
+                    |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
                         let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
                         tune_udp_buffers(&socket);
                         let initiator = HandshakeInitiator::with_pin(&pin)?;
                         let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
                             target: hs_target.clone(),
                         }));
-                        let ctx = initiator.handshake(&socket, &hs_target, &device_name)?;
+                        // M4-A（v0.3.6）：握手同时取主机回报的会话状态。
+                        let (ctx, host_state) =
+                            initiator.handshake_with_state(&socket, &hs_target, &device_name)?;
+                        // 主机桌面不可见（RDP 占用/锁屏安全桌面/未知）时立即上报，
+                        // UI 弹 M4-B 引导卡片——先于任何纯色帧判定（首帧要等数秒）。
+                        let _ = tx.send_blocking(UiMessage::HostState(host_state));
 
                         // 信任库校验（TOFU）。
                         let mut store = TrustStore::load();
@@ -570,7 +613,7 @@ impl Runtime {
                                 )));
                             }
                         }
-                        Ok((socket, ctx))
+                        Ok((socket, ctx, host_state))
                     };
 
                     let mut attempt = 0u32;
@@ -599,19 +642,35 @@ impl Runtime {
                     // `ever_watched` 在 Phase::Watching 后置 true，用于区分
                     // 「黑屏中失败」与「已观看后断线」的重连语义。
                     let run_session =
-                        |established: Result<(UdpSocket, SessionContext)>,
+                        |established: Result<(UdpSocket, SessionContext, HostSessionState)>,
                          ever_watched: &mut bool|
                          -> Result<()> {
-                            let (socket, ctx) = established?;
+                            let (socket, ctx, host_state) = established?;
                         let _ = tx_recv.send_blocking(UiMessage::Secured(format!(
                             "已连接 {host}，会话 {}",
                             hex4(ctx.session_id)
                         )));
+                        // M4-A/v0.3.6：主机会话状态先落一行日志（诊断可查），
+                        // 引导卡片本身由 connect_once 发出的 HostState 驱动。
+                        if host_state.needs_guidance() {
+                            let _ = tx_recv.send_blocking(UiMessage::Status(format!(
+                                "主机会话状态：{}",
+                                host_state.reason()
+                            )));
+                        }
 
                         // 输入发送器（目标 = host 的 48010，与视频同一端口，共享同一 socket）。
                         let sock = Arc::new(socket);
                         let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
                         *input_handle.lock().unwrap() = Some(sender);
+                        // M4-C：凭证登录发送器（Client → Host，input_key 域）。
+                        // 引导卡片内输入的主机账号口令经此加密发出，不落盘。
+                        *cred_handle.lock().unwrap() =
+                            Some(SecureCredentialSender::shared(
+                                sock.clone(),
+                                ctx.clone(),
+                                CredFlow::Credential,
+                            ));
                         *input_target_for_client.lock().unwrap() =
                             format!("{}:{}", host, consts::DEFAULT_PORT);
                         let _ = tx_recv.send_blocking(UiMessage::Status(format!(
@@ -770,6 +829,9 @@ impl Runtime {
                         // 会话线程已结束：立即释放输入句柄（keepalive 线程据此退出），
                         // 每轮重连都会重建输入发送器/音频线程/抖动缓冲。
                         *input_handle.lock().unwrap() = None;
+                        // M4-C：凭证句柄同步释放——断开后引导卡片随之隐藏，
+                        // 残留句柄不可再发（发送报「会话未建立」）。
+                        *cred_handle.lock().unwrap() = None;
                         if let Err(ref e) = r {
                             if stop.load(Ordering::Relaxed) {
                                 return;
@@ -799,6 +861,7 @@ impl Runtime {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         *self.input_handle.lock().unwrap() = None;
+        *self.cred_handle.lock().unwrap() = None;
         for h in self.handles.drain(..) {
             let _ = h.join();
         }
@@ -1855,7 +1918,9 @@ fn run_client_frames(
     jitter: Option<(Arc<Mutex<AudioJitterBuffer>>, Arc<AtomicBool>)>,
 ) -> Result<()> {
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
-    let mut audio_rx = jitter.as_ref().map(|_| SecureAudioReceiver::detached(ctx));
+    let mut audio_rx = jitter.as_ref().map(|_| SecureAudioReceiver::detached(ctx.clone()));
+    // M4-C：凭证登录结果回执（Host → Client，av_key 域）：主机校验结论直达观看页。
+    let mut cred_result_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Result);
     let mut jpeg_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_size: Option<(u32, u32)> = None;
@@ -1911,6 +1976,13 @@ fn run_client_frames(
             video_packets += 1;
         }
         // 音频分流：解密 → 抖动缓冲（seq = 音频帧号，晚到/空洞由缓冲处理）。
+        // M4-C 凭证回执分流：主机校验结论 → UI 引导卡片状态行（与音视频互不干扰）。
+        if packet_kind == StreamKind::CredResult {
+            if let Some(CredPacket::Report(report)) = cred_result_rx.feed_packet(&buf[..n]) {
+                let _ = tx.send_blocking(UiMessage::LoginReport(report));
+            }
+            continue;
+        }
         if let Some(audio_rx) = audio_rx.as_mut() {
             if packet_kind == StreamKind::Audio {
                 if let Some((seq, plain)) = audio_rx.feed_packet(&buf[..n]) {
@@ -2044,7 +2116,12 @@ fn run_host_input(
     let expected_peer = peer
         .parse::<std::net::SocketAddr>()
         .map_err(|e| HermitixError::Protocol(format!("非法对端地址 {peer}: {e}")))?;
-    let mut receiver = SecureInputReceiver::detached(ctx);
+    let mut receiver = SecureInputReceiver::detached(ctx.clone());
+    // M4-C：凭证登录通道（Client → Host 凭证 / Host → Client 回执），
+    // 与输入分发循环共用同一 socket，方向密钥域天然隔离。
+    let mut cred_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Credential);
+    let mut result_tx =
+        SecureCredentialSender::shared(socket.clone(), ctx.clone(), CredFlow::Result);
     let mut injector = Injector::new()?;
     socket
         .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
@@ -2066,6 +2143,31 @@ fn run_host_input(
         // 其他来源的噪声包不能阻止超时回收。
         if from != expected_peer {
             continue;
+        }
+        // M4-C：凭证包优先于输入包判定（AEAD 认证 + seq 严格递增；
+        // 非本报文方向的包在 feed_packet 内即被拒绝，喂错方向无害）。
+        if let Some(pkt) = cred_rx.feed_packet(&buf[..n]) {
+            last_seen.store(now_millis(), Ordering::Relaxed);
+            if let CredPacket::Credential(cred) = pkt {
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "收到凭证登录请求（{}），正在主机本地校验…",
+                    cred.user
+                )));
+                let report = crate::winsession::attempt_host_login(&cred);
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "凭证{}：{}",
+                    report.outcome.label(),
+                    report.detail
+                )));
+                // 主机侧同样落一条结构化日志（诊断可查），并回执客户端。
+                let _ = tx.send_blocking(UiMessage::LoginReport(report.clone()));
+                if let Err(e) = result_tx.send_report(&report, peer) {
+                    let _ = tx.send_blocking(UiMessage::Error(format!(
+                        "凭证回执发送失败: {e}"
+                    )));
+                }
+            }
+            continue; // 凭证/回执包不算输入事件
         }
         if let Some(event) = receiver.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);

@@ -57,6 +57,60 @@ pub enum InputEvent {
     Keepalive,
 }
 
+/// 主机凭证（M4-C 凭证登录，Moonlight/Sunshine 式）：
+/// 客户端在引导卡片输入的主机账号口令，仅经 AEAD 加密通道传往主机，
+/// **不落客户端磁盘、不写配置**；主机用 `LogonUserW` 校验后即从内存丢弃。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCredential {
+    /// 账号（支持 `主机名\用户` / `用户@域` / 本机 `.\用户` 形式）。
+    pub user: String,
+    /// 口令（明文仅在加密通道与主机校验调用栈内存在）。
+    pub password: String,
+}
+
+/// 凭证登录结果分类（M4-C）：客户端据此更新引导卡片与下一步动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginOutcome {
+    /// 账号口令通过主机校验（附口令对的说明：是否已完成桌面恢复）。
+    Accepted,
+    /// 账号或口令错误（ERROR_LOGON_FAILURE）。
+    WrongCredential,
+    /// 主机不支持/无法执行（非 Windows、无权限、其他系统错误）。
+    Unsupported,
+}
+
+impl LoginOutcome {
+    /// 结果的一句话标签（客户端状态行直出）。
+    pub fn label(self) -> &'static str {
+        match self {
+            LoginOutcome::Accepted => "凭证已通过主机校验",
+            LoginOutcome::WrongCredential => "账号或口令错误",
+            LoginOutcome::Unsupported => "主机无法执行凭证登录",
+        }
+    }
+}
+
+/// 凭证登录结果回执（M4-C，Host → Client，av_key 加密回传）：
+/// `outcome` 定性、`detail` 给出可执行的下一步人话。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginReport {
+    pub outcome: LoginOutcome,
+    pub detail: String,
+}
+
+impl LoginReport {
+    /// 快捷构造（含空 detail 保护：detail 为空时回落 outcome.label()）。
+    pub fn new(outcome: LoginOutcome, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        let detail = if detail.trim().is_empty() {
+            outcome.label().to_string()
+        } else {
+            detail
+        };
+        Self { outcome, detail }
+    }
+}
+
 /// 视频帧头（原始二进制布局见 consts::FRAME_HEADER_LEN）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHeader {

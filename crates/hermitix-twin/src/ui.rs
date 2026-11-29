@@ -1,10 +1,13 @@
-//! UI 主体：角色首屏 → 主机/客户端/观看三页（Stack 切换）+ ☰ 主菜单 + 设置弹窗。
+//! UI 主体：默认落地「主机库」客户端页（参考 Moonlight：打开即选主机观看）
+//! → 主机/客户端/观看三页（Stack 切换）+ ☰ 主菜单 + 设置弹窗。
 //!
-//! 交互契约与 `outputs/hermitix-twin-hifi/`（交互稿 v0.2.0）一一对应：
-//! - P1 角色选择：两张大卡即点即动，无默认模式，无演示模式（已按用户裁决移除）；
+//! 交互契约与 `outputs/hermitix-twin-hifi/`（交互稿 v0.2.0）的关系：
+//! - 默认首屏 = P3 客户端页：自动发现列表（选中态）+ 手动 IP 兜底 + 6 位配对码；
+//!   「作为服务端投屏」不再是首屏二选一卡片，而是设置菜单里的开关（v0.3.6 用户裁决）；
 //! - P2 主机：自动生成并大字展示配对码 + 本机 IP + 三步引导，推流中显示已连接客户端；
-//! - P3 客户端：自动发现列表（选中态）+ 手动 IP 兜底 + 6 位配对码校验；
 //! - P4 观看中：实时画面 + fps/码率/丢帧/音频水位 + 键鼠回传；
+//! - M4-B 登录引导卡片：主机回报会话不可用（RDP/锁屏安全桌面/未知）时，
+//!   观看页弹出引导卡片（原因 + 恢复步骤），不再静默推纯色画面；
 //! - 异常态：PinMismatch / Timeout / Other 分别落位（P5），每态都有出路。
 //!
 //! 集成性说明：局域网发现使用 mdns-sd（纯 Rust 进程内实现，线程型 daemon），
@@ -19,20 +22,21 @@ use gtk4::{
     Align, Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, CssProvider,
     Entry, EventControllerKey, EventControllerMotion, EventControllerScroll, Frame, GestureClick,
     HeaderBar, Label, ListBox, ListBoxRow, Orientation, Overlay, Paned, Picture, Scale,
-    ScrolledWindow, Separator, Spinner, Stack, StackTransitionType, TextView, Window, gio, glib,
-    style_context_add_provider_for_display,
+    ScrolledWindow, Separator, Spinner, Stack, StackTransitionType, Switch, TextView, Window, gio,
+    glib, style_context_add_provider_for_display,
 };
-use hermitix_core::{Config, DeviceInfo, consts};
+use hermitix_core::{Config, DeviceInfo, HostCredential, LoginOutcome, consts};
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
+use hermitix_session::HostSessionState;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// 页面标识（Stack 子项名）。
-const PAGE_ROLE: &str = "role";
+/// 页面标识（Stack 子项名）。v0.3.6 起默认落地客户端（主机库）页——
+/// 参考 Moonlight「打开即选主机」；主机模式改为设置菜单开关，角色首屏移除。
 const PAGE_HOST: &str = "host";
 const PAGE_CLIENT: &str = "client";
 const PAGE_WATCH: &str = "watch";
@@ -117,6 +121,36 @@ struct App {
     video_size: RefCell<(f64, f64)>,
     /// 当前页（供发现定时器与键鼠回传门控）。
     page: Cell<&'static str>,
+    /// 主机模式（投屏共享）是否开启：设置菜单「作为服务端投屏」开关的唯一事实源。
+    /// 会话级、不持久化——重启后默认仍是观看端（v0.3.6 用户裁决：主机模式是
+    /// 设置菜单里的选项，不再是首屏二选一）。
+    host_mode: Cell<bool>,
+
+    // ---- M4-B 登录引导卡片（v0.3.6：主机回报会话不可用时在观看页弹出）----
+    /// 卡片容器（Overlay 顶层，默认隐藏）。
+    guide_card: Box,
+    /// 卡片标题（「主机桌面当前不可用」等）。
+    guide_title: Label,
+    /// 一句话原因（HostSessionState::reason 直出）。
+    guide_reason: Label,
+    /// 恢复步骤（guide_content 纯函数产物）。
+    guide_steps: Label,
+    /// 「返回主机列表」：结束本次连接回主机库，恢复后重连。
+    guide_retry: Button,
+    /// 「知道了」：仅当前会话收起卡片（主机状态未变，画面仍会持续告警）。
+    guide_dismiss: Button,
+
+    // ---- M4-C 凭证登录表单（v0.3.6：引导卡内输入主机账号口令 → 主机校验）----
+    /// 主机账号（Entry；Moonlight 式凭证登录的用户名）。
+    guide_login_user: Entry,
+    /// 主机口令（Entry；不回显、仅经加密通道发送，不落客户端盘）。
+    guide_login_pass: Entry,
+    /// 「发送凭证登录」：账号+口令均非空才可用。
+    guide_login_btn: Button,
+    /// 表单状态行：默认说明 + 校验结果回执（LoginReport.detail）。
+    guide_login_status: Label,
+    /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
+    guide_state: RefCell<Option<HostSessionState>>,
 
     // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
     header_status: Label,
@@ -285,6 +319,10 @@ fn load_css() {
          font-weight: 700; letter-spacing: 12px; } \
          .role-card { padding: 24px 20px; } \
          .role-title { font-size: 18px; font-weight: 700; } \
+         .guide-card { padding: 20px 22px; border-radius: 12px; \
+           background-color: alpha(currentColor, 0.10); border: 1px solid alpha(currentColor, 0.28); } \
+         .guide-title { font-size: 16px; font-weight: 700; } \
+         .guide-steps { opacity: 0.85; font-size: 12px; } \
          .video-canvas { background: #0e1220; border-radius: 8px; } \
          .muted { opacity: 0.62; font-size: 12px; } \
          .error-text { color: #e53935; font-weight: 600; font-size: 13px; } \
@@ -384,7 +422,19 @@ pub fn build(app: &Application, config: Config) {
         input_handle: RefCell::new(None),
         input_target: RefCell::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT)),
         video_size: RefCell::new((1280.0, 720.0)),
-        page: Cell::new(PAGE_ROLE),
+        page: Cell::new(PAGE_CLIENT),
+        host_mode: Cell::new(false),
+        guide_card: Box::new(Orientation::Vertical, 10),
+        guide_title: Label::new(None),
+        guide_reason: Label::new(None),
+        guide_steps: Label::new(None),
+        guide_retry: Button::with_label("返回主机列表"),
+        guide_dismiss: Button::with_label("知道了"),
+        guide_login_user: Entry::new(),
+        guide_login_pass: Entry::new(),
+        guide_login_btn: Button::with_label("发送凭证登录"),
+        guide_login_status: Label::new(None),
+        guide_state: RefCell::new(None),
 
         header_status: Label::new(None),
         host_status: Label::new(None),
@@ -463,21 +513,21 @@ let menu_btn = gtk4::MenuButton::new();
     let app_title = Label::new(Some("Hermitix Twin"));
     app_title.set_css_classes(&["app-title"]);
     app.header_status.set_css_classes(&["top-status"]);
-    app.header_status.set_text("就绪 — 选择角色");
+    app.header_status.set_text("就绪 — 选择要观看的主机");
     title_row.append(&app_title);
     title_row.append(&app.header_status);
     header.set_title_widget(Some(&title_row));
     header.pack_end(&menu_btn);
 
-    // ---- 四页 ----
-    let role_page = build_role_page(&app);
+    // ---- 三页（v0.3.6：角色首屏移除，默认落地客户端「主机库」页）----
     let host_page = build_host_page(&app);
     let client_page = build_client_page(&app);
     let watch_page = build_watch_page(&app);
-    stack.add_named(&role_page, Some(PAGE_ROLE));
     stack.add_named(&host_page, Some(PAGE_HOST));
     stack.add_named(&client_page, Some(PAGE_CLIENT));
     stack.add_named(&watch_page, Some(PAGE_WATCH));
+    // 默认首屏 = 客户端（参考 Moonlight：打开即选主机观看）。
+    stack.set_visible_child_name(PAGE_CLIENT);
 
     // HeaderBar 必须交给窗口作为真正的标题栏；若 append 到内容区，
     // Windows 会同时保留系统标题栏和应用内标题栏，形成双层标题与额外留白。
@@ -662,7 +712,7 @@ let menu_btn = gtk4::MenuButton::new();
             if let Some(frame) = latest_frame {
                 app_msg.handle_message(frame, &weak_pic);
             }
-            // 沉浸模式（v0.3.5）：离开观看页（回角色页/连接失败/主机侧）即退出沉浸，
+            // 沉浸模式（v0.3.5）：离开观看页（回主机库/连接失败/主机侧）即退出沉浸，
             // 否则隐藏的 HeaderBar/底部会残留到别的页面；并同步系统手势改写的窗口态。
             if app_msg.page.get() != PAGE_WATCH && app_msg.immersive.get().is_immersive() {
                 app_msg.set_immersive(ImmersiveMode::Windowed);
@@ -707,6 +757,12 @@ let menu_btn = gtk4::MenuButton::new();
 
     // ---- 键鼠回传（观看页生效）----
     attach_input(&app, &win);
+
+    // 默认首屏即客户端（主机库）：立即刷一次发现列表，不必等首个轮询周期
+    // （Moonlight 打开即可见已发现的主机）。
+    if app.config.borrow().auto_discover {
+        refresh_devices(&app);
+    }
 
     {
         let app = app.clone();
@@ -897,6 +953,73 @@ fn set_log_area_visible(&self, visible: bool) {
         self.set_immersive(want);
     }
 
+    // ---- M4-B 登录引导卡片（v0.3.6）----
+
+    /// 弹出/刷新引导卡片：主机回报会话不可用（RDP 占用/锁屏安全桌面/未知）时，
+    /// 把 L3「会话不可用」从纯色画面升级为「原因 + 可自助的恢复步骤」。
+    /// Available 一律隐藏——主机正常时卡片不占画面。
+    fn show_guide_card(&self, state: HostSessionState) {
+        if !state.needs_guidance() {
+            self.hide_guide_card();
+            return;
+        }
+        let (title, reason, steps) = guide_content(state);
+        self.guide_title.set_text(title);
+        self.guide_reason.set_text(reason);
+        self.guide_steps.set_text(steps);
+        self.guide_card.set_visible(true);
+        *self.guide_state.borrow_mut() = Some(state);
+        logsink::push_ui(
+            LogLevel::Warn,
+            &format!("M4-B 引导卡片：{title} — {reason}"),
+        );
+    }
+
+    /// 收起引导卡片（用户「知道了」、真实帧恢复、断开/停会话时调用）。
+    fn hide_guide_card(&self) {
+        self.guide_card.set_visible(false);
+        *self.guide_state.borrow_mut() = None;
+    }
+
+    /// M4-C：引导卡「发送凭证登录」——把主机账号口令经加密通道发往主机校验。
+    /// 口令只在 UI 输入与会话发送链路上存在：发送后立即清空输入框，
+    /// 不写配置、不进日志（日志只留账号）。
+    fn send_credential_login(&self) {
+        let user = self.guide_login_user.text().trim().to_string();
+        let password = self.guide_login_pass.text().to_string();
+        if user.is_empty() || password.is_empty() {
+            self.guide_login_status.set_text("请填写主机账号与口令后再发送。");
+            return;
+        }
+        let cred = HostCredential {
+            user: user.clone(),
+            password,
+        };
+        let target = self.input_target.borrow().clone();
+        let result = match self.runtime.borrow().as_ref() {
+            Some(rt) => rt.send_credential(&cred, &target),
+            None => Err(hermitix_core::HermitixError::Protocol(
+                "会话未建立，凭证通道不可用——请先连接主机".into(),
+            )),
+        };
+        match result {
+            Ok(()) => {
+                // 口令不滞留界面：发完即清（主机侧只在校验调用栈内使用）。
+                self.guide_login_pass.set_text("");
+                self.guide_login_status
+                    .set_text("凭证已加密发出，正在主机本地校验…");
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &format!("M4-C 已发送凭证登录请求（主机账号 {user}；口令不记录）"),
+                );
+            }
+            Err(e) => {
+                self.guide_login_status
+                    .set_text(&format!("发送失败：{e}——请确认连接仍在观看页。"));
+            }
+        }
+    }
+
     /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：
     /// 模式记录为全屏但窗口已不在全屏 → 回落到常规（chrome 一并还原）。
     /// 与 set_immersive 同用 `&AppRef` 接收者（E0521 教训：闭包要克隆的是
@@ -954,16 +1077,25 @@ fn set_log_area_visible(&self, visible: bool) {
         true
     }
 
-    /// 停止当前会话并回到角色首屏（菜单「退出」与两个停止按钮共用）。
+    /// 停止当前会话并回到主机库（客户端页）：菜单「退出」、两个停止按钮
+    /// （主机「停止共享」/观看「断开连接」）与设置页主机开关共用。
     fn stop_session(&self) {
         if let Some(mut rt) = self.runtime.borrow_mut().take() {
             rt.stop();
         }
         *self.input_handle.borrow_mut() = None;
         *self.advertiser.borrow_mut() = None;
-        self.page.set(PAGE_ROLE);
-        self.stack.set_visible_child_name(PAGE_ROLE);
-        self.header_status.set_text("就绪 — 选择角色");
+        self.host_mode.set(false);
+        self.hide_guide_card();
+        // M4-C：凭证表单复位——口令久留界面是负担，断开即清空。
+        self.guide_login_user.set_text("");
+        self.guide_login_pass.set_text("");
+        self.guide_login_btn.set_sensitive(false);
+        self.guide_login_status
+            .set_text("口令经加密通道直达主机校验，不写入本机磁盘。");
+        self.page.set(PAGE_CLIENT);
+        self.stack.set_visible_child_name(PAGE_CLIENT);
+        self.header_status.set_text("就绪 — 选择要观看的主机");
         self.connect_btn.set_sensitive(true);
         self.connect_spinner.stop();
         self.host_stop.set_sensitive(true);
@@ -971,7 +1103,19 @@ fn set_log_area_visible(&self, visible: bool) {
         self.host_overlay_hint.set_text("");
     }
 
-    /// 启动主机角色（P1「我要投屏」→ P2）。
+    /// 主机模式（投屏共享）开关：设置菜单「作为服务端投屏」的唯一入口。
+    /// 开 = 启动主机（P2 页）；关 = 停止共享回主机库。幂等——重复置位不重启会话。
+    fn toggle_host_mode(&self, on: bool) {
+        if on {
+            if !self.host_mode.get() {
+                self.start_host();
+            }
+        } else if self.host_mode.get() {
+            self.stop_session();
+        }
+    }
+
+    /// 启动主机角色（设置页开关 → P2 主机页）。
     fn start_host(&self) {
         let tx = match self.tx.borrow().as_ref() {
             Some(t) => t.clone(),
@@ -1003,6 +1147,7 @@ fn set_log_area_visible(&self, visible: bool) {
                             Some(self.runtime.borrow().as_ref().unwrap().input_handle());
                         *self.input_target.borrow_mut() =
                             format!("127.0.0.1:{}", consts::DEFAULT_PORT);
+                        self.host_mode.set(true);
                         self.header_status.set_text("主机 · 等待连接");
                         self.host_status.set_text("共享服务已开启，等待客户端连接…");
                         self.host_detail
@@ -1328,6 +1473,36 @@ fn set_log_area_visible(&self, visible: bool) {
                 )));
             }
             UiMessage::Pin(p) => self.host_pin.set_text(&p),
+            UiMessage::HostState(state) => {
+                // M4-A/v0.3.6：主机回报的会话状态（ACK 尾部 1 字节解析而来）。
+                // 不可用/未知 → 弹 M4-B 引导卡片；可用 → 确保不弹。
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &format!("主机会话状态回报：{}", state.reason()),
+                );
+                self.show_guide_card(state);
+            }
+            UiMessage::LoginReport(report) => {
+                // M4-C：主机凭证校验结论（回执经 av_key 加密通道回传）。
+                // 观看页：落到引导卡状态行（卡片被收起时按原状态重弹——结果必须可见）；
+                // 主机页：仅留痕（凭证流程发生在客户端引导卡内）。
+                logsink::push_ui(
+                    match report.outcome {
+                        LoginOutcome::Accepted => LogLevel::Info,
+                        LoginOutcome::WrongCredential | LoginOutcome::Unsupported => LogLevel::Warn,
+                    },
+                    &format!("M4-C 凭证登录：{} — {}", report.outcome.label(), report.detail),
+                );
+                if self.page.get() == PAGE_WATCH {
+                    if !self.guide_card.is_visible() {
+                        if let Some(state) = *self.guide_state.borrow() {
+                            self.show_guide_card(state);
+                        }
+                    }
+                    self.guide_login_status
+                        .set_text(&format!("{}：{}", report.outcome.label(), report.detail));
+                }
+            }
             UiMessage::Failed(kind, m) => {
                 logsink::push_ui(
                     LogLevel::Error,
@@ -1451,6 +1626,9 @@ fn set_log_area_visible(&self, visible: bool) {
                         if self.watch_uniform_hint.replace(false) {
                             self.client_error.set_text("");
                         }
+                        // 真实帧恢复（主机桌面已恢复输出）：引导卡片使命完成，
+                        // 自动收起——否则用户看着正常画面却挡着一张旧卡片。
+                        self.hide_guide_card();
                     }
                     weak_pic.clone()
                 };
@@ -1552,68 +1730,6 @@ fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &AtomicBool) {
     busy.store(false, Ordering::SeqCst);
 }
 
-// ---------------------------------------------------------------- P1 角色首屏
-
-fn build_role_page(app: &AppRef) -> Box {
-    let page = Box::new(Orientation::Vertical, 18);
-    page.set_margin_top(56);
-    page.set_valign(Align::Center);
-    page.set_halign(Align::Center);
-
-    let title = Label::new(Some("选择你的角色"));
-    title.set_css_classes(&["role-title"]);
-    page.append(&title);
-
-    let row = Box::new(Orientation::Horizontal, 18);
-
-    let host_card = Button::new();
-    host_card.set_css_classes(&["role-card"]);
-    let hb = Box::new(Orientation::Vertical, 10);
-    let ht = Label::new(Some("🖥 我要投屏（主机）"));
-    ht.set_css_classes(&["role-title"]);
-    let hd = Label::new(Some(
-        "把这台电脑的画面与声音共享给局域网内的其他设备。",
-    ));
-    hd.set_wrap(true);
-    hd.set_css_classes(&["muted"]);
-    hb.append(&ht);
-    hb.append(&hd);
-    host_card.set_child(Some(&hb));
-
-    let client_card = Button::new();
-    client_card.set_css_classes(&["role-card"]);
-    let cb = Box::new(Orientation::Vertical, 10);
-    let ct = Label::new(Some("▶ 我要观看（客户端）"));
-    ct.set_css_classes(&["role-title"]);
-    let cd = Label::new(Some(
-        "连接局域网内已开启共享的主机，实时观看画面，\n并可用键鼠直接操作对方电脑。",
-    ));
-    cd.set_wrap(true);
-    cd.set_css_classes(&["muted"]);
-    cb.append(&ct);
-    cb.append(&cd);
-    client_card.set_child(Some(&cb));
-
-    {
-        let app = app.clone();
-        host_card.connect_clicked(move |_| app.start_host());
-    }
-    {
-        let app = app.clone();
-        client_card.connect_clicked(move |_| {
-            // 进入客户端页：确保发现器启动并立刻刷一次列表（进程内 mdns-sd）。
-            app.page.set(PAGE_CLIENT);
-            app.stack.set_visible_child_name(PAGE_CLIENT);
-            refresh_devices(&app);
-        });
-    }
-
-    row.append(&host_card);
-    row.append(&client_card);
-    page.append(&row);
-    page
-}
-
 // ---------------------------------------------------------------- P2 主机页
 
 fn build_host_page(app: &AppRef) -> Box {
@@ -1690,7 +1806,7 @@ fn build_host_page(app: &AppRef) -> Box {
     info_box.append(&Separator::new(Orientation::Horizontal));
 
     let steps = Label::new(Some(
-        "1. 让对方打开 Hermitix Twin，选择「我要观看」\n2. 对方在设备列表中选中本机\n3. 对方输入本页配对码并连接",
+        "1. 让对方打开 Hermitix Twin（打开即是观看端）\n2. 对方在设备列表中选中本机\n3. 对方输入本页配对码并连接",
     ));
     steps.set_css_classes(&["steps-hint"]);
     steps.set_wrap(true);
@@ -1747,6 +1863,35 @@ fn build_client_page(app: &AppRef) -> Box {
     page.set_margin_top(12);
     page.set_margin_bottom(12);
 
+    // ---- 页头（v0.3.6：默认首屏改 Moonlight 风「主机库」）----
+    // 打开即选主机：标题 + 一句默认形态说明 + 刷新 + 「作为主机投屏…」入口
+    // （主机模式是设置菜单里的选项，这里给一个直达设置弹窗的按钮）。
+    let head = Box::new(Orientation::Horizontal, 10);
+    let title_col = Box::new(Orientation::Vertical, 2);
+    let title = Label::new(Some("选择要观看的主机"));
+    title.set_css_classes(&["role-title"]);
+    title.set_xalign(0.0);
+    title_col.append(&title);
+    let hint = Label::new(Some(
+        "默认作为观看端打开；需要把本机屏幕共享给别人时，用右侧「作为主机投屏…」",
+    ));
+    hint.set_css_classes(&["muted"]);
+    hint.set_xalign(0.0);
+    title_col.append(&hint);
+    head.append(&title_col);
+    let spacer = Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    head.append(&spacer);
+    let refresh_btn = Button::with_label("刷新");
+    refresh_btn.set_css_classes(&["flat"]);
+    head.append(&refresh_btn);
+    let as_host_btn = Button::with_label("作为主机投屏…");
+    as_host_btn.set_css_classes(&["flat"]);
+    as_host_btn
+        .set_tooltip_text(Some("打开设置 →「投屏共享（作为主机）」：开启后本机进入主机模式"));
+    head.append(&as_host_btn);
+    page.append(&head);
+
     let cols = Box::new(Orientation::Horizontal, 12);
 
     // 左：设备发现
@@ -1799,8 +1944,6 @@ fn build_client_page(app: &AppRef) -> Box {
     app.client_error.set_wrap(true);
     app.client_error.set_css_classes(&["error-text"]);
     conn_box.append(&app.client_error);
-    let back = Button::with_label("返回角色选择");
-    conn_box.append(&back);
     conn_frame.set_child(Some(&conn_box));
     conn_frame.set_size_request(320, -1);
     conn_frame.set_valign(Align::Start);
@@ -1826,7 +1969,11 @@ fn build_client_page(app: &AppRef) -> Box {
     }
     {
         let app = app.clone();
-        back.connect_clicked(move |_| app.stop_session());
+        refresh_btn.connect_clicked(move |_| refresh_devices(&app));
+    }
+    {
+        let app = app.clone();
+        as_host_btn.connect_clicked(move |_| open_settings(&app));
     }
     // 列表选中 → 记录目标主机
     {
@@ -1908,6 +2055,65 @@ fn build_watch_page(app: &AppRef) -> Box {
     hint.append(&hint_label);
     hint.append(&exit_btn);
     overlay.add_overlay(&hint);
+    // M4-B 登录引导卡片（v0.3.6）：主机回报会话不可用（RDP 占用/锁屏安全桌面/
+    // 未知）时浮在画面之上——原因 + 可自助的恢复步骤，取代静默纯色画面。
+    // 沉浸态同样可见（不随 chrome 收束）：引导信息比画面装饰更重要。
+    let card = app.guide_card.clone();
+    card.set_css_classes(&["guide-card"]);
+    card.set_width_request(540);
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.set_visible(false); // 仅 HostState 需要引导时显示
+    app.guide_title.set_css_classes(&["guide-title"]);
+    app.guide_title.set_xalign(0.0);
+    card.append(&app.guide_title);
+    app.guide_reason.set_wrap(true);
+    app.guide_reason.set_xalign(0.0);
+    app.guide_reason.set_max_width_chars(52);
+    card.append(&app.guide_reason);
+    app.guide_steps.set_wrap(true);
+    app.guide_steps.set_xalign(0.0);
+    app.guide_steps.set_max_width_chars(52);
+app.guide_steps.set_css_classes(&["guide-steps"]);
+card.append(&app.guide_steps);
+// M4-C 凭证登录表单（v0.3.6）：知道主机账号口令时，经加密通道送往主机校验，
+// 校验通过后主机自动尝试把会话交还控制台——不落客户端盘、不进日志。
+let login_box = Box::new(Orientation::Vertical, 8);
+login_box.set_margin_top(6);
+let login_row = Box::new(Orientation::Horizontal, 8);
+app.guide_login_user.set_placeholder_text(Some(r"主机账号（.\用户名 或 主机名\用户）"));
+app.guide_login_user.set_hexpand(true);
+app.guide_login_user.set_tooltip_text(Some("主机本地账号；支持 .\\用户 / 主机\\用户 / user@domain"));
+app.guide_login_pass.set_placeholder_text(Some("主机口令"));
+app.guide_login_pass.set_visibility(false);
+app.guide_login_pass.set_hexpand(true);
+app.guide_login_pass
+    .set_tooltip_text(Some("口令不回显、不写盘，仅经 AEAD 加密通道发往主机校验"));
+app.guide_login_btn.set_sensitive(false);
+app.guide_login_btn
+    .set_tooltip_text(Some("主机校验口令（LogonUserW）通过后，自动尝试 tscon 回控制台"));
+login_row.append(&app.guide_login_user);
+login_row.append(&app.guide_login_pass);
+login_row.append(&app.guide_login_btn);
+login_box.append(&login_row);
+app.guide_login_status.set_xalign(0.0);
+app.guide_login_status.set_wrap(true);
+app.guide_login_status.set_max_width_chars(52);
+app.guide_login_status.set_css_classes(&["guide-steps"]);
+app.guide_login_status
+    .set_text("口令经加密通道直达主机校验，不写入本机磁盘。");
+login_box.append(&app.guide_login_status);
+card.append(&login_box);
+let card_btns = Box::new(Orientation::Horizontal, 8);
+    card_btns.set_halign(Align::End);
+    app.guide_dismiss.set_css_classes(&["flat"]);
+    app.guide_dismiss.set_tooltip_text(Some("仅本次连接收起；主机状态未变，画面恢复后自动重出"));
+    app.guide_retry.set_css_classes(&["suggested-action"]);
+    app.guide_retry.set_tooltip_text(Some("结束本次连接并回到主机列表；主机恢复后重新连接"));
+    card_btns.append(&app.guide_dismiss);
+    card_btns.append(&app.guide_retry);
+    card.append(&card_btns);
+    overlay.add_overlay(&card);
     page.append(&overlay);
 
     // 底部控制条：加密信息 / 音量 / 音频状态 / 断开（沉浸态隐藏，退出时恢复）。
@@ -1932,6 +2138,42 @@ fn build_watch_page(app: &AppRef) -> Box {
         let app = app.clone();
         exit_btn.connect_clicked(move |_| app.set_immersive(ImmersiveMode::Windowed));
     }
+    // M4-B 引导卡片按钮：「知道了」仅收起；「返回主机列表」断开回主机库。
+    {
+        let app = app.clone();
+        let dismiss = app.guide_dismiss.clone();
+        dismiss.connect_clicked(move |_| app.hide_guide_card());
+    }
+    {
+        let app = app.clone();
+        let retry = app.guide_retry.clone();
+        retry.connect_clicked(move |_| app.stop_session());
+    }
+    // M4-C 凭证登录：点击发送 / 口令框回车发送 / 两个输入框联动按钮可用性。
+    {
+        let app = app.clone();
+        let login_btn = app.guide_login_btn.clone();
+        login_btn.connect_clicked(move |_| app.send_credential_login());
+    }
+    {
+        let app = app.clone();
+        let pass = app.guide_login_pass.clone();
+        pass.connect_activate(move |_| app.send_credential_login());
+    }
+    {
+        let user = app.guide_login_user.clone();
+        let pass = app.guide_login_pass.clone();
+        let btn = app.guide_login_btn.clone();
+        let sync = move || {
+            let ready = !user.text().trim().is_empty() && !pass.text().is_empty();
+            btn.set_sensitive(ready);
+        };
+        {
+            let sync = sync.clone();
+            app.guide_login_user.connect_changed(move |_| sync());
+        }
+        app.guide_login_pass.connect_changed(move |_| sync());
+    }
     {
         let app = app.clone();
         let vol = app.volume_scale.clone();
@@ -1945,6 +2187,43 @@ fn build_watch_page(app: &AppRef) -> Box {
 }
 
 // ---------------------------------------------------------------- 辅助
+
+/// M4-B 引导卡片文案（纯函数，单测覆盖）：主机会话状态 → (标题, 原因, 恢复步骤)。
+/// 步骤对齐《远程连接与桌面会话设计》§8 引导层与 §12 M4-B：恢复主机桌面显示 /
+/// 回到控制台会话 / 勿锁屏。Available 不需要引导（步骤留空，UI 不弹卡）。
+/// v0.3.6 M4-C：RDP/锁屏两态追加凭证登录一句话（引导卡内含账号口令表单）。
+pub fn guide_content(state: HostSessionState) -> (&'static str, &'static str, &'static str) {
+    match state {
+        HostSessionState::Available => (
+            "主机桌面正常",
+            HostSessionState::Available.reason(),
+            "",
+        ),
+        HostSessionState::RdpRemote => (
+            "主机桌面当前不可用",
+            HostSessionState::RdpRemote.reason(),
+            "1. 让主机方把远控窗口恢复显示（勿最小化），或直接断开 RDP；\n\
+             2. 主机无人值守时：在主控端按 Ctrl+Alt+End →「注销/断开」回到主机本地桌面；\n\
+             3. 知道主机账号口令？在下方填写并「发送凭证登录」，主机校验通过后会尝试自动交还控制台；\n\
+             4. 主机桌面恢复后，点「返回主机列表」重新连接即可续看。",
+        ),
+        HostSessionState::SecureDesktop => (
+            "主机桌面当前不可用",
+            HostSessionState::SecureDesktop.reason(),
+            "1. 让主机方解除锁屏（本地登录）——登录界面上桌面不输出任何真实内容；\n\
+             2. 知道主机账号口令？可在下方填写「发送凭证登录」，主机校验通过；锁屏仍需本机输入口令解除（Windows 禁止注入安全桌面）；\n\
+             3. 若主机正在弹 UAC：安全桌面在确认后数秒自动消失，稍候画面即恢复；\n\
+             4. 恢复后点「返回主机列表」重新连接；仍异常可让对方用 ☰ 菜单 →「诊断」自检。",
+        ),
+        HostSessionState::Unknown => (
+            "主机桌面状态未知",
+            HostSessionState::Unknown.reason(),
+            "1. 对方主机版本较旧（未回报会话状态）：先看主机侧状态栏的「运行环境」一行；\n\
+             2. 若画面持续纯色，请让主机方恢复桌面显示后重试；\n\
+             3. 需要排障时打开 ☰ 菜单 →「诊断」自检，或「显示日志区域」查看运行日志。",
+        ),
+    }
+}
 
 /// 刷新设备列表（进程内 mdns-sd 轮询）。
 /// 整表刷新后按设备 id 定位新行位置：None = 未选中或选中目标已消失。
@@ -2004,7 +2283,7 @@ fn refresh_devices(app: &AppRef) {
     }
     if devices.is_empty() {
         let empty = Label::new(Some(
-            "未发现主机——确认对方已选择「我要投屏」且处于同一网络；\n或使用下方手动连接。",
+            "未发现主机——请确认对方已在「设置 → 投屏共享（作为主机）」开启共享，\n且与本机处于同一网络；或使用下方手动连接。",
         ));
         empty.set_css_classes(&["muted"]);
         empty.set_margin_top(12);
@@ -2360,6 +2639,59 @@ fn open_settings(app: &AppRef) {
         apply_btn2.connect_clicked(move |_| {
             app_dl.update_status.set_text("正在应用更新，即将重启…");
             app_dl.apply_update_now();
+        });
+    }
+
+    // ---- 投屏共享（作为主机）：v0.3.6 用户裁决「主机模式是设置菜单里的选项」----
+    // 默认打开界面是观看端（参考 Moonlight：主机库/发现列表），
+    // 「作为服务端投屏」从这里开关。会话级生效，不持久化（重启默认仍是观看端）。
+    let host_title = Label::new(Some("投屏共享（作为主机）"));
+    host_title.set_xalign(0.0);
+    host_title.set_css_classes(&["role-title"]);
+    form.append(&host_title);
+    let host_switch = Switch::new();
+    host_switch.set_active(app.host_mode.get());
+    host_switch.set_valign(Align::Center);
+    host_switch.set_tooltip_text(Some(
+        "开启后本机进入主机模式，等待局域网客户端输入配对码连接",
+    ));
+    setting_row(&form, "作为服务端投屏", &host_switch);
+    let host_desc = Label::new(Some(
+        "开启后本机进入主机模式：等待局域网客户端输入配对码连接（配对码与本机地址在主机页查看）。\
+         默认打开界面为观看端（参考 Moonlight）；本开关仅当前会话生效，重启后默认仍是观看端。",
+    ));
+    host_desc.set_xalign(0.0);
+    host_desc.set_wrap(true);
+    host_desc.set_max_width_chars(56);
+    host_desc.set_css_classes(&["muted"]);
+    form.append(&host_desc);
+    {
+        // 幂等守卫：下方轮询同步也会 set_active → 再触发 active 属性变更；
+        // 与事实源（host_mode）一致时直接返回，不重复启停会话。
+        // GTK4 的 Switch 不是 ToggleButton 子类，没有 connect_toggled——
+        // 用 active 属性通知（用户点击与程序置位都覆盖）。
+        let app_host = app.clone();
+        host_switch.connect_notify_local(Some("active"), move |sw, _| {
+            let on = sw.is_active();
+            if on == app_host.host_mode.get() {
+                return;
+            }
+            app_host.toggle_host_mode(on);
+        });
+    }
+    {
+        // 开关状态跟随会话事实源：启动失败/主机会话从别处停止时自动回弹。
+        let app_poll = app.clone();
+        let weak_sw = host_switch.downgrade();
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            let Some(sw) = weak_sw.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let live = app_poll.host_mode.get();
+            if sw.is_active() != live {
+                sw.set_active(live);
+            }
+            glib::ControlFlow::Continue
         });
     }
 
@@ -3419,5 +3751,46 @@ mod tests {
         assert!(!esc_consumed_locally(ImmersiveMode::Windowed));
         assert!(esc_consumed_locally(ImmersiveMode::Fullscreen));
         assert!(esc_consumed_locally(ImmersiveMode::Borderless));
+    }
+
+    /// M4-B 引导卡片文案（v0.3.6）：三种「不可用/未知」状态都必须有标题、
+    /// 原因与至少三步恢复指引；Available 不引导（步骤留空，UI 不弹卡）。
+    #[test]
+    fn guide_content_covers_all_host_session_states() {
+        let all = [
+            hermitix_session::HostSessionState::Available,
+            hermitix_session::HostSessionState::RdpRemote,
+            hermitix_session::HostSessionState::SecureDesktop,
+            hermitix_session::HostSessionState::Unknown,
+        ];
+        for state in all {
+            let (title, reason, steps) = guide_content(state);
+            assert!(!title.is_empty(), "{state:?} 标题为空");
+            assert!(!reason.is_empty(), "{state:?} 原因为空");
+            assert_eq!(reason, state.reason(), "{state:?} 原因应与协议单点映射一致");
+            if state.needs_guidance() {
+                assert!(
+                    steps.matches('\n').count() >= 2,
+                    "{state:?} 恢复步骤应至少 3 行：{steps}"
+                );
+            } else {
+                assert!(steps.is_empty(), "Available 不需要恢复步骤");
+            }
+        }
+        // RDP 引导必须指向「回控制台会话/断开 RDP」，锁屏必须指向「本地登录」。
+        let (_, _, rdp_steps) = guide_content(hermitix_session::HostSessionState::RdpRemote);
+        assert!(rdp_steps.contains("RDP"));
+        let (_, _, lock_steps) = guide_content(hermitix_session::HostSessionState::SecureDesktop);
+        assert!(lock_steps.contains("登录"));
+        // M4-C（v0.3.6）：RDP/锁屏两态须提示引导卡内的凭证登录入口——
+        // 「知道主机账号口令即可让主机校验并自动恢复」是凭证登录的可发现性保证。
+        assert!(
+            rdp_steps.contains("发送凭证登录"),
+            "RDP 步骤未提示凭证登录：{rdp_steps}"
+        );
+        assert!(
+            lock_steps.contains("发送凭证登录"),
+            "锁屏步骤未提示凭证登录：{lock_steps}"
+        );
     }
 }

@@ -245,6 +245,8 @@ fn main() {
             StreamKind::Video => "视频",
             StreamKind::Input => "输入",
             StreamKind::Audio => "音频",
+            StreamKind::Credential => "凭证",
+            StreamKind::CredResult => "凭证回执",
             StreamKind::Unknown => "未知",
         };
         *kinds.entry(label).or_insert(0) += 1;

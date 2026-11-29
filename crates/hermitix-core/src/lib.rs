@@ -14,5 +14,6 @@ pub use consts::{
 };
 pub use error::{HermitixError, Result};
 pub use model::{
-    DeviceInfo, FrameHeader, InputEvent, MediaKind, RoleMode, tag_payload, unpack_payload,
+    DeviceInfo, FrameHeader, HostCredential, InputEvent, LoginOutcome, LoginReport, MediaKind,
+    RoleMode, tag_payload, unpack_payload,
 };
