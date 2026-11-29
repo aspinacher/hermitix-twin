@@ -49,6 +49,38 @@ pub struct GpuAdapterInfo {
     pub has_desktop_output: bool,
     /// 是否持有包含桌面原点 (0,0) 的输出——即主显示器所在适配器。
     pub owns_primary_output: bool,
+    /// 是否疑似虚拟显示驱动（按适配器名称启发式）。
+    /// 远控软件（向日葵/AweSun、ToDesk、TeamViewer、spacedesk 等）安装的 IDD
+    /// 虚拟显示驱动**不带 SOFTWARE 标志**混进硬件列表，且激活后也有
+    /// AttachedToDesktop 输出——v0.3.2 的输出级探测拦不住它。典型症状：
+    /// DuplicateOutput 成功、帧正常到达但**全部纯色且不报错**（无错误码失效）。
+    pub is_virtual_suspect: bool,
+}
+
+/// 虚拟显示驱动名称启发式（纯函数，单测覆盖）：命中 = 该适配器不该被选为
+/// 桌面复制源。覆盖主流远控/虚拟显示器厂商标识（大小写不敏感）：
+/// IddBox、（通用 IDD 驱动名含 "idd"）、ToDesk、向日葵/Oray/AweSun/ Sunlogin、
+/// Parsec、spacedesk、Hyperspace、USB 显示器中间件（usbmmidd）等。
+pub fn looks_like_virtual_display_driver(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    const MARKS: [&str; 15] = [
+        "iddbox",
+        "idd", // Generic IDD driver names, e.g. "IDD Multi-Monitor Driver Device 1"
+        "virtual display",
+        "虚拟显示",
+        "oray",
+        "awesun",
+        "sunlogin",
+        "parsec",
+        "spacedesk",
+        "hyperspace",
+        "usbmmidd",
+        "remote display",
+        "tdd", // ToDesk
+        "sldisplay", // Sunlogin/Herol
+        "mttvdd",
+    ];
+    MARKS.iter().any(|m| lower.contains(m))
 }
 
 /// 枚举硬件 DXGI 适配器，跳过 WARP 等软件适配器。
@@ -97,14 +129,16 @@ pub fn enumerate_adapters() -> Vec<GpuAdapterInfo> {
                     owns_primary_output = true;
                 }
             }
+            let name = String::from_utf16_lossy(&desc.Description)
+                .trim_end_matches('\0')
+                .to_string();
             adapters.push(GpuAdapterInfo {
                 index,
-                name: String::from_utf16_lossy(&desc.Description)
-                    .trim_end_matches('\0')
-                    .to_string(),
+                name: name.clone(),
                 dedicated_video_memory: desc.DedicatedVideoMemory as u64,
                 has_desktop_output,
                 owns_primary_output,
+                is_virtual_suspect: looks_like_virtual_display_driver(&name),
             });
         }
         adapters
@@ -124,41 +158,55 @@ pub struct GpuAdapterPlan {
 }
 
 /// GPU 适配器裁决（纯函数，单测覆盖——判定逻辑不依赖真实 DXGI 环境）：
-/// 1. 用户所选存在且有桌面输出 → 首选之，并附其余候选（硬失败时按序改试）；
-/// 2. 用户所选不存在或无桌面输出 → 自动切「主屏所属适配器」，给出切换原因；
-/// 3. 全都无桌面输出（远程会话怪相）→ 保持用户所选/0，让上层照常失败
-///    回退 CPU——不谎报修复。
+/// 1. 用户所选存在、有桌面输出且**不是虚拟显示驱动嫌疑**（真实可用源）
+///    → 首选之，并附其余候选（硬失败时按序改试）；
+/// 2. 用户所选是虚拟显示驱动嫌疑（向日葵 IDD 等）或无桌面输出或不在列表
+///    → 自动切「主屏所属且非虚拟嫌疑」的适配器，给出切换原因；
+/// 3. 全部候选都不可信（全无输出/全是虚拟嫌疑）→ 保持用户所选/已有行为，
+///    让上层照常失败回退 CPU——不谎报修复。
 pub fn gpu_adapter_plan(adapters: &[GpuAdapterInfo], requested: u32) -> GpuAdapterPlan {
     let mut candidates: Vec<u32> = Vec::new();
     let mut switched_from = None;
     let mut switch_reason = None;
-    let requested_usable = adapters
+    let requested_info = adapters.iter().find(|a| a.index == requested);
+    let requested_trusted = requested_info
+        .is_some_and(|a| a.has_desktop_output && !a.is_virtual_suspect);
+    let best = adapters
         .iter()
-        .any(|a| a.index == requested && a.has_desktop_output);
-    let primary = adapters
-        .iter()
-        .find(|a| a.has_desktop_output && a.owns_primary_output)
-        .map(|a| a.index)
+        .find(|a| a.has_desktop_output && !a.is_virtual_suspect && a.owns_primary_output)
         .or_else(|| {
             adapters
                 .iter()
-                .find(|a| a.has_desktop_output)
-                .map(|a| a.index)
-        });
-    if requested_usable {
+                .find(|a| a.has_desktop_output && !a.is_virtual_suspect)
+        })
+        .map(|a| a.index);
+    if requested_trusted {
         candidates.push(requested);
-    } else if let Some(p) = primary {
+    } else if let Some(p) = best {
         candidates.push(p);
         switched_from = Some(requested);
-        let exists = adapters.iter().any(|a| a.index == requested);
-        switch_reason = Some(if exists {
-            format!("所选显卡 #{requested} 没有已附加桌面的输出（虚拟显示驱动常见形态），无法桌面复制")
-        } else {
-            format!("所选显卡 #{requested} 不在当前枚举列表中")
+        switch_reason = Some(match requested_info {
+            Some(a) if a.is_virtual_suspect => format!(
+                "所选显卡 #{requested}（{}）疑似虚拟显示驱动（向日葵/ToDesk 等远控安装的 IDD 虚拟显示器，DXGI 会回传纯色画面），已自动改用显卡 #{p}",
+                a.name
+            ),
+            Some(_) => format!(
+                "所选显卡 #{requested} 没有已附加桌面的输出（虚拟显示驱动常见形态），无法桌面复制"
+            ),
+            None => format!("所选显卡 #{requested} 不在当前枚举列表中"),
         });
-    } else if adapters.iter().any(|a| a.index == requested) {
-        // 没有任何适配器有桌面输出：保持用户所选，照常失败由上层回退。
+    } else if requested_info.is_some() {
+        // 没有任何可信适配器：保持用户所选，照常失败由上层回退。
         candidates.push(requested);
+    } else if let Some(first_with_output) =
+        adapters.iter().find(|a| a.has_desktop_output).map(|a| a.index)
+    {
+        // 仅有虚拟嫌疑适配器有输出：仍把它交给上层硬失败改试链，明确播报。
+        candidates.push(first_with_output);
+        switched_from = Some(requested);
+        switch_reason = Some(format!(
+            "所选显卡 #{requested} 不在当前枚举列表中（当前仅有疑似虚拟显示驱动的适配器有桌面输出）"
+        ));
     } else {
         candidates.push(0);
     }
@@ -462,12 +510,22 @@ mod tests {
     use super::*;
 
     fn adapter(index: u32, has_output: bool, primary: bool) -> GpuAdapterInfo {
+        adapter_with_name(index, &format!("GPU-{index}"), has_output, primary)
+    }
+
+    fn adapter_with_name(
+        index: u32,
+        name: &str,
+        has_output: bool,
+        primary: bool,
+    ) -> GpuAdapterInfo {
         GpuAdapterInfo {
             index,
-            name: format!("GPU-{index}"),
+            name: name.to_string(),
             dedicated_video_memory: 4 << 30,
             has_desktop_output: has_output,
             owns_primary_output: primary,
+            is_virtual_suspect: looks_like_virtual_display_driver(name),
         }
     }
 
@@ -527,5 +585,54 @@ mod tests {
         let plan = gpu_adapter_plan(&[], 3);
         assert_eq!(plan.candidates, vec![0]);
         assert_eq!(plan.switched_from, None);
+    }
+
+    #[test]
+    fn virtual_suspect_with_output_switches_to_real_adapter() {
+        // 现场回归（v0.3.2 遗留漏洞）：向日葵 IDD 虚拟显示驱动也有桌面输出，
+        // 输出级探测拦不住；被选中时仍会纯色。名称命中即让位给真实显卡。
+        let list = vec![
+            adapter_with_name(0, "IDD Multi-Monitor Driver Device 1", true, false),
+            adapter(1, true, true),
+        ];
+        let plan = gpu_adapter_plan(&list, 0);
+        assert_eq!(plan.candidates[0], 1);
+        assert_eq!(plan.switched_from, Some(0));
+        let reason = plan.switch_reason.unwrap_or_default();
+        assert!(reason.contains("疑似虚拟显示驱动"), "{reason}");
+        assert!(reason.contains("IDD Multi-Monitor Driver"), "{reason}");
+    }
+
+    #[test]
+    fn trusted_secondary_real_gpu_stays_first() {
+        // 双真实显卡（笔记本集显 + 独显）：用户选独显（非主屏但有输出）应保留。
+        let list = vec![adapter(0, true, true), adapter(1, true, false)];
+        let plan = gpu_adapter_plan(&list, 1);
+        assert_eq!(plan.candidates[0], 1);
+        assert_eq!(plan.switched_from, None);
+    }
+
+    #[test]
+    fn only_virtual_suspect_kept_without_claiming_fix() {
+        // 只有 IDD 虚拟适配器有输出：没有更优候选，保持用户所选让上层照常失败
+        // 回退 CPU（不谎报修复），也不报"已自动切换"。
+        let list = vec![adapter_with_name(0, "IDD Multi-Monitor Driver Device 1", true, false)];
+        let plan = gpu_adapter_plan(&list, 0);
+        assert_eq!(plan.candidates[0], 0);
+        assert_eq!(plan.switched_from, None);
+        assert_eq!(plan.switch_reason, None);
+    }
+
+    #[test]
+    fn virtual_driver_name_heuristics() {
+        assert!(looks_like_virtual_display_driver("IDD Multi-Monitor Driver Device 1"));
+        assert!(looks_like_virtual_display_driver("iddbox driver device 1"));
+        assert!(looks_like_virtual_display_driver("Parsec Virtual Display Driver"));
+        assert!(looks_like_virtual_display_driver("ToDesk TDDisplay Driver"));
+        assert!(looks_like_virtual_display_driver("Spacedesk Virtual Display Adapter"));
+        assert!(looks_like_virtual_display_driver("Oray IDD Driver"));
+        assert!(!looks_like_virtual_display_driver("NVIDIA GeForce RTX 4060"));
+        assert!(!looks_like_virtual_display_driver("AMD Radeon Graphics"));
+        assert!(!looks_like_virtual_display_driver("Intel UHD Graphics"));
     }
 }

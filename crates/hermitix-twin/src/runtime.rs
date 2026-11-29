@@ -818,7 +818,18 @@ fn send_host_preview_snapshot(tx: &async_channel::Sender<UiMessage>, settings: &
         .and_then(|mut capturer| capture_cpu_frame(&mut capturer, settings));
     match result {
         Ok((rgba, w, h)) => {
+            let uniform = frame_is_uniform(&rgba);
             let _ = tx.send_blocking(UiMessage::Frame(0, rgba_to_bgra(&rgba), w, h));
+            if uniform {
+                // 预览帧纯色 = 采集通路正常但**桌面合成器只输出纯色**：
+                // 向日葵/ToDesk 等远控会话（客户端最小化/冻屏）、锁屏或安全桌面
+                // （UAC）时 GDI/DXGI 都只能拿到纯色——这不是本应用故障，
+                // 结束远控会话/解锁桌面即可恢复。给一句人话，不让用户误判。
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "本机预览为纯色画面：采集功能正常，但当前桌面不输出真实内容（会话环境：{}）。若正在被向日葵/ToDesk/RDP 远控或已锁屏，请结束远控/解锁后重试；若只想本机预览，此提示不影响客户端连接",
+                    crate::winsession::session_kind()
+                )));
+            }
         }
         Err(e) => {
             let _ = tx.send_blocking(UiMessage::Status(format!(
@@ -939,13 +950,19 @@ fn describe_gpu_failure(e: &HermitixError) -> (String, bool) {
 }
 
 /// GPU 管线初始化工厂（run_host_capture 与 CPU 路径的重试探测共用）。
-/// v0.3.2 适配器裁决（`gpu_adapter_plan`）：用户所选（须有桌面输出）→
-/// 主屏所属 → 其余候选按序改试。修复现场「GPU 捕获命中虚拟显示适配器
-/// （向日葵 IDD 等）导致本机预览/推流均为纯色」：命中无桌面输出的适配器
-/// 时自动改走主屏显卡并播报，而不是把无效帧原样推给客户端。
-/// 全部候选失败返回 Err，由上层 classify_gpu_failure 分类处置。
+/// v0.3.3 适配器裁决（`gpu_adapter_plan`）：用户所选（须有桌面输出且非
+/// 虚拟显示驱动嫌疑）→ 主屏所属真实显卡 → 其余候选按序改试。修复现场
+/// 「GPU 捕获命中虚拟显示适配器（向日葵 IDD 等）导致本机预览/推流均为
+/// 纯色」：命中无桌面输出**或名称命中虚拟显示驱动**的适配器时自动改走
+/// 主屏显卡并播报，而不是把无效帧原样推给客户端。
+/// v0.3.3 试采验证（确保选中"正确"的 GPU，而非只靠启发式）：
+/// 每个候选适配器组装管线后先做短序列试采（见 `verify_gpu_adapter`），
+/// 试采全纯色的适配器即验证失败、不再推流，改试下一个候选；`demoted`
+/// 为本会话内已验证失败的适配器禁选表（启动试采失败 + 运行期 8s 连续
+/// 纯色改选时写入）。全部候选失败返回 Err，由上层 classify_gpu_failure
+/// 分类处置（最终回退 CPU）。
 #[cfg(windows)]
-fn start_gpu_pipe(settings: &VideoSettings) -> Result<HostGpu> {
+fn start_gpu_pipe(settings: &VideoSettings, demoted: &[u32]) -> Result<HostGpu> {
     let adapters = hermitix_capture::dxgi::enumerate_adapters();
     let plan = hermitix_capture::dxgi::gpu_adapter_plan(&adapters, settings.gpu_adapter);
     if let (Some(from), Some(reason)) = (plan.switched_from, plan.switch_reason.as_deref()) {
@@ -954,8 +971,18 @@ fn start_gpu_pipe(settings: &VideoSettings) -> Result<HostGpu> {
             "GPU 适配器自动切换: 设置所选 #{from} → #{to}（{reason}）——虚拟显示驱动命中是推流纯色的常见根因"
         );
     }
+    if !demoted.is_empty() {
+        tracing::info!("GPU 适配器禁选表（本会话已验证失败，不再尝试）: {demoted:?}");
+    }
     let mut last_err: Option<HermitixError> = None;
-    for (position, adapter) in plan.candidates.iter().enumerate() {
+    // 禁选过滤：禁选表命中即跳过（启发式之外的第二道闸——试采证据）。
+    let candidates: Vec<u32> = plan
+        .candidates
+        .iter()
+        .copied()
+        .filter(|a| !demoted.contains(a))
+        .collect();
+    for (position, adapter) in candidates.iter().enumerate() {
         // 输出索引：仅用户显式所选且未切换时沿用设置里的显示器索引（附 0 兜底）；
         // 自动切换/改试的适配器无法保证该索引语义，用 0（其主输出）。
         let outputs: Vec<u32> = if position == 0 && plan.switched_from.is_none() {
@@ -966,11 +993,15 @@ fn start_gpu_pipe(settings: &VideoSettings) -> Result<HostGpu> {
             vec![0]
         };
         let switch_note = (*adapter != settings.gpu_adapter).then(|| {
+            let note = plan.switch_reason.as_deref().unwrap_or("初始化失败");
+            let demotion_note = if demoted.contains(adapter) {
+                format!("（#{adapter} 已因试采纯色被禁选）")
+            } else {
+                String::new()
+            };
             format!(
-                "设置所选显卡 #{} 未能启用（{}），本次自动改用显卡 #{}",
-                settings.gpu_adapter,
-                plan.switch_reason.as_deref().unwrap_or("初始化失败"),
-                adapter
+                "设置所选显卡 #{} 未能启用（{}）{}，本次自动改用显卡 #{}",
+                settings.gpu_adapter, note, demotion_note, adapter
             )
         });
         for output_index in outputs {
@@ -984,8 +1015,63 @@ fn start_gpu_pipe(settings: &VideoSettings) -> Result<HostGpu> {
         }
     }
     Err(last_err.unwrap_or_else(|| {
-        HermitixError::Capture("GPU 适配器候选列表为空（enumerate_adapters 无结果）".into())
+        if demoted.is_empty() {
+            HermitixError::Capture("GPU 适配器候选列表为空（enumerate_adapters 无结果）".into())
+        } else {
+            HermitixError::Capture(format!(
+                "GPU 适配器候选全部被禁选（本会话试采验证失败: {demoted:?}）或初始化失败"
+            ))
+        }
     }))
+}
+
+/// 启动试采结论（纯判定，单测覆盖——不依赖真实 DXGI 环境）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuProbeVerdict {
+    /// 至少一帧非纯色：该适配器桌面复制可用，验证通过。
+    Pass,
+    /// 全部试采无帧（桌面完全静止）：中性——静止证明不了坏，放行上线，
+    /// 由运行期周期质检兜底（纯色持续再改选）。
+    Neutral,
+    /// 全部试采帧均为纯色（无错误码失效形态）：该适配器验证失败。
+    Uniform,
+}
+
+/// 试采序列判定（纯函数）：任一帧非纯色 → Pass；出现任一纯色帧（哪怕其余
+/// 无帧）→ Uniform（纯色即坏，静止只是"无新帧"而非坏帧）；全部无帧 → Neutral。
+pub fn probe_verdict(samples: &[Option<bool>]) -> GpuProbeVerdict {
+    if samples.is_empty() {
+        return GpuProbeVerdict::Neutral;
+    }
+    if samples.iter().any(|s| *s == Some(false)) {
+        return GpuProbeVerdict::Pass;
+    }
+    if samples.iter().any(|s| *s == Some(true)) {
+        return GpuProbeVerdict::Uniform;
+    }
+    GpuProbeVerdict::Neutral
+}
+
+/// 启动试采验证：管线组装后即时短序列试采，确保"选中的 GPU 真的产出真实
+/// 桌面画面"，而不是只靠适配器属性启发式。6 帧 × (≤100ms 帧超时) ≈ 0.6s 封顶。
+#[cfg(windows)]
+fn verify_gpu_adapter(dx: &mut DxgiCapturer) -> GpuProbeVerdict {
+    const PROBE_FRAMES: usize = 6;
+    let mut samples: Vec<Option<bool>> = Vec::with_capacity(PROBE_FRAMES);
+    for _ in 0..PROBE_FRAMES {
+        let sample = match dx.capture_bgra() {
+            Ok(Some(bgra)) => Some(frame_is_uniform(&bgra)),
+            Ok(None) => None, // 桌面静止（无新帧）
+            Err(_) => None,   // 瞬时失败不判定坏（周期质检兜底）
+        };
+        samples.push(sample);
+        dx.release_frame();
+        // 拿到非纯色帧即可提前收场（无需等满 6 帧）。
+        if sample == Some(false) {
+            break;
+        }
+    }
+    probe_verdict(&samples)
 }
 
 /// 单次 GPU 管线组装尝试（自建编码器——失败重试需要全新实例）。
@@ -999,13 +1085,22 @@ fn try_gpu_pipe(
     let mut encoder = H264Encoder::new(settings.quality)?;
     encoder.set_fps(settings.fps);
     encoder.set_bitrate_kbps(settings.bitrate_kbps);
-    HostGpu::start(
+    let mut pipe = HostGpu::start(
         encoder,
         settings,
         adapter_index,
         output_index,
         switch_note,
-    )
+    )?;
+    // v0.3.3 启动试采验证：全纯色即该适配器无效（虚拟显示驱动/输出未激活的
+    // 典型形态），直接判失败让上层改试下一候选——不把无效帧推给客户端。
+    match verify_gpu_adapter(&mut pipe.dx) {
+        GpuProbeVerdict::Pass => Ok(pipe),
+        GpuProbeVerdict::Neutral => Ok(pipe),
+        GpuProbeVerdict::Uniform => Err(HermitixError::Capture(format!(
+            "显卡 #{adapter_index} 输出 {output_index} 启动试采连续为纯色画面（疑似虚拟显示驱动或该输出未接到真实桌面），已验证失败"
+        ))),
+    }
 }
 
 /// 编码器卡死判定（纯函数，单测覆盖）：
@@ -1051,6 +1146,16 @@ pub fn uniform_desktop_alert(uniform_ms: u64) -> bool {
     uniform_ms >= UNIFORM_DESKTOP_ALERT_MS
 }
 
+/// 连续纯色多久才触发"自动改选适配器"（毫秒，v0.3.3）：2s 告警之后，
+/// 若纯色持续到 8s 且仍存在未试候选，则禁选当前适配器并切换下一个。
+/// 阈值取得比告警大一档，避免桌面瞬时变化造成适配器震荡。
+pub const UNIFORM_DESKTOP_SWITCH_MS: u64 = 8000;
+
+/// 运行期纯色自动改选策略（纯函数，单测覆盖）：连续纯色达到阈值返回 true。
+pub fn uniform_desktop_switch(uniform_ms: u64) -> bool {
+    uniform_ms >= UNIFORM_DESKTOP_SWITCH_MS
+}
+
 /// Host 捕获循环：CPU 是可靠基线；设置页选择 GPU 时启用三级 GPU 链。
 /// GPU 失败不再是一次性降级：环境性失败（RDP/锁屏/驱动重置）保持 CPU 推流并
 /// 后台按 2s→30s 指数退避自动重试 GPU，恢复即切回；永久失败只降级不重试。
@@ -1065,6 +1170,11 @@ fn run_host_capture(
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
 ) -> Result<()> {
+    // GPU 适配器禁选表（v0.3.3）：本会话内经试采验证失败/运行期 8s 纯色
+    // 改选写入；start_gpu_pipe 过滤候选时剔除。仅本会话内存有效——
+    // 环境变化（RDP 回本地控制台、驱动重装）后新会话重新裁决。
+    #[cfg(windows)]
+    let demoted: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
     loop {
         let settings = video_settings.lock().unwrap().clone();
         // GPU 环境性失败时置真：CPU 路径据此开启后台重试探测。
@@ -1087,7 +1197,8 @@ fn run_host_capture(
                     crate::winsession::session_kind()
                 );
             } else {
-                match start_gpu_pipe(&settings) {
+                let demoted_snapshot = demoted.lock().unwrap().clone();
+                match start_gpu_pipe(&settings, &demoted_snapshot) {
                     Ok(pipe) => {
                         match host_gpu_loop(
                             pipe,
@@ -1100,6 +1211,7 @@ fn run_host_capture(
                             ctx.clone(),
                             tx,
                             video_settings.clone(),
+                            demoted.clone(),
                         ) {
                             Ok(CaptureFlow::Reconfigure) => continue,
                             Ok(CaptureFlow::Stop) => return Ok(()),
@@ -1165,11 +1277,12 @@ fn host_cpu_loop(
     let mut ticker = HostTicker::new();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let _ = tx.send_blocking(UiMessage::Status(format!(
-        "加密捕获开始: {}x{}，编码器 {}（能力: {}）",
+        "加密捕获开始: {}x{}，编码器 {}（能力: {}；会话环境: {}）",
         capturer.size().0,
         capturer.size().1,
         encoder.name(),
-        caps
+        caps,
+        crate::winsession::session_kind()
     )));
     let mut preview_tick = 0u64;
     // 纯色桌面识别（远程会话「无错误失效」形态）：连续纯色 ≥2s 才提示一次，
@@ -1196,7 +1309,7 @@ fn host_cpu_loop(
         }
         if gpu_retry && Instant::now() >= gpu_probe_due {
             #[cfg(windows)]
-            let gpu_back = start_gpu_pipe(&settings).is_ok();
+            let gpu_back = start_gpu_pipe(&settings, &[]).is_ok();
             #[cfg(not(windows))]
             let gpu_back = false;
             if gpu_back {
@@ -1344,6 +1457,7 @@ fn host_gpu_loop(
     ctx: SessionContext,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
+    demoted: Arc<Mutex<Vec<u32>>>,
 ) -> Result<CaptureFlow> {
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
     let mut sender = SecureFrameSender::shared(socket, ctx);
@@ -1355,13 +1469,14 @@ fn host_gpu_loop(
         "GPU VP 转换 + NV12 回读"
     };
     let _ = tx.send_blocking(UiMessage::Status(format!(
-        "加密捕获开始: {}x{}，{}，编码器 {}（显卡 #{}，能力: {}）{}",
+        "加密捕获开始: {}x{}，{}，编码器 {}（显卡 #{}，能力: {}；会话环境: {}）{}",
         pipe.out_size.0,
         pipe.out_size.1,
         path,
         pipe.encoder.name(),
         pipe.adapter_index,
         caps,
+        crate::winsession::session_kind(),
         pipe.switch_note
             .as_deref()
             .map(|n| format!("——{n}"))
@@ -1396,12 +1511,49 @@ fn host_gpu_loop(
             pipe.dx.release_frame();
             if sampled == Some(true) {
                 let since = *uniform_since.get_or_insert_with(std::time::Instant::now);
-                if !uniform_alerted && uniform_desktop_alert(since.elapsed().as_millis() as u64) {
+                let uniform_ms = since.elapsed().as_millis() as u64;
+                if !uniform_alerted && uniform_desktop_alert(uniform_ms) {
                     uniform_alerted = true;
                     let _ = tx.send_blocking(UiMessage::Status(format!(
                         "GPU 采集画面已持续 2 秒为纯色（显卡 #{} 输出 {}）——所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏；请检查设置页「显卡/显示器」选择，画面本身在如实推流",
                         pipe.adapter_index, pipe.output_index
                     )));
+                }
+                // v0.3.3 第三层闭环：8s 仍纯色且还有未禁选候选 → 禁选当前适配器，
+                // 交回外层换下一个候选（避免把无效画面一路推完整个会话）。
+                if uniform_desktop_switch(uniform_ms) {
+                    let alternatives = hermitix_capture::dxgi::enumerate_adapters();
+                    let plan = hermitix_capture::dxgi::gpu_adapter_plan(
+                        &alternatives,
+                        settings.gpu_adapter,
+                    );
+                    let banned = demoted.lock().unwrap().clone();
+                    let next = plan
+                        .candidates
+                        .iter()
+                        .copied()
+                        .find(|a| !banned.contains(a) && *a != pipe.adapter_index);
+                    if let Some(next_adapter) = next {
+                        demoted.lock().unwrap().push(pipe.adapter_index);
+                        let _ = tx.send_blocking(UiMessage::Status(format!(
+                            "GPU 采集画面持续 8 秒为纯色（显卡 #{} 输出 {}）——试采证据判定该适配器未产出真实桌面（虚拟显示驱动/输出未激活常见），已禁选并自动切换到显卡 #{}",
+                            pipe.adapter_index, pipe.output_index, next_adapter
+                        )));
+                        tracing::info!(
+                            "GPU 运行期自动改选: #{} 连续 8s 纯色 → 禁选，改试 #{}",
+                            pipe.adapter_index,
+                            next_adapter
+                        );
+                        return Ok(CaptureFlow::Reconfigure);
+                    }
+                    // 无剩余候选：维持告警，不回灌死循环；文案提示已全部试过。
+                    if !uniform_alerted {
+                        uniform_alerted = true;
+                        let _ = tx.send_blocking(UiMessage::Status(format!(
+                            "GPU 采集画面持续为纯色（显卡 #{} 输出 {}）——全部候选适配器均已试采验证或纯色，当前会话不再自动改选；若正在进行向日葵/ToDesk 等远控，请结束远控会话后重试",
+                            pipe.adapter_index, pipe.output_index
+                        )));
+                    }
                 }
             } else {
                 uniform_since = None;
@@ -2084,6 +2236,39 @@ mod tests {
         assert!(!uniform_desktop_alert(500));
         assert!(uniform_desktop_alert(UNIFORM_DESKTOP_ALERT_MS));
         assert!(uniform_desktop_alert(UNIFORM_DESKTOP_ALERT_MS + 1));
+    }
+
+    #[test]
+    fn uniform_desktop_switch_needs_more_persistence_than_alert() {
+        // 2s 只告警不改选；8s 才自动改选；阈值比告警大一档防震荡。
+        assert!(!uniform_desktop_switch(UNIFORM_DESKTOP_ALERT_MS));
+        assert!(!uniform_desktop_switch(UNIFORM_DESKTOP_ALERT_MS + 100));
+        assert!(uniform_desktop_switch(UNIFORM_DESKTOP_SWITCH_MS));
+        assert!(uniform_desktop_switch(UNIFORM_DESKTOP_SWITCH_MS + 1));
+    }
+
+    #[test]
+    fn probe_verdict_requires_real_frames() {
+        // 任一帧非纯色 → 通过（可提前收场，试采 ≤1 帧即过）。
+        assert_eq!(probe_verdict(&[Some(false)]), GpuProbeVerdict::Pass);
+        assert_eq!(
+            probe_verdict(&[Some(true), Some(false)]),
+            GpuProbeVerdict::Pass
+        );
+        // 全纯色 → 验证失败（虚拟显示驱动/输出未激活的典型形态）。
+        assert_eq!(
+            probe_verdict(&[Some(true), Some(true)]),
+            GpuProbeVerdict::Uniform
+        );
+        // 静止桌面（无帧）不能证明坏：中性放行，周期质检兜底。
+        assert_eq!(probe_verdict(&[None, None]), GpuProbeVerdict::Neutral);
+        // 有纯色帧但其余无帧：纯色即坏，不因"静止"豁免。
+        assert_eq!(
+            probe_verdict(&[Some(true), None]),
+            GpuProbeVerdict::Uniform
+        );
+        // 空序列（异常路径兜底）不判坏。
+        assert_eq!(probe_verdict(&[]), GpuProbeVerdict::Neutral);
     }
 
     #[test]

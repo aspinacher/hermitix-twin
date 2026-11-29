@@ -1866,10 +1866,13 @@ struct AdapterChoice {
     index: u32,
     name: String,
     vram_bytes: u64,
-    /// 是否有桌面输出（无 = 虚拟显示驱动/渲染节点，标注提示不可用）。
+    /// 是否有桌面输出（无 = 渲染节点/未激活虚拟显示驱动，标注提示不可用）。
     has_desktop_output: bool,
     /// 是否主显示器所属适配器（默认选择它最稳）。
     primary: bool,
+    /// 是否疑似虚拟显示驱动（向日葵/ToDesk 等远控安装的 IDD 虚拟显示器——
+    /// DXGI 会经它回传纯色画面，v0.3.3 起选项与默认值都规避它）。
+    virtual_suspect: bool,
 }
 
 fn adapter_choices() -> Vec<AdapterChoice> {
@@ -1883,6 +1886,7 @@ fn adapter_choices() -> Vec<AdapterChoice> {
                 vram_bytes: a.dedicated_video_memory,
                 has_desktop_output: a.has_desktop_output,
                 primary: a.owns_primary_output,
+                virtual_suspect: a.is_virtual_suspect,
             })
             .collect()
     }
@@ -2087,11 +2091,11 @@ fn open_settings(app: &AppRef) {
     if adapters.is_empty() {
         gpu_combo.append(Some("0"), "未发现硬件 GPU（将自动使用 CPU）");
     } else {
-        // 标注 + 默认选择（v0.3.2）：
-        // - 无桌面输出 / 显存 0（疑似虚拟显示驱动，命中即纯色）显式标注；
-        // - 配置项不可用（无桌面输出/已被移除）时预设主屏所属，退而求其次
-        //   选首个有桌面输出的——后台 start_gpu_pipe 仍会按 gpu_adapter_plan
-        //   自动裁决并在状态栏播报，这里只是打开设置时的展示预设。
+        // 标注 + 默认选择（v0.3.2 输出级探测；v0.3.3 虚拟显示驱动识别）：
+        // - 疑似虚拟显示驱动（向日葵 IDD 等——DXGI 经它回传纯色）显式标注，
+        //   配置项不可信（虚拟嫌疑/无桌面输出/已被移除）时预设主屏所属真实
+        //   显卡，退而求其次选首个可信有桌面输出的——后台 start_gpu_pipe
+        //   仍会按 gpu_adapter_plan 自动裁决并在状态栏播报，这里只是预设。
         let mut selected: Option<u32> = None;
         for (position, adapter) in adapters.iter().enumerate() {
             let mut label = format!(
@@ -2103,14 +2107,18 @@ fn open_settings(app: &AppRef) {
             if adapter.primary && adapter.has_desktop_output {
                 label.push_str(" · 主屏");
             }
-            if !adapter.has_desktop_output {
+            if adapter.virtual_suspect {
+                label.push_str(" · 疑似虚拟显示驱动（桌面复制会出纯色，不可选）");
+            } else if !adapter.has_desktop_output {
                 label.push_str(" · 无桌面输出（不可用于桌面复制）");
             } else if adapter.vram_bytes == 0 {
                 label.push_str(" · 显存 0（疑似虚拟显示驱动）");
             }
             gpu_combo.append(Some(&adapter.index.to_string()), &label);
+            // 配置项可信（有桌面输出且非虚拟嫌疑）才作为预设；否则让位。
             if adapter.index == cfg.gpu_adapter
                 && adapter.has_desktop_output
+                && !adapter.virtual_suspect
                 && selected.is_none()
             {
                 selected = Some(position as u32);
@@ -2119,7 +2127,12 @@ fn open_settings(app: &AppRef) {
         if selected.is_none() {
             selected = adapters
                 .iter()
-                .position(|a| a.primary && a.has_desktop_output)
+                .position(|a| a.primary && a.has_desktop_output && !a.virtual_suspect)
+                .or_else(|| {
+                    adapters
+                        .iter()
+                        .position(|a| a.has_desktop_output && !a.virtual_suspect)
+                })
                 .or_else(|| adapters.iter().position(|a| a.has_desktop_output))
                 .map(|p| p as u32);
         }
