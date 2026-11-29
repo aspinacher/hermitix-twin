@@ -86,7 +86,11 @@ fi
 if git rev-parse --verify -q "refs/remotes/$REMOTE/$BRANCH" >/dev/null; then
   git merge-base --is-ancestor "$REMOTE/$BRANCH" HEAD || die "本地落后于 $REMOTE/$BRANCH，先 pull"
 fi
-# manifest.latest 必须低于新版本（否则客户端收不到更新）。
+# manifest.latest 与新版的关系：必须 <= 新版本。
+# - latest <  VERSION：正常递增发布；
+# - latest == VERSION：仅当 tag 未创建时允许（上一次试跑在打 tag 前中断的同版本续跑）；
+# - latest >  VERSION：版本号回退，拒绝。
+# 这样脚本可从「manifest 已生成、tag 未打」的断点安全续跑。
 if [[ -f dist/manifest.json ]]; then
   CURRENT_LATEST=$(sed -n 's/.*"latest"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' dist/manifest.json | head -1)
   if [[ -n $CURRENT_LATEST ]]; then
@@ -95,9 +99,16 @@ if [[ -f dist/manifest.json ]]; then
       for(i=1;i<=3;i++){ if(x[i]+0<y[i]+0) exit 0; if(x[i]+0>y[i]+0) exit 1 }
       exit 1
     }'; then
-      die "manifest.latest=$CURRENT_LATEST 不低于新版本 $VERSION（先升 Cargo.toml 版本号）"
+      die "manifest.latest=$CURRENT_LATEST 高于新版本 $VERSION（版本号只进不退，改版本请升号）"
     fi
-    log "清单 latest=$CURRENT_LATEST → $VERSION（递增 OK）"
+    if [[ $CURRENT_LATEST == "$VERSION" ]]; then
+      if git rev-parse --verify -q "refs/tags/$TAG" >/dev/null; then
+        die "manifest.latest=$CURRENT_LATEST 等于新版本且 tag $TAG 已存在——同版本重复发布无意义，请升号"
+      fi
+      warn "manifest.latest=$CURRENT_LATEST 已等于新版本（tag $TAG 未创建）：按同一版本续跑断点"
+    else
+      log "清单 latest=$CURRENT_LATEST → $VERSION（递增 OK）"
+    fi
   fi
 fi
 
