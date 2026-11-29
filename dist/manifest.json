@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.2.7",
-  "min_supported": "0.2.7",
-  "published_at": "2026-11-29T10:30:00+08:00",
+  "latest": "0.2.8",
+  "min_supported": "0.2.8",
+  "published_at": "2026-11-29T10:58:05+08:00",
   "channel": "stable",
-  "notes": "跨机传输修复：发送失败诊断上屏、mDNS 30s 过期、设置热更新、H.264 非 16 对齐解码、音频起播缓冲热更新。绿色包解压即用，无需安装。",
+  "notes": "观看中断线自动重连（1s→8s 退避）、多显示器捕获选择、Windows 单窗口修复（不再多弹控制台）、内存日志面板。绿色包解压即用，无需安装。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.2.7-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/raw/master/dist/releases/hermitix-twin-v0.2.7-win64-portable.zip",
-      "sha256": "7c0745d60ca0e2ff7b6c01d71ea29b67c65de775678685bed5be42cdea3c7b58",
-      "size_bytes": 14910705
+      "name": "hermitix-twin-v0.2.8-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.2.8/hermitix-twin-v0.2.8-win64-portable.zip",
+      "sha256": "ddbf391a29f36ada577584695fb43b3129d551e3cf2dbd608aa4da4395c1c925",
+      "size_bytes": 15950959
     }
   ]
 }
