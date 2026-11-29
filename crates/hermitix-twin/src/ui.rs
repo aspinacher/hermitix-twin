@@ -486,8 +486,26 @@ let menu_btn = gtk4::MenuButton::new();
     let app_msg = app.clone();
     let weak_pic = app.watch_picture.downgrade();
     glib::spawn_future_local(async move {
+        // 帧合并（v0.3.2 内存治理）：UiMessage::Frame 携带数 MB BGRA，
+        // 观看态 60fps 汇入远快于绘制——无界队列会积压成 GB 级（本机内存
+        // 耗竭事故教训）。每批只保留最新一帧（预览/观看只关心最新画面），
+        // 其余消息保持到达顺序即时处理。
         while let Ok(msg) = rx.recv().await {
-            app_msg.handle_message(msg, &weak_pic);
+            let mut pending = msg;
+            let mut latest_frame = None;
+            loop {
+                match pending {
+                    UiMessage::Frame(..) => latest_frame = Some(pending),
+                    other => app_msg.handle_message(other, &weak_pic),
+                }
+                match rx.try_recv() {
+                    Ok(next) => pending = next,
+                    Err(_) => break,
+                }
+            }
+            if let Some(frame) = latest_frame {
+                app_msg.handle_message(frame, &weak_pic);
+            }
         }
     });
 
@@ -1843,12 +1861,29 @@ fn parse_keymap(text: &str) -> Result<std::collections::BTreeMap<String, String>
     Ok(map)
 }
 
-fn adapter_choices() -> Vec<(u32, String, u64)> {
+/// 设置页显卡候选项（Windows 实测 DXGI 适配器；非 Windows 为空列表）。
+struct AdapterChoice {
+    index: u32,
+    name: String,
+    vram_bytes: u64,
+    /// 是否有桌面输出（无 = 虚拟显示驱动/渲染节点，标注提示不可用）。
+    has_desktop_output: bool,
+    /// 是否主显示器所属适配器（默认选择它最稳）。
+    primary: bool,
+}
+
+fn adapter_choices() -> Vec<AdapterChoice> {
     #[cfg(windows)]
     {
         hermitix_capture::dxgi::enumerate_adapters()
             .into_iter()
-            .map(|a| (a.index, a.name, a.dedicated_video_memory))
+            .map(|a| AdapterChoice {
+                index: a.index,
+                name: a.name,
+                vram_bytes: a.dedicated_video_memory,
+                has_desktop_output: a.has_desktop_output,
+                primary: a.owns_primary_output,
+            })
             .collect()
     }
     #[cfg(not(windows))]
@@ -2052,14 +2087,44 @@ fn open_settings(app: &AppRef) {
     if adapters.is_empty() {
         gpu_combo.append(Some("0"), "未发现硬件 GPU（将自动使用 CPU）");
     } else {
-        for (position, (index, name, memory)) in adapters.iter().enumerate() {
-            gpu_combo.append(
-                Some(&index.to_string()),
-                &format!("#{index} {name}（专用显存 {} MB）", memory / 1024 / 1024),
+        // 标注 + 默认选择（v0.3.2）：
+        // - 无桌面输出 / 显存 0（疑似虚拟显示驱动，命中即纯色）显式标注；
+        // - 配置项不可用（无桌面输出/已被移除）时预设主屏所属，退而求其次
+        //   选首个有桌面输出的——后台 start_gpu_pipe 仍会按 gpu_adapter_plan
+        //   自动裁决并在状态栏播报，这里只是打开设置时的展示预设。
+        let mut selected: Option<u32> = None;
+        for (position, adapter) in adapters.iter().enumerate() {
+            let mut label = format!(
+                "#{} {}（专用显存 {} MB）",
+                adapter.index,
+                adapter.name,
+                adapter.vram_bytes / 1024 / 1024
             );
-            if *index == cfg.gpu_adapter {
-                gpu_combo.set_active(Some(position as u32));
+            if adapter.primary && adapter.has_desktop_output {
+                label.push_str(" · 主屏");
             }
+            if !adapter.has_desktop_output {
+                label.push_str(" · 无桌面输出（不可用于桌面复制）");
+            } else if adapter.vram_bytes == 0 {
+                label.push_str(" · 显存 0（疑似虚拟显示驱动）");
+            }
+            gpu_combo.append(Some(&adapter.index.to_string()), &label);
+            if adapter.index == cfg.gpu_adapter
+                && adapter.has_desktop_output
+                && selected.is_none()
+            {
+                selected = Some(position as u32);
+            }
+        }
+        if selected.is_none() {
+            selected = adapters
+                .iter()
+                .position(|a| a.primary && a.has_desktop_output)
+                .or_else(|| adapters.iter().position(|a| a.has_desktop_output))
+                .map(|p| p as u32);
+        }
+        if let Some(position) = selected {
+            gpu_combo.set_active(Some(position));
         }
     }
     if gpu_combo.active().is_none() {

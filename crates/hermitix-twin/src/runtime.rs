@@ -939,13 +939,73 @@ fn describe_gpu_failure(e: &HermitixError) -> (String, bool) {
 }
 
 /// GPU 管线初始化工厂（run_host_capture 与 CPU 路径的重试探测共用）。
-/// 任一级失败返回 Err，由上层 classify_gpu_failure 分类处置。
+/// v0.3.2 适配器裁决（`gpu_adapter_plan`）：用户所选（须有桌面输出）→
+/// 主屏所属 → 其余候选按序改试。修复现场「GPU 捕获命中虚拟显示适配器
+/// （向日葵 IDD 等）导致本机预览/推流均为纯色」：命中无桌面输出的适配器
+/// 时自动改走主屏显卡并播报，而不是把无效帧原样推给客户端。
+/// 全部候选失败返回 Err，由上层 classify_gpu_failure 分类处置。
 #[cfg(windows)]
 fn start_gpu_pipe(settings: &VideoSettings) -> Result<HostGpu> {
+    let adapters = hermitix_capture::dxgi::enumerate_adapters();
+    let plan = hermitix_capture::dxgi::gpu_adapter_plan(&adapters, settings.gpu_adapter);
+    if let (Some(from), Some(reason)) = (plan.switched_from, plan.switch_reason.as_deref()) {
+        let to = plan.candidates.first().copied().unwrap_or(0);
+        tracing::info!(
+            "GPU 适配器自动切换: 设置所选 #{from} → #{to}（{reason}）——虚拟显示驱动命中是推流纯色的常见根因"
+        );
+    }
+    let mut last_err: Option<HermitixError> = None;
+    for (position, adapter) in plan.candidates.iter().enumerate() {
+        // 输出索引：仅用户显式所选且未切换时沿用设置里的显示器索引（附 0 兜底）；
+        // 自动切换/改试的适配器无法保证该索引语义，用 0（其主输出）。
+        let outputs: Vec<u32> = if position == 0 && plan.switched_from.is_none() {
+            let mut v = vec![settings.monitor_index, 0];
+            v.dedup();
+            v
+        } else {
+            vec![0]
+        };
+        let switch_note = (*adapter != settings.gpu_adapter).then(|| {
+            format!(
+                "设置所选显卡 #{} 未能启用（{}），本次自动改用显卡 #{}",
+                settings.gpu_adapter,
+                plan.switch_reason.as_deref().unwrap_or("初始化失败"),
+                adapter
+            )
+        });
+        for output_index in outputs {
+            match try_gpu_pipe(settings, *adapter, output_index, switch_note.clone()) {
+                Ok(pipe) => return Ok(pipe),
+                Err(e) => {
+                    tracing::debug!("GPU 管线初始化失败: 适配器 {adapter} 输出 {output_index}: {e}");
+                    last_err = Some(e);
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        HermitixError::Capture("GPU 适配器候选列表为空（enumerate_adapters 无结果）".into())
+    }))
+}
+
+/// 单次 GPU 管线组装尝试（自建编码器——失败重试需要全新实例）。
+#[cfg(windows)]
+fn try_gpu_pipe(
+    settings: &VideoSettings,
+    adapter_index: u32,
+    output_index: u32,
+    switch_note: Option<String>,
+) -> Result<HostGpu> {
     let mut encoder = H264Encoder::new(settings.quality)?;
     encoder.set_fps(settings.fps);
     encoder.set_bitrate_kbps(settings.bitrate_kbps);
-    HostGpu::start(encoder, settings)
+    HostGpu::start(
+        encoder,
+        settings,
+        adapter_index,
+        output_index,
+        switch_note,
+    )
 }
 
 /// 编码器卡死判定（纯函数，单测覆盖）：
@@ -1223,18 +1283,27 @@ struct HostGpu {
     out_size: (u32, u32),
     encoder: H264Encoder,
     texture: bool,
+    /// 实际生效的 DXGI 适配器/输出索引（v0.3.2 自动切换后可能与设置不同，
+    /// 供状态播报与排查）。
+    adapter_index: u32,
+    output_index: u32,
+    /// 适配器自动切换说明（用户所选项不可用时由 start_gpu_pipe 填入）。
+    switch_note: Option<String>,
 }
 
 #[cfg(windows)]
 impl HostGpu {
     /// 探测并组装 GPU 管线；任一级不可用即 Err（上层回退 CPU 路径）。
-    /// `monitor_index` 作为 DXGI 输出索引：单显卡多屏直接对应所选显示器，
-    /// 多显卡/索引越界时上层按 Tier3 回退 CPU（同样带 monitor_index）。
-    fn start(mut encoder: H264Encoder, settings: &VideoSettings) -> Result<Self> {
-        let mut dx = DxgiCapturer::new_with_adapter_output(
-            settings.gpu_adapter,
-            settings.monitor_index,
-        )?;
+    /// `adapter_index`/`output_index` 由 `start_gpu_pipe` 按 `gpu_adapter_plan`
+    /// 裁决后传入——用户所选无桌面输出（虚拟显示驱动命中）时可能不是设置里的值。
+    fn start(
+        mut encoder: H264Encoder,
+        settings: &VideoSettings,
+        adapter_index: u32,
+        output_index: u32,
+        switch_note: Option<String>,
+    ) -> Result<Self> {
+        let mut dx = DxgiCapturer::new_with_adapter_output(adapter_index, output_index)?;
         let in_size = dx.current_size();
         let out_size = target_size_for(in_size.0, in_size.1, settings);
         let texture = encoder.enable_d3d(dx.d3d_device());
@@ -1253,6 +1322,9 @@ impl HostGpu {
             out_size,
             encoder,
             texture,
+            adapter_index,
+            output_index,
+            switch_note,
         })
     }
 }
@@ -1283,24 +1355,57 @@ fn host_gpu_loop(
         "GPU VP 转换 + NV12 回读"
     };
     let _ = tx.send_blocking(UiMessage::Status(format!(
-        "加密捕获开始: {}x{}，{}，编码器 {}（能力: {}）",
+        "加密捕获开始: {}x{}，{}，编码器 {}（显卡 #{}，能力: {}）{}",
         pipe.out_size.0,
         pipe.out_size.1,
         path,
         pipe.encoder.name(),
-        caps
+        pipe.adapter_index,
+        caps,
+        pipe.switch_note
+            .as_deref()
+            .map(|n| format!("——{n}"))
+            .unwrap_or_default()
     )));
     let mut preview_tick = 0u64;
     let mut frames_since_encode: u64 = 0;
     let mut last_encode_out = Instant::now();
     let mut last_texture_seen = Instant::now();
     let mut idle_hint_sent = false;
+    // GPU 路径周期性纯色质检（v0.3.2）：Tier1 零 CPU 设计无法逐帧校验，
+    // 每 2s 借一帧 staging 只读采样（frame_is_uniform），连续纯色 ≥2s 告警
+    // 一次、画面恢复即复位；借帧失败/超时不影响主管线（桌面静止无帧不算）。
+    let mut uniform_probe_at = Instant::now();
+    let mut uniform_since: Option<std::time::Instant> = None;
+    let mut uniform_alerted = false;
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         if settings_changed(&video_settings, &settings) {
             let _ = tx.send_blocking(UiMessage::Status(
                 "视频设置已变化，正在重建 GPU 管线（客户端保持连接）".into(),
             ));
             return Ok(CaptureFlow::Reconfigure);
+        }
+        // 周期性纯色质检：借一帧 staging 只读采样（capture_bgra 自带 Acquire
+        // 生命周期，调用方负责 release_frame；幂等，异常路径也不会卡住下一帧）。
+        if uniform_probe_at.elapsed() >= Duration::from_secs(2) {
+            uniform_probe_at = Instant::now();
+            let sampled = match pipe.dx.capture_bgra() {
+                Ok(Some(bgra)) => Some(frame_is_uniform(&bgra)),
+                _ => None, // 超时无帧 = 桌面静止，不算纯色
+            };
+            pipe.dx.release_frame();
+            if sampled == Some(true) {
+                let since = *uniform_since.get_or_insert_with(std::time::Instant::now);
+                if !uniform_alerted && uniform_desktop_alert(since.elapsed().as_millis() as u64) {
+                    uniform_alerted = true;
+                    let _ = tx.send_blocking(UiMessage::Status(format!(
+                        "GPU 采集画面已持续 2 秒为纯色——所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏；请检查设置页「显卡/显示器」选择，画面本身在如实推流"
+                    )));
+                }
+            } else {
+                uniform_since = None;
+                uniform_alerted = false;
+            }
         }
         // 编码器卡死判定：有帧进来却编码不出才算卡死。静止桌面 DuplicateOutput
         // 本就周期性无帧（见 screen_activity 说明），frames_since_encode 不增长，

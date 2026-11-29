@@ -37,6 +37,18 @@ fn main() -> glib::ExitCode {
         .with(logsink::SinkLayer.with_filter(filter))
         .try_init();
 
+    // 路径治理（v0.3.2）：一切落盘只允许出现在应用自身目录。
+    // 启动时把 v0.3.2 前散落在 C 盘的旧文件（~/.config/hermitix-twin、
+    // %LOCALAPPDATA%/HermitixTwin）**复制**进应用目录——旧文件保留，
+    // 是否清理由用户决定，不做任何删除。
+    let migrated = hermitix_core::paths::migrate_legacy_files();
+    for (from, to) in &migrated {
+        tracing::info!("旧版文件迁移（复制保留原件）：{} → {}", from.display(), to.display());
+    }
+    if !migrated.is_empty() {
+        tracing::info!("v0.3.2 起所有配置/日志/暂存只写应用目录，不再使用 C 盘用户目录与 %TEMP%");
+    }
+
     // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。
     let config = Config::load();
     let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");

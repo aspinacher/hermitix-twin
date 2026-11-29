@@ -164,21 +164,21 @@ impl Default for Config {
 }
 
 impl Config {
-    /// 默认配置文件路径：`~/.config/hermitix-twin/config.json`。
+    /// 配置文件路径：应用自身目录 `config.json`（v0.3.2 起统一由 paths 总闸解析，
+    /// 严禁 %TEMP% / 用户主目录；旧 `~/.config/hermitix-twin/` 由启动迁移接管）。
     pub fn path() -> PathBuf {
-        let home = std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(".config")
-            .join("hermitix-twin")
-            .join("config.json")
+        crate::paths::config_path()
     }
 
     /// 读取配置；文件不存在或损坏时安全回退默认值。
+    /// 新路径缺失时回读旧版 `~/.config/hermitix-twin/config.json`
+    /// （迁移兜底：启动时 `paths::migrate_legacy_files` 已尽力复制，这里兜底读）。
     pub fn load() -> Self {
         let path = Self::path();
-        match std::fs::read_to_string(&path) {
+        let text = std::fs::read_to_string(&path).or_else(|_| {
+            std::fs::read_to_string(crate::paths::legacy_config_path())
+        });
+        match text {
             Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
             Err(_) => Self::default(),
         }

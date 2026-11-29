@@ -44,6 +44,11 @@ pub struct GpuAdapterInfo {
     pub name: String,
     /// 专用显存大小（字节）。
     pub dedicated_video_memory: u64,
+    /// 是否有「已附加到桌面」的输出：纯渲染节点/断连独显/未激活的 IDD
+    /// 虚拟显示驱动没有桌面输出，不可能产出桌面帧（命中即推流纯色）。
+    pub has_desktop_output: bool,
+    /// 是否持有包含桌面原点 (0,0) 的输出——即主显示器所在适配器。
+    pub owns_primary_output: bool,
 }
 
 /// 枚举硬件 DXGI 适配器，跳过 WARP 等软件适配器。
@@ -67,15 +72,108 @@ pub fn enumerate_adapters() -> Vec<GpuAdapterInfo> {
             if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
                 continue;
             }
+            // 输出级探测：枚举该适配器全部输出，判定桌面附加与主屏归属。
+            // IDD 虚拟显示驱动（向日葵/ToDesk 等远控安装）不带 SOFTWARE 标志、
+            // 会混进本列表；未激活时无输出、激活时只有虚拟桌面输出——
+            // 两种状态都不该被选为桌面复制源（命中症状：帧正常到达但是纯色）。
+            let mut has_desktop_output = false;
+            let mut owns_primary_output = false;
+            for output_index in 0..u32::MAX {
+                let output = match adapter.EnumOutputs(output_index) {
+                    Ok(output) => output,
+                    Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                    Err(_) => continue,
+                };
+                let Ok(odesc) = output.GetDesc() else {
+                    continue;
+                };
+                if !odesc.AttachedToDesktop.as_bool() {
+                    continue;
+                }
+                has_desktop_output = true;
+                let rc = odesc.DesktopCoordinates;
+                // 主显示器 = 桌面虚拟坐标包含原点 (0,0) 的输出。
+                if rc.left <= 0 && rc.top <= 0 && rc.right > 0 && rc.bottom > 0 {
+                    owns_primary_output = true;
+                }
+            }
             adapters.push(GpuAdapterInfo {
                 index,
                 name: String::from_utf16_lossy(&desc.Description)
                     .trim_end_matches('\0')
                     .to_string(),
                 dedicated_video_memory: desc.DedicatedVideoMemory as u64,
+                has_desktop_output,
+                owns_primary_output,
             });
         }
         adapters
+    }
+}
+
+/// GPU 适配器裁决结果（纯函数 `gpu_adapter_plan` 输出）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuAdapterPlan {
+    /// 有序候选适配器索引：首选项初始化硬失败（DuplicateOutput 不支持等）
+    /// 时由上层按序改试，全部失败才回退 CPU。
+    pub candidates: Vec<u32>,
+    /// 用户所选项被自动替换时的原值（None = 首选即用户所选）。
+    pub switched_from: Option<u32>,
+    /// 自动切换原因（供 UI 状态栏/日志播报；None = 未切换）。
+    pub switch_reason: Option<String>,
+}
+
+/// GPU 适配器裁决（纯函数，单测覆盖——判定逻辑不依赖真实 DXGI 环境）：
+/// 1. 用户所选存在且有桌面输出 → 首选之，并附其余候选（硬失败时按序改试）；
+/// 2. 用户所选不存在或无桌面输出 → 自动切「主屏所属适配器」，给出切换原因；
+/// 3. 全都无桌面输出（远程会话怪相）→ 保持用户所选/0，让上层照常失败
+///    回退 CPU——不谎报修复。
+pub fn gpu_adapter_plan(adapters: &[GpuAdapterInfo], requested: u32) -> GpuAdapterPlan {
+    let mut candidates: Vec<u32> = Vec::new();
+    let mut switched_from = None;
+    let mut switch_reason = None;
+    let requested_usable = adapters
+        .iter()
+        .any(|a| a.index == requested && a.has_desktop_output);
+    let primary = adapters
+        .iter()
+        .find(|a| a.has_desktop_output && a.owns_primary_output)
+        .map(|a| a.index)
+        .or_else(|| {
+            adapters
+                .iter()
+                .find(|a| a.has_desktop_output)
+                .map(|a| a.index)
+        });
+    if requested_usable {
+        candidates.push(requested);
+    } else if let Some(p) = primary {
+        candidates.push(p);
+        switched_from = Some(requested);
+        let exists = adapters.iter().any(|a| a.index == requested);
+        switch_reason = Some(if exists {
+            format!("所选显卡 #{requested} 没有已附加桌面的输出（虚拟显示驱动常见形态），无法桌面复制")
+        } else {
+            format!("所选显卡 #{requested} 不在当前枚举列表中")
+        });
+    } else if adapters.iter().any(|a| a.index == requested) {
+        // 没有任何适配器有桌面输出：保持用户所选，照常失败由上层回退。
+        candidates.push(requested);
+    } else {
+        candidates.push(0);
+    }
+    for a in adapters {
+        if !candidates.contains(&a.index) {
+            candidates.push(a.index);
+        }
+    }
+    if candidates.is_empty() {
+        candidates.push(0);
+    }
+    GpuAdapterPlan {
+        candidates,
+        switched_from,
+        switch_reason,
     }
 }
 
@@ -357,4 +455,77 @@ unsafe fn make_staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Te
         .CreateTexture2D(&desc, None, Some(&mut tex))
         .map_err(|e| HermitixError::Capture(format!("staging 纹理创建失败: {e}")))?;
     tex.ok_or_else(|| HermitixError::Capture("staging 纹理为空".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(index: u32, has_output: bool, primary: bool) -> GpuAdapterInfo {
+        GpuAdapterInfo {
+            index,
+            name: format!("GPU-{index}"),
+            dedicated_video_memory: 4 << 30,
+            has_desktop_output: has_output,
+            owns_primary_output: primary,
+        }
+    }
+
+    #[test]
+    fn requested_adapter_with_desktop_output_stays_first() {
+        let list = vec![adapter(0, true, true), adapter(1, true, false)];
+        let plan = gpu_adapter_plan(&list, 1);
+        assert_eq!(plan.candidates[0], 1);
+        assert_eq!(plan.switched_from, None);
+        assert_eq!(plan.switch_reason, None);
+        // 候选集覆盖其余适配器：首选项硬失败时按序改试。
+        assert!(plan.candidates.contains(&0));
+    }
+
+    #[test]
+    fn requested_adapter_without_output_switches_to_primary() {
+        let list = vec![adapter(0, true, true), adapter(1, false, false)];
+        let plan = gpu_adapter_plan(&list, 1);
+        assert_eq!(plan.candidates[0], 0);
+        assert_eq!(plan.switched_from, Some(1));
+        let reason = plan.switch_reason.unwrap_or_default();
+        assert!(reason.contains("没有已附加桌面的输出"), "{reason}");
+    }
+
+    #[test]
+    fn missing_requested_index_switches_to_primary() {
+        let list = vec![adapter(0, true, true), adapter(2, true, false)];
+        let plan = gpu_adapter_plan(&list, 7);
+        assert_eq!(plan.candidates[0], 0);
+        assert_eq!(plan.switched_from, Some(7));
+        assert!(plan
+            .switch_reason
+            .unwrap_or_default()
+            .contains("不在当前枚举列表中"));
+    }
+
+    #[test]
+    fn no_primary_marker_picks_first_with_output() {
+        let list = vec![adapter(0, false, false), adapter(1, true, false)];
+        let plan = gpu_adapter_plan(&list, 0);
+        assert_eq!(plan.candidates[0], 1);
+        assert_eq!(plan.switched_from, Some(0));
+    }
+
+    #[test]
+    fn machine_without_any_desktop_output_keeps_requested() {
+        // 全部无桌面输出（远程会话怪相）：保持用户所选让上层照常失败回退，
+        // 不谎报修复。
+        let list = vec![adapter(0, false, false), adapter(1, false, false)];
+        let plan = gpu_adapter_plan(&list, 1);
+        assert_eq!(plan.candidates[0], 1);
+        assert_eq!(plan.switched_from, None);
+    }
+
+    #[test]
+    fn empty_adapter_list_falls_back_to_zero() {
+        let plan = gpu_adapter_plan(&[], 3);
+        assert_eq!(plan.candidates, vec![0]);
+        assert_eq!(plan.switched_from, None);
+    }
 }

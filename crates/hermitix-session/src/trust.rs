@@ -1,6 +1,7 @@
 //! 本地信任库（TOFU：Trust On First Use）。
 //! 记录对端 X25519 公钥指纹；重连时比对，不一致则判定为潜在中间人。
-//! 存于 ~/.config/hermitix-twin/trust.json，私钥永不入库。
+//! 存于应用自身目录 `trust.json`（v0.3.2 起统一由 `hermitix_core::paths`
+//! 解析——严禁 %TEMP% / 用户主目录；旧 ~/.config 由启动迁移接管），私钥永不入库。
 
 use hermitix_core::{HermitixError, Result};
 use serde::{Deserialize, Serialize};
@@ -38,12 +39,9 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
-    /// 配置文件路径。
+    /// 信任库文件路径：应用自身目录 `trust.json`。
     pub fn path() -> PathBuf {
-        let home = std::env::var("USERPROFILE")
-            .or_else(|_| std::env::var("HOME"))
-            .unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".config").join("hermitix-twin").join("trust.json")
+        hermitix_core::paths::trust_path()
     }
 
     /// 加载；损坏或不存在时返回空库（安全默认）。

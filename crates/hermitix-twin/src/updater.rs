@@ -315,9 +315,10 @@ fn latest_of(name: &str) -> String {
         .to_string()
 }
 
-/// 更新工作目录：`%TEMP%/hermitix-update/`（设计 5.4）。
+/// 更新工作目录：`应用根/tmp/`（v0.3.2 起严禁 %TEMP%：下载 zip、staging、
+/// helper bat 全部落在应用自身目录，且与安装目录天然同分区，替换零跨卷代价）。
 pub fn download_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("hermitix-update")
+    app_data_dir().join("tmp")
 }
 
 /// 解压 zip 到目标目录（zip crate，deflate 即发布包实际压缩方式）。
@@ -367,27 +368,25 @@ fn flatten_single_root(staging: &std::path::Path) -> Result<()> {
 /// 可执行文件名（helper 等待退出/ relaunch 的目标）。
 pub const EXE_NAME: &str = "hermitix-twin.exe";
 
-/// 应用数据根目录：`%LOCALAPPDATA%/HermitixTwin`（取不到时退回 `%TEMP%/HermitixTwin`）。
+/// 应用数据根目录：应用自身目录（exe 所在目录；`HERMITIX_DATA_DIR` 可覆盖）。
+/// v0.3.2 起由 `hermitix_core::paths` 统一解析——严禁 %LOCALAPPDATA% / %TEMP%。
 pub fn app_data_dir() -> std::path::PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("HermitixTwin")
+    hermitix_core::paths::app_data_dir()
 }
 
-/// 备份根目录：`%LOCALAPPDATA%/HermitixTwin/backup/v{版本}/`（设计 5.4）。
+/// 备份根目录：`应用根/backup/v{版本}/`（设计 5.4）。
 pub fn backup_root() -> std::path::PathBuf {
     app_data_dir().join("backup")
 }
 
-/// 日志目录：`%LOCALAPPDATA%/HermitixTwin/logs/`（滚动日志 + helper 事件文件）。
+/// 日志目录：`应用根/logs/`（滚动日志 + helper 事件文件）。
 pub fn logs_dir() -> std::path::PathBuf {
     app_data_dir().join("logs")
 }
 
 /// 可追溯历史（每行一条 JSON；helper 事件在下次启动时由 Rust 归并到这里）。
 pub fn history_path() -> std::path::PathBuf {
-    app_data_dir().join("update-history.jsonl")
+    hermitix_core::paths::history_path()
 }
 
 /// helper 事件文件：bat 侧只追加 `stage=<s> result=<r> ver=<v>` 纯文本行，
@@ -691,6 +690,15 @@ exit /b 0
 mod tests {
     use super::*;
 
+    /// 测试临时目录：workspace `target/updater-test/`（严禁 %TEMP%，与生产路径同一条红线）。
+    fn test_tmp(name: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/updater-test")
+            .join(name);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn version_comparison_is_numeric_not_lexicographic() {
         assert!(version_newer("0.2.8", "0.2.7"));
@@ -756,7 +764,7 @@ mod tests {
 
     #[test]
     fn sha256_verify_rejects_mismatch() {
-        let dir = std::env::temp_dir().join("hermitix-update-test");
+        let dir = test_tmp("sha256");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("probe.bin");
         std::fs::write(&path, b"hermitix-twin-update-probe").unwrap();
@@ -910,7 +918,7 @@ mod tests {
     #[test]
     fn apply_update_rejects_staging_without_exe() {
         // 指向必然不存在的目录：必须拒绝且不产生任何副作用（写文件/拉进程之前先校验）。
-        let missing = std::env::temp_dir().join("hermitix-update-absent-staging");
+        let missing = test_tmp("absent-staging");
         let _ = std::fs::remove_dir_all(&missing);
         let err = apply_update(&missing, "0.2.7").unwrap_err();
         assert!(err.to_string().contains(EXE_NAME), "错误必须指出缺 exe: {err}");
@@ -919,7 +927,7 @@ mod tests {
     #[test]
     fn flatten_single_root_lifts_version_dir_to_staging_root() {
         // 复刻发布 zip 的目录形态：暂存根下只有一个带版本名的子目录。
-        let base = std::env::temp_dir().join("hermitix-update-flatten-test");
+        let base = test_tmp("flatten");
         let _ = std::fs::remove_dir_all(&base);
         let staging = base.join("staging");
         let nested = staging.join("hermitix-twin-0.1.0-win64");
@@ -950,7 +958,7 @@ mod tests {
             eprintln!("跳过：无本地发布包（非发布机）");
             return;
         }
-        let dest = std::env::temp_dir().join("hermitix-update-extract-check");
+        let dest = test_tmp("extract-check");
         let _ = std::fs::remove_dir_all(&dest);
         extract_zip(&zip_path, &dest).expect("必须能解压真实发布包");
         // flatten 后 hermitix-twin.exe 必须在暂存根（修复 zip 根目录错位的兼容路径）。

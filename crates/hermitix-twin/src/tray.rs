@@ -301,14 +301,16 @@ unsafe fn remove_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
     Shell_NotifyIconW(NIM_DELETE, &nid).as_bool()
 }
 
-/// 内嵌 .ico → %TEMP%/hermitix-tray.ico → LoadImageW(LR_LOADFROMFILE)。
-/// 写盘失败或加载失败返回 None（调用方走 LoadIconW 兜底）。
+/// 内嵌 .ico → 应用目录 tmp/tray.ico → LoadImageW(LR_LOADFROMFILE)。
+/// v0.3.2 起严禁 %TEMP%：应用目录不可写时直接返回 None（调用方走
+/// LoadIconW 系统默认图标兜底），绝不回退 C 盘临时目录。
 #[cfg(windows)]
 unsafe fn load_icon_from_embedded() -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::UI::WindowsAndMessaging::{HICON, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW};
     use windows::core::HSTRING;
 
-    let path = std::env::temp_dir().join("hermitix-tray.ico");
+    let dir = hermitix_core::paths::tmp_dir()?;
+    let path = dir.join("hermitix-tray.ico");
     if std::fs::write(&path, ICON_BYTES).is_err() {
         return None;
     }
