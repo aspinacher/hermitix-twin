@@ -61,6 +61,10 @@ pub struct Config {
     /// 关闭主窗口时隐藏到任务栏而非退出；菜单「退出」始终真正退出。
     #[serde(default = "default_minimize_on_close")]
     pub minimize_on_close: bool,
+    /// 最小化形态：true = 隐藏窗口并驻留通知区域托盘图标（左键恢复/右键菜单），
+    /// false = 普通最小化到任务栏。仅在 minimize_on_close 生效时有意义。
+    #[serde(default = "default_minimize_to_tray")]
+    pub minimize_to_tray: bool,
     /// 日志面板展开高度（像素）：拖动主窗口底部分隔条手工调整后持久化于此，
     /// 下次展开按该高度恢复。范围 180–640，越界由 UI 钳制。
     #[serde(default = "default_log_panel_height")]
@@ -104,6 +108,9 @@ fn default_stream_width() -> u32 {
 fn default_minimize_on_close() -> bool {
     true
 }
+fn default_minimize_to_tray() -> bool {
+    true
+}
 fn default_log_panel_height() -> u32 {
     240
 }
@@ -134,6 +141,7 @@ impl Default for Config {
             stream_height: 0,
             bitrate_kbps: 0,
             minimize_on_close: default_minimize_on_close(),
+            minimize_to_tray: default_minimize_to_tray(),
             log_panel_height: default_log_panel_height(),
             keymap: BTreeMap::new(),
             update_interval_hours: default_update_interval_hours(),
@@ -194,6 +202,8 @@ mod tests {
         assert_eq!(cfg.stream_height, 0);
         assert_eq!(cfg.bitrate_kbps, 0);
         assert!(cfg.minimize_on_close);
+        // 托盘最小化同样向后兼容：旧配置缺省即启用（关闭按钮最小化到通知区域）。
+        assert!(cfg.minimize_to_tray);
         assert!(cfg.keymap.is_empty());
         // 日志面板高度同样向后兼容：旧配置缺省即取默认 240px（v0.2.9 起可拖拽持久化）。
         assert_eq!(cfg.log_panel_height, 240);

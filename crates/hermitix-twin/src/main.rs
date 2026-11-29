@@ -14,8 +14,10 @@
 mod logsink;
 mod runtime;
 mod single_instance;
+mod tray;
 mod ui;
 mod updater;
+mod winsession;
 
 use gtk4::prelude::*;
 use gtk4::{glib, Application};

@@ -79,6 +79,10 @@ pub enum UiMessage {
     Failed(FailKind, String),
     /// 运行期非致命错误（注入失败/解码失败等，仅状态栏提示）。
     Error(String),
+    /// 托盘图标交互：恢复主窗口（左键/双击/菜单「显示主窗口」）。
+    TrayShow,
+    /// 托盘菜单「退出」：与 win.quit 动作等价（同步落盘 → 停会话 → 退出）。
+    TrayQuit,
 }
 
 /// 会话阶段（与交互原型 P1~P4 一一对应）。
@@ -347,6 +351,13 @@ impl Runtime {
                     );
                     tune_udp_buffers(socket.as_ref());
                     let responder = HandshakeResponder::with_pin(&pin)?;
+                    // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
+                    // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
+                    tracing::info!("运行环境：{}", crate::winsession::session_kind());
+                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
+                        "运行环境：{}（桌面复制与键鼠注入可用性取决于此）",
+                        crate::winsession::session_kind()
+                    )));
                     // 把本机 PIN 交给 UI 展示。
                     let _ = tx_cap.send_blocking(UiMessage::Pin(pin.clone()));
                     // 主机页在等待客户端时也应能看到真实桌面，而不是只有黑色画布。
@@ -862,9 +873,86 @@ fn settings_changed(shared: &Arc<Mutex<VideoSettings>>, applied: &VideoSettings)
         .unwrap_or(true)
 }
 
+/// GPU 失败分类（异常回退治理的核心）：区分「环境性失败」（会话/驱动层面，
+/// 可自动恢复）与「永久失败」（配置/硬件层面，需人工介入）。
+///
+/// 依据：windows HRESULT Display 文本（形如「拒绝访问。(0x80070005)」）+
+/// 本项目自身的错误包装文案。分类纯函数，单测全量覆盖。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuFailure {
+    /// RDP/锁屏/安全桌面/驱动重置(TDR)——CPU 兜底 + 后台定时重试 GPU。
+    Environmental(String),
+    /// 枚举失败/设备不支持/其他——CPU 兜底，本会话不自动重试。
+    Permanent(String),
+}
+
+/// 把一条采集错误分类为环境性/永久失败。
+pub fn classify_gpu_failure(err: &HermitixError) -> GpuFailure {
+    let msg = err.to_string();
+    // RDP / 锁屏 / 安全桌面(UAC)：桌面复制与截屏同时被拒的典型特征（现场同源）。
+    if msg.contains("拒绝访问") || msg.contains("0x80070005") {
+        return GpuFailure::Environmental(
+            "RDP 远程会话/锁屏/安全桌面(UAC)下桌面复制被拒——回到本地控制台会话即恢复".into(),
+        );
+    }
+    // 显卡驱动 TDR 重置/设备移除：驱动恢复后本会话仍可重建管线。
+    if msg.contains("设备移除")
+        || msg.contains("0x887A0005")
+        || msg.contains("正在重置")
+        || msg.contains("设备重置")
+        || msg.contains("0x887A0007")
+    {
+        return GpuFailure::Environmental(
+            "显卡驱动重置(TDR)/设备移除——驱动恢复后自动切回 GPU".into(),
+        );
+    }
+    // 其余（枚举适配器/D3D11 设备创建失败、未知错误）视为永久。
+    GpuFailure::Permanent(
+        "非环境性失败——请检查设置页「显卡」选择与驱动，或改用 CPU 后端".into(),
+    )
+}
+
+/// 失败 → (状态栏文案, 是否后台自动重试 GPU)。
+fn describe_gpu_failure(e: &HermitixError) -> (String, bool) {
+    match classify_gpu_failure(e) {
+        GpuFailure::Environmental(why) => (
+            format!(
+                "GPU 环境性失败（{e}；{why}；当前会话：{}）——CPU 推流中，后台自动重试 GPU",
+                crate::winsession::session_kind()
+            ),
+            true,
+        ),
+        GpuFailure::Permanent(why) => (
+            format!(
+                "GPU 管线不可用（{e}；{why}）——回退 CPU 路径；本会话不自动重试（保存设置或重启可重试）"
+            ),
+            false,
+        ),
+    }
+}
+
+/// GPU 管线初始化工厂（run_host_capture 与 CPU 路径的重试探测共用）。
+/// 任一级失败返回 Err，由上层 classify_gpu_failure 分类处置。
+#[cfg(windows)]
+fn start_gpu_pipe(settings: &VideoSettings) -> Result<HostGpu> {
+    let mut encoder = H264Encoder::new(settings.quality)?;
+    encoder.set_fps(settings.fps);
+    encoder.set_bitrate_kbps(settings.bitrate_kbps);
+    HostGpu::start(encoder, settings)
+}
+
+/// 编码器卡死判定（纯函数，单测覆盖）：
+/// 采集到帧却持续编码不出才算卡死；静止桌面无帧输入（0 帧计数）不算。
+/// 阈值 = 3 个帧间隔 × fps 且不低于 90 帧，同时距上次编码输出至少 3 秒。
+pub fn gpu_encode_stuck(frames_since_encode: u64, fps: u32, since_output: Duration) -> bool {
+    let frame_threshold = (fps as u64 * 3).max(90);
+    frames_since_encode >= frame_threshold && since_output >= Duration::from_secs(3)
+}
+
 /// Host 捕获循环：CPU 是可靠基线；设置页选择 GPU 时启用三级 GPU 链。
-/// GPU 初始化、编码或持续产帧失败自动回退 CPU。设置变化在当前会话内重建，
-/// 不向客户端发送断流，也不要求重启应用。
+/// GPU 失败不再是一次性降级：环境性失败（RDP/锁屏/驱动重置）保持 CPU 推流并
+/// 后台按 2s→30s 指数退避自动重试 GPU，恢复即切回；永久失败只降级不重试。
+/// 设置变化在当前会话内重建，不向客户端发送断流，也不要求重启应用。
 fn run_host_capture(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
@@ -877,14 +965,11 @@ fn run_host_capture(
 ) -> Result<()> {
     loop {
         let settings = video_settings.lock().unwrap().clone();
+        // GPU 环境性失败时置真：CPU 路径据此开启后台重试探测。
+        let mut gpu_retry = false;
         #[cfg(windows)]
         if settings.capture_backend == CaptureBackend::Gpu {
-            let gpu = H264Encoder::new(settings.quality).and_then(|mut encoder| {
-                encoder.set_fps(settings.fps);
-                encoder.set_bitrate_kbps(settings.bitrate_kbps);
-                HostGpu::start(encoder, &settings)
-            });
-            match gpu {
+            match start_gpu_pipe(&settings) {
                 Ok(pipe) => {
                     match host_gpu_loop(
                         pipe,
@@ -901,16 +986,18 @@ fn run_host_capture(
                         Ok(CaptureFlow::Reconfigure) => continue,
                         Ok(CaptureFlow::Stop) => return Ok(()),
                         Err(e) => {
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "GPU 管线中断，回退 CPU 路径（{e}）"
-                            )));
+                            // 运行期管线中断：环境性 → CPU 兜底 + 自动重试。
+                            let (msg, retry) = describe_gpu_failure(&e);
+                            let _ = tx.send_blocking(UiMessage::Status(msg));
+                            gpu_retry = retry;
                         }
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "GPU 管线不可用，回退 CPU 路径（{e}）"
-                    )));
+                    // 初始化即失败：环境性 → CPU 兜底 + 自动重试。
+                    let (msg, retry) = describe_gpu_failure(&e);
+                    let _ = tx.send_blocking(UiMessage::Status(msg));
+                    gpu_retry = retry;
                 }
             }
         }
@@ -924,6 +1011,7 @@ fn run_host_capture(
             ctx.clone(),
             tx,
             video_settings.clone(),
+            gpu_retry,
         )? {
             CaptureFlow::Reconfigure => continue,
             CaptureFlow::Stop => return Ok(()),
@@ -944,6 +1032,9 @@ fn host_cpu_loop(
     ctx: SessionContext,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
+    // GPU 环境性失败后的重试许可：true 时按 2s→30s 指数退避在后台探测 GPU，
+    // 探测成功即返回 Reconfigure 切回 GPU 管线（外层 run_host_capture 重建）。
+    gpu_retry: bool,
 ) -> Result<CaptureFlow> {
     let mut capturer = Capturer::new_for(settings.quality, settings.monitor_index)?;
     let mut encoder =
@@ -962,6 +1053,11 @@ fn host_cpu_loop(
         caps
     )));
     let mut preview_tick = 0u64;
+    // GPU 后台重试探测：仅在环境性失败进入本路径时激活；指数退避 2s→30s 封顶，
+    // 探测 = 完整初始化一遍 GPU 管线（成功即 Reconfigure 切回，失败管道丢弃，
+    // 下次继续——初始化成本 <100ms，对推流循环无感）。
+    let mut gpu_probe_due = Instant::now() + Duration::from_secs(2);
+    let mut gpu_probe_gap = Duration::from_secs(2);
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         if settings_changed(&video_settings, &settings) {
             let _ = tx.send_blocking(UiMessage::Status(
@@ -974,6 +1070,20 @@ fn host_cpu_loop(
                 "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
             ));
             return Ok(CaptureFlow::Stop);
+        }
+        if gpu_retry && Instant::now() >= gpu_probe_due {
+            #[cfg(windows)]
+            let gpu_back = start_gpu_pipe(&settings).is_ok();
+            #[cfg(not(windows))]
+            let gpu_back = false;
+            if gpu_back {
+                let _ = tx.send_blocking(UiMessage::Status(
+                    "GPU 环境已恢复（会话/驱动回到可用状态），切回 GPU 管线".into(),
+                ));
+                return Ok(CaptureFlow::Reconfigure);
+            }
+            gpu_probe_gap = (gpu_probe_gap * 2).min(Duration::from_secs(30));
+            gpu_probe_due = Instant::now() + gpu_probe_gap;
         }
         let t0 = Instant::now();
         let (rgba, w, h) = capture_cpu_frame(&mut capturer, &settings)?;
@@ -1102,7 +1212,10 @@ fn host_gpu_loop(
         caps
     )));
     let mut preview_tick = 0u64;
-    let mut last_gpu_output = Instant::now();
+    let mut frames_since_encode: u64 = 0;
+    let mut last_encode_out = Instant::now();
+    let mut last_texture_seen = Instant::now();
+    let mut idle_hint_sent = false;
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         if settings_changed(&video_settings, &settings) {
             let _ = tx.send_blocking(UiMessage::Status(
@@ -1110,10 +1223,13 @@ fn host_gpu_loop(
             ));
             return Ok(CaptureFlow::Reconfigure);
         }
-        if last_gpu_output.elapsed() >= Duration::from_secs(2) {
-            return Err(HermitixError::Capture(
-                "GPU 连续 2 秒未产出新帧（静止桌面或编码器不产出），切换 CPU".into(),
-            ));
+        // 编码器卡死判定：有帧进来却编码不出才算卡死。静止桌面 DuplicateOutput
+        // 本就周期性无帧（见 screen_activity 说明），frames_since_encode 不增长，
+        // 不会误触回退——这是 v0.3.0 修复「看静止画面被踢到 CPU」的根因点。
+        if gpu_encode_stuck(frames_since_encode, settings.fps, last_encode_out.elapsed()) {
+            return Err(HermitixError::Capture(format!(
+                "GPU 连续 {frames_since_encode} 帧无编码输出（编码器卡死），切换 CPU"
+            )));
         }
         if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
             let _ = tx.send_blocking(UiMessage::Status(
@@ -1123,9 +1239,23 @@ fn host_gpu_loop(
         }
         let t0 = Instant::now();
         let tex = match pipe.dx.frame_texture() {
-            Ok(Some(t)) => t,
+            Ok(Some(t)) => {
+                frames_since_encode += 1;
+                last_texture_seen = Instant::now();
+                idle_hint_sent = false;
+                t
+            }
             Ok(None) => {
-                std::thread::sleep(Duration::from_millis(3));
+                // 桌面静止（正常语义，非故障）：降频轮询省 CPU，仅提示一次。
+                if !idle_hint_sent
+                    && last_texture_seen.elapsed() >= Duration::from_secs(2)
+                {
+                    idle_hint_sent = true;
+                    let _ = tx.send_blocking(UiMessage::Status(
+                        "桌面静止，GPU 管线待机（不触发回退；画面变化即恢复推流）".into(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
             Err(e) => return Err(e),
@@ -1178,7 +1308,8 @@ fn host_gpu_loop(
         pipe.dx.release_frame();
         let used = t0.elapsed();
         if !media.is_empty() {
-            last_gpu_output = Instant::now();
+            frames_since_encode = 0;
+            last_encode_out = Instant::now();
             let payload = tag_payload(MediaKind::H264, &media);
             let (fid, chunk_n) = match sender.send_frame(&payload, target) {
                 Ok(v) => v,
@@ -1681,6 +1812,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gpu_failure_classification_separates_environmental_from_permanent() {
+        // 现场同源：DXGI 桌面复制在 RDP/锁屏/安全桌面下的拒绝访问。
+        let denied = HermitixError::Capture(
+            "适配器 0 输出 0 的 DuplicateOutput 失败: 拒绝访问。(0x80070005)".into(),
+        );
+        assert_eq!(
+            classify_gpu_failure(&denied),
+            GpuFailure::Environmental(
+                "RDP 远程会话/锁屏/安全桌面(UAC)下桌面复制被拒——回到本地控制台会话即恢复".into()
+            )
+        );
+        // 显卡驱动 TDR 重置/设备移除：可恢复。
+        let tdr = HermitixError::Capture("D3D11 设备已移除：0x887A0005".into());
+        assert_eq!(
+            classify_gpu_failure(&tdr),
+            GpuFailure::Environmental(
+                "显卡驱动重置(TDR)/设备移除——驱动恢复后自动切回 GPU".into()
+            )
+        );
+        // 枚举/设备创建失败与未知错误：永久，不自动重试。
+        let enum_err = HermitixError::Capture("枚举适配器 1 失败: 找不到适配器".into());
+        assert_eq!(
+            classify_gpu_failure(&enum_err),
+            GpuFailure::Permanent(
+                "非环境性失败——请检查设置页「显卡」选择与驱动，或改用 CPU 后端".into()
+            )
+        );
+        let unknown = HermitixError::Capture("GPU 转换器缺失".into());
+        assert_eq!(
+            classify_gpu_failure(&unknown),
+            GpuFailure::Permanent(
+                "非环境性失败——请检查设置页「显卡」选择与驱动，或改用 CPU 后端".into()
+            )
+        );
+    }
+
+    #[test]
+    fn gpu_failure_describe_maps_environmental_to_auto_retry() {
+        let denied = HermitixError::Capture("拒绝访问。(0x80070005)".into());
+        let (msg, retry) = describe_gpu_failure(&denied);
+        assert!(retry, "拒绝访问必须走 CPU 兜底 + 后台自动重试");
+        assert!(msg.contains("CPU 推流中，后台自动重试 GPU"), "msg={msg}");
+        let permanent = HermitixError::Capture("枚举适配器 0 失败".into());
+        let (_, retry) = describe_gpu_failure(&permanent);
+        assert!(!retry, "永久失败不得自动重试");
+    }
+
+    #[test]
+    fn gpu_encode_stuck_ignores_static_desktop() {
+        // 静止桌面：DuplicateOutput 周期性无帧（见 screen_activity 说明）——
+        // 帧计数不增长，绝不误判卡死（v0.3.0 修复的核心误报场景）。
+        assert!(!gpu_encode_stuck(0, 30, Duration::from_secs(600)));
+        assert!(!gpu_encode_stuck(5, 30, Duration::from_secs(600)));
+        // 真卡死：有帧无编码输出。
+        assert!(gpu_encode_stuck(200, 30, Duration::from_secs(5)));
+        // 阈值下限 90 帧：帧数不够不算。
+        assert!(!gpu_encode_stuck(50, 60, Duration::from_secs(5)));
+        // 时间未到 3s 也不算（刚启动/编码间歇）。
+        assert!(!gpu_encode_stuck(200, 30, Duration::from_secs(2)));
+        // 高 fps 下限仍是 90 帧：120fps 下 3×120=360，89 帧不算、360 帧算。
+        assert!(!gpu_encode_stuck(359, 120, Duration::from_secs(4)));
+        assert!(gpu_encode_stuck(360, 120, Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn session_kind_is_readable_and_nonempty() {
+        let kind = crate::winsession::session_kind();
+        assert!(!kind.is_empty());
+        assert!(
+            kind.contains("控制台") || kind.contains("RDP") || kind.contains("安全桌面"),
+            "kind={kind}"
+        );
+    }
+
+    #[test]
     fn video_settings_carry_monitor_index_from_config() {
         let mut cfg = Config::default();
         assert_eq!(VideoSettings::from(&cfg).monitor_index, 0);
@@ -1815,7 +2021,12 @@ mod tests {
     fn port_48010_busy() -> bool {
         // 必须与 start_host 的 bind 目标一致（0.0.0.0）：探测 127.0.0.1 在
         // Windows 上会被允许与通配地址共存，漏过正在运行的实例。
-        std::net::UdpSocket::bind("0.0.0.0:48010").is_err()
+        // TCP 也要探：Windows 上对 0.0.0.0:48010 的 TCP 监听会让随后同端口的
+        // UDP bind 失败（WSAEADDRINUSE，跨协议怪相，实测复现）——只探 UDP 会漏判。
+        if std::net::UdpSocket::bind("0.0.0.0:48010").is_err() {
+            return true;
+        }
+        std::net::TcpListener::bind("0.0.0.0:48010").is_err()
     }
 
     /// 等待并命中首个满足条件的阶段消息；等待期间产生的旧帧会被消费掉

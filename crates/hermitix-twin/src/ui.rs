@@ -12,6 +12,7 @@
 
 use crate::logsink::{self, LogLevel};
 use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
+use crate::tray::TrayHandle;
 use crate::updater::{self, UpdatePhase};
 use gtk4::prelude::*;
 use gtk4::{
@@ -119,6 +120,12 @@ struct App {
     log_sash_guard: Cell<bool>,
     /// 持久化代际：拖动停顿 800ms 后才写配置（防每像素一次磁盘写）。
     log_save_gen: Cell<u64>,
+
+    // ---- 主窗口与系统托盘 ----
+    /// 主窗口引用：关闭按钮→隐藏窗口驻留托盘、托盘→恢复窗口都要用它。
+    win: ApplicationWindow,
+    /// 系统托盘句柄（None = 未启用或启动失败；关闭按钮退化为任务栏最小化）。
+    tray: RefCell<Option<TrayHandle>>,
 }
 
 type AppRef = Rc<App>;
@@ -267,6 +274,8 @@ pub fn build(app: &Application, config: Config) {
         log_pos_collapsed: Cell::new(0),
         log_sash_guard: Cell::new(false),
         log_save_gen: Cell::new(0),
+        win: win.clone(),
+        tray: RefCell::new(None),
     });
     app.host_audio.set_active(audio_enabled.get());
     app.client_audio.set_active(audio_enabled.get());
@@ -431,17 +440,8 @@ pub fn build(app: &Application, config: Config) {
     let a_quit = app.clone();
     let act_quit = gio::SimpleAction::new("quit", None);
     act_quit.connect_activate(move |_, _| {
-        // 去抖未到期就退出时为防丢高度，这里同步落盘。
-        write_log_panel_height(&a_quit);
-        a_quit.stop_session();
-        if let Some(gapp) = a_quit
-            .stack
-            .root()
-            .and_then(|root| root.downcast::<gtk4::Window>().ok())
-            .and_then(|window| window.application())
-        {
-            gapp.quit();
-        }
+        // 统一退出路径：落盘日志高度 → 停会话 → 拆托盘 → 退出 GApplication。
+        a_quit.exit_app();
     });
     actions.add_action(&act_quit);
     win.insert_action_group("win", Some(&actions));
@@ -476,6 +476,9 @@ pub fn build(app: &Application, config: Config) {
     updater::prune_staging();
     app.spawn_update_thread();
 
+    // ---- 系统托盘（配置开启时：关闭按钮 → 隐藏窗口 + 通知区域图标）----
+    app.reconfigure_tray();
+
     // ---- 设备发现定时器（客户端页可见且 auto_discover 时生效；进程内 mdns-sd）----
     let app_disc = app.clone();
     glib::timeout_add_local(
@@ -494,14 +497,27 @@ pub fn build(app: &Application, config: Config) {
     {
         let app = app.clone();
         win.connect_close_request(move |win| {
-            if app.config.borrow().minimize_on_close {
-                // 阻止默认销毁：串流线程与进程继续运行，窗口仍保留在任务栏。
-                win.minimize();
+            let cfg = app.config.borrow();
+            if cfg.minimize_on_close {
+                if cfg.minimize_to_tray && app.tray_active() {
+                    // 隐藏窗口 + 托盘驻留：串流线程/发现/更新全部继续运行。
+                    // 注意与 win.minimize() 的区别：任务栏不留条目，入口只剩托盘图标。
+                    win.set_visible(false);
+                    logsink::push_ui(
+                        LogLevel::Info,
+                        "已最小化到通知区域（托盘）；左键图标或右键菜单恢复窗口",
+                    );
+                } else {
+                    // 未启用/启动失败：退化为任务栏最小化（原行为）。
+                    win.minimize();
+                }
                 glib::Propagation::Stop
             } else {
                 // 真正退出路径：同步落盘日志面板高度（去抖定时器等不到）。
+                drop(cfg);
                 write_log_panel_height(&app);
                 app.stop_session();
+                app.shutdown_tray();
                 glib::Propagation::Proceed
             }
         });
@@ -773,6 +789,77 @@ impl App {
         self.client_error.set_text(&format!("{prefix} {msg}"));
     }
 
+    // ---- 系统托盘（关闭按钮最小化到通知区域）----
+
+    /// 当前托盘是否可用（已启动；启动失败=None 时关闭按钮退化为任务栏最小化）。
+    fn tray_active(&self) -> bool {
+        self.tray.borrow().is_some()
+    }
+
+    /// 请求托盘线程拆除图标并退出（幂等；真正退出与设置关闭托盘时调用）。
+    fn shutdown_tray(&self) {
+        if let Some(h) = self.tray.borrow_mut().take() {
+            h.shutdown();
+        }
+    }
+
+    /// 按当前配置启停托盘（build 启动时与设置页保存后调用）。
+    /// tx 来自 app.tx（主线程消息泵入站通道），托盘事件经它回到 UI。
+    fn reconfigure_tray(&self) {
+        let (minimize_on_close, to_tray) = {
+            let cfg = self.config.borrow();
+            (cfg.minimize_on_close, cfg.minimize_to_tray)
+        };
+        let tx = self.tx.borrow().clone();
+        let Some(tx) = tx else { return };
+        let mut tray = self.tray.borrow_mut();
+        if minimize_on_close && to_tray {
+            if tray.is_none() {
+                *tray = TrayHandle::start(tx);
+                if tray.is_some() {
+                    logsink::push_ui(LogLevel::Info, "托盘图标已启用：关闭按钮将最小化到通知区域");
+                } else {
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        "托盘图标启动失败，关闭按钮退化为最小化到任务栏",
+                    );
+                }
+            }
+        } else if tray.is_some() {
+            // take 后显式 shutdown：立即 NIM_DELETE，别等进程退出让 explorer 残留图标。
+            if let Some(h) = tray.take() {
+                h.shutdown();
+            }
+            drop(tray);
+            // 关闭托盘形态时把窗口放回可见：避免用户停用托盘后找不到窗口。
+            self.win.set_visible(true);
+            self.win.present();
+        }
+    }
+
+    /// 从托盘恢复主窗口（托盘线程 → UiMessage::TrayShow → 主线程执行）。
+    fn restore_from_tray(&self) {
+        self.win.set_visible(true);
+        self.win.unminimize();
+        self.win.present();
+    }
+
+    /// 真正退出应用（菜单「退出」/托盘「退出」共用）：同步落盘 → 停会话 →
+    /// 拆托盘 → 退出 GApplication。
+    fn exit_app(&self) {
+        write_log_panel_height(self);
+        self.stop_session();
+        self.shutdown_tray();
+        if let Some(gapp) = self
+            .stack
+            .root()
+            .and_then(|root| root.downcast::<gtk4::Window>().ok())
+            .and_then(|window| window.application())
+        {
+            gapp.quit();
+        }
+    }
+
     // ---- 自动更新（impl App 方法）----
 
     /// （重）启动周期检查线程：停旧起新；interval=0 表示仅手动（线程即退）。
@@ -1005,6 +1092,15 @@ impl App {
                     self.host_detail.set_text(&format!("⚠ {e}"));
                 }
             }
+            UiMessage::TrayShow => {
+                // 托盘图标恢复：窗口不可见时 set_visible + present 才有前台效果；
+                // 最小化态先 unminimize 再 present（缺 unminimize 时仅闪一下托盘）。
+                self.restore_from_tray();
+            }
+            UiMessage::TrayQuit => {
+                // 托盘「退出」与菜单「退出」同一路径：落盘/停会话/拆托盘/退出。
+                self.exit_app();
+            }
             UiMessage::Frame(_fid, bgra, w, h) => {
                 *self.video_size.borrow_mut() = (w as f64, h as f64);
                 // 按页路由：主机页收的是本机预览帧（runtime 约 1/秒回读），
@@ -1033,7 +1129,7 @@ impl App {
 }
 
 /// 把当前日志面板高度写入配置（保存失败仅记日志，不阻断交互/退出）。
-fn write_log_panel_height(app: &AppRef) {
+fn write_log_panel_height(app: &App) {
     let height = app.log_height.get();
     app.config.borrow_mut().log_panel_height = height;
     if let Err(e) = app.config.borrow().save() {
@@ -2057,9 +2153,19 @@ fn open_settings(app: &AppRef) {
     let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
     single_check.set_active(cfg.single_instance);
     form.append(&single_check);
-    let close_check = CheckButton::with_label("点关闭按钮最小化到任务栏（菜单退出仍真正退出）");
-    close_check.set_active(cfg.minimize_on_close);
-    form.append(&close_check);
+let close_check = CheckButton::with_label("点关闭按钮最小化而非退出（菜单「退出」仍真正退出）");
+close_check.set_active(cfg.minimize_on_close);
+form.append(&close_check);
+// 托盘开关：最小化去向通知区域（托盘小图标）而非任务栏；关闭时置灰。
+let tray_check = CheckButton::with_label("最小化到任务栏通知区域（托盘小图标，左键恢复/右键菜单）");
+tray_check.set_active(cfg.minimize_to_tray);
+tray_check.set_sensitive(cfg.minimize_on_close);
+form.append(&tray_check);
+{
+    // 关掉「最小化而非退出」时托盘选项没有意义：联动置灰。
+    let tray_ref = tray_check.clone();
+    close_check.connect_toggled(move |c| tray_ref.set_sensitive(c.is_active()));
+}
 
     let jitter_row = Box::new(Orientation::Horizontal, 8);
     let jitter_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 10.0);
@@ -2163,6 +2269,7 @@ fn open_settings(app: &AppRef) {
                     cfg.auto_discover = disc_check.is_active();
                     cfg.single_instance = single_check.is_active();
                     cfg.minimize_on_close = close_check.is_active();
+                    cfg.minimize_to_tray = tray_check.is_active();
                     cfg.jitter_ms = jitter_ms;
                     cfg.update_interval_hours = update_interval_hours;
                     cfg.auto_download = auto_dl_check.is_active();
@@ -2173,6 +2280,8 @@ fn open_settings(app: &AppRef) {
                     runtime.set_video_settings(video);
                     runtime.set_audio_jitter_ms(jitter_ms);
                 }
+                // 托盘形态按新开关即时启停（关托盘时顺带把隐藏的窗口放回可见）。
+                app.reconfigure_tray();
                 logsink::push_ui(LogLevel::Info, "设置已保存（活动会话内热生效）");
                 app.host_audio.set_active(app.config.borrow().audio_enabled);
                 app.client_audio
