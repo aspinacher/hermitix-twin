@@ -1,6 +1,6 @@
 # Hermitix Twin UI 手动验收清单（v0.2.0 交互）
 
-> 当前验收制品：`dist/hermitix-twin-v0.3.5-win64-portable.zip`（v0.3.5 观看沉浸模式版：全屏/无边框窗口 + F11/ESC/☰ 菜单切换 + 离页自动还原 + 连接后自动进入设置项；更新 404 报障可读化 + 发布页出口。v0.3.4 Tier2 转换链根因修复版：VP 源矩形空渲染修复 + 纯色质检双链采样；v0.3.3 GPU 三层证据闭环：虚拟显示驱动名称识别 + 启动试采验证 + 运行期 8s 纯色自动改选 + 本机预览纯色诊断，39 文件）。完整解压后进入 `hermitix-twin-0.3.5-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
+> 当前验收制品：`dist/hermitix-twin-v0.3.7-win64-portable.zip`（v0.3.7 向日葵式首屏版：左侧导航[远程协助/设备/投屏·副屏/设置] + 远程协助双卡 + 设备页，见 D39～D42。v0.3.5 观看沉浸模式版：全屏/无边框窗口 + F11/ESC/☰ 菜单切换 + 离页自动还原 + 连接后自动进入设置项；更新 404 报障可读化 + 发布页出口。v0.3.4 Tier2 转换链根因修复版：VP 源矩形空渲染修复 + 纯色质检双链采样；v0.3.3 GPU 三层证据闭环：虚拟显示驱动名称识别 + 启动试采验证 + 运行期 8s 纯色自动改选 + 本机预览纯色诊断，39 文件）。完整解压后进入 `hermitix-twin-0.3.7-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
 > 自动验证基线：全 workspace 130/130；真实 Runtime 闭环验证无效 GPU 自动回退 CPU、主机预览与客户端非全黑首帧、原客户端不重新握手收到热更新后的 640×360 画面、**观看中断线自动重连**；真实 Media Foundation 回环覆盖 320×240 → 640×360。ZIP 校验结果与 SHA-256 见文末“本轮制品记录”。
 > **v0.2.7 待真人验收项**：两台 Windows 执行 B3/B4/B9、C3/C9/C10 和 D6～D13，确认跨机首帧、发现列表稳定性、实体 GPU 选择、设置交互、按键远端注入和窗口行为；同时回归 B7/B8/C8/D5。观看中断线后的自动重连仍未实现。
 > **v0.2.8 新增待验收项**：A5（启动只出现一个窗口——此前发布 exe 为 CONSOLE 子系统，会额外弹一个控制台窗口，已修）、D14～D16（底部状态栏与日志面板：默认折叠、可手动展开/收起，按级别着色并自动滚到底）。
@@ -168,3 +168,14 @@
 - SHA-256：`ddbf391a29f36ada577584695fb43b3129d551e3cf2dbd608aa4da4395c1c925`。
 - MSI：`dist/hermitix-twin-v0.2.8-x64.msi`（12,390,400 bytes；Manufacturer `aspinacher (一颗菠菜)`；Package Codepage 65001 UTF-8；UpgradeCode 未变）。**未签名**（SmartScreen 提示属预期，RK-05 待证书）。v0.2.8 Release 已上线（Gitee id 1381981，zip+MSI 双附件，匿名复核 sha 一致，manifest 前推 latest=0.2.8）。
 - 未覆盖：两台 Windows 跨机首帧/发现稳定性、B3/B4/B9、C3/C9/C10、D 区新版（D6 显示器下拉/D14～D16 日志面板）、B7/B8/C8/D5 真人验收、Tier1 D3D-aware 实体 GPU、远端按键注入。自动测试不能替代这些硬件/GTK 验收。
+
+## 本轮制品记录（v0.3.7，2026-11-29）
+
+- 文件：`dist/hermitix-twin-v0.3.7-win64-portable.zip`（v0.3.7 向日葵式首屏版）
+- 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.7-win64/`（打包时断言）。
+- ZIP 大小：16,086,701 bytes。
+- SHA-256：`0182cbca2cf304b19761120e6823954a535b2dde584b15014a20e404c05c04f5`。
+- MSI：`dist/hermitix-twin-v0.3.7-x64.msi`（12,533,760 bytes；per-user、可选安装位置；未签名，RK-05 待证书；ProductCode {0FAD1EAE-41DF-4579-B1DF-AF2D8F7A7548} 存证 packaging/windows/product_code.txt，UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变；SHA-256 `96acc8adc7e2bb2b8d0b298dc64168aa7ae17df911698db1cbb7fbf400937a3d`）。
+- 状态：tag v0.3.7 与 main 已推 gitee（e785d5e）；manifest latest=0.3.7；Gitee Release 附件上传待 GITEE_TOKEN（发布说明 dist/releases/v0.3.7.md）。
+- 本版特有验证：全 workspace **180/180**（live 网络项 ignored）；`cargo build --all-targets` 零警告；release exe 启动冒烟通过（主窗口标题 Hermitix Twin）。
+- 未覆盖（自动测试不可替代）：D39～D42 向日葵式首屏 GTK 真人走查、双机首帧/发现稳定性、Tier1 D3D-aware 实体 GPU、远端按键注入、git 历史 spinach 旧署名重写（用户暂不重写）。
