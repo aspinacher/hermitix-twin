@@ -9,7 +9,7 @@
 #   - 全程不硬编码任何凭据；Gitee 私人令牌只从环境变量 GITEE_TOKEN 读取。
 #   - 未设 GITEE_TOKEN 时：本地产物（bundle/zip/manifest/发布记录）照常生成，
 #     打印手工上传步骤后以 42 退出——不会碰远端。
-#   - 远端操作仅两件：推送 git（tag + master）与创建/上传 Release。
+#   - 远端操作仅两件：推送 git（tag + main）与创建/上传 Release。
 #
 # 用法：
 #   scripts/release.sh                  # 本地全流程 + 有 token 才发布
@@ -26,7 +26,7 @@ cd "$ROOT"
 
 OWNER=aspinacher
 REPO=hermitix-twin
-BRANCH=master
+BRANCH=main
 STAGE_LOCAL_EXIT=42
 
 # 远端判定：RELEASE_REMOTE 优先，否则按 origin → gitee → aspinacher 取第一个存在的。

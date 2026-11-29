@@ -12,7 +12,7 @@ use std::time::Duration;
 /// 清单固定来源：仓库 `dist/manifest.json`（git raw 302 后匿名可读，
 /// ureq 默认跟随跳转；内容与 Release 附件中的 manifest 保持同步）。
 pub const MANIFEST_URL: &str =
-    "https://gitee.com/aspinacher/hermitix-twin/raw/master/dist/manifest.json";
+    "https://gitee.com/aspinacher/hermitix-twin/raw/main/dist/manifest.json";
 
 /// 版本清单（schema = 1）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
