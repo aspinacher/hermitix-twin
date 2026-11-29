@@ -939,4 +939,25 @@ mod tests {
         assert!(staging.join(EXE_NAME).exists() && staging.join("README.txt").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// 真实发布包冒烟（仅本机有 dist/ 制品时运行；反斜杠条目来自 Compress-Archive）。
+    /// 若失败，说明 zip crate 吃不下非标准分隔符——extract_zip 需要加名字规整。
+    #[test]
+    fn extract_real_published_zip_with_backslash_entries() {
+        let zip_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../dist/hermitix-twin-v0.2.7-win64-portable.zip");
+        if !zip_path.exists() {
+            eprintln!("跳过：无本地发布包（非发布机）");
+            return;
+        }
+        let dest = std::env::temp_dir().join("hermitix-update-extract-check");
+        let _ = std::fs::remove_dir_all(&dest);
+        extract_zip(&zip_path, &dest).expect("必须能解压真实发布包");
+        // flatten 后 hermitix-twin.exe 必须在暂存根（修复 zip 根目录错位的兼容路径）。
+        assert!(
+            dest.join(EXE_NAME).exists(),
+            "解压+提升后暂存根必须含 {EXE_NAME}"
+        );
+        let _ = std::fs::remove_dir_all(&dest);
+    }
 }

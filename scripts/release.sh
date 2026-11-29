@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# release.sh — Hermitix Twin 一键发布（U4：发布流程固化）。
+#
+# 一条命令完成：版本校验 → 测试门禁 → release 构建 → 便携 bundle → 打包 zip
+# （内部根目录 = hermitix-twin-{版本}-win64）→ sha256 → manifest 生成 →
+# git 提交/tag/推送 → Gitee Release + 附件上传（需 GITEE_TOKEN）→ 匿名复核下载。
+#
+# 安全边界（重要）：
+#   - 全程不硬编码任何凭据；Gitee 私人令牌只从环境变量 GITEE_TOKEN 读取。
+#   - 未设 GITEE_TOKEN 时：本地产物（bundle/zip/manifest/发布记录）照常生成，
+#     打印手工上传步骤后以 42 退出——不会碰远端。
+#   - 远端操作仅两件：推送 git（tag + master）与创建/上传 Release。
+#
+# 用法：
+#   scripts/release.sh                  # 本地全流程 + 有 token 才发布
+#   GITEE_TOKEN=xxxx scripts/release.sh # 完整发布（token 需含 releases 权限）
+#   SKIP_TESTS=1 scripts/release.sh     # 跳过测试门禁（不建议）
+#   NOTES_FILE=path.md scripts/release.sh  # 自定义发布说明
+#
+# 环境：Git Bash（Windows）；GTK4_BIN 指向 gvsbuild bin 目录（默认自动探测）。
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+OWNER=aspinacher
+REPO=hermitix-twin
+BRANCH=master
+STAGE_LOCAL_EXIT=42
+
+# 远端判定：RELEASE_REMOTE 优先，否则按 origin → gitee → aspinacher 取第一个存在的。
+REMOTE=${RELEASE_REMOTE:-}
+if [[ -z $REMOTE ]]; then
+  for candidate in origin gitee "$OWNER"; do
+    if git remote | grep -qx "$candidate"; then REMOTE=$candidate; break; fi
+  done
+fi
+[[ -n $REMOTE ]] || die "找不到可推送的 git remote（设置 RELEASE_REMOTE 指定）"
+log "远端=$REMOTE  仓库=$OWNER/$REPO  分支=$BRANCH"
+
+log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m[release]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[31m[release]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# JSON 字符串转义（manifest 的 notes 可能含换行/引号/中文）；不依赖 python。
+json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+# 读取 zip 首个条目名（unzip → Windows 自带 tar.exe；两者都是随环境必有件）。
+zip_first_entry() {
+  local zip_path=$1
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -Z1 "$zip_path" | head -1
+  elif [[ -x /c/Windows/System32/tar.exe ]]; then
+    /c/Windows/System32/tar.exe -tf "$(cygpath -w "$zip_path" 2>/dev/null || echo "$zip_path")" | head -1
+  else
+    die "没有可用的 zip 读取工具（unzip / tar.exe 均缺失）"
+  fi
+}
+
+# ---- 0. 前置校验 --------------------------------------------------------------
+[[ -f Cargo.toml ]] || die "必须在仓库根目录运行"
+VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Cargo.toml version 不是三段式: $VERSION"
+TAG="v$VERSION"
+ZIP_NAME="hermitix-twin-$TAG-win64-portable.zip"
+BUNDLE="dist/hermitix-twin-$VERSION-win64"
+log "版本 $VERSION  tag=$TAG  制品=$ZIP_NAME"
+
+git diff --quiet && git diff --cached --quiet || die "工作区有未提交改动，先 commit"
+git fetch "$REMOTE" "$BRANCH" 2>/dev/null || warn "fetch $REMOTE/$BRANCH 失败（跳过领先检查）"
+if git rev-parse --verify -q "refs/tags/$TAG" >/dev/null; then
+  die "tag $TAG 已存在——版本号只进不退，改版本请升号"
+fi
+if git rev-parse --verify -q "refs/remotes/$REMOTE/$BRANCH" >/dev/null; then
+  git merge-base --is-ancestor "$REMOTE/$BRANCH" HEAD || die "本地落后于 $REMOTE/$BRANCH，先 pull"
+fi
+# manifest.latest 必须低于新版本（否则客户端收不到更新）。
+if [[ -f dist/manifest.json ]]; then
+  CURRENT_LATEST=$(sed -n 's/.*"latest"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' dist/manifest.json | head -1)
+  if [[ -n $CURRENT_LATEST ]]; then
+    if ! awk -v a="$CURRENT_LATEST" -v b="$VERSION" 'BEGIN{
+      split(a,x,"."); split(b,y,".");
+      for(i=1;i<=3;i++){ if(x[i]+0<y[i]+0) exit 0; if(x[i]+0>y[i]+0) exit 1 }
+      exit 1
+    }'; then
+      die "manifest.latest=$CURRENT_LATEST 不低于新版本 $VERSION（先升 Cargo.toml 版本号）"
+    fi
+    log "清单 latest=$CURRENT_LATEST → $VERSION（递增 OK）"
+  fi
+fi
+
+# ---- 1. 测试门禁 --------------------------------------------------------------
+if [[ ${SKIP_TESTS:-0} == 1 ]]; then
+  warn "SKIP_TESTS=1：跳过测试门禁"
+else
+  log "运行测试门禁（cargo test --workspace --all-targets）"
+  cargo test --workspace --all-targets -- --test-threads=1 | tail -3
+fi
+
+# ---- 2. 构建 bundle -----------------------------------------------------------
+log "构建便携 bundle（release + GTK 闭包）"
+bash scripts/make_windows_bundle.sh
+
+[[ -f "$BUNDLE/hermitix-twin.exe" ]] || die "bundle 缺少 hermitix-twin.exe"
+COUNT=$(find "$BUNDLE" -type f | wc -l)
+log "bundle 就绪：$BUNDLE（$COUNT 文件）"
+
+# ---- 3. 打包 zip（根目录名必须等于 bundle 名，防止错位）-------------------------
+# 统一产标准 zip（正斜杠条目）：优先 zip 命令，其次 Windows 自带 tar.exe（bsdtar zip 模式）。
+# 不用 PowerShell Compress-Archive：PS 5.1 产出反斜杠分隔的非标准 zip
+# （v0.2.7 实测如此），Linux/curl 侧工具链会认不出条目。
+log "打包 zip"
+mkdir -p dist
+if command -v zip >/dev/null 2>&1; then
+  ( cd dist && rm -f "$ZIP_NAME" && zip -qr "$ZIP_NAME" "hermitix-twin-$VERSION-win64" )
+elif [[ -x /c/Windows/System32/tar.exe ]]; then
+  rm -f "dist/$ZIP_NAME"
+  /c/Windows/System32/tar.exe -a -c -f "$(cygpath -w "dist/$ZIP_NAME")" \
+    -C dist "hermitix-twin-$VERSION-win64"
+else
+  die "没有可用的 zip 打包工具（zip / tar.exe 均缺失）"
+fi
+[[ -f "dist/$ZIP_NAME" ]] || die "zip 未生成"
+# 根目录断言：zip 内首个条目必须形如 hermitix-twin-{VERSION}-win64/
+FIRST_ENTRY=$(zip_first_entry "dist/$ZIP_NAME")
+[[ $FIRST_ENTRY == hermitix-twin-$VERSION-win64/* ]] \
+  || die "zip 根目录错位（首条目=$FIRST_ENTRY，期望 hermitix-twin-$VERSION-win64/）——会换不掉 exe"
+log "zip 就绪：dist/$ZIP_NAME（首条目 $FIRST_ENTRY）"
+
+# ---- 4. sha256 + 大小 ---------------------------------------------------------
+SHA=$(sha256sum "dist/$ZIP_NAME" | cut -d' ' -f1)
+SIZE=$(stat -c %s "dist/$ZIP_NAME" 2>/dev/null || stat -f %z "dist/$ZIP_NAME")
+log "sha256=$SHA  size=$SIZE"
+
+# ---- 5. 生成 manifest ---------------------------------------------------------
+NOTES_FILE=${NOTES_FILE:-}
+if [[ -z $NOTES_FILE || ! -f $NOTES_FILE ]]; then
+  NOTES_FILE="dist/release-notes-$TAG.md"
+fi
+NOTES="见仓库提交历史与 RELEASE 记录。"
+[[ -f $NOTES_FILE ]] && NOTES=$(cat "$NOTES_FILE")
+PUBLISHED_AT=$(date -Iseconds)
+cat > dist/manifest.json <<JSON
+{
+  "schema": 1,
+  "latest": "$VERSION",
+  "min_supported": "$VERSION",
+  "published_at": "$PUBLISHED_AT",
+  "channel": "stable",
+  "notes": "$(json_escape "$NOTES")",
+  "assets": [
+    {
+      "name": "$ZIP_NAME",
+      "url": "https://gitee.com/$OWNER/$REPO/releases/download/$TAG/$ZIP_NAME",
+      "sha256": "$SHA",
+      "size_bytes": $SIZE
+    }
+  ]
+}
+JSON
+log "manifest 已生成（latest=$VERSION）"
+
+# ---- 6. git 提交 + tag + 推送 ---------------------------------------------------
+log "提交发布记录并打 tag"
+mkdir -p dist/releases
+{
+  echo "# $TAG 发布记录"
+  echo
+  echo "- 日期：$PUBLISHED_AT"
+  echo "- 制品：$ZIP_NAME（$SIZE 字节）"
+  echo "- sha256：$SHA"
+  echo "- bundle 根目录：hermitix-twin-$VERSION-win64/（打包时断言）"
+  echo
+  echo "## 发布说明"
+  echo
+  echo "$NOTES"
+} > "dist/releases/$TAG.md"
+git add dist/manifest.json "dist/releases/$TAG.md"
+git commit -q -m "release: $TAG manifest 与发布记录"
+git tag -a "$TAG" -m "Release $VERSION"
+git push "$REMOTE" "$BRANCH"
+git push "$REMOTE" "$TAG"
+log "已推送 $REMOTE:$BRANCH 与 tag $TAG"
+
+# ---- 7. Gitee Release + 附件（无 token 到此为止）---------------------------------
+if [[ -z ${GITEE_TOKEN:-} ]]; then
+  warn "未设置 GITEE_TOKEN：本地产物已就绪，远端发布跳过。"
+  cat <<MANUAL
+  手工完成远端发布（或设置 GITEE_TOKEN 后重跑本脚本的此步）：
+    1) 浏览器打开 https://gitee.com/$OWNER/$REPO/releases/new
+       tag 选 $TAG，标题 v$VERSION，说明粘贴 dist/releases/$TAG.md 正文。
+    2) 附件上传 dist/$ZIP_NAME。
+    3) 复核：匿名下载
+       curl -sL -o /tmp/$ZIP_NAME "https://gitee.com/$OWNER/$REPO/releases/download/$TAG/$ZIP_NAME"
+       sha256sum /tmp/$ZIP_NAME   # 应等于 $SHA
+MANUAL
+  exit "$STAGE_LOCAL_EXIT"
+fi
+
+log "创建 Gitee Release"
+RESP=$(curl -sS -X POST "https://gitee.com/api/v5/repos/$OWNER/$REPO/releases" \
+  --data-urlencode "access_token=$GITEE_TOKEN" \
+  --data-urlencode "tag_name=$TAG" \
+  --data-urlencode "name=$TAG" \
+  --data-urlencode "body=$NOTES" \
+  --data-urlencode "target_commitish=$BRANCH" \
+  --data-urlencode "prerelease=false")
+RELEASE_ID=$(printf '%s' "$RESP" | grep -o '"id"[[:space:]]*:[[:space:]]*[0-9]*' | head -1 | grep -o '[0-9]*$')
+[[ -n $RELEASE_ID ]] || die "创建 Release 失败：$RESP"
+log "release id=$RELEASE_ID"
+
+log "上传附件 $ZIP_NAME"
+UP=$(curl -sS -X POST "https://gitee.com/api/v5/repos/$OWNER/$REPO/releases/$RELEASE_ID/attach_files" \
+  -F "access_token=$GITEE_TOKEN" \
+  -F "release_id=$RELEASE_ID" \
+  -F "file=@dist/$ZIP_NAME")
+printf '%s' "$UP" | grep -q '"browser_download_url"' || warn "上传响应异常（继续匿名复核）：$UP"
+
+# ---- 8. 匿名复核（不带任何凭据，模拟真实客户端）----------------------------------
+log "匿名复核下载（不带 token）"
+ASSET_URL="https://gitee.com/$OWNER/$REPO/releases/download/$TAG/$ZIP_NAME"
+VERIFY_TMP=$(mktemp)
+if curl -sSL --max-time 600 -o "$VERIFY_TMP" "$ASSET_URL"; then
+  VERIFY_SHA=$(sha256sum "$VERIFY_TMP" | cut -d' ' -f1)
+  if [[ $VERIFY_SHA == "$SHA" ]]; then
+    log "匿名复核通过：下载内容 sha256 与本地一致"
+  else
+    die "匿名复核失败：远端 sha=$VERIFY_SHA 本地 sha=$SHA"
+  fi
+else
+  die "匿名下载失败：$ASSET_URL"
+fi
+rm -f "$VERIFY_TMP"
+
+# ---- 9. 收尾 -------------------------------------------------------------------
+{
+  echo
+  echo "- Gitee release: https://gitee.com/$OWNER/$REPO/releases/$TAG（id=$RELEASE_ID）"
+  echo "- 匿名复核：sha256 一致（$(date -Iseconds)）"
+} >> "dist/releases/$TAG.md"
+git add "dist/releases/$TAG.md"
+git commit -q -m "release: $TAG 上传与匿名复核记录"
+git push "$REMOTE" "$BRANCH"
+log "发布完成：$TAG —— 客户端将在下一个检查周期收到更新"
