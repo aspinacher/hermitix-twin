@@ -206,8 +206,11 @@ pub enum UpdatePhase {
     Downloading { recv: u64, total: u64 },
     /// 下载完成，正在做 SHA-256 校验。
     Verifying,
-    /// 已下载并校验通过，暂存就绪（等 U3 的退出-替换-重启应用）。
-    Staged { latest: String },
+    /// 已下载并校验通过，暂存就绪（dir = 解压后的 staging 目录，等 U3 的退出-替换-重启应用）。
+    Staged {
+        latest: String,
+        dir: std::path::PathBuf,
+    },
     /// 失败（中文原因，直接展示给用户）。
     Failed { reason: String },
 }
@@ -233,7 +236,7 @@ impl UpdatePhase {
                 }
             }
             UpdatePhase::Verifying => "正在校验完整性…".into(),
-            UpdatePhase::Staged { latest } => {
+            UpdatePhase::Staged { latest, .. } => {
                 format!("v{latest} 已下载并通过校验，暂存就绪")
             }
             UpdatePhase::Failed { reason } => format!("更新失败：{reason}"),
@@ -297,7 +300,10 @@ pub fn download_and_verify(
         let _ = std::fs::remove_dir_all(&staging);
     }
     extract_zip(&dest, &staging)?;
-    on_phase(UpdatePhase::Staged { latest: latest_of(&asset.name) });
+    on_phase(UpdatePhase::Staged {
+        latest: latest_of(&asset.name),
+        dir: staging.clone(),
+    });
     Ok(staging)
 }
 
@@ -324,8 +330,362 @@ fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<()>
     archive
         .extract(dest)
         .map_err(|e| HermitixError::Config(format!("解压到 {} 失败: {e}", dest.display())))?;
+    flatten_single_root(dest)?;
     Ok(())
 }
+
+/// 若暂存目录只有一个子目录（发布 zip 根目录带版本名，如 `hermitix-twin-0.1.0-win64/`），
+/// 把该子目录的内容提升为暂存根——否则 helper 的 robocopy 只会多复制一层目录、换不掉 exe。
+fn flatten_single_root(staging: &std::path::Path) -> Result<()> {
+    use hermitix_core::HermitixError;
+    let entries: Vec<_> = std::fs::read_dir(staging)
+        .map_err(|e| HermitixError::Config(format!("读取暂存目录失败: {e}")))?
+        .filter_map(|entry| entry.ok())
+        .collect();
+    if entries.len() != 1 {
+        return Ok(());
+    }
+    let only = entries[0].path();
+    if !only.is_dir() {
+        return Ok(());
+    }
+    // 先把唯一子目录移出暂存区，再清掉暂存区、移回并改名（ Windows 上 rename 不能父子互换）。
+    let lifted = staging.with_extension("lift-tmp");
+    let _ = std::fs::remove_dir_all(&lifted);
+    std::fs::rename(&only, &lifted)
+        .map_err(|e| HermitixError::Config(format!("提升暂存根目录失败: {e}")))?;
+    std::fs::remove_dir_all(staging)
+        .map_err(|e| HermitixError::Config(format!("清理旧暂存目录失败: {e}")))?;
+    std::fs::rename(&lifted, staging)
+        .map_err(|e| HermitixError::Config(format!("回填暂存根目录失败: {e}")))?;
+    log_event("info", "暂存 zip 根目录为单层版本目录，已提升为暂存根");
+    Ok(())
+}
+
+// ================================================================ U3：应用与回滚
+
+/// 可执行文件名（helper 等待退出/ relaunch 的目标）。
+pub const EXE_NAME: &str = "hermitix-twin.exe";
+
+/// 应用数据根目录：`%LOCALAPPDATA%/HermitixTwin`（取不到时退回 `%TEMP%/HermitixTwin`）。
+pub fn app_data_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("HermitixTwin")
+}
+
+/// 备份根目录：`%LOCALAPPDATA%/HermitixTwin/backup/v{版本}/`（设计 5.4）。
+pub fn backup_root() -> std::path::PathBuf {
+    app_data_dir().join("backup")
+}
+
+/// 日志目录：`%LOCALAPPDATA%/HermitixTwin/logs/`（滚动日志 + helper 事件文件）。
+pub fn logs_dir() -> std::path::PathBuf {
+    app_data_dir().join("logs")
+}
+
+/// 可追溯历史（每行一条 JSON；helper 事件在下次启动时由 Rust 归并到这里）。
+pub fn history_path() -> std::path::PathBuf {
+    app_data_dir().join("update-history.jsonl")
+}
+
+/// helper 事件文件：bat 侧只追加 `stage=<s> result=<r> ver=<v>` 纯文本行，
+/// 由 Rust 下次启动解析成 update-history.jsonl（JSON 组装只留在 Rust 侧）。
+fn events_path() -> std::path::PathBuf {
+    logs_dir().join("update-events.log")
+}
+
+/// 单个更新日志最大字节（超过即滚动），保留 3 个历史文件。
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+const LOG_KEEP: usize = 3;
+
+/// 滚动文件日志（update.log）。一行一笔：`[unix秒] level 消息`。
+pub fn log_event(level: &str, message: &str) {
+    let path = logs_dir().join("updater.log");
+    let _ = std::fs::create_dir_all(logs_dir());
+    if should_rotate(std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)) {
+        rotate_logs(&path);
+    }
+    let line = format!("[{}] {level} {message}\n", unix_now());
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn should_rotate(size: u64) -> bool {
+    size >= LOG_MAX_BYTES
+}
+
+fn rotate_logs(path: &std::path::Path) {
+    // updater.3.log 删旧，.2→.3、.1→.2、当前→.1（保留 LOG_KEEP 个）。
+    for i in (1..LOG_KEEP).rev() {
+        let from = path.with_extension(format!("{i}.log"));
+        let to = path.with_extension(format!("{}.log", i + 1));
+        if from.exists() {
+            let _ = std::fs::rename(&from, &to);
+        }
+    }
+    let first = path.with_extension("1.log");
+    if path.exists() {
+        let _ = std::fs::rename(path, &first);
+    }
+}
+
+/// 历史行（JSON Lines）：一笔应用尝试的结果，供事后审计（设计 5.3）。
+pub fn history_line(ts: u64, from: &str, to: &str, stage: &str, result: &str) -> String {
+    format!(
+        "{{\"ts\":{ts},\"from\":\"{from}\",\"to\":\"{to}\",\"stage\":\"{stage}\",\"result\":\"{result}\"}}"
+    )
+}
+
+/// 解析 helper 事件行：`stage=backup result=ok ver=0.3.0` → (stage, result, ver)。
+/// 容忍 comment/空行；无法识别返回 None。
+pub fn parse_event_line(line: &str) -> Option<(String, String, String)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with("REM") || line.starts_with('#') {
+        return None;
+    }
+    let mut stage = None;
+    let mut result = None;
+    let mut ver = String::new();
+    for field in line.split_whitespace() {
+        if let Some(v) = field.strip_prefix("stage=") {
+            stage = Some(v.to_string());
+        } else if let Some(v) = field.strip_prefix("result=") {
+            result = Some(v.to_string());
+        } else if let Some(v) = field.strip_prefix("ver=") {
+            ver = v.to_string();
+        }
+    }
+    match (stage, result) {
+        (Some(s), Some(r)) => Some((s, r, ver)),
+        _ => None,
+    }
+}
+
+/// helper 事件 → update-history.jsonl 归并（下次启动调用一次）。
+/// 返回给人看的一句结论（有 replace 成功 / 回滚发生时有值，否则 None）。
+pub fn reconcile_history(current: &str) -> Option<String> {
+    let path = events_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let entries: Vec<_> = text
+        .lines()
+        .filter_map(parse_event_line)
+        .filter(|(stage, _, _)| stage != "begin")
+        .collect();
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    // to = 本次运行版本；from = 历史里最后一次成功 replace 的版本（找不到记 unknown）。
+    let previous = last_successful_target().unwrap_or_else(|| "unknown".into());
+    let summary = summarize_events(&entries, current);
+    {
+        use std::io::Write;
+        if let Ok(mut file) =
+            std::fs::OpenOptions::new().create(true).append(true).open(history_path())
+        {
+            for (stage, result, ver) in &entries {
+                let to = if ver.is_empty() { current } else { ver };
+                let _ = writeln!(file, "{}", history_line(unix_now(), &previous, to, stage, result));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    summary
+}
+
+/// 从 update-history.jsonl 反查最后一次成功 replace 的 to 版本（作为下次的 from）。
+fn last_successful_target() -> Option<String> {
+    let text = std::fs::read_to_string(history_path()).ok()?;
+    text.lines()
+        .filter(|l| l.contains("\"stage\":\"replace\"") && l.contains("\"result\":\"ok\""))
+        .filter_map(|l| {
+            let start = l.find("\"to\":\"")? + "\"to\":\"".len();
+            let rest = &l[start..];
+            Some(rest[..rest.find('"')?].to_string())
+        })
+        .next_back()
+}
+
+fn summarize_events(entries: &[(String, String, String)], current: &str) -> Option<String> {
+    let replace = entries.iter().find(|(s, _, _)| s == "replace")?;
+    match replace.1.as_str() {
+        "ok" => Some(format!("上次更新到 v{current} 成功")),
+        "failed" => {
+            let rolled = entries
+                .iter()
+                .any(|(s, r, _)| s == "rollback" && r == "ok");
+            Some(if rolled {
+                "上次更新失败，已自动回滚到旧版本".into()
+            } else {
+                "上次更新失败，回滚也未成功——请联系作者或手动恢复备份".into()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 备份目录按版本排序后应删除的名单（保留最新 keep 个；纯函数便于测试）。
+pub fn select_backups_to_prune(keep: usize, versions: &[String]) -> Vec<String> {
+    let mut sorted: Vec<String> = versions.to_vec();
+    sorted.sort_by(|a, b| {
+        // semver 数值比较，不可比时按字符串保底。
+        if version_newer(a, b) {
+            std::cmp::Ordering::Less
+        } else if version_newer(b, a) {
+            std::cmp::Ordering::Greater
+        } else {
+            a.cmp(b)
+        }
+    });
+    sorted.into_iter().skip(keep).collect()
+}
+
+/// 清理过期备份目录，只保留最新 `keep` 个（设计 5.4）。
+pub fn prune_backups(keep: usize) -> Vec<String> {
+    let root = backup_root();
+    let Ok(read) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let versions: Vec<String> = read
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|name| name.strip_prefix('v').map(|v| v.to_string()))
+        .collect();
+    let mut removed = Vec::new();
+    for version in select_backups_to_prune(keep, &versions) {
+        let dir = root.join(format!("v{version}"));
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            removed.push(version);
+        }
+    }
+    removed
+}
+
+/// 暂存区清理：删除旧的 staging 目录与已应用的 zip（保留正在使用的那份由调用方判断）。
+pub fn prune_staging() {
+    let dir = download_dir().join("staging");
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 应用更新：写 helper 批处理 → 以分离进程拉起（应用随后主动退出，helper 接管替换）。
+/// 全程在此函数内完成落盘与拉起，UI 只负责拿到 Ok 后退出程序。
+pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<()> {
+    use hermitix_core::HermitixError;
+    let exe_in_staging = staging.join(EXE_NAME);
+    if !exe_in_staging.exists() {
+        return Err(HermitixError::Protocol(format!(
+            "暂存目录缺少 {EXE_NAME}：{}",
+            staging.display()
+        )));
+    }
+    let install_dir = std::env::current_exe()
+        .map_err(|e| HermitixError::Config(format!("定位当前程序失败: {e}")))?
+        .parent()
+        .ok_or_else(|| HermitixError::Config("当前程序没有父目录".into()))?
+        .to_path_buf();
+    let _ = std::fs::create_dir_all(logs_dir());
+    let bat = download_dir().join("update.bat");
+    std::fs::write(&bat, UPDATE_BAT)
+        .map_err(|e| HermitixError::Config(format!("写入更新助手失败: {e}")))?;
+
+    log_event(
+        "info",
+        &format!(
+            "apply spawned: staging={} install={} ver={}",
+            staging.display(),
+            install_dir.display(),
+            current_version
+        ),
+    );
+    let events = events_path();
+    let mut command = std::process::Command::new(&bat);
+    command.args([
+        staging.to_string_lossy().to_string(),
+        install_dir.to_string_lossy().to_string(),
+        backup_root().to_string_lossy().to_string(),
+        EXE_NAME.to_string(),
+        current_version.to_string(),
+        events.to_string_lossy().to_string(),
+    ]);
+    // 无窗口分离进程：helper 必须在应用退出后继续存活。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .spawn()
+        .map_err(|e| HermitixError::Config(format!("拉起更新助手失败: {e}")))?;
+    Ok(())
+}
+
+/// 更新助手（U3 核心）：等待旧进程退出 → 整目录备份 → 镜像替换 → 失败回滚 → 重启。
+/// 参数：%~1 暂存目录 %~2 安装目录 %~3 备份根 %~4 exe 名 %~5 版本 %~6 事件文件。
+/// 只依赖 Windows 内置命令（robocopy/ping/tasklist/start），结果以 `stage=.. result=..`
+/// 追加到事件文件，由 Rust 下次启动归并进 update-history.jsonl。
+const UPDATE_BAT: &str = r#"@echo off
+setlocal EnableExtensions
+set "STAGING=%~1"
+set "INSTALL=%~2"
+set "BACKUPS=%~3"
+set "EXE=%~4"
+set "VER=%~5"
+set "EVENTS=%~6"
+set "BK=%BACKUPS%\v%VER%"
+
+echo stage=begin result=ok ver=%VER%>>"%EVENTS%"
+
+REM ---- 等待旧进程退出（helper 由应用退出前拉起；最多 90 秒）----
+set /a WAITED=0
+:waitloop
+tasklist /NH /FI "IMAGENAME eq %EXE%" 2>nul | find /I "%EXE%" >nul
+if errorlevel 1 goto exited
+ping -n 2 127.0.0.1 >nul
+set /a WAITED+=1
+if %WAITED% GEQ 90 goto exited
+goto waitloop
+:exited
+
+REM ---- 1) 整目录备份（robocopy /MIR 保留旧版完整副本）----
+if exist "%BK%" rmdir /S /Q "%BK%"
+robocopy "%INSTALL%" "%BK%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+if errorlevel 8 goto backup_failed
+echo stage=backup result=ok ver=%VER%>>"%EVENTS%"
+goto replace
+
+:backup_failed
+echo stage=backup result=failed ver=%VER%>>"%EVENTS%"
+echo stage=replace result=skipped ver=%VER%>>"%EVENTS%"
+goto relaunch
+
+REM ---- 2) 镜像替换（staging -> install）----
+:replace
+robocopy "%STAGING%" "%INSTALL%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+if errorlevel 8 goto replace_failed
+echo stage=replace result=ok ver=%VER%>>"%EVENTS%"
+goto relaunch
+
+REM ---- 3) 替换失败：从备份整目录回滚 ----
+:replace_failed
+echo stage=replace result=failed ver=%VER%>>"%EVENTS%"
+robocopy "%BK%" "%INSTALL%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+if errorlevel 8 (echo stage=rollback result=failed ver=%VER%>>"%EVENTS%") else (echo stage=rollback result=ok ver=%VER%>>"%EVENTS%")
+
+REM ---- 4) 重启新版本（无论成败：失败时重启回滚后的旧版）----
+:relaunch
+start "" "%INSTALL%\%EXE%"
+echo stage=relaunch result=ok ver=%VER%>>"%EVENTS%"
+endlocal
+exit /b 0
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -442,9 +802,14 @@ mod tests {
                 .contains("下载中 50%")
         );
         assert!(UpdatePhase::Verifying.describe().contains("校验"));
-        assert!(UpdatePhase::Staged { latest: "0.3.0".into() }
+        assert!(
+            UpdatePhase::Staged {
+                latest: "0.3.0".into(),
+                dir: std::path::PathBuf::from("/tmp/hermitix-update/staging"),
+            }
             .describe()
-            .contains("暂存就绪"));
+            .contains("暂存就绪")
+        );
         let failed = UpdatePhase::Failed { reason: "网络不可达".into() };
         assert!(failed.describe().starts_with("更新失败：网络不可达"));
     }
@@ -471,5 +836,107 @@ mod tests {
             "0.3.0"
         );
         assert_eq!(latest_of("hermitix-twin-v1.2.3-win64-portable.zip"), "1.2.3");
+    }
+
+    #[test]
+    fn update_bat_covers_backup_replace_rollback_relaunch() {
+        // 四阶段事件行必须齐全（Rust 侧据此归并历史）。
+        for stage in ["begin", "backup", "replace", "rollback", "relaunch"] {
+            assert!(
+                UPDATE_BAT.contains(&format!("stage={stage} result=")),
+                "helper 缺少事件行: {stage}"
+            );
+        }
+        // 关键能力：robocopy 镜像、等待退出、重启新版本、六个参数占位。
+        assert!(UPDATE_BAT.contains("robocopy \"%INSTALL%\" \"%BK%\" /MIR"));
+        assert!(UPDATE_BAT.contains("robocopy \"%STAGING%\" \"%INSTALL%\" /MIR"));
+        assert!(UPDATE_BAT.contains("robocopy \"%BK%\" \"%INSTALL%\" /MIR"));
+        assert!(UPDATE_BAT.contains("tasklist /NH /FI \"IMAGENAME eq %EXE%\""));
+        assert!(UPDATE_BAT.contains("start \"\" \"%INSTALL%\\%EXE%\""));
+        for arg in ["%~1", "%~2", "%~3", "%~4", "%~5", "%~6"] {
+            assert!(UPDATE_BAT.contains(arg), "helper 缺少参数占位 {arg}");
+        }
+    }
+
+    #[test]
+    fn parse_event_line_extracts_stage_result_and_version() {
+        assert_eq!(
+            parse_event_line("stage=replace result=ok ver=0.3.0"),
+            Some(("replace".into(), "ok".into(), "0.3.0".into()))
+        );
+        assert_eq!(
+            parse_event_line("  stage=rollback result=failed ver=0.3.0  "),
+            Some(("rollback".into(), "failed".into(), "0.3.0".into()))
+        );
+        assert_eq!(parse_event_line("stage=relaunch result=ok"), Some(("relaunch".into(), "ok".into(), String::new())));
+        assert_eq!(parse_event_line(""), None);
+        assert_eq!(parse_event_line("stage=begin"), None, "缺 result 不可解析");
+    }
+
+    #[test]
+    fn history_line_is_json_lines_shape() {
+        let line = history_line(1_700_000_000, "0.2.7", "0.3.0", "replace", "ok");
+        assert!(line.starts_with('{') && line.ends_with('}'));
+        for field in [
+            "\"ts\":1700000000",
+            "\"from\":\"0.2.7\"",
+            "\"to\":\"0.3.0\"",
+            "\"stage\":\"replace\"",
+            "\"result\":\"ok\"",
+        ] {
+            assert!(line.contains(field), "历史行缺字段: {field} -> {line}");
+        }
+    }
+
+    #[test]
+    fn select_backups_to_prune_keeps_newest_versions() {
+        let versions = ["0.2.7", "0.3.0", "0.2.6", "0.10.0", "0.2.8"]
+            .map(String::from)
+            .to_vec();
+        // 保留最新 3 个：0.10.0 / 0.3.0 / 0.2.8（数值比较，非字典序）。
+        let mut pruned = select_backups_to_prune(3, &versions);
+        pruned.sort();
+        assert_eq!(pruned, vec!["0.2.6".to_string(), "0.2.7".to_string()]);
+        assert!(select_backups_to_prune(5, &versions).is_empty(), "数量够了就不删");
+    }
+
+    #[test]
+    fn should_rotate_only_past_one_mib() {
+        assert!(!should_rotate(1024));
+        assert!(!should_rotate(1024 * 1024 - 1));
+        assert!(should_rotate(1024 * 1024));
+    }
+
+    #[test]
+    fn apply_update_rejects_staging_without_exe() {
+        // 指向必然不存在的目录：必须拒绝且不产生任何副作用（写文件/拉进程之前先校验）。
+        let missing = std::env::temp_dir().join("hermitix-update-absent-staging");
+        let _ = std::fs::remove_dir_all(&missing);
+        let err = apply_update(&missing, "0.2.7").unwrap_err();
+        assert!(err.to_string().contains(EXE_NAME), "错误必须指出缺 exe: {err}");
+    }
+
+    #[test]
+    fn flatten_single_root_lifts_version_dir_to_staging_root() {
+        // 复刻发布 zip 的目录形态：暂存根下只有一个带版本名的子目录。
+        let base = std::env::temp_dir().join("hermitix-update-flatten-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let staging = base.join("staging");
+        let nested = staging.join("hermitix-twin-0.1.0-win64");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join(EXE_NAME), b"exe").unwrap();
+        std::fs::create_dir_all(nested.join("share")).unwrap();
+        flatten_single_root(&staging).unwrap();
+        assert!(staging.join(EXE_NAME).exists(), "exe 必须被提升到暂存根");
+        assert!(staging.join("share").is_dir(), "子目录内容一并提升");
+        assert!(
+            !staging.join("hermitix-twin-0.1.0-win64").exists(),
+            "旧版本目录不得残留"
+        );
+        // 已是正确布局（根有多个条目）时不得改动。
+        std::fs::write(staging.join("README.txt"), b"readme").unwrap();
+        flatten_single_root(&staging).unwrap();
+        assert!(staging.join(EXE_NAME).exists() && staging.join("README.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

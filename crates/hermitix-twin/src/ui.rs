@@ -90,6 +90,8 @@ struct App {
     update_busy: Arc<AtomicBool>,
     /// 最近一次已知的最新版本（设置页「最新版本」行与下载按钮联动的数据源）。
     latest_known: RefCell<Option<String>>,
+    /// 已暂存就绪的更新目录（设置页「应用并重启」按钮的数据源）。
+    staged_dir: RefCell<Option<std::path::PathBuf>>,
 }
 
 type AppRef = Rc<App>;
@@ -183,6 +185,7 @@ pub fn build(app: &Application, config: Config) {
         last_check: Arc::new(AtomicU64::new(last_update_check)),
         update_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         latest_known: RefCell::new(None),
+        staged_dir: RefCell::new(None),
     });
     app.host_audio.set_active(audio_enabled.get());
     app.client_audio.set_active(audio_enabled.get());
@@ -273,6 +276,15 @@ pub fn build(app: &Application, config: Config) {
     if let Some(tx) = app.tx.borrow().as_ref() {
         let _ = tx.send_blocking(UiMessage::Update(UpdatePhase::Idle));
     }
+    // U3：归并 helper 事件 → update-history.jsonl，并展示上次更新结论；
+    // 备份只留最新 3 份，旧 staging 清掉（已应用或已回滚都不再需要）。
+    updater::log_event("info", "app start");
+    if let Some(summary) = updater::reconcile_history(env!("CARGO_PKG_VERSION")) {
+        updater::log_event("info", &format!("startup reconcile: {summary}"));
+        app.update_status.set_text(&summary);
+    }
+    updater::prune_backups(3);
+    updater::prune_staging();
     app.spawn_update_thread();
 
     // ---- 设备发现定时器（客户端页可见且 auto_discover 时生效；进程内 mdns-sd）----
@@ -537,6 +549,33 @@ impl App {
         });
     }
 
+    /// 应用已暂存的更新（设置页「应用并重启」按钮）：拉起 helper 后主动退出，
+    /// 由 helper 完成「等待退出 → 备份 → 替换 → 失败回滚 → 重启」（U3）。
+    fn apply_update_now(&self) {
+        let Some(staging) = self.staged_dir.borrow().clone() else {
+            self.update_status.set_text("没有可应用的更新，请先下载并校验");
+            return;
+        };
+        match updater::apply_update(&staging, env!("CARGO_PKG_VERSION")) {
+            Ok(()) => {
+                updater::log_event("info", "helper spawned; quitting to apply update");
+                self.stop_session();
+                if let Some(gapp) = self
+                    .stack
+                    .root()
+                    .and_then(|root| root.downcast::<gtk4::Window>().ok())
+                    .and_then(|window| window.application())
+                {
+                    gapp.quit();
+                }
+            }
+            Err(e) => {
+                updater::log_event("error", &format!("apply failed: {e}"));
+                self.update_status.set_text(&format!("应用更新失败：{e}"));
+            }
+        }
+    }
+
     fn handle_message(&self, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
@@ -623,6 +662,9 @@ impl App {
                     }
                     UpdatePhase::UpToDate => {
                         *self.latest_known.borrow_mut() = Some(env!("CARGO_PKG_VERSION").into());
+                    }
+                    UpdatePhase::Staged { dir, .. } => {
+                        *self.staged_dir.borrow_mut() = Some(dir.clone());
                     }
                     _ => {}
                 }
@@ -1570,8 +1612,12 @@ fn open_settings(app: &AppRef) {
     let check_btn = Button::with_label("立即检查更新");
     let download_btn = Button::with_label("下载并更新");
     download_btn.set_visible(false);
+    let apply_btn = Button::with_label("应用并重启");
+    apply_btn.set_visible(false);
+    apply_btn.set_css_classes(&["suggested-action"]);
     update_btn_row.append(&check_btn);
     update_btn_row.append(&download_btn);
+    update_btn_row.append(&apply_btn);
     form.append(&update_btn_row);
     let status_label = app.update_status.clone();
     status_label.set_wrap(true);
@@ -1588,10 +1634,14 @@ fn open_settings(app: &AppRef) {
         let weak_latest = latest_label.downgrade();
         let weak_last = last_check_label.downgrade();
         let weak_btn = download_btn.downgrade();
+        let weak_apply = apply_btn.downgrade();
         glib::timeout_add_local(Duration::from_millis(1000), move || {
-            let (Some(latest), Some(last), Some(btn)) =
-                (weak_latest.upgrade(), weak_last.upgrade(), weak_btn.upgrade())
-            else {
+            let (Some(latest), Some(last), Some(btn), Some(apply)) = (
+                weak_latest.upgrade(),
+                weak_last.upgrade(),
+                weak_btn.upgrade(),
+                weak_apply.upgrade(),
+            ) else {
                 return glib::ControlFlow::Break;
             };
             let known = app_poll.latest_known.borrow().clone();
@@ -1605,8 +1655,11 @@ fn open_settings(app: &AppRef) {
                 None => latest.set_text("未检查"),
             }
             let busy = app_poll.update_busy.load(Ordering::SeqCst);
+            let staged = app_poll.staged_dir.borrow().is_some();
             btn.set_visible(newer);
             btn.set_sensitive(newer && !busy);
+            apply.set_visible(staged);
+            apply.set_sensitive(!busy);
             last.set_text(&describe_last_check(app_poll.last_check.load(Ordering::SeqCst)));
             glib::ControlFlow::Continue
         });
@@ -1625,11 +1678,17 @@ fn open_settings(app: &AppRef) {
             app_btn2.update_status.set_text("正在检查更新…");
             app_btn2.check_update_now();
         });
-        let app_dl = app.clone();
         let download_btn2 = download_btn.clone();
+        let app_dl = app.clone();
         download_btn2.connect_clicked(move |_| {
             app_dl.update_status.set_text("正在下载更新…");
             app_dl.download_update_now();
+        });
+        let apply_btn2 = apply_btn.clone();
+        let app_dl = app.clone();
+        apply_btn2.connect_clicked(move |_| {
+            app_dl.update_status.set_text("正在应用更新，即将重启…");
+            app_dl.apply_update_now();
         });
     }
 
