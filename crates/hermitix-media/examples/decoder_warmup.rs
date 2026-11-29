@@ -81,18 +81,15 @@ fn main() {
     println!("\n2) 流式解码（逐帧 encode→decode）：");
     let t0 = std::time::Instant::now();
     let mut first_output_at: Option<u32> = None;
-    let mut first_output_ms: Option<u128> = None;
     let mut outputs = 0usize;
     let mut per_input: Vec<usize> = Vec::new();
     for (f, (annexb, idr, non_idr)) in frames.iter().enumerate() {
-        let before = outputs;
         let produced = dec.decode(annexb).expect("decode 调用失败").is_some();
         let got = usize::from(produced);
         outputs += got;
         per_input.push(got);
         if produced && first_output_at.is_none() {
             first_output_at = Some(f as u32);
-            first_output_ms = Some(t0.elapsed().as_millis());
             println!(
                 "   ★ 首个输出出现在输入帧 #{f}（该帧 NAL: IDR={idr} 非IDR={non_idr}），墙钟 {} ms",
                 t0.elapsed().as_millis()
@@ -133,7 +130,7 @@ fn main() {
     let warm_out = dec2.decode(&frames[0].0).expect("预热 decode 失败");
     let warm_ms = t1.elapsed().as_millis();
     println!(
-        "   预喂 {d} 帧后，再喂真实首帧 → 产出={}，{} ms",
+        "   预喂 {d} 帧产出 {warm_outputs} 帧；再喂真实首帧 → 产出={}，{} ms",
         warm_out.is_some(),
         warm_ms
     );

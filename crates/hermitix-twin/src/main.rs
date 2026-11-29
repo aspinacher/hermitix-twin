@@ -12,6 +12,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod logsink;
+mod display;
 mod runtime;
 mod single_instance;
 mod tray;

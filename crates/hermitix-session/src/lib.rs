@@ -253,7 +253,7 @@ impl HandshakeInitiator {
                     VERIFY_OK_TAG => {
                         // 响应方已用它的 input_key 解开校验（密钥一致=PIN 一致）；
                         // 再用 av_key 解它的回执，双保险。
-                        let mut okctx = verify_ctx(ctx.av_key(), session_id);
+                        let okctx = verify_ctx(ctx.av_key(), session_id);
                         return match okctx.decrypt_at(&buf[5..n], VERIFY_OK_AAD, seq) {
                             Ok(p) if p == VERIFY_OK_PLAINTEXT => {
                                 tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), "握手完成（Client，配对校验通过）");
@@ -380,7 +380,7 @@ impl HandshakeResponder {
     fn verify_round(&self, socket: &UdpSocket, ctx: &SessionContext) -> VerifyOutcome {
         socket.set_read_timeout(Some(Duration::from_millis(VERIFY_TIMEOUT_MS)))
             .map_err(|e| HermitixError::Network(e.to_string())).ok();
-        let mut vctx = verify_ctx(ctx.input_key(), ctx.session_id);
+        let vctx = verify_ctx(ctx.input_key(), ctx.session_id);
         let mut buf = [0u8; 512];
         // 总等待 ≈ VERIFY_TIMEOUT_MS × (VERIFY_RETRIES + 1)，容忍客户端重发间隔。
         for _ in 0..(VERIFY_RETRIES + 1) {

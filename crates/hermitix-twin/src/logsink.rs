@@ -111,7 +111,8 @@ pub fn snapshot() -> Vec<LogLine> {
         .unwrap_or_default()
 }
 
-/// 清空（面板「清空」入口；也便于测试复位）。
+/// 清空（仅测试复位用；面板入口未接线前不计入 bin 表面积）。
+#[cfg(test)]
 pub fn clear() {
     if let Ok(mut buf) = buffer().lock() {
         buf.clear();

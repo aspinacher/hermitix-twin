@@ -1,5 +1,5 @@
-//! UI 主体：默认落地「主机库」客户端页（参考 Moonlight：打开即选主机观看）
-//! → 主机/客户端/观看三页（Stack 切换）+ ☰ 主菜单 + 设置弹窗。
+//! UI 主体：默认落地「远程协助」页（参考向日葵：左侧导航 + 本机识别码/
+//! 协助他人双卡）→ 远程协助/设备/主机/观看四页（Stack 切换）+ ☰ 主菜单 + 设置弹窗。
 //!
 //! 交互契约与 `outputs/hermitix-twin-hifi/`（交互稿 v0.2.0）的关系：
 //! - 默认首屏 = P3 客户端页：自动发现列表（选中态）+ 手动 IP 兜底 + 6 位配对码；
@@ -21,11 +21,14 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, CssProvider,
     Entry, EventControllerKey, EventControllerMotion, EventControllerScroll, Frame, GestureClick,
-    HeaderBar, Label, ListBox, ListBoxRow, Orientation, Overlay, Paned, Picture, Scale,
-    ScrolledWindow, Separator, Spinner, Stack, StackTransitionType, Switch, TextView, Window, gio,
-    glib, style_context_add_provider_for_display,
+    HeaderBar, Image, Label, ListBox, ListBoxRow, Orientation, Overlay, Paned, Picture, Scale,
+    ScrolledWindow, SelectionMode, Separator, Spinner, Stack, StackTransitionType, Switch,
+    TextView, Window, gio, glib, style_context_add_provider_for_display,
 };
-use hermitix_core::{Config, DeviceInfo, HostCredential, LoginOutcome, consts};
+use hermitix_core::{
+    Config, DeviceInfo, DisplayMode, DisplayReport, HostCredential, LoginOutcome, LoginReport,
+    consts,
+};
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
 use hermitix_session::HostSessionState;
@@ -35,11 +38,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-/// 页面标识（Stack 子项名）。v0.3.6 起默认落地客户端（主机库）页——
-/// 参考 Moonlight「打开即选主机」；主机模式改为设置菜单开关，角色首屏移除。
+/// 页面标识（Stack 子项名）。v0.3.7 起默认落地「远程协助」页（参考向日葵：
+/// 左侧导航 + 本机识别码/协助他人双卡）；设备发现拆「设备」页；
+/// 主机模式改为远程协助页开关与设置菜单开关，角色首屏移除。
+const PAGE_RA: &str = "ra";
+const PAGE_DEV: &str = "dev";
 const PAGE_HOST: &str = "host";
-const PAGE_CLIENT: &str = "client";
 const PAGE_WATCH: &str = "watch";
+
+/// 客户端侧页面（远程协助/设备）：设备发现定时器只在侧边栏客户端页生效。
+fn is_client_page(page: &str) -> bool {
+    page == PAGE_RA || page == PAGE_DEV
+}
 
 /// 沉浸模式（观看页）：常规 / 全屏（覆盖任务栏）/ 无边框窗口（去装饰铺满工作区）。
 ///
@@ -72,7 +82,8 @@ impl ImmersiveMode {
         }
     }
 
-    /// 模式 → 配置串（与 from_config 往返一致）。
+    /// 模式 → 配置串（与 from_config 往返一致；仅测试断言使用）。
+    #[cfg(test)]
     pub fn to_config(self) -> &'static str {
         match self {
             ImmersiveMode::Windowed => "windowed",
@@ -118,7 +129,6 @@ struct App {
     selected_host: RefCell<Option<DeviceInfo>>,
     input_handle: RefCell<Option<crate::runtime::InputHandle>>,
     input_target: RefCell<String>,
-    video_size: RefCell<(f64, f64)>,
     /// 当前页（供发现定时器与键鼠回传门控）。
     page: Cell<&'static str>,
     /// 主机模式（投屏共享）是否开启：设置菜单「作为服务端投屏」开关的唯一事实源。
@@ -151,29 +161,76 @@ struct App {
     guide_login_status: Label,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
+    /// 密码可见切换按钮：「显示/隐藏」在 guide_login_pass 明文之间切换。
+    guide_login_peek: Button,
+    /// 「记住密码」勾选框：勾选后凭证**仅存进程内存**（用于断开重连后一键重发），
+    /// 不写配置、不落盘；断开连接即丢弃（安全约束：禁止明文持久化）。
+    guide_login_remember: CheckButton,
+    /// 「用上次口令重试」按钮：auth_remembered 有值且账号仍匹配时可用。
+    guide_login_resend: Button,
+    /// M4-D：本次连接内已消耗的登录尝试次数（发送即计数；断开复位）。
+    auth_attempts: Cell<u32>,
+    /// M4-D：登录锁定截止时刻（连续失败 AUTH_MAX_ATTEMPTS 次后锁定）。
+    auth_locked_until: RefCell<Option<std::time::Instant>>,
+    /// M4-D：勾选「记住密码」后暂存的凭证——**仅进程内存**，禁止落盘/写日志。
+    auth_remembered: RefCell<Option<HostCredential>>,
+    /// M4-D：本次连接的目标设备名（授权记录 key；连接建立时写入）。
+    auth_target: RefCell<String>,
+    /// M4-D：最近一次提交登录的账号（授权记录与「重试」按钮的匹配依据）。
+    auth_last_user: RefCell<String>,
 
     // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
     header_status: Label,
 
     // ---- 主机页控件 ----
     host_status: Label,
-    host_picture: Picture,
     host_detail: Label,
     host_pin: Label,
     host_ip: Label,
-    host_overlay_hint: Label,
     host_stats: Label,
     host_stop: Button,
     host_audio: CheckButton,
+    /// 复制配对码按钮（向日葵式配对码卡内的快捷操作）。
+    host_copy_pin: Button,
+    /// 复制本机地址按钮（配对码卡内；解决「报地址靠嘴说」）。
+    host_copy_ip: Button,
 
     // ---- 客户端页控件 ----
     device_list: ListBox,
     client_error: Label,
-    pin_entry: Entry,
-    manual_entry: Entry,
+    /// 远程协助他人：对方识别码（设备名或 IP；选中发现列表主机时自动填入）。
+    ra_ident_entry: Entry,
+    /// 远程协助他人：6 位配对码。
+    ra_pin_entry: Entry,
     connect_btn: Button,
     connect_spinner: Spinner,
     client_audio: CheckButton,
+    /// 远程协助本机：共享开关（开启=启动主机，生成配对码）。
+    ra_host_switch: Switch,
+    /// 远程协助本机：识别码/配对码卡（host_mode 开启才可见）。
+    ra_host_code: Box,
+    /// 本机识别码（设备名 + 地址；等宽字体）。
+    ra_host_ident: Label,
+    /// 本机配对码（大字居中；复制按钮一并提供）。
+    ra_host_pin: Label,
+    /// 远程协助本机状态行（等待连接/启动失败/已连接摘要）。
+    ra_host_status: Label,
+    /// 复制配对码（远程协助页）。
+    ra_host_copy_pin: Button,
+    /// 复制识别码/地址（远程协助页）。
+    ra_host_copy_ip: Button,
+    /// 停止共享（远程协助页）。
+    ra_host_stop: Button,
+    /// 局域网发现台数提示（远程协助页 → 跳设备页）。
+    ra_dev_count: Label,
+    /// 「查看设备」按钮（远程协助页 → 设备页）。
+    ra_open_dev: Button,
+    /// 左侧导航（远程协助/设备/投屏·副屏/设置）。
+    nav_list: ListBox,
+    /// 程序侧同步导航选中态时为真：屏蔽 row_selected 回调防重入。
+    nav_syncing: Cell<bool>,
+    /// 程序侧恢复设备列表选中态时为真：屏蔽 row_selected 的跳页/预填副作用。
+    dev_syncing: Cell<bool>,
 
     // ---- 观看页控件 ----
     watch_title: Label,
@@ -181,6 +238,14 @@ struct App {
     watch_picture: Picture,
     watch_audio_info: Label,
     volume_scale: Scale,
+    /// M4-E：对方显示模式下拉（复制/仅第二屏幕/扩展/仅电脑屏幕；主机执行）。
+    watch_display_combo: ComboBoxText,
+    /// M4-E：显示模式状态行（结果/拒绝原因/回退说明）。
+    watch_display_status: Label,
+    /// M4-E：当前已生效的显示模式（程序回写下拉时的防重入标记）。
+    display_current: Cell<Option<DisplayMode>>,
+    /// 最近一次解码帧尺寸（键鼠回传归一化基准；无帧时 1×1 防除零）。
+    frame_size: Cell<(u32, u32)>,
 
     // ---- 更新（设置页「更新」分区状态）----
     update_status: Label,
@@ -242,8 +307,7 @@ struct App {
     /// 进入沉浸态前底部状态栏/日志区域是否可见（退出时按原样恢复）。
     chrome_status_was_visible: Cell<bool>,
     /// F11 键是否交给本动作（设置/连接页不抢 F11；观看页才生效）。
-    immersive_ready: Cell<bool>,
-
+    
     // ---- 主窗口与系统托盘 ----
     /// 主窗口引用：关闭按钮→隐藏窗口驻留托盘、托盘→恢复窗口都要用它。
     win: ApplicationWindow,
@@ -261,6 +325,54 @@ const LOG_HEIGHT_MAX: i32 = 640;
 /// 底部区域余量（像素）：状态行（摘要+收起按钮）+ Box 间距 + 底边距。
 /// sash 位置 = 分隔面板总高 - 面板高度 - 本值；面板可见高度 = 总高 - sash - 本值。
 const LOG_AREA_EXTRA_PX: i32 = 48;
+
+/// M4-D 登录认证安全约束：连续失败次数上限（达到后锁定 AUTH_LOCK_SECS 秒）。
+const AUTH_MAX_ATTEMPTS: u32 = 3;
+/// M4-D 登录锁定时长（秒）：冷却期内拒绝再次发送凭证（防在线爆破）。
+const AUTH_LOCK_SECS: u64 = 30;
+
+/// 登录锁定剩余秒数（未锁定返回 None）。纯函数，便于单测。
+fn auth_lock_remaining_secs(
+    locked_until: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> Option<u64> {
+    locked_until.and_then(|until| {
+        if until > now {
+            Some((until - now).as_secs() + 1)
+        } else {
+            None
+        }
+    })
+}
+
+/// 一次失败后的状态行文案：剩余次数用尽即预告锁定。纯函数，便于单测。
+fn auth_fail_text(attempts: u32) -> String {
+    let left = AUTH_MAX_ATTEMPTS.saturating_sub(attempts);
+    if left == 0 {
+        format!(
+            "连续 {AUTH_MAX_ATTEMPTS} 次失败，登录已锁定 {AUTH_LOCK_SECS} 秒——冷却结束后可重试。"
+        )
+    } else {
+        format!(
+            "用户名或密码不正确（还可尝试 {left} 次）；连续失败 {AUTH_MAX_ATTEMPTS} 次将锁定 {AUTH_LOCK_SECS} 秒。"
+        )
+    }
+}
+
+/// M4-E：下拉选中标签 → 显示模式（纯函数，单测覆盖四种模式往返）。
+fn display_mode_by_label(label: &str) -> Option<DisplayMode> {
+    DisplayMode::ALL.into_iter().find(|m| m.label() == label)
+}
+
+/// M4-E：显示模式回执 → 状态行文案（区分成功切换/拒绝/回退；纯函数，单测覆盖）。
+fn display_status_text(report: &DisplayReport) -> String {
+    let prefix = if report.applied {
+        format!("已切换为「{}」：", report.mode.label())
+    } else {
+        format!("未切换为「{}」：", report.mode.label())
+    };
+    format!("{prefix}{}（对方 {} 台显示器）", report.detail, report.displays.len())
+}
 
 /// 日志区域切换按钮文案（纯函数，单测覆盖两种状态）。
 fn log_toggle_label(visible: bool) -> &'static str {
@@ -317,6 +429,10 @@ fn load_css() {
     css.load_from_data(
         ".pin-code { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 32px; \
          font-weight: 700; letter-spacing: 12px; } \
+         .pin-code-lg { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 48px; \
+           font-weight: 700; letter-spacing: 16px; margin: 6px 0; } \
+         .pin-address { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 13px; \
+           opacity: 0.85; }
          .role-card { padding: 24px 20px; } \
          .role-title { font-size: 18px; font-weight: 700; } \
          .guide-card { padding: 20px 22px; border-radius: 12px; \
@@ -330,6 +446,13 @@ fn load_css() {
          .stat-mono { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 12px; } \
          .steps-hint { opacity: 0.78; font-size: 12px; } \
          .pin-caption { opacity: 0.65; font-size: 12px; } \
+         list.nav-sidebar { background-color: alpha(currentColor, 0.04); \
+           border-right: 1px solid alpha(currentColor, 0.10); padding: 10px 0; min-width: 172px; } \
+         list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
+           transition: background-color 130ms ease; } \
+         list.nav-sidebar > row:hover { background-color: alpha(currentColor, 0.07); } \
+         list.nav-sidebar > row:selected { background-color: alpha(currentColor, 0.13); } \
+         list.nav-sidebar > row:selected label { font-weight: 600; } \
          headerbar { min-height: 36px; padding-left: 10px; } \
          .app-title { font-size: 15px; font-weight: 700; } \
          .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
@@ -421,8 +544,7 @@ pub fn build(app: &Application, config: Config) {
         selected_host: RefCell::new(None),
         input_handle: RefCell::new(None),
         input_target: RefCell::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT)),
-        video_size: RefCell::new((1280.0, 720.0)),
-        page: Cell::new(PAGE_CLIENT),
+        page: Cell::new(PAGE_RA),
         host_mode: Cell::new(false),
         guide_card: Box::new(Orientation::Vertical, 10),
         guide_title: Label::new(None),
@@ -435,31 +557,57 @@ pub fn build(app: &Application, config: Config) {
         guide_login_btn: Button::with_label("发送凭证登录"),
         guide_login_status: Label::new(None),
         guide_state: RefCell::new(None),
+        guide_login_peek: Button::with_label("显示"),
+        guide_login_remember: CheckButton::with_label("记住密码"),
+        guide_login_resend: Button::with_label("用上次口令重试"),
+        auth_attempts: Cell::new(0),
+        auth_locked_until: RefCell::new(None),
+        auth_remembered: RefCell::new(None),
+        auth_target: RefCell::new(String::new()),
+        auth_last_user: RefCell::new(String::new()),
 
         header_status: Label::new(None),
         host_status: Label::new(None),
-        host_picture: Picture::new(),
         host_detail: Label::new(None),
         host_pin: Label::new(None),
         host_ip: Label::new(None),
-        host_overlay_hint: Label::new(None),
         host_stats: Label::new(None),
         host_stop: Button::with_label("停止共享"),
         host_audio: CheckButton::with_label("共享系统声音"),
+        host_copy_pin: Button::with_label("复制配对码"),
+        host_copy_ip: Button::with_label("复制地址"),
 
         device_list: ListBox::new(),
         client_error: Label::new(None),
-        pin_entry: Entry::new(),
-        manual_entry: Entry::new(),
-        connect_btn: Button::with_label("连接并观看"),
+        ra_ident_entry: Entry::new(),
+        ra_pin_entry: Entry::new(),
+        connect_btn: Button::with_label("连接"),
         connect_spinner: Spinner::new(),
         client_audio: CheckButton::with_label("播放主机声音"),
+        ra_host_switch: Switch::new(),
+        ra_host_code: Box::new(Orientation::Vertical, 8),
+        ra_host_ident: Label::new(None),
+        ra_host_pin: Label::new(None),
+        ra_host_status: Label::new(None),
+        ra_host_copy_pin: Button::with_label("复制配对码"),
+        ra_host_copy_ip: Button::with_label("复制地址"),
+        ra_host_stop: Button::with_label("停止共享"),
+        ra_dev_count: Label::new(None),
+        ra_open_dev: Button::with_label("查看设备"),
+        nav_list: ListBox::new(),
+        nav_syncing: Cell::new(false),
+        dev_syncing: Cell::new(false),
 
         watch_title: Label::new(None),
         watch_stats: Label::new(None),
         watch_picture: Picture::new(),
         watch_audio_info: Label::new(None),
         volume_scale: Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.05),
+        watch_display_combo: ComboBoxText::new(),
+        watch_display_status: Label::new(None),
+        display_current: Cell::new(None),
+        // 最近一次解码帧尺寸（键鼠回传归一化基准；无帧时 1×1 防除零）。
+        frame_size: Cell::new((1, 1)),
 
         update_status: Label::new(None),
         update_stop: RefCell::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
@@ -489,8 +637,7 @@ pub fn build(app: &Application, config: Config) {
         watch_page_root: watch_root_shell,
         immersive_hint: immersive_hint_shell,
         chrome_status_was_visible: Cell::new(log_area_init),
-        immersive_ready: Cell::new(false),
-        win: win.clone(),
+                win: win.clone(),
         tray: RefCell::new(None),
     });
     app.host_audio.set_active(audio_enabled.get());
@@ -519,15 +666,17 @@ let menu_btn = gtk4::MenuButton::new();
     header.set_title_widget(Some(&title_row));
     header.pack_end(&menu_btn);
 
-    // ---- 三页（v0.3.6：角色首屏移除，默认落地客户端「主机库」页）----
+    // ---- 四页 + 左侧导航（v0.3.7：参考向日葵「远程协助」布局）----
     let host_page = build_host_page(&app);
-    let client_page = build_client_page(&app);
+    let ra_page = build_ra_page(&app);
+    let devices_page = build_devices_page(&app);
     let watch_page = build_watch_page(&app);
+    stack.add_named(&ra_page, Some(PAGE_RA));
+    stack.add_named(&devices_page, Some(PAGE_DEV));
     stack.add_named(&host_page, Some(PAGE_HOST));
-    stack.add_named(&client_page, Some(PAGE_CLIENT));
     stack.add_named(&watch_page, Some(PAGE_WATCH));
-    // 默认首屏 = 客户端（参考 Moonlight：打开即选主机观看）。
-    stack.set_visible_child_name(PAGE_CLIENT);
+    // 默认首屏 = 远程协助（本机识别码 + 协助他人双卡）。
+    stack.set_visible_child_name(PAGE_RA);
 
     // HeaderBar 必须交给窗口作为真正的标题栏；若 append 到内容区，
     // Windows 会同时保留系统标题栏和应用内标题栏，形成双层标题与额外留白。
@@ -596,7 +745,12 @@ let menu_btn = gtk4::MenuButton::new();
 
     // 内容区（上）+ 底部状态栏/日志面板（下）装入分隔面板：
     // 日志区域打开后，拖动中间的分隔条即可手工调整日志面板高度。
-    log_pane.set_start_child(Some(&stack));
+    // 内容区 = 左侧导航 + 页面栈（v0.3.7 向日葵式布局）。
+    let content = Box::new(Orientation::Horizontal, 0);
+    let sidebar = build_sidebar(&app);
+    content.append(&sidebar);
+    content.append(&stack);
+    log_pane.set_start_child(Some(&content));
     log_pane.set_end_child(Some(&status_bar));
     win.set_child(Some(&log_pane));
     {
@@ -748,7 +902,7 @@ let menu_btn = gtk4::MenuButton::new();
     glib::timeout_add_local(
         Duration::from_millis(consts::DISCOVERY_INTERVAL_MS),
         move || {
-            if app_disc.page.get() == PAGE_CLIENT && app_disc.config.borrow().auto_discover {
+            if is_client_page(app_disc.page.get()) && app_disc.config.borrow().auto_discover {
                 refresh_devices(&app_disc);
             }
             glib::ControlFlow::Continue
@@ -969,6 +1123,14 @@ fn set_log_area_visible(&self, visible: bool) {
         self.guide_steps.set_text(steps);
         self.guide_card.set_visible(true);
         *self.guide_state.borrow_mut() = Some(state);
+        // M4-D：已授权设备预填主机账号（授权记录只含账号；口令绝不预填，
+        // 必须用户主动输入或点「用上次口令重试」发送）。
+        let device = self.auth_target.borrow().clone();
+        if self.guide_login_user.text().trim().is_empty() {
+            if let Some(user) = self.config.borrow().trusted_user_for(&device) {
+                self.guide_login_user.set_text(user);
+            }
+        }
         logsink::push_ui(
             LogLevel::Warn,
             &format!("M4-B 引导卡片：{title} — {reason}"),
@@ -985,6 +1147,14 @@ fn set_log_area_visible(&self, visible: bool) {
     /// 口令只在 UI 输入与会话发送链路上存在：发送后立即清空输入框，
     /// 不写配置、不进日志（日志只留账号）。
     fn send_credential_login(&self) {
+        // 锁定中：直接拒绝发送（状态行给剩余秒数；倒计时定时器负责恢复）。
+        let now = std::time::Instant::now();
+        if let Some(left) = auth_lock_remaining_secs(*self.auth_locked_until.borrow(), now) {
+            self.guide_login_status.set_text(&format!(
+                "连续失败次数已达上限，登录已锁定——请 {left} 秒后重试。"
+            ));
+            return;
+        }
         let user = self.guide_login_user.text().trim().to_string();
         let password = self.guide_login_pass.text().to_string();
         if user.is_empty() || password.is_empty() {
@@ -1004,20 +1174,129 @@ fn set_log_area_visible(&self, visible: bool) {
         };
         match result {
             Ok(()) => {
+                // 发送成功 = 消耗一次尝试机会（防在线爆破：主机回执前即计数）。
+                let attempts = self.auth_attempts.get() + 1;
+                self.auth_attempts.set(attempts);
+                *self.auth_last_user.borrow_mut() = user.clone();
+                // 「记住密码」仅进程内存：勾选才暂存，供断开重连后一键重发；
+                // 不写配置、不落盘、不进日志。
+                if self.guide_login_remember.is_active() {
+                    *self.auth_remembered.borrow_mut() = Some(cred);
+                } else {
+                    *self.auth_remembered.borrow_mut() = None;
+                }
+                self.guide_login_resend
+                    .set_sensitive(self.auth_remembered.borrow().is_some());
                 // 口令不滞留界面：发完即清（主机侧只在校验调用栈内使用）。
                 self.guide_login_pass.set_text("");
-                self.guide_login_status
-                    .set_text("凭证已加密发出，正在主机本地校验…");
+                self.guide_login_status.set_text(&format!(
+                    "凭证已加密发出，正在主机本地校验…（第 {attempts}/{AUTH_MAX_ATTEMPTS} 次尝试）"
+                ));
                 logsink::push_ui(
                     LogLevel::Info,
                     &format!("M4-C 已发送凭证登录请求（主机账号 {user}；口令不记录）"),
                 );
             }
             Err(e) => {
+                // 未送达 = 主机未校验，不消耗尝试次数。
                 self.guide_login_status
                     .set_text(&format!("发送失败：{e}——请确认连接仍在观看页。"));
             }
         }
+    }
+
+    /// M4-D：进入登录锁定（连续失败上限），启动每秒倒计时。
+    fn lock_auth_flow(self: &AppRef) {
+        *self.auth_locked_until.borrow_mut() =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(AUTH_LOCK_SECS));
+        self.guide_login_btn.set_sensitive(false);
+        // 每秒刷新一次状态行；锁定期满后定时器自行退出（返回 Break）。
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_secs(1), move || {
+            let left = auth_lock_remaining_secs(
+                *app.auth_locked_until.borrow(),
+                std::time::Instant::now(),
+            );
+            match left {
+                Some(l) => app.guide_login_status.set_text(&format!(
+                    "登录已锁定——请 {l} 秒后重试（连续失败 {AUTH_MAX_ATTEMPTS} 次后的安全冷却）。"
+                )),
+                None => {
+                    *app.auth_locked_until.borrow_mut() = None;
+                    app.auth_attempts.set(0);
+                    app.guide_login_status
+                        .set_text("冷却结束，可重新发送凭证登录。");
+                    app.guide_login_btn.set_sensitive(true);
+                    return glib::ControlFlow::Break;
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// M4-D：凭证校验回执落位（重试计数 / 锁定 / 授权记录）。
+    fn on_login_report(self: &AppRef, report: &LoginReport) {
+        match report.outcome {
+            LoginOutcome::Accepted => {
+                // 验证成功：清零重试状态，记录授权状态（仅设备+账号+时间）。
+                self.auth_attempts.set(0);
+                *self.auth_locked_until.borrow_mut() = None;
+                let device = self.auth_target.borrow().clone();
+                let user = self.auth_last_user.borrow().clone();
+                if !device.is_empty() && !user.is_empty() {
+                    self.config
+                        .borrow_mut()
+                        .record_trusted_auth(&device, &user, updater::unix_now());
+                    if let Err(e) = self.config.borrow().save() {
+                        logsink::push_ui(
+                            LogLevel::Warn,
+                            &format!("授权记录写入失败（不影响连接）：{e}"),
+                        );
+                    }
+                }
+                self.guide_login_btn.set_sensitive(true);
+                self.guide_login_status.set_text(&format!(
+                    "{}：{}——授权状态已记录（设备与账号，不含口令）。",
+                    report.outcome.label(),
+                    report.detail
+                ));
+            }
+            LoginOutcome::WrongCredential => {
+                let attempts = self.auth_attempts.get();
+                if attempts >= AUTH_MAX_ATTEMPTS {
+                    Self::lock_auth_flow(self);
+                    self.guide_login_status
+                        .set_text(&format!("{}：{}", report.outcome.label(), auth_fail_text(attempts)));
+                } else {
+                    self.guide_login_status.set_text(&format!(
+                        "{}：{}",
+                        report.outcome.label(),
+                        auth_fail_text(attempts)
+                    ));
+                }
+            }
+            LoginOutcome::Unsupported => {
+                // 主机无法执行（非 Windows/无权限等）：不算口令错误，退还尝试次数。
+                let refunded = self.auth_attempts.get().saturating_sub(1);
+                self.auth_attempts.set(refunded);
+                self.guide_login_status.set_text(&format!(
+                    "{}：{}（不计入失败次数）",
+                    report.outcome.label(),
+                    report.detail
+                ));
+            }
+        }
+    }
+
+    /// M4-D：重置本次连接的登录认证状态（断开/换目标时调用）。
+    fn reset_auth_flow(&self) {
+        self.auth_attempts.set(0);
+        *self.auth_locked_until.borrow_mut() = None;
+        // 安全约束：断开即丢弃内存中的暂存口令。
+        *self.auth_remembered.borrow_mut() = None;
+        *self.auth_last_user.borrow_mut() = String::new();
+        self.guide_login_btn.set_sensitive(false);
+        self.guide_login_resend.set_sensitive(false);
     }
 
     /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：
@@ -1090,21 +1369,40 @@ fn set_log_area_visible(&self, visible: bool) {
         // M4-C：凭证表单复位——口令久留界面是负担，断开即清空。
         self.guide_login_user.set_text("");
         self.guide_login_pass.set_text("");
-        self.guide_login_btn.set_sensitive(false);
         self.guide_login_status
             .set_text("口令经加密通道直达主机校验，不写入本机磁盘。");
-        self.page.set(PAGE_CLIENT);
-        self.stack.set_visible_child_name(PAGE_CLIENT);
-        self.header_status.set_text("就绪 — 选择要观看的主机");
+        // M4-D：重置登录认证状态（重试计数/锁定/暂存口令/授权匹配）。
+        self.reset_auth_flow();
+        // M4-E：显示模式区复位（断开后下拉禁用、状态行清空）。
+        self.display_current.set(None);
+        self.watch_display_combo.set_sensitive(false);
+        self.watch_display_combo.set_active_id(None);
+        self.watch_display_status.set_text("");
+        // v0.3.7：远程协助本机区复位（开关回落、识别码卡收起、状态行清空）。
+        self.ra_host_switch.set_active(false);
+        self.ra_host_code.set_visible(false);
+        self.ra_host_status.set_text("");
+        self.ra_host_stop.set_sensitive(false);
+        // 主机页（投屏/副屏）同步复位，避免下次进入时残留旧配对码/旧状态。
+        self.host_pin.set_text("");
+        self.host_ip.set_text("");
+        self.host_status
+            .set_text("打开「远程协助本机」开关后，本机即可被连接。");
+        self.host_detail
+            .set_text("对方选择「我要观看」并输入配对码。");
+        self.host_stats.set_text("");
+        self.host_stop.set_sensitive(true);
+        self.page.set(PAGE_RA);
+        self.stack.set_visible_child_name(PAGE_RA);
+        self.sync_nav_selection();
+        self.header_status.set_text("就绪 — 远程协助");
         self.connect_btn.set_sensitive(true);
         self.connect_spinner.stop();
-        self.host_stop.set_sensitive(true);
         self.client_error.set_text("");
-        self.host_overlay_hint.set_text("");
     }
 
-    /// 主机模式（投屏共享）开关：设置菜单「作为服务端投屏」的唯一入口。
-    /// 开 = 启动主机（P2 页）；关 = 停止共享回主机库。幂等——重复置位不重启会话。
+    /// 主机模式（投屏共享）开关：远程协助页/设置页开关的唯一入口。
+    /// 开 = 启动主机（识别码卡展示配对码）；关 = 停止共享回远程协助页。幂等。
     fn toggle_host_mode(&self, on: bool) {
         if on {
             if !self.host_mode.get() {
@@ -1113,6 +1411,31 @@ fn set_log_area_visible(&self, visible: bool) {
         } else if self.host_mode.get() {
             self.stop_session();
         }
+    }
+
+    /// 侧边栏导航切页（进「设备」页时立即刷新一次发现列表）。
+    fn switch_nav_page(&self, page: &'static str) {
+        self.page.set(page);
+        self.stack.set_visible_child_name(page);
+        self.sync_nav_selection();
+        if page == PAGE_DEV {
+            refresh_devices(self);
+        }
+    }
+
+    /// 把侧边栏选中态同步到当前页（程序置位；回调借 nav_syncing 防重入）。
+    /// 观看中保持「远程协助」高亮（会话占满窗口，导航已在回调层拦截）。
+    fn sync_nav_selection(&self) {
+        let idx = match self.page.get() {
+            PAGE_DEV => 1,
+            PAGE_HOST => 2,
+            _ => 0,
+        };
+        self.nav_syncing.set(true);
+        if let Some(row) = self.nav_list.row_at_index(idx) {
+            self.nav_list.select_row(Some(&row));
+        }
+        self.nav_syncing.set(false);
     }
 
     /// 启动主机角色（设置页开关 → P2 主机页）。
@@ -1155,25 +1478,33 @@ fn set_log_area_visible(&self, visible: bool) {
                         self.host_pin.set_text(&pin);
                         self.host_ip
                             .set_text(&format!("{ip}:{}", self.config.borrow().port));
-                        self.host_overlay_hint.set_text("等待客户端连接…");
                         self.host_stats.set_text("");
                         self.host_stop.set_sensitive(true);
-                        self.page.set(PAGE_HOST);
-                        self.stack.set_visible_child_name(PAGE_HOST);
+                        // v0.3.7：远程协助本机区同步展示（开关+识别码+配对码），
+                        // 不强行跳页——用户留在远程协助页即可看到本机共享信息。
+                        self.ra_host_switch.set_active(true);
+                        self.ra_host_code.set_visible(true);
+                        self.ra_host_ident
+                            .set_text(&format!("{} · {}:{}", self.config.borrow().device_name, ip, self.config.borrow().port));
+                        self.ra_host_pin.set_text(&pin);
+                        self.ra_host_status.set_text("共享服务已开启，等待客户端连接…");
+                        self.ra_host_stop.set_sensitive(true);
                     }
                     Err(e) => {
                         *self.advertiser.borrow_mut() = None;
                         self.host_status.set_text(&format!("启动失败：{e}"));
-                        self.page.set(PAGE_HOST);
-                        self.stack.set_visible_child_name(PAGE_HOST);
+                        self.ra_host_switch.set_active(false);
+                        self.ra_host_code.set_visible(false);
+                        self.ra_host_status.set_text(&format!("启动失败：{e}"));
                     }
                 }
             }
             Err(e) => {
                 self.host_status
                     .set_text(&format!("mDNS 服务（进程内）启动失败：{e}"));
-                self.page.set(PAGE_HOST);
-                self.stack.set_visible_child_name(PAGE_HOST);
+                self.ra_host_switch.set_active(false);
+                self.ra_host_status
+                    .set_text(&format!("mDNS 服务（进程内）启动失败：{e}"));
             }
         }
     }
@@ -1184,17 +1515,28 @@ fn set_log_area_visible(&self, visible: bool) {
             Some(t) => t.clone(),
             None => return,
         };
-        let manual = self.manual_entry.text().trim().to_string();
-        let (host_addr, host_name) = if !manual.is_empty() {
-            (manual, "手动输入的主机".to_string())
+        let ident = self.ra_ident_entry.text().trim().to_string();
+        let (host_addr, host_name) = if !ident.is_empty() {
+            // 识别码既可以是发现列表里的设备名，也可以是 IP（与向日葵一致：
+            // 「本机识别码」即设备名/地址，二选一输入）。
+            match self
+                .devices
+                .borrow()
+                .iter()
+                .find(|d| d.name == ident || d.addr == ident)
+                .cloned()
+            {
+                Some(d) => (d.addr.clone(), d.name.clone()),
+                None => (ident.clone(), "手动输入的主机".to_string()),
+            }
         } else if let Some(d) = self.selected_host.borrow().as_ref() {
             (d.addr.clone(), d.name.clone())
         } else {
             self.client_error
-                .set_text("请先在列表中选择一台主机，或在下方手动输入主机 IP。");
+                .set_text("请输入对方识别码（设备名或 IP），或在「设备」页选择一台主机。");
             return;
         };
-        let pin = self.pin_entry.text().trim().to_string();
+        let pin = self.ra_pin_entry.text().trim().to_string();
         if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
             self.client_error
                 .set_text("请输入 6 位配对码。");
@@ -1223,6 +1565,8 @@ fn set_log_area_visible(&self, visible: bool) {
                 *self.input_handle.borrow_mut() =
                     Some(self.runtime.borrow().as_ref().unwrap().input_handle());
                 *self.input_target.borrow_mut() = format!("{}:{}", host_addr, consts::DEFAULT_PORT);
+                // M4-D：记住本次连接的目标设备名（授权记录的 key）。
+                *self.auth_target.borrow_mut() = host_name.clone();
             }
             Err(e) => {
                 let (kind, msg) = classify_failure_public(&e);
@@ -1241,8 +1585,9 @@ fn set_log_area_visible(&self, visible: bool) {
             }
             *self.input_handle.borrow_mut() = None;
         }
-        self.page.set(PAGE_CLIENT);
-        self.stack.set_visible_child_name(PAGE_CLIENT);
+        self.page.set(PAGE_RA);
+        self.stack.set_visible_child_name(PAGE_RA);
+        self.sync_nav_selection();
         self.header_status.set_text("客户端 · 连接失败");
         let prefix = match kind {
             FailKind::PinMismatch => "❌",
@@ -1437,7 +1782,14 @@ fn set_log_area_visible(&self, visible: bool) {
                     .set_text(&format!("推流中 · 已连接 {client}"));
                 self.host_detail
                     .set_text("对方正在观看本机画面；对方的键鼠操作将被注入本机。");
-                self.host_overlay_hint.set_text("");
+                // v0.3.7：远程协助本机区状态行同步——用户切回该页时信息不失真。
+                self.ra_host_status
+                    .set_text(&format!("已连接 {client}，对方正在观看本机画面。"));
+                // v0.3.7：客户端接入 → 切到「投屏/副屏」主机页看推流统计，
+                // 侧边栏选中态同步（远程协助本机区的配对码保留可见）。
+                self.page.set(PAGE_HOST);
+                self.stack.set_visible_child_name(PAGE_HOST);
+                self.sync_nav_selection();
             }
             UiMessage::Phase(Phase::Watching) => {
                 logsink::push_ui(LogLevel::Info, "客户端 · 进入观看页");
@@ -1455,8 +1807,13 @@ fn set_log_area_visible(&self, visible: bool) {
                 self.host_status.set_text("客户端已断开，等待下一个连接…");
                 self.host_detail
                     .set_text("共享服务仍在运行；可让原客户端重连，或由新客户端输入配对码连接。");
-                self.host_overlay_hint.set_text("等待客户端连接…");
+                self.ra_host_status
+                    .set_text("共享服务仍在运行，等待下一个连接…");
                 self.host_stats.set_text("");
+                // v0.3.7：客户端断开回主机页等待下一位（与推流中保持一致动线）。
+                self.page.set(PAGE_HOST);
+                self.stack.set_visible_child_name(PAGE_HOST);
+                self.sync_nav_selection();
             }
             UiMessage::Phase(Phase::Connecting { .. }) => {}
             UiMessage::Phase(Phase::Reconnecting { target, attempt }) => {
@@ -1472,7 +1829,11 @@ fn set_log_area_visible(&self, visible: bool) {
                     "与 {target} 的连接中断，正在自动重新握手。"
                 )));
             }
-            UiMessage::Pin(p) => self.host_pin.set_text(&p),
+            UiMessage::Pin(p) => {
+                self.host_pin.set_text(&p);
+                // 远程协助本机区同步（主机页与首屏两处展示同一配对码）。
+                self.ra_host_pin.set_text(&p);
+            }
             UiMessage::HostState(state) => {
                 // M4-A/v0.3.6：主机回报的会话状态（ACK 尾部 1 字节解析而来）。
                 // 不可用/未知 → 弹 M4-B 引导卡片；可用 → 确保不弹。
@@ -1482,8 +1843,32 @@ fn set_log_area_visible(&self, visible: bool) {
                 );
                 self.show_guide_card(state);
             }
+            UiMessage::DisplayReport(report) => {
+                // M4-E：显示模式回执（主机执行结论 / 会话建立时的拓扑快照）。
+                logsink::push_ui(
+                    if report.applied {
+                        LogLevel::Info
+                    } else {
+                        LogLevel::Warn
+                    },
+                    &format!(
+                        "显示模式：{} — {}（对方 {} 台活动显示器）",
+                        report.mode.label(),
+                        report.detail,
+                        report.displays.len()
+                    ),
+                );
+                self.display_current.set(Some(report.mode));
+                if self.page.get() == PAGE_WATCH {
+                    self.watch_display_combo.set_sensitive(true);
+                    self.watch_display_combo
+                        .set_active_id(Some(report.mode.label()));
+                }
+                self.watch_display_status
+                    .set_text(&display_status_text(&report));
+            }
             UiMessage::LoginReport(report) => {
-                // M4-C：主机凭证校验结论（回执经 av_key 加密通道回传）。
+                // M4-C/D：主机凭证校验结论（回执经 av_key 加密通道回传）。
                 // 观看页：落到引导卡状态行（卡片被收起时按原状态重弹——结果必须可见）；
                 // 主机页：仅留痕（凭证流程发生在客户端引导卡内）。
                 logsink::push_ui(
@@ -1499,8 +1884,8 @@ fn set_log_area_visible(&self, visible: bool) {
                             self.show_guide_card(state);
                         }
                     }
-                    self.guide_login_status
-                        .set_text(&format!("{}：{}", report.outcome.label(), report.detail));
+                    // M4-D：重试计数/锁定/授权记录统一走这里（纯状态机 + UI 落位）。
+                    self.on_login_report(&report);
                 }
             }
             UiMessage::Failed(kind, m) => {
@@ -1597,42 +1982,39 @@ fn set_log_area_visible(&self, visible: bool) {
                 self.exit_app();
             }
             UiMessage::Frame(_fid, bgra, w, h) => {
-                *self.video_size.borrow_mut() = (w as f64, h as f64);
-                // 按页路由：主机页收的是本机预览帧（runtime 约 1/秒回读），
-                // 观看页收的是对端解码帧。
-                let target = if self.page.get() == PAGE_HOST {
-                    self.host_overlay_hint.set_text("");
-                    self.host_picture.downgrade()
-                } else {
-                    // 客户端纯色画面识别：主机锁屏/冻屏/远程客户端最小化或采集
-                    // 异常时收到的帧会是纯色（无错误码，画面照推）。持续 3s 提示
-                    // 一次，画面恢复即清除——用户现场报障「推流纯色背景」的
-                    // 客户端可见出口（主机侧另有状态栏/日志告警）。
-                    if crate::runtime::frame_is_uniform(&bgra) {
-                        let since = *self
-                            .watch_uniform
-                            .borrow_mut()
-                            .get_or_insert_with(std::time::Instant::now);
-                        if !self.watch_uniform_hint.get()
-                            && since.elapsed() >= std::time::Duration::from_secs(3)
-                        {
-                            self.watch_uniform_hint.set(true);
-                            self.client_error.set_text(
-                                "收到的画面持续为纯色——主机桌面可能处于锁屏/冻屏/远程客户端最小化状态，或主机采集异常；请让主机方恢复桌面显示后重试",
-                            );
-                        }
-                    } else {
-                        *self.watch_uniform.borrow_mut() = None;
-                        if self.watch_uniform_hint.replace(false) {
-                            self.client_error.set_text("");
-                        }
-                        // 真实帧恢复（主机桌面已恢复输出）：引导卡片使命完成，
-                        // 自动收起——否则用户看着正常画面却挡着一张旧卡片。
-                        self.hide_guide_card();
+                // v0.3.7：主机页不再本机预览（用户裁决）——解码帧只服务观看页。
+                if self.page.get() == PAGE_HOST {
+                    return;
+                }
+                // 键鼠回传归一化基准：记住最新帧尺寸（1×1 防除零）。
+                self.frame_size.set((w, h));
+                // 客户端纯色画面识别：主机锁屏/冻屏/远程客户端最小化或采集
+                // 异常时收到的帧会是纯色（无错误码，画面照推）。持续 3s 提示
+                // 一次，画面恢复即清除——用户现场报障「推流纯色背景」的
+                // 客户端可见出口（主机侧另有状态栏/日志告警）。
+                if crate::runtime::frame_is_uniform(&bgra) {
+                    let since = *self
+                        .watch_uniform
+                        .borrow_mut()
+                        .get_or_insert_with(std::time::Instant::now);
+                    if !self.watch_uniform_hint.get()
+                        && since.elapsed() >= std::time::Duration::from_secs(3)
+                    {
+                        self.watch_uniform_hint.set(true);
+                        self.client_error.set_text(
+                            "收到的画面持续为纯色——主机桌面可能处于锁屏/冻屏/远程客户端最小化状态，或主机采集异常；请让主机方恢复桌面显示后重试",
+                        );
                     }
-                    weak_pic.clone()
-                };
-                if let Some(pic) = target.upgrade() {
+                } else {
+                    *self.watch_uniform.borrow_mut() = None;
+                    if self.watch_uniform_hint.replace(false) {
+                        self.client_error.set_text("");
+                    }
+                    // 真实帧恢复（主机桌面已恢复输出）：引导卡片使命完成，
+                    // 自动收起——否则用户看着正常画面却挡着一张旧卡片。
+                    self.hide_guide_card();
+                }
+                if let Some(pic) = weak_pic.upgrade() {
                     let bytes = gtk4::glib::Bytes::from_owned(bgra);
                     let stride = w as usize * 4;
                     let tex = gtk4::gdk::MemoryTexture::new(
@@ -1739,7 +2121,7 @@ fn build_host_page(app: &AppRef) -> Box {
     page.set_margin_top(12);
     page.set_margin_bottom(12);
 
-    // 状态行：spinner + 大状态
+    // 状态行：spinner + 大状态（共享中/已连接）。
     let status_row = Box::new(Orientation::Horizontal, 10);
     let spinner = Spinner::new();
     spinner.start();
@@ -1747,80 +2129,68 @@ fn build_host_page(app: &AppRef) -> Box {
     app.host_status.set_text("共享服务已开启，等待客户端连接…");
     status_row.append(&spinner);
     status_row.append(&app.host_status);
+    status_row.set_halign(Align::Center);
     page.append(&status_row);
     app.host_detail.set_wrap(true);
     app.host_detail.set_css_classes(&["muted"]);
+    app.host_detail.set_justify(gtk4::Justification::Center);
+    app.host_detail.set_max_width_chars(60);
     page.append(&app.host_detail);
 
-    // 两栏：深色画布（等待态/推流态）+ 连接信息卡
-    let cols = Box::new(Orientation::Horizontal, 12);
+    // ---- 向日葵式配对码主卡（v0.3.7 重构：去掉本机预览，主卡=配对码焦点）----
+    // 视线路径：大状态 → 配对码（最大字号居中）→ 地址 → 复制 → 操作行。
+    let pin_card = Frame::new(Some("让对方连接本机"));
+    let card = Box::new(Orientation::Vertical, 8);
+    card.set_margin_start(18);
+    card.set_margin_end(18);
+    card.set_margin_top(14);
+    card.set_margin_bottom(14);
+    card.set_valign(Align::Center);
+    card.set_size_request(420, -1);
 
-    let overlay = Overlay::new();
-    let canvas = Box::new(Orientation::Vertical, 0);
-    canvas.set_css_classes(&["video-canvas"]);
-    canvas.set_hexpand(true);
-    canvas.set_vexpand(true);
-    canvas.append(&app.host_picture);
-    app.host_picture.set_hexpand(true);
-    app.host_picture.set_vexpand(true);
-    app.host_picture.set_can_shrink(true);
-    overlay.set_child(Some(&canvas));
-    app.host_overlay_hint
-        .set_justify(gtk4::Justification::Center);
-    app.host_overlay_hint.set_valign(Align::Center);
-    app.host_overlay_hint.set_halign(Align::Center);
-    app.host_overlay_hint.set_css_classes(&["muted"]);
-    overlay.add_overlay(&app.host_overlay_hint);
-    let meta = Label::new(None);
-    meta.set_halign(Align::End);
-    meta.set_valign(Align::End);
-    meta.set_margin_bottom(6);
-    meta.set_margin_end(8);
-    meta.set_css_classes(&["muted"]);
-    overlay.add_overlay(&meta);
-    let canvas_frame = Frame::new(Some("本机画面（推流状态）"));
-    canvas_frame.set_child(Some(&overlay));
-    canvas_frame.set_vexpand(true);
-    canvas_frame.set_hexpand(true);
-    cols.append(&canvas_frame);
+    app.host_pin.set_css_classes(&["pin-code-lg"]);
+    app.host_pin.set_justify(gtk4::Justification::Center);
+    app.host_pin.set_halign(Align::Center);
+    card.append(&app.host_pin);
 
-    let info = Frame::new(Some("连接信息"));
-    let info_box = Box::new(Orientation::Vertical, 10);
-    info_box.set_margin_start(12);
-    info_box.set_margin_end(12);
-    info_box.set_margin_top(10);
-    info_box.set_margin_bottom(10);
-    info_box.set_valign(Align::Start);
-
-    info_box.append(&Label::new(Some("本机地址")));
-    app.host_ip.set_css_classes(&["stat-mono"]);
-    info_box.append(&app.host_ip);
-    info_box.append(&Separator::new(Orientation::Horizontal));
-
-    let pin_cap = Label::new(Some("配对码"));
-    pin_cap.set_css_classes(&["pin-caption"]);
-    info_box.append(&pin_cap);
-    app.host_pin.set_css_classes(&["pin-code"]);
-    app.host_pin.set_halign(Align::Start);
-    info_box.append(&app.host_pin);
-    info_box.append(&Separator::new(Orientation::Horizontal));
-
-    let steps = Label::new(Some(
-        "1. 让对方打开 Hermitix Twin（打开即是观看端）\n2. 对方在设备列表中选中本机\n3. 对方输入本页配对码并连接",
+    let pin_note = Label::new(Some(
+        "对方打开 Hermitix Twin → 在设备列表选中本机 → 输入这 6 位配对码",
     ));
-    steps.set_css_classes(&["steps-hint"]);
-    steps.set_wrap(true);
-    info_box.append(&steps);
-    info_box.append(&app.host_audio);
-    info_box.append(&app.host_stop);
-    app.host_stop.set_css_classes(&["destructive-action"]);
-    info_box.append(&app.host_stats);
-    app.host_stats.set_css_classes(&["stat-mono"]);
+    pin_note.set_css_classes(&["steps-hint"]);
+    pin_note.set_justify(gtk4::Justification::Center);
+    pin_note.set_wrap(true);
+    card.append(&pin_note);
 
-    info.set_child(Some(&info_box));
-    info.set_size_request(340, -1);
-    cols.append(&info);
-    page.append(&cols);
+    card.append(&Separator::new(Orientation::Horizontal));
+
+    let addr_row = Box::new(Orientation::Horizontal, 8);
+    addr_row.set_halign(Align::Center);
+    app.host_ip.set_css_classes(&["stat-mono"]);
+    addr_row.append(&app.host_ip);
+    card.append(&addr_row);
+
+    let copy_row = Box::new(Orientation::Horizontal, 8);
+    copy_row.set_halign(Align::Center);
+    app.host_copy_pin.set_css_classes(&["suggested-action"]);
+    app.host_copy_ip.set_css_classes(&["flat"]);
+    copy_row.append(&app.host_copy_pin);
+    copy_row.append(&app.host_copy_ip);
+    card.append(&copy_row);
+
+    pin_card.set_child(Some(&card));
+    page.append(&pin_card);
+
+    // ---- 操作行：音频开关 + 停止 + 统计 ----
+    let op_row = Box::new(Orientation::Horizontal, 10);
+    op_row.set_halign(Align::Center);
+    op_row.append(&app.host_audio);
+    app.host_stop.set_css_classes(&["destructive-action"]);
+    op_row.append(&app.host_stop);
+    page.append(&op_row);
+    app.host_stats.set_css_classes(&["stat-mono"]);
+    app.host_stats.set_justify(gtk4::Justification::Center);
+    app.host_stats.set_halign(Align::Center);
+    page.append(&app.host_stats);
 
     {
         let app = app.clone();
@@ -1838,122 +2208,279 @@ fn build_host_page(app: &AppRef) -> Box {
             }
         });
     }
-    let meta_store = Rc::new(meta.clone());
+    // 复制配对码 / 复制地址：gdk 剪贴板（复制后按钮文案短暂反馈「已复制」）。
     {
         let app = app.clone();
-        let meta = meta_store;
-        glib::timeout_add_local(Duration::from_millis(1000), move || {
-            if app.page.get() == PAGE_HOST {
-                let (w, h) = *app.video_size.borrow();
-                let _ = (w, h);
-                meta.set_text(&format!("推流 {}×{}", w as u32, h as u32));
+        let pin_label = app.host_pin.clone();
+        let btn = app.host_copy_pin.clone();
+        btn.connect_clicked(move |b| {
+            let text = pin_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
             }
-            glib::ControlFlow::Continue
+            copy_to_clipboard(&text);
+            b.set_label("已复制");
+            let btn_reset = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                btn_reset.set_label("复制配对码");
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    {
+        let app = app.clone();
+        let ip_label = app.host_ip.clone();
+        let btn = app.host_copy_ip.clone();
+        btn.connect_clicked(move |b| {
+            let text = ip_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label("已复制");
+            let btn_reset = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                btn_reset.set_label("复制地址");
+                glib::ControlFlow::Break
+            });
         });
     }
     page
 }
 
-// ---------------------------------------------------------------- P3 客户端页
+/// 复制文本到系统剪贴板（gdk Display 级 clipboard；无显示环境时静默失败）。
+fn copy_to_clipboard(text: &str) {
+    if let Some(display) = gtk4::gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+}
 
-fn build_client_page(app: &AppRef) -> Box {
-    let page = Box::new(Orientation::Vertical, 10);
-    page.set_margin_start(16);
-    page.set_margin_end(16);
-    page.set_margin_top(12);
-    page.set_margin_bottom(12);
+// ---------------------------------------------------------------- 左侧导航（v0.3.7 向日葵式）
 
-    // ---- 页头（v0.3.6：默认首屏改 Moonlight 风「主机库」）----
-    // 打开即选主机：标题 + 一句默认形态说明 + 刷新 + 「作为主机投屏…」入口
-    // （主机模式是设置菜单里的选项，这里给一个直达设置弹窗的按钮）。
-    let head = Box::new(Orientation::Horizontal, 10);
-    let title_col = Box::new(Orientation::Vertical, 2);
-    let title = Label::new(Some("选择要观看的主机"));
-    title.set_css_classes(&["role-title"]);
-    title.set_xalign(0.0);
-    title_col.append(&title);
-    let hint = Label::new(Some(
-        "默认作为观看端打开；需要把本机屏幕共享给别人时，用右侧「作为主机投屏…」",
+/// 侧边栏导航行：图标 + 文案。
+fn nav_row(icon: &str, label: &str) -> ListBoxRow {
+    let row = ListBoxRow::new();
+    let row_box = Box::new(Orientation::Horizontal, 8);
+    row_box.set_margin_start(10);
+    row_box.set_margin_end(10);
+    row_box.set_margin_top(7);
+    row_box.set_margin_bottom(7);
+    let img = Image::from_icon_name(icon);
+    img.set_css_classes(&["nav-icon"]);
+    row_box.append(&img);
+    let text = Label::new(Some(label));
+    text.set_xalign(0.0);
+    row_box.append(&text);
+    row.set_child(Some(&row_box));
+    row
+}
+
+/// 侧边栏（远程协助 / 设备 / 投屏·副屏 / 设置）。行序即索引：
+/// 0=远程协助 1=设备 2=投屏/副屏 3=设置（开弹窗，不换页）。
+fn build_sidebar(app: &AppRef) -> ListBox {
+    let nav = app.nav_list.clone();
+    nav.set_css_classes(&["nav-sidebar"]);
+    nav.set_selection_mode(SelectionMode::Single);
+    nav.append(&nav_row("network-transmit-receive-symbolic", "远程协助"));
+    nav.append(&nav_row("computer-symbolic", "设备"));
+    nav.append(&nav_row("video-display-symbolic", "投屏/副屏"));
+    nav.append(&nav_row("emblem-system-symbolic", "设置"));
+    {
+        let app = app.clone();
+        nav.connect_row_selected(move |_, row| {
+            if app.nav_syncing.get() {
+                return;
+            }
+            let Some(row) = row else { return };
+            let idx = row.index();
+            if idx == 3 {
+                // 「设置」：开弹窗，不切换页面——恢复原选中态（程序置位，回调忽略）。
+                app.nav_syncing.set(true);
+                app.sync_nav_selection();
+                app.nav_syncing.set(false);
+                open_settings(&app);
+                return;
+            }
+            if app.page.get() == PAGE_WATCH {
+                // 观看中不切页：会话在后台继续，先用观看页「断开」结束会话。
+                app.nav_syncing.set(true);
+                app.sync_nav_selection();
+                app.nav_syncing.set(false);
+                app.header_status
+                    .set_text("观看中 — 请先用观看页的「断开」结束会话再切换页面");
+                return;
+            }
+            let page = match idx {
+                0 => PAGE_RA,
+                1 => PAGE_DEV,
+                _ => PAGE_HOST,
+            };
+            app.switch_nav_page(page);
+        });
+    }
+    // 初始选中跟随默认首屏（远程协助）。
+    app.sync_nav_selection();
+    nav
+}
+
+// ---------------------------------------------------------------- P1 远程协助页（v0.3.7）
+
+/// 远程协助首屏（参考向日葵「远程协助」页）：
+/// 区一「远程协助本机」= 共享开关 + 本机识别码 + 配对码大字；
+/// 区二「远程协助他人」= 对方识别码 + 配对码 + 连接。
+fn build_ra_page(app: &AppRef) -> Box {
+    let page = Box::new(Orientation::Vertical, 12);
+    page.set_margin_start(20);
+    page.set_margin_end(20);
+    page.set_margin_top(16);
+    page.set_margin_bottom(16);
+
+    // ---- 区一：远程协助本机 ----
+    let my_frame = Frame::new(Some("远程协助本机"));
+    let my_box = Box::new(Orientation::Vertical, 10);
+    my_box.set_margin_start(14);
+    my_box.set_margin_end(14);
+    my_box.set_margin_top(12);
+    my_box.set_margin_bottom(12);
+
+    let sw_row = Box::new(Orientation::Horizontal, 10);
+    let sw_cap = Label::new(Some("共享本机屏幕"));
+    sw_cap.set_css_classes(&["role-title"]);
+    sw_cap.set_xalign(0.0);
+    sw_cap.set_hexpand(true);
+    sw_row.append(&sw_cap);
+    sw_row.append(&app.ra_host_switch);
+    app.ra_host_switch.set_valign(Align::Center);
+    app.ra_host_switch.set_tooltip_text(Some("开启后本机进入主机模式，生成配对码等待对方连接"));
+    my_box.append(&sw_row);
+    {
+        // 开关与设置页「投屏共享」共用同一事实源 host_mode；幂等由 toggle_host_mode 保证。
+        let app_sw = app.clone();
+        let sw = app.ra_host_switch.clone();
+        sw.connect_notify_local(Some("active"), move |sw, _| {
+            let on = sw.is_active();
+            if on == app_sw.host_mode.get() {
+                return;
+            }
+            app_sw.toggle_host_mode(on);
+        });
+    }
+
+    // 识别码/配对码卡：host_mode 开启后才可见（与向日葵「本机识别码」同构）。
+    let code_box = app.ra_host_code.clone();
+    code_box.set_visible(false);
+    let ident_row = Box::new(Orientation::Horizontal, 8);
+    ident_row.set_halign(Align::Center);
+    app.ra_host_ident.set_css_classes(&["pin-address"]);
+    app.ra_host_ident.set_selectable(true);
+    ident_row.append(&app.ra_host_ident);
+    app.ra_host_copy_ip.set_css_classes(&["flat"]);
+    ident_row.append(&app.ra_host_copy_ip);
+    code_box.append(&ident_row);
+    app.ra_host_pin.set_css_classes(&["pin-code-lg"]);
+    app.ra_host_pin.set_justify(gtk4::Justification::Center);
+    app.ra_host_pin.set_halign(Align::Center);
+    app.ra_host_pin.set_selectable(true);
+    code_box.append(&app.ra_host_pin);
+    let note = Label::new(Some(
+        "对方打开 Hermitix Twin → 在下方「远程协助他人」输入本机识别码与这 6 位配对码即可连接",
     ));
-    hint.set_css_classes(&["muted"]);
-    hint.set_xalign(0.0);
-    title_col.append(&hint);
-    head.append(&title_col);
-    let spacer = Box::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    head.append(&spacer);
-    let refresh_btn = Button::with_label("刷新");
-    refresh_btn.set_css_classes(&["flat"]);
-    head.append(&refresh_btn);
-    let as_host_btn = Button::with_label("作为主机投屏…");
-    as_host_btn.set_css_classes(&["flat"]);
-    as_host_btn
-        .set_tooltip_text(Some("打开设置 →「投屏共享（作为主机）」：开启后本机进入主机模式"));
-    head.append(&as_host_btn);
-    page.append(&head);
+    note.set_css_classes(&["steps-hint"]);
+    note.set_justify(gtk4::Justification::Center);
+    note.set_wrap(true);
+    code_box.append(&note);
+    let code_btn_row = Box::new(Orientation::Horizontal, 8);
+    code_btn_row.set_halign(Align::Center);
+    app.ra_host_copy_pin.set_css_classes(&["suggested-action"]);
+    code_btn_row.append(&app.ra_host_copy_pin);
+    app.ra_host_stop.set_css_classes(&["destructive-action"]);
+    code_btn_row.append(&app.ra_host_stop);
+    code_box.append(&code_btn_row);
+    my_box.append(&code_box);
+    app.ra_host_status.set_css_classes(&["muted"]);
+    app.ra_host_status.set_justify(gtk4::Justification::Center);
+    app.ra_host_status.set_wrap(true);
+    app.ra_host_status
+        .set_text("打开开关后，本机即可被局域网内的对方连接（配对码将自动生成）。");
+    my_box.append(&app.ra_host_status);
+    my_frame.set_child(Some(&my_box));
+    page.append(&my_frame);
 
-    let cols = Box::new(Orientation::Horizontal, 12);
+    // ---- 区二：远程协助他人 ----
+    let peer_frame = Frame::new(Some("远程协助他人"));
+    let peer_box = Box::new(Orientation::Vertical, 10);
+    peer_box.set_margin_start(14);
+    peer_box.set_margin_end(14);
+    peer_box.set_margin_top(12);
+    peer_box.set_margin_bottom(12);
 
-    // 左：设备发现
-    let dev_frame = Frame::new(Some("局域网内的主机"));
-    let dev_box = Box::new(Orientation::Vertical, 8);
-    dev_box.set_margin_start(10);
-    dev_box.set_margin_end(10);
-    dev_box.set_margin_top(10);
-    dev_box.set_margin_bottom(10);
-    let scroll = ScrolledWindow::new();
-    scroll.set_child(Some(&app.device_list));
-    scroll.set_min_content_height(220);
-    dev_box.append(&scroll);
-    let manual_row = Box::new(Orientation::Horizontal, 8);
-    manual_row.append(&Label::new(Some("手动连接 IP：")));
-    app.manual_entry
-        .set_placeholder_text(Some("如 192.168.1.23"));
-    app.manual_entry.set_hexpand(true);
-    manual_row.append(&app.manual_entry);
-    dev_box.append(&manual_row);
-    dev_frame.set_child(Some(&dev_box));
-    dev_frame.set_hexpand(true);
-    dev_frame.set_vexpand(true);
-    cols.append(&dev_frame);
-
-    // 右：配对与连接
-    let conn_frame = Frame::new(Some("连接"));
-    let conn_box = Box::new(Orientation::Vertical, 10);
-    conn_box.set_margin_start(12);
-    conn_box.set_margin_end(12);
-    conn_box.set_margin_top(10);
-    conn_box.set_margin_bottom(10);
-    conn_box.set_valign(Align::Start);
-    let pin_cap = Label::new(Some("配对码"));
-    pin_cap.set_css_classes(&["pin-caption"]);
-    conn_box.append(&pin_cap);
-    app.pin_entry.set_max_length(6);
-    app.pin_entry.set_width_chars(10);
-    app.pin_entry.set_css_classes(&["pin-code"]);
-    app.pin_entry.set_placeholder_text(Some("——————"));
-    conn_box.append(&app.pin_entry);
-    conn_box.append(&app.client_audio);
-
-    let btn_row = Box::new(Orientation::Horizontal, 8);
+    let input_row = Box::new(Orientation::Horizontal, 8);
+    app.ra_ident_entry.set_placeholder_text(Some("请输入对方识别码（设备名或 IP）"));
+    app.ra_ident_entry.set_hexpand(true);
+    input_row.append(&app.ra_ident_entry);
+    app.ra_pin_entry.set_max_length(6);
+    app.ra_pin_entry.set_width_chars(10);
+    app.ra_pin_entry.set_css_classes(&["pin-code"]);
+    app.ra_pin_entry.set_placeholder_text(Some("——————"));
+    input_row.append(&app.ra_pin_entry);
     app.connect_btn.set_css_classes(&["suggested-action"]);
-    app.connect_btn.set_hexpand(true);
-    btn_row.append(&app.connect_btn);
-    btn_row.append(&app.connect_spinner);
-    conn_box.append(&btn_row);
+    input_row.append(&app.connect_btn);
+    input_row.append(&app.connect_spinner);
+    peer_box.append(&input_row);
+
+    let opt_row = Box::new(Orientation::Horizontal, 10);
+    // gtk4 0.11 的 sys 层已移除 RadioButton（GTK4 也不推荐）：用 CheckButton 的
+    // group 属性实现等价单选（圆点指示器 + 互斥）。
+    let ra_desktop = CheckButton::with_label("远程桌面");
+    let ra_file = CheckButton::with_label("远程文件");
+    ra_desktop.set_active(true);
+    ra_file.set_group(Some(&ra_desktop));
+    ra_file.set_sensitive(false);
+    ra_file.set_tooltip_text(Some("文件传输将在后续版本提供（当前仅远程桌面）"));
+    opt_row.append(&ra_desktop);
+    opt_row.append(&ra_file);
+    let opt_spacer = Box::new(Orientation::Horizontal, 0);
+    opt_spacer.set_hexpand(true);
+    opt_row.append(&opt_spacer);
+    opt_row.append(&app.client_audio);
+    peer_box.append(&opt_row);
+
+    let dev_row = Box::new(Orientation::Horizontal, 8);
+    app.ra_dev_count.set_css_classes(&["muted"]);
+    dev_row.append(&app.ra_dev_count);
+    app.ra_open_dev.set_css_classes(&["flat"]);
+    dev_row.append(&app.ra_open_dev);
+    peer_box.append(&dev_row);
+
     app.client_error.set_wrap(true);
     app.client_error.set_css_classes(&["error-text"]);
-    conn_box.append(&app.client_error);
-    conn_frame.set_child(Some(&conn_box));
-    conn_frame.set_size_request(320, -1);
-    conn_frame.set_valign(Align::Start);
-    cols.append(&conn_frame);
-    page.append(&cols);
+    peer_box.append(&app.client_error);
+
+    peer_frame.set_child(Some(&peer_box));
+    page.append(&peer_frame);
+    peer_frame.set_vexpand(true);
 
     {
         let app = app.clone();
         let conn_btn = app.connect_btn.clone();
         conn_btn.connect_clicked(move |_| app.start_client());
+    }
+    // 配对码回车即连接；识别码回车跳到配对码（表单顺滑）。
+    {
+        let app = app.clone();
+        let pin = app.ra_pin_entry.clone();
+        pin.connect_activate(move |_| app.start_client());
+    }
+    {
+        let app = app.clone();
+        let pin_focus = app.ra_pin_entry.clone();
+        let ident = app.ra_ident_entry.clone();
+        ident.connect_activate(move |_| {
+            // 手工输入识别码：清掉列表选中歧义，焦点移到配对码。
+            app.device_list.select_row(Option::<&ListBoxRow>::None);
+            *app.selected_host.borrow_mut() = None;
+            pin_focus.grab_focus();
+        });
     }
     // 客户端音频复选框：会话中实时生效。
     {
@@ -1967,37 +2494,133 @@ fn build_client_page(app: &AppRef) -> Box {
             }
         });
     }
+    // 「查看设备」→ 设备页（发现列表）。
+    {
+        let app = app.clone();
+        let btn = app.ra_open_dev.clone();
+        btn.connect_clicked(move |_| app.switch_nav_page(PAGE_DEV));
+    }
+    // 停止共享（远程协助页）。
+    {
+        let app = app.clone();
+        let btn = app.ra_host_stop.clone();
+        btn.connect_clicked(move |_| app.stop_session());
+    }
+    // 复制配对码 / 复制地址：复制后按钮文案短暂反馈「已复制」。
+    {
+        let app = app.clone();
+        let pin_label = app.ra_host_pin.clone();
+        let btn = app.ra_host_copy_pin.clone();
+        btn.connect_clicked(move |b| {
+            let text = pin_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label("已复制");
+            let btn_reset = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                btn_reset.set_label("复制配对码");
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    {
+        let app = app.clone();
+        let ident_label = app.ra_host_ident.clone();
+        let btn = app.ra_host_copy_ip.clone();
+        btn.connect_clicked(move |b| {
+            let text = ident_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label("已复制");
+            let btn_reset = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                btn_reset.set_label("复制地址");
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    page
+}
+
+// ---------------------------------------------------------------- P1b 设备页（v0.3.7）
+
+/// 设备页：局域网发现列表（原客户端页左半）+ 刷新；选中主机 →
+/// 自动跳回「远程协助」页并预填识别码、聚焦配对码。
+fn build_devices_page(app: &AppRef) -> Box {
+    let page = Box::new(Orientation::Vertical, 10);
+    page.set_margin_start(20);
+    page.set_margin_end(20);
+    page.set_margin_top(16);
+    page.set_margin_bottom(16);
+
+    let head = Box::new(Orientation::Horizontal, 10);
+    let title_col = Box::new(Orientation::Vertical, 2);
+    let title = Label::new(Some("设备"));
+    title.set_css_classes(&["role-title"]);
+    title.set_xalign(0.0);
+    title_col.append(&title);
+    let hint = Label::new(Some(
+        "局域网内已发现的共享主机；选中后自动跳到「远程协助」页填写配对码。",
+    ));
+    hint.set_css_classes(&["muted"]);
+    hint.set_xalign(0.0);
+    title_col.append(&hint);
+    head.append(&title_col);
+    let spacer = Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    head.append(&spacer);
+    let refresh_btn = Button::with_label("刷新");
+    refresh_btn.set_css_classes(&["flat"]);
+    head.append(&refresh_btn);
+    page.append(&head);
+
+    let dev_frame = Frame::new(Some("局域网内的主机"));
+    let dev_box = Box::new(Orientation::Vertical, 8);
+    dev_box.set_margin_start(10);
+    dev_box.set_margin_end(10);
+    dev_box.set_margin_top(10);
+    dev_box.set_margin_bottom(10);
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&app.device_list));
+    scroll.set_min_content_height(260);
+    scroll.set_vexpand(true);
+    dev_box.append(&scroll);
+    dev_frame.set_child(Some(&dev_box));
+    dev_frame.set_vexpand(true);
+    page.append(&dev_frame);
+
     {
         let app = app.clone();
         refresh_btn.connect_clicked(move |_| refresh_devices(&app));
     }
-    {
-        let app = app.clone();
-        as_host_btn.connect_clicked(move |_| open_settings(&app));
-    }
-    // 列表选中 → 记录目标主机
+    // 列表选中 → 预填识别码并跳回远程协助页（配对码需手工输入，安全检查）。
     {
         let app = app.clone();
         let list = app.device_list.clone();
         list.connect_row_selected(move |_, row| {
+            if app.dev_syncing.get() {
+                // 程序恢复选中（refresh_devices 按 id 复位）：数据已同步，无副作用。
+                return;
+            }
             if let Some(row) = row {
                 // 行与 app.devices 同序（refresh_devices 按 devices 顺序 append，
                 // 刷新同步完成才处理点击），index 关联在该时点安全。
                 let idx = row.index() as usize;
                 let dev = app.devices.borrow().get(idx).cloned();
                 if let Some(d) = dev {
+                    let addr = d.addr.clone();
+                    let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
+                    app.ra_ident_entry.set_text(&addr);
+                    app.ra_ident_entry
+                        .set_tooltip_text(Some(&format!("已选主机：{name}")));
+                    app.ra_pin_entry.grab_focus();
+                    app.switch_nav_page(PAGE_RA);
                 }
-            }
-        });
-    }
-    // 手动输入 IP 时清除列表选中歧义
-    {
-        let app = app.clone();
-        let manual = app.manual_entry.clone();
-        manual.connect_changed(move |e| {
-            if !e.text().trim().is_empty() {
-                app.device_list.select_row(Option::<&ListBoxRow>::None);
             }
         });
     }
@@ -2089,19 +2712,34 @@ app.guide_login_pass.set_visibility(false);
 app.guide_login_pass.set_hexpand(true);
 app.guide_login_pass
     .set_tooltip_text(Some("口令不回显、不写盘，仅经 AEAD 加密通道发往主机校验"));
+app.guide_login_peek.set_css_classes(&["flat"]);
+app.guide_login_peek
+    .set_tooltip_text(Some("临时显示/隐藏口令输入（仅界面层，不影响加密传输）"));
 app.guide_login_btn.set_sensitive(false);
 app.guide_login_btn
     .set_tooltip_text(Some("主机校验口令（LogonUserW）通过后，自动尝试 tscon 回控制台"));
 login_row.append(&app.guide_login_user);
 login_row.append(&app.guide_login_pass);
+login_row.append(&app.guide_login_peek);
 login_row.append(&app.guide_login_btn);
 login_box.append(&login_row);
+let login_opts = Box::new(Orientation::Horizontal, 8);
+app.guide_login_remember.set_tooltip_text(Some(
+    "勾选后口令仅保存在本次运行内存中（断开即丢弃，不写入磁盘）——用于自动重连后一键重发",
+));
+app.guide_login_resend
+    .set_tooltip_text(Some("用本次运行内暂存的上次口令重试（不重新输入）"));
+app.guide_login_resend.set_sensitive(false);
+app.guide_login_resend.set_css_classes(&["flat"]);
+login_opts.append(&app.guide_login_remember);
+login_opts.append(&app.guide_login_resend);
+login_box.append(&login_opts);
 app.guide_login_status.set_xalign(0.0);
 app.guide_login_status.set_wrap(true);
 app.guide_login_status.set_max_width_chars(52);
 app.guide_login_status.set_css_classes(&["guide-steps"]);
 app.guide_login_status
-    .set_text("口令经加密通道直达主机校验，不写入本机磁盘。");
+    .set_text("口令经加密通道直达主机校验，不写入本机磁盘。连续失败 3 次将锁定 30 秒。");
 login_box.append(&app.guide_login_status);
 card.append(&login_box);
 let card_btns = Box::new(Orientation::Horizontal, 8);
@@ -2121,6 +2759,22 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     let sec = Label::new(Some("🔒 已加密"));
     sec.set_css_classes(&["muted"]);
     bar.append(&sec);
+    // M4-E：对方显示模式切换入口（复制/仅第二屏幕/扩展/仅电脑屏幕）。
+    // 主机执行后回执驱动下拉与状态行；单屏等不可用场景主机拒绝并说明原因。
+    let disp_label = Label::new(Some("对方显示"));
+    disp_label.set_css_classes(&["muted"]);
+    bar.append(&disp_label);
+    for m in DisplayMode::ALL {
+        app.watch_display_combo
+            .append(Some(m.label()), m.hint());
+    }
+    app.watch_display_combo.set_tooltip_text(Some("切换对方主机的显示模式（主机显示器）"));
+    app.watch_display_combo.set_sensitive(false);
+    bar.append(&app.watch_display_combo);
+    app.watch_display_status.set_css_classes(&["muted"]);
+    app.watch_display_status.set_wrap(true);
+    app.watch_display_status.set_max_width_chars(30);
+    bar.append(&app.watch_display_status);
     bar.append(&Label::new(Some("音量")));
     bar.append(&app.volume_scale);
     app.watch_audio_info.set_css_classes(&["muted"]);
@@ -2138,7 +2792,7 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
         let app = app.clone();
         exit_btn.connect_clicked(move |_| app.set_immersive(ImmersiveMode::Windowed));
     }
-    // M4-B 引导卡片按钮：「知道了」仅收起；「返回主机列表」断开回主机库。
+    // M4-B 引导卡片按钮：「知道了」仅收起；「返回主机列表」断开回远程协助页。
     {
         let app = app.clone();
         let dismiss = app.guide_dismiss.clone();
@@ -2174,12 +2828,95 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
         }
         app.guide_login_pass.connect_changed(move |_| sync());
     }
+    // M4-D：密码可见切换（界面层临时显示；不改动加密传输语义）。
+    {
+        let app = app.clone();
+        let peek = app.guide_login_peek.clone();
+        let pass = app.guide_login_pass.clone();
+        peek.connect_clicked(move |b| {
+            let show = !gtk4::prelude::WidgetExt::is_visible(&pass);
+            pass.set_visibility(show);
+            b.set_label(if show { "隐藏" } else { "显示" });
+        });
+    }
+    // M4-D：「用上次口令重发」——仅进程内存暂存（勾选过记住密码）；
+    // 账号与暂存不一致时要求先在账号框改回原账号（避免发错账号锁死次数）。
+    {
+        let app = app.clone();
+        let resend = app.guide_login_resend.clone();
+        resend.connect_clicked(move |_| {
+            let remembered = app.auth_remembered.borrow().clone();
+            let current = app.guide_login_user.text().trim().to_string();
+            match remembered {
+                Some(cred) => {
+                    if cred.user != current {
+                        app.guide_login_status.set_text(&format!(
+                            "账号与上次登录不一致（上次：{}）——请改回该账号后再重试。",
+                            cred.user
+                        ));
+                        return;
+                    }
+                    // 口令已在内存：直接走发送链路（ar 上不再回显明文）。
+                    let target = app.input_target.borrow().clone();
+                    match app.runtime.borrow().as_ref() {
+                        Some(rt) => match rt.send_credential(&cred, &target) {
+                            Ok(()) => {
+                                let attempts = app.auth_attempts.get() + 1;
+                                app.auth_attempts.set(attempts);
+                                app.guide_login_status.set_text(&format!(
+                                    "已用上次口令重发（第 {attempts}/{AUTH_MAX_ATTEMPTS} 次尝试）…"
+                                ));
+                            }
+                            Err(e) => app.guide_login_status.set_text(&format!(
+                                "发送失败：{e}——请确认连接仍在观看页。"
+                            )),
+                        },
+                        None => app
+                            .guide_login_status
+                            .set_text("会话未建立，凭证通道不可用——请先连接主机。"),
+                    }
+                }
+                None => app
+                    .guide_login_status
+                    .set_text("本次运行没有暂存口令——请手动输入后发送。"),
+            }
+        });
+    }
     {
         let app = app.clone();
         let vol = app.volume_scale.clone();
         vol.connect_value_changed(move |s| {
             if let Some(rt) = app.runtime.borrow().as_ref() {
                 rt.set_volume(s.value() as f32);
+            }
+        });
+    }
+    // M4-E：对方显示模式切换——选择后经加密通道送往主机执行（回执驱动状态行）。
+    {
+        let app = app.clone();
+        let combo = app.watch_display_combo.clone();
+        combo.connect_changed(move |c| {
+            if !c.is_sensitive() {
+                return; // 构建期/无会话填充不触发发送
+            }
+            let Some(label) = c.active_id() else { return };
+            let Some(mode) = display_mode_by_label(&label) else { return };
+            if app.display_current.get() == Some(mode) {
+                return; // 程序回写当前模式，不重复发送
+            }
+            let target = app.input_target.borrow().clone();
+            match app.runtime.borrow().as_ref() {
+                Some(rt) => match rt.send_display_mode(mode, &target) {
+                    Ok(()) => app
+                        .watch_display_status
+                        .set_text(&format!("正在切换为「{}」…", mode.label())),
+                    Err(e) => app
+                        .watch_display_status
+                        .set_text(&format!("发送失败：{e}——请确认连接仍在观看页。")),
+                },
+                None => app
+                    .watch_display_status
+                    .set_text("会话未建立，显示模式通道不可用。"),
             }
         });
     }
@@ -2243,7 +2980,7 @@ fn loopback_entry_visible() -> bool {
     })
 }
 
-fn refresh_devices(app: &AppRef) {
+fn refresh_devices(app: &App) {
     if app.discoverer.borrow().is_none() {
         match Discoverer::start() {
             Ok(d) => *app.discoverer.borrow_mut() = Some(d),
@@ -2275,6 +3012,9 @@ fn refresh_devices(app: &AppRef) {
         );
     }
     *app.devices.borrow_mut() = devices.clone();
+    // 远程协助页「局域网内发现 N 台主机」提示（与设备页同源）。
+    app.ra_dev_count
+        .set_text(&format!("局域网内发现 {} 台主机", devices.len()));
     // 记住当前选中的设备 id：整表重建后按 id 恢复选中，不再跳回首行默认项。
     let selected_id = app.selected_host.borrow().as_ref().map(|d| d.id.clone());
     // 清掉已消失的旧条目（mdns-sd 的 Remove 事件由 poll 内部处理）。
@@ -2314,6 +3054,9 @@ fn refresh_devices(app: &AppRef) {
     }
     // 按设备 id 恢复选中（mDNS 顺序可能变化，不能按旧 index 恢复）。
     if let Some(id) = selected_id {
+        // 置位防跳页守卫：恢复选中触发的 row_selected 只应同步数据，
+        // 不应把用户从设备页弹回远程协助页（定时刷新同此）。
+        app.dev_syncing.set(true);
         match restore_selection_position(&app.devices.borrow(), Some(&id)) {
             Some(pos) => {
                 if let Some(row) = app.device_list.row_at_index(pos as i32) {
@@ -2325,6 +3068,7 @@ fn refresh_devices(app: &AppRef) {
             }
             None => *app.selected_host.borrow_mut() = None,
         }
+        app.dev_syncing.set(false);
     }
 }
 
@@ -2700,35 +3444,6 @@ fn open_settings(app: &AppRef) {
     name_entry.set_text(&cfg.device_name);
     setting_row(&form, "设备名（对外广播）", &name_entry);
 
-    // 观看连接后的沉浸模式（v0.3.5 全屏 / 无边框窗口）：自动进入的默认值。
-    let immersive_combo = ComboBoxText::new();
-    immersive_combo.append(Some("windowed"), "常规窗口（默认）");
-    immersive_combo.append(Some("fullscreen"), "全屏（覆盖任务栏）");
-    immersive_combo.append(Some("borderless"), "无边框窗口（铺满工作区）");
-    immersive_combo.set_active_id(Some(&cfg.immersive_on_connect));
-    if immersive_combo.active().is_none() {
-        immersive_combo.set_active_id(Some("windowed"));
-    }
-    immersive_combo.set_tooltip_text(Some(
-        "连接成功后自动进入的窗口形态；会话中仍可随时用 F11 / ESC / ☰ 菜单切换",
-    ));
-    setting_row(&form, "观看连接后自动进入", &immersive_combo);
-    {
-        // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
-        let app_cfg = app.clone();
-        let combo = immersive_combo.clone();
-        combo.connect_changed(move |c| {
-            if let Some(id) = c.active_id() {
-                if let Ok(mut c) = app_cfg.config.try_borrow_mut() {
-                    c.immersive_on_connect = id.to_string();
-                    if c.save().is_err() {
-                        logsink::push_ui(LogLevel::Warn, "保存沉浸模式设置失败");
-                    }
-                }
-            }
-        });
-    }
-
     let backend_combo = ComboBoxText::new();
     backend_combo.append(Some("cpu"), "CPU 兼容采集");
     backend_combo.append(Some("gpu"), "GPU 采集/转换");
@@ -2930,6 +3645,59 @@ fn open_settings(app: &AppRef) {
         });
     }
 
+    // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
+    let audio_check = CheckButton::with_label("共享/播放音频");
+    audio_check.set_active(cfg.audio_enabled);
+    form.append(&audio_check);
+
+    // ---- 观看（客户端）分区（v0.3.7 重组：客户端专属项独立成节）----
+    let watch_title = Label::new(Some("观看（客户端）"));
+    watch_title.set_xalign(0.0);
+    watch_title.set_css_classes(&["role-title"]);
+    form.append(&watch_title);
+
+    // 观看连接后的沉浸模式（v0.3.5 全屏 / 无边框窗口）：自动进入的默认值。
+    let immersive_combo = ComboBoxText::new();
+    immersive_combo.append(Some("windowed"), "常规窗口（默认）");
+    immersive_combo.append(Some("fullscreen"), "全屏（覆盖任务栏）");
+    immersive_combo.append(Some("borderless"), "无边框窗口（铺满工作区）");
+    immersive_combo.set_active_id(Some(&cfg.immersive_on_connect));
+    if immersive_combo.active().is_none() {
+        immersive_combo.set_active_id(Some("windowed"));
+    }
+    immersive_combo.set_tooltip_text(Some(
+        "连接成功后自动进入的窗口形态；会话中仍可随时用 F11 / ESC / ☰ 菜单切换",
+    ));
+    setting_row(&form, "观看连接后自动进入", &immersive_combo);
+    {
+        // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
+        let app_cfg = app.clone();
+        let combo = immersive_combo.clone();
+        combo.connect_changed(move |c| {
+            if let Some(id) = c.active_id() {
+                if let Ok(mut c) = app_cfg.config.try_borrow_mut() {
+                    c.immersive_on_connect = id.to_string();
+                    if c.save().is_err() {
+                        logsink::push_ui(LogLevel::Warn, "保存沉浸模式设置失败");
+                    }
+                }
+            }
+        });
+    }
+
+    let jitter_row = Box::new(Orientation::Horizontal, 8);
+    let jitter_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 10.0);
+    jitter_scale.set_value(cfg.jitter_ms.clamp(10, 100) as f64);
+    jitter_scale.set_width_request(220);
+    jitter_scale.set_draw_value(true);
+    jitter_row.append(&jitter_scale);
+    setting_row(&form, "音频起播缓冲（ms）", &jitter_row);
+    let jitter_val = Label::new(None);
+
+    let disc_check = CheckButton::with_label("自动发现局域网主机");
+    disc_check.set_active(cfg.auto_discover);
+    form.append(&disc_check);
+
     let keymap_title = Label::new(Some("客户端按键映射（每行：本地键=远端键）"));
     keymap_title.set_xalign(0.0);
     form.append(&keymap_title);
@@ -2952,13 +3720,12 @@ fn open_settings(app: &AppRef) {
     keymap_scroll.set_child(Some(&keymap_view));
     form.append(&keymap_scroll);
 
-    let audio_check = CheckButton::with_label("共享/播放音频");
-    audio_check.set_active(cfg.audio_enabled);
-    form.append(&audio_check);
-    let disc_check = CheckButton::with_label("自动发现局域网主机");
-    disc_check.set_active(cfg.auto_discover);
-    form.append(&disc_check);
-    let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
+    // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节）----
+    let general_title = Label::new(Some("常规"));
+    general_title.set_xalign(0.0);
+    general_title.set_css_classes(&["role-title"]);
+    form.append(&general_title);
+let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
     single_check.set_active(cfg.single_instance);
     form.append(&single_check);
 let close_check = CheckButton::with_label("点关闭按钮最小化而非退出（菜单「退出」仍真正退出）");
@@ -2974,16 +3741,58 @@ form.append(&tray_check);
     let tray_ref = tray_check.clone();
     close_check.connect_toggled(move |c| tray_ref.set_sensitive(c.is_active()));
 }
-
-    let jitter_row = Box::new(Orientation::Horizontal, 8);
-    let jitter_scale = Scale::with_range(Orientation::Horizontal, 10.0, 100.0, 10.0);
-    jitter_scale.set_value(cfg.jitter_ms.clamp(10, 100) as f64);
-    jitter_scale.set_width_request(220);
-    jitter_scale.set_draw_value(true);
-    jitter_row.append(&jitter_scale);
-    setting_row(&form, "音频起播缓冲（ms）", &jitter_row);
-    let jitter_val = Label::new(None);
     drop(cfg);
+
+    // ---- M4-D 登录授权记录（v0.3.7）----
+    // 凭证登录验证成功后写入：仅「目标设备 + 主机账号 + 授权时间」，
+    // 从数据结构上不可能携带口令（Config::record_trusted_auth 不接收口令参数）。
+    let auth_title = Label::new(Some("登录授权记录"));
+    auth_title.set_xalign(0.0);
+    form.append(&auth_title);
+    let auth_hint = Label::new(Some(
+        "验证成功后记录的授权状态：仅设备、主机账号与授权时间——口令从不写入本文件。",
+    ));
+    auth_hint.set_xalign(0.0);
+    auth_hint.set_wrap(true);
+    auth_hint.set_css_classes(&["muted"]);
+    form.append(&auth_hint);
+    let auth_list = Box::new(Orientation::Vertical, 4);
+    let trusted_now: Vec<_> = app.config.borrow().trusted_auth.clone();
+    if trusted_now.is_empty() {
+        let empty = Label::new(Some("暂无授权记录（首次凭证登录成功后自动记录）。"));
+        empty.set_xalign(0.0);
+        empty.set_css_classes(&["muted"]);
+        auth_list.append(&empty);
+    } else {
+        for t in trusted_now.iter().rev() {
+            let row = Label::new(Some(&format!(
+                "{} · 账号 {} · 授权于 {}",
+                t.device,
+                t.user,
+                describe_last_check(t.at)
+            )));
+            row.set_xalign(0.0);
+            row.set_wrap(true);
+            row.set_css_classes(&["stat-mono"]);
+            auth_list.append(&row);
+        }
+    }
+    form.append(&auth_list);
+    let auth_clear = Button::with_label("清除全部授权记录");
+    auth_clear.set_css_classes(&["flat"]);
+    auth_clear.set_tooltip_text(Some("仅清除授权状态记录（下次登录需重新验证）"));
+    {
+        let app = app.clone();
+        auth_clear.connect_clicked(move |b| {
+            app.config.borrow_mut().clear_trusted_auth();
+            if let Err(e) = app.config.borrow().save() {
+                logsink::push_ui(LogLevel::Warn, &format!("清除授权记录失败：{e}"));
+            }
+            b.set_sensitive(false);
+            b.set_label("已清除");
+        });
+    }
+    form.append(&auth_clear);
 
     let error_label = Label::new(None);
     error_label.set_wrap(true);
@@ -3314,7 +4123,8 @@ fn show_about(app: &AppRef) {
 /// 键鼠回传采集（观看页生效；与画面同一加密通道回传注入）。
 fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     let normalize = |app: &AppRef, x: f64, y: f64| -> (f32, f32) {
-        let (w, h) = *app.video_size.borrow();
+        let (fw, fh) = app.frame_size.get();
+        let (w, h) = (fw as f64, fh as f64);
         (
             (x / w).clamp(0.0, 1.0) as f32,
             (y / h).clamp(0.0, 1.0) as f32,
@@ -3792,5 +4602,74 @@ mod tests {
             lock_steps.contains("发送凭证登录"),
             "锁屏步骤未提示凭证登录：{lock_steps}"
         );
+    }
+
+    /// M4-D 登录认证：3 次失败后状态行预告锁定，口令错误文案给出剩余次数。
+    #[test]
+    fn auth_fail_text_counts_down_and_locks() {
+        let first = auth_fail_text(1);
+        assert!(first.contains("还可尝试 2 次"), "应给出剩余次数：{first}");
+        assert!(first.contains("用户名或密码不正确"));
+        // 第 3 次失败：文案切换为「已锁定」语义。
+        let locked = auth_fail_text(AUTH_MAX_ATTEMPTS);
+        assert!(locked.contains("已锁定"), "用尽后应预告锁定：{locked}");
+        assert!(locked.contains(&format!("{AUTH_LOCK_SECS} 秒")));
+    }
+
+    /// M4-D：未锁定返回 None；未来时刻返回向上取整的剩余秒数；过期返回 None。
+    #[test]
+    fn auth_lock_remaining_secs_math() {
+        let now = std::time::Instant::now();
+        assert_eq!(auth_lock_remaining_secs(None, now), None);
+        assert_eq!(
+            auth_lock_remaining_secs(Some(now + std::time::Duration::from_millis(500)), now),
+            Some(1)
+        );
+        assert_eq!(
+            auth_lock_remaining_secs(Some(now + std::time::Duration::from_secs(29)), now),
+            Some(30)
+        );
+        assert_eq!(
+            auth_lock_remaining_secs(Some(now - std::time::Duration::from_secs(1)), now),
+            None
+        );
+    }
+
+    /// M4-E 显示模式：四态标签往返 + 状态行文案区分「已切换/未切换」。
+    #[test]
+    fn display_mode_label_roundtrip_and_status_text() {
+        for m in DisplayMode::ALL {
+            assert_eq!(display_mode_by_label(m.label()), Some(m));
+        }
+        assert_eq!(display_mode_by_label("不存在"), None);
+        let ok = DisplayReport {
+            mode: DisplayMode::Duplicate,
+            applied: true,
+            detail: "已切换".into(),
+            displays: vec![
+                hermitix_core::DisplayInfo {
+                    name: "a".into(),
+                    width: 1920,
+                    height: 1080,
+                    primary: true,
+                },
+                hermitix_core::DisplayInfo {
+                    name: "b".into(),
+                    width: 1600,
+                    height: 900,
+                    primary: false,
+                },
+            ],
+        };
+        let text = display_status_text(&ok);
+        assert!(text.contains("已切换为「复制」"), "{text}");
+        assert!(text.contains("2 台显示器"), "{text}");
+        // 拒绝态：明确「未切换」+ 原因（单屏安全拒绝场景）。
+        let refused = DisplayReport {
+            applied: false,
+            ..ok.clone()
+        };
+        let text = display_status_text(&refused);
+        assert!(text.contains("未切换为「复制」"), "{text}");
     }
 }

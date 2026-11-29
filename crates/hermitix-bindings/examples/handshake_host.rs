@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match responder.accept(&socket) {
             Ok((ctx, peer, client_name)) => {
                 println!(
-                    "已接受会话：peer={peer} session_id={} epoch={}",
+                    "已接受会话：peer={peer} client={client_name} session_id={} epoch={}",
                     hex(&ctx.session_id),
                     ctx.epoch
                 );

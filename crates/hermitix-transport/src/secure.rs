@@ -3,13 +3,16 @@
 //! 输入包：HXS1(4) | stream=1(1) | epoch(4) | seq(8) | len(2) | ciphertext
 //! 凭证包（M4-C）：HXS1(4) | stream=3(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = HostCredential JSON）
 //! 凭证回执（M4-C）：HXS1(4) | stream=4(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = LoginReport JSON）
+//! 显示模式包（M4-E）：HXS1(4) | stream=5(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = DisplayMode JSON）
+//! 显示模式回执（M4-E）：HXS1(4) | stream=6(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = DisplayReport JSON）
 //! AAD = session_id(4) | epoch(4) | stream(1) | seq(8)，杜绝重放与跨流重放。
 //! 分流：`stream_kind()` 按 magic + stream 字节把同一 UDP 端口上的数据报分为
-//! 握手（HXP1）/ 视频 / 输入 / 音频 / 凭证（M4-C），对齐设计裁决的「单端口 48010」语义。
+//! 握手（HXP1）/ 视频 / 输入 / 音频 / 凭证（M4-C）/ 显示模式（M4-E），
+//! 对齐设计裁决的「单端口 48010」语义。
 
 use hermitix_core::{
-    CHUNK_PAYLOAD_MAX, FRAME_MAGIC, HermitixError, HostCredential, InputEvent, LoginReport, Result,
-    SECURE_MAGIC,
+    CHUNK_PAYLOAD_MAX, DisplayMode, DisplayReport, FRAME_MAGIC, HermitixError, HostCredential,
+    InputEvent, LoginReport, Result, SECURE_MAGIC,
 };
 use hermitix_crypto::{AeadContext, CipherKind};
 use hermitix_session::SessionContext;
@@ -36,6 +39,12 @@ pub const STREAM_CRED: u8 = 3;
 /// 凭证登录结果流标识（M4-C，Host → Client，复用输入包格式与 av_key，
 /// 载荷 = `LoginReport` JSON：校验结论 + 下一步指引）。
 pub const STREAM_CRED_RESULT: u8 = 4;
+/// 显示模式切换流标识（M4-E，Client → Host，复用输入包格式与 input_key，
+/// 载荷 = `DisplayMode` JSON：复制/仅第二屏幕/扩展/仅电脑屏幕）。
+pub const STREAM_DISPLAY: u8 = 5;
+/// 显示模式切换回执流标识（M4-E，Host → Client，复用输入包格式与 av_key，
+/// 载荷 = `DisplayReport` JSON：生效模式 + 拒绝/回退原因 + 显示器清单）。
+pub const STREAM_DISPLAY_RESULT: u8 = 6;
 const SECURE_VIDEO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23
 const SECURE_INPUT_HEADER_LEN: usize = 4 + 1 + 4 + 8 + 2; // 19
 const SECURE_AUDIO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23（与视频同构）
@@ -55,6 +64,10 @@ pub enum StreamKind {
     Credential,
     /// 加密凭证登录结果回执（M4-C，Host → Client）。
     CredResult,
+    /// 加密显示模式切换请求（M4-E，Client → Host）。
+    Display,
+    /// 加密显示模式切换回执（M4-E，Host → Client）。
+    DisplayResult,
     /// 无法识别（噪声或异协议包）。
     Unknown,
 }
@@ -79,6 +92,8 @@ pub fn stream_kind(pkt: &[u8]) -> StreamKind {
             STREAM_AUDIO => StreamKind::Audio,
             STREAM_CRED => StreamKind::Credential,
             STREAM_CRED_RESULT => StreamKind::CredResult,
+            STREAM_DISPLAY => StreamKind::Display,
+            STREAM_DISPLAY_RESULT => StreamKind::DisplayResult,
             _ => StreamKind::Unknown,
         };
     }
@@ -982,6 +997,7 @@ impl SecureAudioReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hermitix_core::DisplayInfo;
     use hermitix_crypto::{IdentityKeypair, derive_session_keys};
     use hermitix_session::{HandshakeInitiator, HandshakeResponder};
     use std::thread;
@@ -1187,6 +1203,26 @@ mod tests {
         cred_result.extend_from_slice(&[0u8; 4]);
         assert_eq!(stream_kind(&cred_result), StreamKind::CredResult);
 
+        // 显示模式请求（M4-E，stream=5）
+        let mut disp = Vec::new();
+        disp.extend_from_slice(&SECURE_MAGIC);
+        disp.push(STREAM_DISPLAY);
+        disp.extend_from_slice(&1u32.to_be_bytes()); // epoch
+        disp.extend_from_slice(&0u64.to_be_bytes()); // seq
+        disp.extend_from_slice(&(4u16).to_be_bytes()); // len
+        disp.extend_from_slice(&[0u8; 4]);
+        assert_eq!(stream_kind(&disp), StreamKind::Display);
+
+        // 显示模式回执（M4-E，stream=6）
+        let mut disp_result = Vec::new();
+        disp_result.extend_from_slice(&SECURE_MAGIC);
+        disp_result.push(STREAM_DISPLAY_RESULT);
+        disp_result.extend_from_slice(&1u32.to_be_bytes()); // epoch
+        disp_result.extend_from_slice(&0u64.to_be_bytes()); // seq
+        disp_result.extend_from_slice(&(4u16).to_be_bytes()); // len
+        disp_result.extend_from_slice(&[0u8; 4]);
+        assert_eq!(stream_kind(&disp_result), StreamKind::DisplayResult);
+
         // 噪声
         assert_eq!(stream_kind(b"XXXX"), StreamKind::Unknown);
         assert_eq!(stream_kind(&[]), StreamKind::Unknown);
@@ -1276,6 +1312,80 @@ mod tests {
         assert!(right_rx.feed_packet(&raw[..n]).is_some());
         // 错误方向：stream 字节与密钥域均不匹配，必须拒绝。
         let mut wrong_rx = SecureCredentialReceiver::detached(recv_ctx, CredFlow::Result);
+        assert!(wrong_rx.feed_packet(&raw[..n]).is_none());
+    }
+
+    /// 加密显示模式往返：模式请求（Client→Host）与回执（Host→Client）双双走通。
+    #[test]
+    fn secure_display_roundtrip() {
+        let (send_ctx, recv_ctx) = paired_sessions();
+        let mode_port = 49324;
+        let result_port = 49325;
+        let mut host_rx =
+            SecureDisplayReceiver::bind(&format!("127.0.0.1:{mode_port}"), recv_ctx.clone(), DisplayFlow::Mode, 1000)
+                .unwrap();
+        let mut client_result_rx = SecureDisplayReceiver::bind(
+            &format!("127.0.0.1:{result_port}"),
+            recv_ctx.clone(),
+            DisplayFlow::Result,
+            1000,
+        )
+        .unwrap();
+        let mut client_tx = SecureDisplaySender::bind("127.0.0.1:0", send_ctx, DisplayFlow::Mode).unwrap();
+        let mut host_tx =
+            SecureDisplaySender::bind("127.0.0.1:0", recv_ctx, DisplayFlow::Result).unwrap();
+
+        client_tx
+            .send_mode(DisplayMode::Duplicate, &format!("127.0.0.1:{mode_port}"))
+            .unwrap();
+        let got = host_rx.recv().unwrap().unwrap();
+        assert_eq!(
+            got,
+            DisplayPacket::Mode(DisplayMode::Duplicate),
+            "主机应收得显示模式请求"
+        );
+
+        let report = DisplayReport {
+            mode: DisplayMode::Extend,
+            applied: false,
+            detail: "「复制」需要至少 2 台显示器，当前仅 1 台——已回退仅电脑屏幕".into(),
+            displays: vec![DisplayInfo {
+                name: r"\\.\DISPLAY1".into(),
+                width: 1920,
+                height: 1080,
+                primary: true,
+            }],
+        };
+        host_tx
+            .send_report(&report, &format!("127.0.0.1:{result_port}"))
+            .unwrap();
+        let got = client_result_rx.recv().unwrap().unwrap();
+        assert_eq!(
+            got,
+            DisplayPacket::Report(report.clone()),
+            "客户端应收得显示模式回执"
+        );
+    }
+
+    /// 显示模式方向隔离：Mode 向密文不能被 Result 向接收器解开。
+    #[test]
+    fn secure_display_direction_isolated() {
+        let (send_ctx, recv_ctx) = paired_sessions();
+        let port = 49326;
+        let raw_rx = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
+        raw_rx
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut client_tx =
+            SecureDisplaySender::bind("127.0.0.1:0", send_ctx, DisplayFlow::Mode).unwrap();
+        client_tx
+            .send_mode(DisplayMode::SecondOnly, &format!("127.0.0.1:{port}"))
+            .unwrap();
+        let mut raw = vec![0u8; 4096];
+        let (n, _) = raw_rx.recv_from(&mut raw).unwrap();
+        let mut right_rx = SecureDisplayReceiver::detached(recv_ctx.clone(), DisplayFlow::Mode);
+        assert!(right_rx.feed_packet(&raw[..n]).is_some());
+        let mut wrong_rx = SecureDisplayReceiver::detached(recv_ctx, DisplayFlow::Result);
         assert!(wrong_rx.feed_packet(&raw[..n]).is_none());
     }
 
@@ -1509,5 +1619,237 @@ mod tests {
                 return;
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- 显示模式（M4-E）
+
+/// 显示模式消息方向（M4-E）：与凭证流同一套密钥域划分——
+/// Client→Host 走 input_key，Host→Client 走 av_key，跨流无法互解。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayFlow {
+    /// Client → Host：显示模式切换请求（stream=5，input_key）。
+    Mode,
+    /// Host → Client：切换回执（stream=6，av_key）。
+    Result,
+}
+
+impl DisplayFlow {
+    /// 线格式 stream 字节。
+    fn stream(self) -> u8 {
+        match self {
+            DisplayFlow::Mode => STREAM_DISPLAY,
+            DisplayFlow::Result => STREAM_DISPLAY_RESULT,
+        }
+    }
+}
+
+/// 显示模式流消息（M4-E）：按接收器方向解析出的业务载荷。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisplayPacket {
+    /// 客户端请求切换的主机显示模式。
+    Mode(DisplayMode),
+    /// 主机回传的生效模式与显示器清单。
+    Report(DisplayReport),
+}
+
+/// 显示模式发送器（M4-E）：按 `DisplayFlow` 绑定密钥域；
+/// 消息为**单发短消息**（seq 严格递增，重放由接收器拒绝）。
+pub struct SecureDisplaySender {
+    socket: Arc<UdpSocket>,
+    cipher: AeadContext,
+    session: SessionContext,
+    flow: DisplayFlow,
+    seq: u64,
+}
+
+impl SecureDisplaySender {
+    /// 绑定独立 socket 的发送器（测试 / 单流场景）。
+    pub fn bind(addr: &str, session: SessionContext, flow: DisplayFlow) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
+            .map_err(|e| HermitixError::Network(format!("绑定显示模式发送端失败: {e}")))?;
+        Ok(Self::shared(Arc::new(socket), session, flow))
+    }
+
+    /// 与分发循环共享同一 socket 的发送器（单端口模式）。
+    pub fn shared(socket: Arc<UdpSocket>, session: SessionContext, flow: DisplayFlow) -> Self {
+        let key = match flow {
+            DisplayFlow::Mode => session.input_key(),
+            DisplayFlow::Result => session.av_key(),
+        };
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, key, session.session_id);
+        Self {
+            socket,
+            cipher,
+            session,
+            flow,
+            seq: 0,
+        }
+    }
+
+    /// 发送显示模式请求（Client → Host）。
+    pub fn send_mode(&mut self, mode: DisplayMode, target: &str) -> Result<()> {
+        if self.flow != DisplayFlow::Mode {
+            return Err(HermitixError::Protocol(
+                "显示模式请求须用 DisplayFlow::Mode 方向的发送器".into(),
+            ));
+        }
+        self.send_json(&mode, target)
+    }
+
+    /// 发送切换回执（Host → Client）。
+    pub fn send_report(&mut self, report: &DisplayReport, target: &str) -> Result<()> {
+        if self.flow != DisplayFlow::Result {
+            return Err(HermitixError::Protocol(
+                "显示模式回执须用 DisplayFlow::Result 方向的发送器".into(),
+            ));
+        }
+        self.send_json(report, target)
+    }
+
+    fn send_json(&mut self, payload: &impl serde::Serialize, target: &str) -> Result<()> {
+        let json = serde_json::to_vec(payload)
+            .map_err(|e| HermitixError::Protocol(format!("显示模式载荷序列化失败: {e}")))?;
+        let seq = self.seq;
+        self.seq = self.seq.wrapping_add(1);
+        let aad = AeadContext::build_aad(self.session.session_id, self.session.epoch, self.flow.stream(), seq);
+        let (ct, _) = self
+            .cipher
+            .encrypt(&json, &aad)
+            .map_err(|e| HermitixError::Protocol(format!("显示模式载荷加密失败: {e}")))?;
+        let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
+        pkt.extend_from_slice(&SECURE_MAGIC);
+        pkt.push(self.flow.stream());
+        pkt.extend_from_slice(&self.session.epoch.to_be_bytes());
+        pkt.extend_from_slice(&seq.to_be_bytes());
+        pkt.extend_from_slice(&(ct.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&ct);
+        self.socket
+            .send_to(&pkt, target)
+            .map_err(|e| HermitixError::Network(format!("发送显示模式消息失败: {e}")))?;
+        Ok(())
+    }
+}
+
+/// 显示模式接收器（M4-E，Host 侧收请求 / Client 侧收回执）：
+/// detached 模式下由单端口分发循环喂入；seq 严格递增（重放防护）。
+pub struct SecureDisplayReceiver {
+    socket: Option<UdpSocket>,
+    cipher: AeadContext,
+    session: SessionContext,
+    flow: DisplayFlow,
+    last_seq: Option<u64>,
+}
+
+impl SecureDisplayReceiver {
+    /// 绑定独立地址并创建接收器（阻塞接收，内部设读超时）。
+    pub fn bind(
+        addr: &str,
+        session: SessionContext,
+        flow: DisplayFlow,
+        timeout_ms: u64,
+    ) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
+            .map_err(|e| HermitixError::Network(format!("绑定显示模式接收端失败: {e}")))?;
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
+        Ok(Self::detached_at(session, flow, Some(socket)))
+    }
+
+    /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
+    pub fn detached(session: SessionContext, flow: DisplayFlow) -> Self {
+        Self::detached_at(session, flow, None)
+    }
+
+    fn detached_at(session: SessionContext, flow: DisplayFlow, socket: Option<UdpSocket>) -> Self {
+        let key = match flow {
+            DisplayFlow::Mode => session.input_key(),
+            DisplayFlow::Result => session.av_key(),
+        };
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, key, session.session_id);
+        Self {
+            socket,
+            cipher,
+            session,
+            flow,
+            last_seq: None,
+        }
+    }
+
+    /// 喂入一个数据报；是本报文方向的合法显示模式消息则返回（重放/异向/认证失败均 None）。
+    pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<DisplayPacket> {
+        if pkt.len() < SECURE_INPUT_HEADER_LEN
+            || pkt[..4] != SECURE_MAGIC
+            || pkt[4] != self.flow.stream()
+        {
+            return None;
+        }
+        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
+        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
+        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
+        if SECURE_INPUT_HEADER_LEN + len > pkt.len()
+            || epoch != self.session.epoch
+            || self.last_seq.map(|last| seq <= last).unwrap_or(false)
+        {
+            return None; // 重放防护：seq 必须严格递增
+        }
+        let aad = AeadContext::build_aad(self.session.session_id, epoch, self.flow.stream(), seq);
+        let json = match self.cipher.decrypt_at(
+            &pkt[SECURE_INPUT_HEADER_LEN..SECURE_INPUT_HEADER_LEN + len],
+            &aad,
+            seq,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(seq, "显示模式消息密文认证失败: {}", e);
+                return None;
+            }
+        };
+        let packet = match self.flow {
+            DisplayFlow::Mode => match serde_json::from_slice::<DisplayMode>(&json) {
+                Ok(mode) => DisplayPacket::Mode(mode),
+                Err(e) => {
+                    tracing::warn!("显示模式反序列化失败: {e}");
+                    return None;
+                }
+            },
+            DisplayFlow::Result => match serde_json::from_slice::<DisplayReport>(&json) {
+                Ok(report) => DisplayPacket::Report(report),
+                Err(e) => {
+                    tracing::warn!("显示模式回执反序列化失败: {e}");
+                    return None;
+                }
+            },
+        };
+        self.last_seq = Some(seq);
+        Some(packet)
+    }
+
+    /// 阻塞接收一条显示模式消息（需 `bind` 创建；detached 模式下由分发循环驱动）。
+    /// 读超时返回 Ok(None)。
+    pub fn recv(&mut self) -> Result<Option<DisplayPacket>> {
+        let mut buf = vec![0u8; 8192];
+        let (n, _) = {
+            let socket = match self.socket.as_ref() {
+                Some(s) => s,
+                None => {
+                    return Err(HermitixError::Protocol(
+                        "detached 显示模式接收器无 socket，请用 feed_packet".into(),
+                    ));
+                }
+            };
+            match socket.recv_from(&mut buf) {
+                Ok(v) => v,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(HermitixError::Network(format!("接收显示模式消息失败: {e}"))),
+            }
+        };
+        Ok(self.feed_packet(&buf[..n]))
     }
 }

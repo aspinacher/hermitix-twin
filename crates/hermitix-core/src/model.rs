@@ -111,6 +111,117 @@ impl LoginReport {
     }
 }
 
+/// 已授权登录记录（M4-D 登录与远程连接认证流程）：凭证校验通过后写入本地配置。
+/// **只记录「目标设备 + 主机账号 + 授权时间」，绝不保存口令**——
+/// 口令仅存在于 UI 输入框与 AEAD 加密发送链路，见 `HostCredential` 的安全注释。
+/// 用途：授权状态留痕、设置页授权列表、重连时默认账号预填。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedAuth {
+    /// 目标设备标识（发现列表的设备名；手动输入时为「手动输入的主机」）。
+    pub device: String,
+    /// 已验证通过的主机账号（明文账号可接受；口令禁止落盘）。
+    pub user: String,
+    /// 授权成功的 Unix epoch 秒。
+    pub at: u64,
+}
+
+/// 主机（被控端）显示模式（M4-E 屏幕显示模式切换，参考向日葵/todesk 远控四项）：
+/// 客户端在观看页发起，主机侧用 Windows CCD（SetDisplayConfig）执行切换。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayMode {
+    /// 复制：所有显示器镜像同一桌面（需要 ≥2 台显示器）。
+    Duplicate,
+    /// 仅第二屏幕：只启用第二台显示器（需要 ≥2 台显示器）。
+    SecondOnly,
+    /// 扩展：各显示器拼接为一个大桌面（默认模式，1 台也可用）。
+    Extend,
+    /// 仅电脑屏幕：只启用主显示器（内置屏；1 台也可用）。
+    PrimaryOnly,
+}
+
+impl DisplayMode {
+    /// 模式中文标签（UI 直出）。
+    pub fn label(self) -> &'static str {
+        match self {
+            DisplayMode::Duplicate => "复制",
+            DisplayMode::SecondOnly => "仅第二屏幕",
+            DisplayMode::Extend => "扩展",
+            DisplayMode::PrimaryOnly => "仅电脑屏幕",
+        }
+    }
+
+    /// 一句话用途说明（下拉/状态行 tooltip）。
+    pub fn hint(self) -> &'static str {
+        match self {
+            DisplayMode::Duplicate => "对方所有屏幕显示同一画面",
+            DisplayMode::SecondOnly => "只启用对方的第二台显示器",
+            DisplayMode::Extend => "对方各屏幕拼接成大桌面",
+            DisplayMode::PrimaryOnly => "只启用对方的主显示器（电脑屏幕）",
+        }
+    }
+
+    /// 全部模式（固定顺序：UI 下拉与协议枚举共用）。
+    pub const ALL: [DisplayMode; 4] = [
+        DisplayMode::Duplicate,
+        DisplayMode::SecondOnly,
+        DisplayMode::Extend,
+        DisplayMode::PrimaryOnly,
+    ];
+
+    /// 该模式所需的最少活动显示器数（1 = 单屏也可用）。
+    pub fn required_displays(self) -> u32 {
+        match self {
+            DisplayMode::Duplicate | DisplayMode::SecondOnly => 2,
+            DisplayMode::Extend | DisplayMode::PrimaryOnly => 1,
+        }
+    }
+
+    /// 单屏场景下的可执行性判定（纯函数，单测覆盖；UI 与主机侧共用同一判据）。
+    /// 返回 None = 可用；Some(理由) = 该模式下不可用（需保持现状或回退）。
+    pub fn unavailable_reason(self, active_displays: u32) -> Option<String> {
+        if active_displays >= self.required_displays() {
+            return None;
+        }
+        Some(match self {
+            DisplayMode::Duplicate => {
+                format!("「复制」需要至少 2 台显示器，当前仅 {active_displays} 台")
+            }
+            DisplayMode::SecondOnly => {
+                format!("「仅第二屏幕」需要至少 2 台显示器，当前仅 {active_displays} 台")
+            }
+            DisplayMode::Extend | DisplayMode::PrimaryOnly => unreachable!("单屏可用模式"),
+        })
+    }
+}
+
+/// 一台活动显示器的快照（M4-E：主机枚举回报，客户端展示「检测到 N 台显示器」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    /// 设备/显示器名（EnumDisplayMonitors 友好名）。
+    pub name: String,
+    /// 水平像素。
+    pub width: u32,
+    /// 垂直像素。
+    pub height: u32,
+    /// 是否主显示器。
+    pub primary: bool,
+}
+
+/// 显示模式切换回执（Host → Client，av_key 加密回传）：
+/// `mode` = 切换后生效模式，`detail` 给出人话结论（含拒绝与回退原因）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayReport {
+    /// 切换后（或拟切换）的模式。
+    pub mode: DisplayMode,
+    /// 是否已成功应用该模式；false = 主机拒绝了切换（保持原模式）。
+    pub applied: bool,
+    /// 人话结论：当前拓扑、拒绝原因、回退说明。
+    pub detail: String,
+    /// 主机当前活动的显示器列表（供客户端展示与单屏判定）。
+    pub displays: Vec<DisplayInfo>,
+}
+
 /// 视频帧头（原始二进制布局见 consts::FRAME_HEADER_LEN）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHeader {

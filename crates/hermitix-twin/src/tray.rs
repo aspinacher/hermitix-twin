@@ -275,7 +275,7 @@ unsafe fn add_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
         None => LoadIconW(None, windows::Win32::UI::WindowsAndMessaging::IDI_APPLICATION)
             .unwrap_or(HICON(std::ptr::null_mut())),
     };
-    let mut nid = NOTIFYICONDATAW {
+    let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
@@ -292,7 +292,7 @@ unsafe fn add_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
 #[cfg(windows)]
 unsafe fn remove_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
     use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
-    let mut nid = NOTIFYICONDATAW {
+    let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,

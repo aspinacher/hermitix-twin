@@ -14,8 +14,8 @@ use hermitix_capture::dxgi::DxgiCapturer;
 #[cfg(windows)]
 use hermitix_capture::gpu::GpuConverter;
 use hermitix_core::{
-    CaptureBackend, Config, DeviceInfo, HermitixError, HostCredential, InputEvent, LoginReport,
-    MediaKind, Result, consts, tag_payload, unpack_payload,
+    CaptureBackend, Config, DeviceInfo, DisplayMode, DisplayReport, HermitixError, HostCredential,
+    InputEvent, LoginReport, MediaKind, Result, consts, tag_payload, unpack_payload,
 };
 use hermitix_input::Injector;
 #[cfg(windows)]
@@ -26,9 +26,10 @@ use hermitix_session::{
     TrustStore,
 };
 use hermitix_transport::secure::{
-    CredFlow, CredPacket, SecureAudioReceiver, SecureAudioSender, SecureCredentialReceiver,
-    SecureCredentialSender, SecureFrameReceiver, SecureFrameSender, SecureInputReceiver,
-    SecureInputSender, StreamKind, stream_kind,
+    CredFlow, CredPacket, DisplayFlow, DisplayPacket, SecureAudioReceiver, SecureAudioSender,
+    SecureCredentialReceiver, SecureCredentialSender, SecureDisplayReceiver, SecureDisplaySender,
+    SecureFrameReceiver, SecureFrameSender, SecureInputReceiver, SecureInputSender, StreamKind,
+    stream_kind,
 };
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -84,6 +85,9 @@ pub enum UiMessage {
     /// M4-C 凭证登录结果（Host 校验后回传 / 主机侧自身留痕）：
     /// 客户端据此更新引导卡片状态行与下一步动作。
     LoginReport(LoginReport),
+    /// M4-E 显示模式回执（Host 执行切换/会话建立时的拓扑快照）：
+    /// 客户端据此更新观看页显示模式下拉与状态行（含拒绝/回退原因）。
+    DisplayReport(DisplayReport),
     /// 启动期失败（带类型，UI 决定展示位与文案）。
     Failed(FailKind, String),
     /// 运行期非致命错误（注入失败/解码失败等，仅状态栏提示）。
@@ -257,6 +261,10 @@ pub type InputHandle = Arc<Mutex<Option<SecureInputSender>>>;
 /// 与 InputHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
 pub type CredHandle = Arc<Mutex<Option<SecureCredentialSender>>>;
 
+/// M4-E：客户端发送显示模式请求的共享句柄（Client → Host，input_key 域）。
+/// 与 CredHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
+pub type DisplayHandle = Arc<Mutex<Option<SecureDisplaySender>>>;
+
 /// 运行时句柄，Drop 时通知所有线程停止。
 pub struct Runtime {
     stop: Arc<AtomicBool>,
@@ -266,6 +274,8 @@ pub struct Runtime {
     /// M4-C：Client 握手成功后填入，UI 通过 send_credential 发送主机凭证
     /// （凭证登录；仅在引导卡片可见的会话内有效）。
     cred_handle: CredHandle,
+    /// M4-E：Client 握手成功后填入，UI 通过 send_display_mode 切换对方显示模式。
+    display_handle: DisplayHandle,
     /// 播放音量（f32 位模式存 AtomicU32，UI 滑块实时更新）。
     audio_volume: Arc<AtomicU32>,
     /// 音频开关（会话中热切换：采集/播放线程按需出声，线程常驻）。
@@ -285,6 +295,7 @@ impl Runtime {
             handles: Vec::new(),
             input_handle: Arc::new(Mutex::new(None)),
             cred_handle: Arc::new(Mutex::new(None)),
+            display_handle: Arc::new(Mutex::new(None)),
             audio_volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             audio_on: Arc::new(AtomicBool::new(true)),
             input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT))),
@@ -354,6 +365,22 @@ impl Runtime {
         }
     }
 
+    /// M4-E：发送显示模式切换请求（Client → Host，AEAD 加密通道）。
+    /// UI 在观看页选择「复制/仅第二屏幕/扩展/仅电脑屏幕」时调用；
+    /// 主机执行后经 av_key 域回传 `DisplayReport`（含拒绝/回退原因）。
+    pub fn send_display_mode(&self, mode: DisplayMode, target: &str) -> Result<()> {
+        let mut guard = self
+            .display_handle
+            .lock()
+            .map_err(|_| HermitixError::Protocol("显示模式句柄锁被污染".into()))?;
+        match guard.as_mut() {
+            Some(sender) => sender.send_mode(mode, target),
+            None => Err(HermitixError::Protocol(
+                "会话未建立，显示模式通道不可用——请先连接主机".into(),
+            )),
+        }
+    }
+
     /// 启动真实 Host：绑定 48010 → 等待握手 → 加密捕获 + 输入注入（复用同一 socket）。
     /// `audio_enabled` 控制握手成功后是否派生音频采集线程（loopback 系统混音）。
     pub fn start_host(
@@ -397,9 +424,6 @@ impl Runtime {
                     )));
                     // 把本机 PIN 交给 UI 展示。
                     let _ = tx_cap.send_blocking(UiMessage::Pin(pin.clone()));
-                    // 主机页在等待客户端时也应能看到真实桌面，而不是只有黑色画布。
-                    let preview_settings = video_settings.lock().unwrap().clone();
-                    send_host_preview_snapshot(&tx_cap, &preview_settings);
 
                     loop {
                         if stop_cap.load(Ordering::Relaxed) {
@@ -559,6 +583,7 @@ impl Runtime {
         let pin = pin.to_string();
         let input_handle = self.input_handle.clone();
 let cred_handle = self.cred_handle.clone();
+        let display_handle = self.display_handle.clone();
         let input_target_for_client = self.input_target.clone();
         let audio_volume = self.audio_volume.clone();
         let audio_on = self.audio_on.clone();
@@ -670,6 +695,14 @@ let cred_handle = self.cred_handle.clone();
                                 sock.clone(),
                                 ctx.clone(),
                                 CredFlow::Credential,
+                            ));
+                        // M4-E：显示模式切换发送器（Client → Host，input_key 域）。
+                        // 观看页选择「复制/仅第二屏幕/扩展/仅电脑屏幕」时经此加密发出。
+                        *display_handle.lock().unwrap() =
+                            Some(SecureDisplaySender::shared(
+                                sock.clone(),
+                                ctx.clone(),
+                                DisplayFlow::Mode,
                             ));
                         *input_target_for_client.lock().unwrap() =
                             format!("{}:{}", host, consts::DEFAULT_PORT);
@@ -832,6 +865,8 @@ let cred_handle = self.cred_handle.clone();
                         // M4-C：凭证句柄同步释放——断开后引导卡片随之隐藏，
                         // 残留句柄不可再发（发送报「会话未建立」）。
                         *cred_handle.lock().unwrap() = None;
+                        // M4-E：显示模式句柄同步释放；重连后重建（主机回报新拓扑）。
+                        *display_handle.lock().unwrap() = None;
                         if let Err(ref e) = r {
                             if stop.load(Ordering::Relaxed) {
                                 return;
@@ -862,6 +897,7 @@ let cred_handle = self.cred_handle.clone();
         self.stop.store(true, Ordering::Relaxed);
         *self.input_handle.lock().unwrap() = None;
         *self.cred_handle.lock().unwrap() = None;
+        *self.display_handle.lock().unwrap() = None;
         for h in self.handles.drain(..) {
             let _ = h.join();
         }
@@ -874,35 +910,7 @@ impl Drop for Runtime {
     }
 }
 
-/// 等待连接时抓取一张真实桌面供主机页预览。预览失败不阻止客户端尝试连接，
-/// 但必须把原因显示出来，不再用无说明的黑色画布掩盖采集故障。
-fn send_host_preview_snapshot(tx: &async_channel::Sender<UiMessage>, settings: &VideoSettings) {
-    let result = Capturer::new_for(settings.quality, settings.monitor_index)
-        .and_then(|mut capturer| capture_cpu_frame(&mut capturer, settings));
-    match result {
-        Ok((rgba, w, h)) => {
-            let uniform = frame_is_uniform(&rgba);
-            let _ = tx.send_blocking(UiMessage::Frame(0, rgba_to_bgra(&rgba), w, h));
-            if uniform {
-                // 预览帧纯色 = 采集通路正常但**桌面合成器只输出纯色**：
-                // 向日葵/ToDesk 等远控会话（客户端最小化/冻屏）、锁屏或安全桌面
-                // （UAC）时 GDI/DXGI 都只能拿到纯色——这不是本应用故障，
-                // 结束远控会话/解锁桌面即可恢复。给一句人话，不让用户误判。
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "本机预览为纯色画面：采集功能正常，但当前桌面不输出真实内容（会话环境：{}）。若正在被向日葵/ToDesk/RDP 远控或已锁屏，请结束远控/解锁后重试；若只想本机预览，此提示不影响客户端连接",
-                    crate::winsession::session_kind()
-                )));
-            }
-        }
-        Err(e) => {
-            let _ = tx.send_blocking(UiMessage::Status(format!(
-                "本机预览采集失败：{e}。请检查桌面会话/锁屏状态，客户端连接后会再次尝试采集"
-            )));
-        }
-    }
-}
-
-/// RGBA → BGRA（主机本机预览用：捕获输出为 RGBA，GDK 纹理要 B8g8r8a8）。
+/// RGBA → BGRA（Watch 页面纹理着色前的通道转换：捕获输出为 RGBA，GDK 纹理要 B8g8r8a8）。
 fn rgba_to_bgra(rgba: &[u8]) -> Vec<u8> {
     let mut bgra = rgba.to_vec();
     for px in bgra.chunks_exact_mut(4) {
@@ -1921,6 +1929,8 @@ fn run_client_frames(
     let mut audio_rx = jitter.as_ref().map(|_| SecureAudioReceiver::detached(ctx.clone()));
     // M4-C：凭证登录结果回执（Host → Client，av_key 域）：主机校验结论直达观看页。
     let mut cred_result_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Result);
+    // M4-E：显示模式回执接收（Host → Client，av_key 域）。
+    let mut display_result_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Result);
     let mut jpeg_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_size: Option<(u32, u32)> = None;
@@ -1980,6 +1990,15 @@ fn run_client_frames(
         if packet_kind == StreamKind::CredResult {
             if let Some(CredPacket::Report(report)) = cred_result_rx.feed_packet(&buf[..n]) {
                 let _ = tx.send_blocking(UiMessage::LoginReport(report));
+            }
+            continue;
+        }
+        // M4-E 显示模式回执分流：主机执行结论 → UI 观看页显示模式区。
+        if packet_kind == StreamKind::DisplayResult {
+            if let Some(DisplayPacket::Report(report)) =
+                display_result_rx.feed_packet(&buf[..n])
+            {
+                let _ = tx.send_blocking(UiMessage::DisplayReport(report));
             }
             continue;
         }
@@ -2122,12 +2141,22 @@ fn run_host_input(
     let mut cred_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Credential);
     let mut result_tx =
         SecureCredentialSender::shared(socket.clone(), ctx.clone(), CredFlow::Result);
+    // M4-E：显示模式切换通道（Client → Host 请求 / Host → Client 回执）。
+    let mut disp_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Mode);
+    let mut disp_result_tx =
+        SecureDisplaySender::shared(socket.clone(), ctx.clone(), DisplayFlow::Result);
     let mut injector = Injector::new()?;
     socket
         .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
         .map_err(|e| HermitixError::Network(e.to_string()))?;
     let _ = tx.send_blocking(UiMessage::Status("输入注入已就绪（单端口）".into()));
-    let mut buf = vec![0u8; 4096];
+    // M4-E：会话建立即回报当前显示模式与显示器清单（客户端下拉初始值）。
+    let init_report = crate::display::current_display_report();
+    let _ = tx.send_blocking(UiMessage::DisplayReport(init_report.clone()));
+    if let Err(e) = disp_result_tx.send_report(&init_report, peer) {
+        let _ = tx.send_blocking(UiMessage::Error(format!("显示模式快照回报失败: {e}")));
+    }
+    let mut buf = vec![0u8; 8192];
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         let (n, from) = match socket.recv_from(&mut buf) {
             Ok(v) => v,
@@ -2168,6 +2197,30 @@ fn run_host_input(
                 }
             }
             continue; // 凭证/回执包不算输入事件
+        }
+        // M4-E：显示模式切换请求（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
+        if let Some(pkt) = disp_rx.feed_packet(&buf[..n]) {
+            last_seen.store(now_millis(), Ordering::Relaxed);
+            if let DisplayPacket::Mode(mode) = pkt {
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "收到显示模式切换请求：{} —— 执行中…",
+                    mode.label()
+                )));
+                let report = crate::display::apply_display_mode(mode);
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "显示模式切换{}：{}",
+                    if report.applied { "成功" } else { "未应用" },
+                    report.detail
+                )));
+                // 主机侧留痕 + 回执客户端。
+                let _ = tx.send_blocking(UiMessage::DisplayReport(report.clone()));
+                if let Err(e) = disp_result_tx.send_report(&report, peer) {
+                    let _ = tx.send_blocking(UiMessage::Error(format!(
+                        "显示模式回执发送失败: {e}"
+                    )));
+                }
+            }
+            continue; // 显示模式包不算输入事件
         }
         if let Some(event) = receiver.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
@@ -2660,10 +2713,43 @@ mod tests {
         }
     }
 
-    /// 真实 Runtime 闭环：主机等待预览和客户端首帧都必须形成可渲染 UI 帧。
+    /// 等主机侧 `UiMessage::Pin`：Pin 由捕获线程在 48010 绑定成功后发出，
+    /// 因此可作为「主机端口就绪」的信号（v0.3.7 起主机不再推送本机预览帧）。
+    /// 若端口被其他实例占用导致运行失败，同样快速失败。
+    fn next_ui_pin(
+        rx: &async_channel::Receiver<UiMessage>,
+        label: &str,
+        timeout: Duration,
+        messages: &mut Vec<String>,
+    ) -> String {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "{label} 超时；消息：{messages:?}");
+            match rx.try_recv() {
+                Ok(UiMessage::Pin(pin)) => {
+                    assert!(!pin.is_empty(), "{label} PIN 为空");
+                    return pin;
+                }
+                Ok(UiMessage::Failed(kind, message)) => {
+                    panic!("{label} 运行失败：{kind:?} {message}；消息：{messages:?}")
+                }
+                Ok(UiMessage::Status(message)) | Ok(UiMessage::Error(message)) => {
+                    messages.push(message);
+                }
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20).min(remaining));
+                }
+                Err(e) => panic!("{label} 消息通道关闭：{e}；消息：{messages:?}"),
+            }
+        }
+    }
+
+    /// 真实 Runtime 闭环：客户端首帧必须形成可渲染 UI 帧（v0.3.7：主机页不再本机预览）。
     #[cfg(windows)]
     #[test]
-    fn runtime_ui_messages_deliver_host_preview_and_client_first_frame() {
+    fn runtime_ui_messages_deliver_client_first_frame() {
         let _home = TestHome::new();
         if port_48010_busy() {
             eprintln!(
@@ -2693,8 +2779,14 @@ mod tests {
         };
         host.start_host(host_tx, device, settings, "246810", false)
             .unwrap();
-        let (_, _, hw, hh) =
-            next_ui_frame(&host_rx, "主机预览", Duration::from_secs(8), None, &mut Vec::new());
+        // 主机页只应产出 PIN / 状态等 UI 消息（v0.3.7 起不再推送本机预览帧）；
+        // 等 Pin 同时证明 48010 已绑定——否则客户端 bind_preferred 可能抢走端口。
+        let _host_pin = next_ui_pin(
+            &host_rx,
+            "主机 Pin（等待 48010 就绪）",
+            Duration::from_secs(8),
+            &mut Vec::new(),
+        );
 
         let mut client = Runtime::new();
         client
@@ -2715,7 +2807,7 @@ mod tests {
             None,
             &mut Vec::new(),
         );
-        eprintln!("Runtime UI 闭环：主机预览 {hw}x{hh}，GPU 回退后客户端首帧 {cw}x{ch}");
+        eprintln!("Runtime UI 闭环：GPU 回退后客户端首帧 {cw}x{ch}");
 
         // 同一个 Client 不重建、不重新握手；主机热应用精确分辨率/fps/码率。
         host.set_video_settings(VideoSettings {
@@ -2775,13 +2867,13 @@ mod tests {
         let mut host = Runtime::new();
         host.start_host(host_tx, mk_device("runtime-host-a"), settings.clone(), "135790", false)
             .unwrap();
-        // 等主机预览帧：证明 48010 已绑定（否则客户端 bind_preferred 会抢走端口，
-        // 客户端 HELLO 发回自己，被判「非法握手响应」）。
-        let _ = next_ui_frame(
+        // 等主机侧 Pin：Pin 在 48010 绑定成功后由捕获线程发出，证明端口就绪
+        //（否则客户端 bind_preferred 会抢走端口，客户端 HELLO 发回自己，
+        // 被判「非法握手响应」）。v0.3.7 起主机不再推送本机预览帧。
+        let _ = next_ui_pin(
             &host_rx,
-            "主机预览（等待 48010 就绪）",
+            "主机 Pin（等待 48010 就绪）",
             Duration::from_secs(8),
-            None,
             &mut Vec::new(),
         );
 
@@ -2819,11 +2911,10 @@ mod tests {
         let mut host2 = Runtime::new();
         host2.start_host(host2_tx, mk_device("runtime-host-b"), settings, "135790", false)
             .unwrap();
-        let _ = next_ui_frame(
+        let _ = next_ui_pin(
             &host2_rx,
-            "第二台主机预览（等待重连目标就绪）",
+            "第二台主机 Pin（等待重连目标就绪）",
             Duration::from_secs(8),
-            None,
             &mut Vec::new(),
         );
 

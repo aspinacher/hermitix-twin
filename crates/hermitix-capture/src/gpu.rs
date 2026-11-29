@@ -53,6 +53,7 @@ const INPUT_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const OUTPUT_FORMAT: DXGI_FORMAT = DXGI_FORMAT_NV12;
 
 /// DXGI_FORMAT 别名（windows 0.58 Common 模块的 newtype）。
+#[allow(non_camel_case_types)]
 type DXGI_FORMAT = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 /// 输出纹理环池大小：同步 MFT 路径下最多在途 1 帧，4 环足够隔离编码器持有期。

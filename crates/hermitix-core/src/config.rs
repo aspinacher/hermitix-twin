@@ -1,9 +1,13 @@
 //! 本地配置：设备名、端口、角色、画质偏好。
 
 use crate::{Result, RoleMode};
+use crate::model::TrustedAuth;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+/// 授权记录数量上限（M4-D）：防配置无限膨胀，超出丢弃最旧一条。
+pub const AUTH_TRUSTED_MAX: usize = 16;
 
 /// 主机视频采集后端。GPU 失败时运行时始终可回退 CPU 主动抓屏。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -95,6 +99,11 @@ pub struct Config {
     /// 会话中仍可随时用 F11/ESC/☰ 菜单切换；切换不写回本字段。
     #[serde(default = "default_immersive_on_connect")]
     pub immersive_on_connect: String,
+    /// 已授权登录的目标设备列表（M4-D）：凭证校验通过后写入。
+    /// **仅设备名 + 主机账号 + 授权时间，绝不包含口令**；上限
+    /// `AUTH_TRUSTED_MAX` 条（超出丢弃最旧）。旧配置缺省 = 空列表。
+    #[serde(default)]
+    pub trusted_auth: Vec<TrustedAuth>,
 }
 
 fn default_audio_enabled() -> bool {
@@ -168,6 +177,7 @@ impl Default for Config {
             update_channel: default_update_channel(),
             last_update_check: 0,
             immersive_on_connect: default_immersive_on_connect(),
+            trusted_auth: Vec::new(),
         }
     }
 }
@@ -203,6 +213,35 @@ impl Config {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| crate::HermitixError::Config(e.to_string()))?;
         std::fs::write(&path, text).map_err(|e| crate::HermitixError::Config(e.to_string()))
+    }
+
+    /// 记录一次成功授权（M4-D）：同设备同账号刷新时间戳；**不接收口令参数**，
+    /// 从签名上杜绝口令落盘。列表超 `AUTH_TRUSTED_MAX` 条时丢弃最旧一条。
+    pub fn record_trusted_auth(&mut self, device: &str, user: &str, at: u64) {
+        self.trusted_auth
+            .retain(|t| !(t.device == device && t.user == user));
+        self.trusted_auth.push(TrustedAuth {
+            device: device.to_string(),
+            user: user.to_string(),
+            at,
+        });
+        while self.trusted_auth.len() > AUTH_TRUSTED_MAX {
+            self.trusted_auth.remove(0);
+        }
+    }
+
+    /// 查询某设备已授权的主机账号（最新一条；无记录返回 None）。
+    pub fn trusted_user_for(&self, device: &str) -> Option<&str> {
+        self.trusted_auth
+            .iter()
+            .rev()
+            .find(|t| t.device == device)
+            .map(|t| t.user.as_str())
+    }
+
+    /// 清除全部授权记录（设置页「清除全部授权记录」；不含口令，仅作状态重置）。
+    pub fn clear_trusted_auth(&mut self) {
+        self.trusted_auth.clear();
     }
 }
 
@@ -268,5 +307,44 @@ mod tests {
         cfg.log_area_visible = true;
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert!(decoded.log_area_visible);
+    }
+
+    #[test]
+    fn trusted_auth_roundtrip_never_carries_password() {
+        // M4-D：授权记录只含设备+账号+时间；序列化产物里禁止出现口令字样。
+        let mut cfg = Config::default();
+        cfg.record_trusted_auth("DESKTOP-KR72GQ6", r".\alice", 1_700_000_000);
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            decoded.trusted_user_for("DESKTOP-KR72GQ6"),
+            Some(r".\alice")
+        );
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains("password"), "授权记录禁止携带口令: {json}");
+        assert!(!json.contains("口令"), "授权记录禁止携带口令: {json}");
+        // 未知设备无记录。
+        assert_eq!(cfg.trusted_user_for("other-host"), None);
+    }
+
+    #[test]
+    fn trusted_auth_refresh_and_cap() {
+        let mut cfg = Config::default();
+        // 同设备同账号重复授权只留一条并刷新时间。
+        cfg.record_trusted_auth("h1", "u1", 100);
+        cfg.record_trusted_auth("h1", "u1", 200);
+        assert_eq!(cfg.trusted_auth.len(), 1);
+        assert_eq!(cfg.trusted_auth[0].at, 200);
+        assert_eq!(cfg.trusted_user_for("h1"), Some("u1"));
+        // 超上限丢弃最旧（先授权的先丢）。
+        for i in 0..AUTH_TRUSTED_MAX + 4 {
+            cfg.record_trusted_auth(&format!("h{i}"), &format!("u{i}"), i as u64);
+        }
+        assert_eq!(cfg.trusted_auth.len(), AUTH_TRUSTED_MAX);
+        assert_eq!(cfg.trusted_user_for("h0"), None, "最旧记录应被丢弃");
+        let last = (AUTH_TRUSTED_MAX + 3).to_string();
+        assert_eq!(cfg.trusted_auth.last().unwrap().device, format!("h{last}"));
+        // 清除后回到空列表。
+        cfg.clear_trusted_auth();
+        assert!(cfg.trusted_auth.is_empty());
     }
 }

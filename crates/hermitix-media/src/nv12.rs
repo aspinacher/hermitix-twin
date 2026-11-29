@@ -62,11 +62,12 @@ pub fn nv12_to_bgra(y: &[u8], uv: &[u8], width: u32, height: u32) -> Vec<u8> {
         let y_row = &y[row * w..row * w + w];
         let uv_row = &uv[(row / 2) * uv_w * 2..(row / 2) * uv_w * 2 + uv_w * 2];
         let out_row = &mut out[row * w * 4..row * w * 4 + w * 4];
-        let mut col = 0usize;
+        // SSE2 路径推进 col；其他架构从 0 起步（标量参考全覆盖）。
+        // 按 cfg 分开初始化，避免 x86_64 上「赋初值即被覆盖」的死存储警告。
         #[cfg(all(target_arch = "x86_64", not(miri)))]
-        {
-            col = unsafe { nv12_bgra_row_sse2(y_row, uv_row, out_row) };
-        }
+        let col = unsafe { nv12_bgra_row_sse2(y_row, uv_row, out_row) };
+        #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+        let col = 0usize;
         // 尾部/其他架构：标量参考。
         for col in col..w {
             let uu = uv_row[col / 2 * 2] as i32 - 128; // U

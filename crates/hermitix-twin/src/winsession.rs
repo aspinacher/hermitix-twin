@@ -31,6 +31,9 @@ pub fn session_kind() -> String {
 /// 快速判定：当前环境是否可做 DXGI 桌面复制与输入注入（本地控制台桌面 = true）。
 /// RDP/锁屏/安全桌面 = false——此时 GPU 路径必然被拒，调用方应据此给出
 /// 引导而不是静默降级（CPU 兜底 + 后台重试的策略见 runtime::run_host_capture）。
+/// Windows 下仅测试引用（host_session_state 的 non-Windows 分支与单测）；
+/// 加 allow 避免 bin 目标死代码警告（探测语义本身保留，勿删）。
+#[allow(dead_code)]
 pub fn desktop_automation_available() -> bool {
     !is_remote_session() && !on_secure_desktop()
 }
