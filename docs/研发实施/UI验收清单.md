@@ -1,6 +1,6 @@
 # Hermitix Twin UI 手动验收清单（v0.2.0 交互）
 
-> 当前验收制品：`dist/hermitix-twin-v0.3.2-win64-portable.zip`（v0.3.2 三项现场修复版：C 盘禁写路径治理 + GPU 虚拟适配器纯色修复 + GPU 纯性质检/UI 帧合并，39 文件）。完整解压后进入 `hermitix-twin-0.3.2-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
+> 当前验收制品：`dist/hermitix-twin-v0.3.3-win64-portable.zip`（v0.3.3 GPU 三层证据闭环版：虚拟显示驱动名称识别 + 启动试采验证 + 运行期 8s 纯色自动改选 + 本机预览纯色诊断，39 文件）。完整解压后进入 `hermitix-twin-0.3.3-win64` 目录，双击 `hermitix-twin.exe`，无需安装。v0.3.1 起底部日志区域**默认完全隐藏**，用 ☰ 菜单「显示日志区域」打开。**v0.3.2 起所有落盘只在应用自身目录**（解压目录内 tmp/logs/backup/config.json），C 盘零写入。
 > 自动验证基线：全 workspace 130/130；真实 Runtime 闭环验证无效 GPU 自动回退 CPU、主机预览与客户端非全黑首帧、原客户端不重新握手收到热更新后的 640×360 画面、**观看中断线自动重连**；真实 Media Foundation 回环覆盖 320×240 → 640×360。ZIP 校验结果与 SHA-256 见文末“本轮制品记录”。
 > **v0.2.7 待真人验收项**：两台 Windows 执行 B3/B4/B9、C3/C9/C10 和 D6～D13，确认跨机首帧、发现列表稳定性、实体 GPU 选择、设置交互、按键远端注入和窗口行为；同时回归 B7/B8/C8/D5。观看中断线后的自动重连仍未实现。
 > **v0.2.8 新增待验收项**：A5（启动只出现一个窗口——此前发布 exe 为 CONSOLE 子系统，会额外弹一个控制台窗口，已修）、D14～D16（底部状态栏与日志面板：默认折叠、可手动展开/收起，按级别着色并自动滚到底）。
@@ -105,6 +105,14 @@
 | F6 | 本机自动验证边界 | 真实桌面 E2E 通过不代表用户双机 GTK 页面已验收；B3/B4/B9、C3/C9 必须真人复测 |
 
 ## 本轮制品记录
+
+- 文件：`dist/hermitix-twin-v0.3.3-win64-portable.zip`（v0.3.3）
+- 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.3-win64/`。
+- 大小：16,021,633 bytes；ZIP 完整性 tar.exe -t 通过（首条目 `hermitix-twin-0.3.3-win64/`；本机 PATH 无 zip 命令，与 release.sh 回退分支一致）。
+- SHA-256：`61ee9095e1510791dfce99c8a758e79e6c6a839a83794c7b90459152b46c19b5`。
+- MSI：`dist/hermitix-twin-v0.3.3-x64.msi`（12,455,936 bytes；SHA-256 `a228dbdf6c24bff035583f2be7d1dd50d8fecab9ff2755bef3a77f09bd140070`；per-user、可选安装位置；未签名，RK-05 待证书；UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变）。
+- 状态：本地已生成；tag v0.3.3 与 main 已推 gitee（1e1c616）；Gitee Release 附件上传待 GITEE_TOKEN（脚本 exit 42 前已完成 manifest/manifest latest=0.3.3/main/tag 推送）。
+- 本版特有验证：全 workspace 155/155（新增 4 个适配器裁决 + 3 个试采/改选策略单测）；本机实证：非远控时段仅两块物理 NVIDIA 4060 Ti（#0 主屏输出真实桌面、12 帧试采仅首帧纯色），IDD 适配器仅向日葵远控会话建立时动态出现。
 
 - 文件：`dist/hermitix-twin-v0.3.2-win64-portable.zip`（v0.3.2）
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.3.2-win64/`。
