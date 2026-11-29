@@ -61,6 +61,15 @@ pub struct Config {
     /// Ctrl/Alt/Shift/Win 仍作为独立事件回传，因此可与映射键组成快捷键。
     #[serde(default)]
     pub keymap: BTreeMap<String, String>,
+    /// 自动更新检查周期（小时）；0 = 仅手动检查（见《自动更新方案.md》）。
+    #[serde(default = "default_update_interval_hours")]
+    pub update_interval_hours: u32,
+    /// 发现新版本后自动下载（仍需用户确认重启应用）。
+    #[serde(default)]
+    pub auto_download: bool,
+    /// 更新通道：stable / beta（beta 制品线尚未开放，仅预留）。
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
 }
 
 fn default_audio_enabled() -> bool {
@@ -84,6 +93,12 @@ fn default_stream_width() -> u32 {
 fn default_minimize_on_close() -> bool {
     true
 }
+fn default_update_interval_hours() -> u32 {
+    24
+}
+fn default_update_channel() -> String {
+    "stable".into()
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -105,6 +120,9 @@ impl Default for Config {
             bitrate_kbps: 0,
             minimize_on_close: default_minimize_on_close(),
             keymap: BTreeMap::new(),
+            update_interval_hours: default_update_interval_hours(),
+            auto_download: false,
+            update_channel: default_update_channel(),
         }
     }
 }
@@ -159,6 +177,10 @@ mod tests {
         assert_eq!(cfg.bitrate_kbps, 0);
         assert!(cfg.minimize_on_close);
         assert!(cfg.keymap.is_empty());
+        // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 24h/手动下载/stable）。
+        assert_eq!(cfg.update_interval_hours, 24);
+        assert!(!cfg.auto_download);
+        assert_eq!(cfg.update_channel, "stable");
     }
 
     #[test]
