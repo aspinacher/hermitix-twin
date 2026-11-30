@@ -16,8 +16,8 @@
 - M1.1 握手/AEAD/TOFU/输入回传完成；M2-T01~T08 完成（单端口分流、H.264+JPEG 回退、GPU 三级捕获、音频四流、IT-01~10、bench）；PC 端 E2E 闭环（51 帧 1:1）。
 - v0.4.0（2026-11-30）：UI 四页重构（远程协助/设备/设置/观看 Stack，☰ 删除并入设置页）；「刷新配对码」+30s 自动轮换（runtime host_pin 热写入，每次 accept 前重建 responder）。
 - v0.4.1：清晰度/卡顿修复（默认流宽 1280→0=原生、CPU 缩放 Triangle、fps 20→30、画质 80）；CPU 原生 4K 未实测。
-- v0.4.3（开发完成待发版，提交 9bbf9dc 已推 gitee main；源码版本已 bump）：互信机制 Phase 1 四层落地（DeviceIdentity/identity.key 长期身份、TrustLevel 三级+WRITE_LOCK 合并写、HELLO/ACK flags+hxp-v1t 标签+TRUST_OK 令牌免 PIN 快速通道、UI 徽标+Legacy 灰显+RePair 文案）；设计文档 v1.1；208/208 测试、clippy 零警告；制品与 Gitee Release 上传待 release.sh。坑：单进程集成测试主/客共用 identity.key 致信任条目键相同，需显式身份分染（宿主一次加载+测试换文件）。
-- v0.4.2（当前线上版，tag v0.4.2，唯一在线 Gitee Release id 1388424）：GOP 优化+设备删除+视觉重设计；zip sha a40552bc…4deb93、MSI sha 6ce7d43d…93866c；193/193 测试、clippy 零警告。**Gitee 策略（用户裁决）：只保留最新版 Release，旧版全删（tag 保留）**。
+- v0.4.3（2026-12-01 已上线，tag v0.4.3，唯一在线 Gitee Release id 1389553，zip sha ac34e590…1391445 / MSI sha b383a605…e0ddd / ProductCode {FDAE8A53-6472-4445-BC05-5867C89AED5D}）：互信机制 Phase 1 四层落地（DeviceIdentity/identity.key 长期身份、TrustLevel 三级+WRITE_LOCK 合并写、HELLO/ACK flags+hxp-v1t 标签+TRUST_OK 令牌免 PIN 快速通道、UI 徽标+Legacy 灰显+RePair 文案）；设计文档 v1.1；208/208 测试、clippy 零警告。坑：单进程集成测试主/客共用 identity.key 致信任条目键相同，需显式身份分染（宿主一次加载+测试换文件）。
+- v0.4.2（tag v0.4.2，Release 已按策略删除）：GOP 优化+设备删除+视觉重设计；zip sha a40552bc…4deb93、MSI sha 6ce7d43d…93866c；193/193 测试、clippy 零警告。**Gitee 策略（用户裁决）：只保留最新版 Release，旧版全删（tag 保留）**。
 - 历史版本细节（v0.2.x~v0.4.1 全部记录）见 README 更新日志、dist/releases/*.md、docs/研发实施/UI验收清单.md 与 .workbuddy/memory 日志，不再赘述于本档。
 
 ## 2026-11-30 晚：预置数据事故 + 登录根因链 + 互信设计
@@ -26,6 +26,6 @@
 - **《docs/研发实施/设备互信机制设计.md》v1.0**：四层方案——身份层 DeviceIdentity 长期密钥（identity.key 落盘）；信任层 TrustStore 三级 TrustLevel（Mutual/Credential/Legacy）+原子写盘+mark_mutual/touch/untrust；协议层 HELLO/ACK 尾字节信任标志位 + `hxp-v1t/*` 信任模式密钥标签 + TRUST_OK 确认帧（替代 VERIFY）；应用层互信徽标/Legacy 灰显/撤销文案。**Phase 1（任务 #18）= 登录 bug 修复**：互信免 PIN 重连、指纹 Changed 硬失败、撤销后文案「对方已取消互信，请重新配对」。
 
 ## 待办（人工项优先）
-- ~~互信机制 Phase 1 实现 + Legacy 灰显~~（2026-11-30 已完成，提交 9bbf9dc，设计文档 v1.1，workspace 208/208 + clippy 零警告）；待办：v0.4.3 发版（release.sh + Gitee Release，需用户确认）、登录 bug 修复真人验收（UI 清单 D56–D58 双机走查）。
+- ~~互信机制 Phase 1 实现 + Legacy 灰显 + v0.4.3 发版全链~~（2026-11-30/12-01 已完成：提交 9bbf9dc → release.sh zip 链 → build_msi.sh → MSI 上传 → 四处记录同步 → 冒烟 → 删 v0.4.2 Release 只留 v0.4.3 id 1389553）；待办：登录 bug 修复真人验收（UI 清单 D56–D58 双机走查）。
 - 真人走查 D43–D55（GTK 双机、Tier1 D3D-aware 实体 GPU、远端按键）；MSI 代码签名（RK-05 待证书）；M3 平台铺开（鸿蒙真机 DevEco）。
 - target 防回涨靠会话触发（磁盘 <30G 按 docs/研发实施/旧制品与过时文件清理方案.md 阶段 1 复清）。
