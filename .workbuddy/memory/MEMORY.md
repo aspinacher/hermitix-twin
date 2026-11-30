@@ -11,6 +11,7 @@
 - GTK 坑：CSS 不支持 /* */ 注释与 line-height；GTK4.24 无 outline（用 alpha(currentColor)）；glib 0.22 无 MainContext::channel（async-channel+spawn_future_local）；事件控制器回调返回 glib::Propagation；Paned 末端 Box 需 vexpand(true)；路径含零宽 U+200C（Read/Grep/Glob 绝对路径，Edit/Write 相对路径）。
 - **单测落盘纪律（2026-11-30 事故后）**：测试严禁写真实数据路径——落盘用例用 HERMITIX_DATA_DIR 隔离子目录并 remove_var 收尾，其余一律内存构造（serde_json::from_str，同 IT-10/config.rs 模式）；跑完测试复扫 trust.json 无残留。
 - 发布链：scripts/release.sh（测试门禁→bundle→zip+sha→manifest→commit/tag/push→Gitee Release 上传→匿名复核；GITEE_TOKEN 存 ~/.gitee_token 不进 git，无 token 以 42 停）；scripts/build_msi.sh 固化 MSI；**dist 被 gitignore，git add 需 -f**。
+- **自主推进纪律（2026-12-01 用户裁决）**：需求/目标/影响范围明确时不频繁求确认——按最合理方案直接做，简述选择理由、修改内容与结果；**仅三种情况暂停询问**：①不可逆操作（强推/删历史/删 Release 等对外可见动作仍属此类、需先斩后奏前请示）②可能破坏现有代码或数据 ③存在无法判断的关键歧义。每轮迭代照常提交推送 gitee。
 
 ## 研发进度（里程碑）
 - M1.1 握手/AEAD/TOFU/输入回传完成；M2-T01~T08 完成（单端口分流、H.264+JPEG 回退、GPU 三级捕获、音频四流、IT-01~10、bench）；PC 端 E2E 闭环（51 帧 1:1）。
