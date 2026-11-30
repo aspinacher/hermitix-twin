@@ -198,7 +198,7 @@
 - 内容：39 文件（主程序 + GTK4/VC 运行时闭包 30 DLL + schema/pixbuf），ZIP 根目录 `hermitix-twin-0.4.0-win64/`（打包时断言）。
 - ZIP 大小：16,112,848 bytes。
 - SHA-256：`171fbe32f06d255f4b0a8789bcd47dde7aacd4a3ad15b0504d442703d5a7846f`。
-- MSI：`dist/hermitix-twin-v0.4.0-x64.msi`（12,529,664 bytes；per-user、可选安装位置；未签名，RK-05 待证书；ProductCode {81BE32E1-E0FA-4C26-B312-AAAE3599DC05} 存证 packaging/windows/product_code.txt，UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变；SHA-256 `2f9760f9471df39b84e06df3b3d2fa30963cb225b6a5ee011531e655b17a4832`）。
+- MSI：`dist/hermitix-twin-v0.4.0-x64.msi`（12,554,240 bytes；scripts/build_msi.sh 复建、wixpdb 生成即删；per-user、可选安装位置；未签名，RK-05 待证书；ProductCode {2D6DB3EF-9714-405D-A6C5-BD8158B72CFC} 存证 packaging/windows/product_code.txt，UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8} 未变；SHA-256 `149d173f37ef8941ccaa0e451e87a9af0854b09a946142bf710286055d3d8f32`）。
 - 状态：tag v0.4.0 与 main 已推 gitee（ddc3795）；manifest latest=0.4.0；Gitee Release 附件上传待 GITEE_TOKEN（发布说明 dist/releases/v0.4.0.md）。
 - 本版特有验证：全 workspace **189/189**（端口钩子下集成测试真实运行）；`cargo build --all-targets` 零警告；release exe 启动冒烟通过（主窗口标题正常）。
 - 未覆盖（自动测试不可替代）：D43～D50 四页交互 GTK 真人走查、双机首帧/发现稳定性、Tier1 D3D-aware 实体 GPU、远端按键注入、v0.3.5–v0.3.7 与 v0.4.0 的 Gitee Release 创建与附件上传、git 历史 spinach 旧署名重写（用户暂不重写）。
