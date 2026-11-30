@@ -159,6 +159,9 @@ impl From<HermitixError> for HermitixFfiError {
                 code: CODE_PIN_MISMATCH,
                 message: "配对码不一致，握手被拒绝".into(),
             },
+            // v0.4.3：互信失效/配对码轮换——同 Protocol 域，消息原文透出
+            // （含「重新配对」指引，供壳层直接展示）。
+            HermitixError::TrustRevoked(m) => Self::protocol(format!("互信失效: {m}")),
             HermitixError::InvalidArgument(m) => {
                 Self::invalid_argument(format!("无效参数: {m}"))
             }

@@ -1,7 +1,17 @@
-//! 本地信任库（TOFU：Trust On First Use）。
-//! 记录对端 X25519 公钥指纹；重连时比对，不一致则判定为潜在中间人。
+//! 本地互信库（TOFU：Trust On First Use + v0.4.3 三级信任等级）。
+//! 记录对端 X25519 **长期**公钥指纹；库键 = 指纹本身（跨连接稳定）。
 //! 存于应用自身目录 `trust.json`（v0.3.2 起统一由 `hermitix_core::paths`
 //! 解析——严禁 %TEMP% / 用户主目录；旧 ~/.config 由启动迁移接管），私钥永不入库。
+//!
+//! v0.4.3 互信机制修订（相对旧版的行为变化，均有意为之）：
+//! - **库键统一为指纹**：旧版 `check(device_id, pubkey)` 的「设备 ID」在实践中
+//!   就是指纹，双钥匙归一消除语义分裂。
+//! - **`TrustCheck::Changed` 结构性不可达而被移除**：不同指纹 = 不同条目 = New。
+//!   旧版「恒 New」的根因是握手用临时密钥（G-1/G-2），非键制问题；长期身份落地后
+//!   指纹稳定， Trusted 可达、快速通道可行。指纹变化的设备按 New 处理——必须
+//!   重新走完整 PIN 配对（30s 轮换，冒充者无当前 PIN，MITM 仍被阻断）；
+//!   设计文档 v1.0 §4.4/§5.4/§6.2-3 的「Changed 硬失败」相应改写（见 v1.1 修订）。
+//! - **原子写盘**（tmp + rename）：UI 删除线程与主机 accept 线程并发落账。
 
 use hermitix_core::{HermitixError, Result};
 use serde::{Deserialize, Serialize};
@@ -9,33 +19,98 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// 单条信任记录。
+/// 信任等级（v0.4.3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrustLevel {
+    /// 互信：PIN 配对通过后双方各自落盘；可走免 PIN 快速通道（v0.4.3）。
+    Mutual,
+    /// 凭证登录授权（Phase 2 并入信任库；Phase 1 仅 UI 与授权记录合并展示）。
+    Credential,
+    /// v0.4.2 及更早的旧记录：仅展示，不参与免验判定（重连需配对码）。
+    Legacy,
+}
+
+/// serde 缺省 = Legacy：旧 `trust.json`（无 level 字段）直接反序列化不报错。
+impl Default for TrustLevel {
+    fn default() -> Self { TrustLevel::Legacy }
+}
+
+impl TrustLevel {
+    /// 设备页徽标文案（UI 单点映射）。
+    pub fn label(self) -> &'static str {
+        match self {
+            TrustLevel::Mutual => "互信",
+            TrustLevel::Credential => "凭证",
+            TrustLevel::Legacy => "旧版记录",
+        }
+    }
+
+    /// 是否非互信等级（重连需要配对码）——Legacy/凭证均不走快速通道。
+    pub fn needs_pin_on_reconnect(self) -> bool {
+        !matches!(self, TrustLevel::Mutual)
+    }
+}
+
+/// 单条信任记录（key = 指纹）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrustedDevice {
-    /// 公钥 SHA256 指纹（前 16 字节 hex）。
+    /// 公钥 SHA256 指纹（前 16 字节 hex）= 库键。
     pub fingerprint: String,
-    /// 设备展示名。
+    /// 设备展示名（仅展示；对端改名不改变信任判定）。
     pub name: String,
-    /// 首次信任时间（Unix 秒）。
+    /// 首次 PIN 配对成功的 Unix 秒。
     pub first_seen: u64,
+    /// 最近一次成功认证（PIN 或快速通道）Unix 秒；旧库缺省 0 → 取 first_seen。
+    #[serde(default)]
+    pub last_verified: u64,
+    /// 信任等级；旧库缺省 Legacy。
+    #[serde(default)]
+    pub level: TrustLevel,
+    /// 凭证登录账号（永不存密码）。
+    #[serde(default)]
+    pub user: Option<String>,
 }
 
-/// 信任校验结果。
+impl TrustedDevice {
+    /// 展示用「最近验证时间」：旧记录无 last_verified（=0）时回落 first_seen。
+    pub fn verified_at(&self) -> u64 {
+        if self.last_verified == 0 { self.first_seen } else { self.last_verified }
+    }
+
+    /// 是否互信等级（快速通道资格）。
+    pub fn is_mutual(&self) -> bool {
+        matches!(self.level, TrustLevel::Mutual)
+    }
+}
+
+/// 信任校验结果（库键 = 指纹）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustCheck {
-    /// 首次见到的设备（可 TOFU 信任）。
+    /// 首次见到的公钥（必须完整 PIN 配对）。
     New,
-    /// 已信任且指纹一致。
+    /// 已有该指纹记录（等级另看 [`TrustStore::is_mutually_trusted`]）。
     Trusted,
-    /// 设备 ID 已信任但公钥变了（疑似中间人）。
-    Changed { expected: String, got: String },
 }
 
-/// 本地信任库。
+/// 本地互信库。
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct TrustStore {
-    /// key = 设备稳定 ID，value = 信任记录。
+    /// key = 公钥指纹，value = 信任记录。
     devices: HashMap<String, TrustedDevice>,
+}
+
+/// 信任库写入进程锁（v0.4.3）：同一安装可能同时以 host 与 client 双角色
+/// 运行（本应用二者合一），两侧 accept/connect 会并发落账**同一个**
+/// trust.json——「读-改-写」无原子性，后写者的整文件替换会丢先写者的
+/// 条目（集成测试实证：两条 Mutual 只剩一条）。锁内重读合并再原子替换，
+/// 杜绝丢更新；读路径不受影响（原子 rename 保证读者不见半文件）。
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl TrustStore {
@@ -52,47 +127,115 @@ impl TrustStore {
             .unwrap_or_default()
     }
 
-    /// 计算公钥指纹。
+    /// 计算公钥指纹（SHA256 前 16 字节 hex，32 字符）。
     pub fn fingerprint(pubkey: &[u8; 32]) -> String {
         let digest = Sha256::digest(pubkey);
         digest[..16].iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// 校验设备公钥。
-    pub fn check(&self, device_id: &str, pubkey: &[u8; 32]) -> TrustCheck {
-        let fp = Self::fingerprint(pubkey);
-        match self.devices.get(device_id) {
-            None => TrustCheck::New,
-            Some(entry) if entry.fingerprint == fp => TrustCheck::Trusted,
-            Some(entry) => TrustCheck::Changed {
-                expected: entry.fingerprint.clone(), got: fp,
-            },
+    /// 校验设备公钥：命中记录 → Trusted；否则 New。
+    pub fn check(&self, pubkey: &[u8; 32]) -> TrustCheck {
+        if self.devices.contains_key(&Self::fingerprint(pubkey)) {
+            TrustCheck::Trusted
+        } else {
+            TrustCheck::New
         }
     }
 
-    /// 信任（TOFU）一个设备。
-    pub fn trust(&mut self, device_id: &str, pubkey: &[u8; 32], name: &str) -> Result<()> {
+    /// 该公钥是否**互信**（Mutual）——快速通道的资格判定（客户端请求依据 +
+    /// 主机放行依据，两侧同一把尺）。
+    pub fn is_mutually_trusted(&self, pubkey: &[u8; 32]) -> bool {
+        self.devices
+            .get(&Self::fingerprint(pubkey))
+            .is_some_and(TrustedDevice::is_mutual)
+    }
+
+    /// 本机是否有与该**设备名**匹配的 Mutual 记录。仅作客户端「是否申请快速
+    /// 通道」的 UX 判据（名称不参与安全决策——权威判定在主机侧按公钥查库）。
+    pub fn has_mutual_named(&self, name: &str) -> bool {
+        self.devices
+            .values()
+            .any(|d| d.is_mutual() && d.name == name)
+    }
+
+    /// 配对成功后的双向落账（幂等，替代旧 `trust()`）：
+    /// - 不存在：插入 Mutual（first_seen = last_verified = now）；
+    /// - 已存在：保持 first_seen，刷新 name/last_verified，等级升为 Mutual。
+    ///
+    /// 锁内重读合并（见 [`WRITE_LOCK`]）：调用方手里这份可能是旧快照，
+    /// 直接存会覆盖其他线程的落账。
+    pub fn mark_mutual(&mut self, pubkey: &[u8; 32], name: &str) -> Result<()> {
         let fp = Self::fingerprint(pubkey);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-        self.devices.insert(device_id.to_string(), TrustedDevice {
-            fingerprint: fp, name: name.to_string(), first_seen: now,
-        });
-        self.save()
+        let now = now_secs();
+        let record_name = name.to_string();
+        self.mutate_locked(|devices| {
+            match devices.get_mut(&fp) {
+                Some(entry) => {
+                    entry.name = record_name.clone();
+                    entry.last_verified = now;
+                    entry.level = TrustLevel::Mutual;
+                }
+                None => {
+                    devices.insert(
+                        fp.clone(),
+                        TrustedDevice {
+                            fingerprint: fp.clone(),
+                            name: record_name.clone(),
+                            first_seen: now,
+                            last_verified: now,
+                            level: TrustLevel::Mutual,
+                            user: None,
+                        },
+                    );
+                }
+            }
+            true
+        })?;
+        Ok(())
     }
 
-    /// 撤销（删除）一个设备的互信记录。返回是否确实删除了一条
-/// （设备不存在时返回 false 且不写盘）。删除后下次连接重新走 TOFU
-/// （需重新校验配对码）——用于设备页「删除」入口。
-pub fn untrust(&mut self, device_id: &str) -> Result<bool> {
-    let removed = self.devices.remove(device_id).is_some();
-    if removed {
-        self.save()?;
+    /// 快速通道成功后刷新「最近验证时间」（不动等级与首见时间）。
+    /// 返回记录是否存在；命中才写盘（锁内重读合并并发落账）。
+    pub fn touch_verified(&mut self, pubkey: &[u8; 32]) -> Result<bool> {
+        let fp = Self::fingerprint(pubkey);
+        self.mutate_locked(|devices| {
+            if let Some(entry) = devices.get_mut(&fp) {
+                entry.last_verified = now_secs();
+                true
+            } else {
+                false
+            }
+        })
     }
-    Ok(removed)
-}
 
-/// 保存。
+    /// 撤销（删除）一条互信记录（按指纹 = 设备页条目的 key）。返回是否确实
+    /// 删除了一条。删除后下次连接按 New 重新走完整 PIN 配对；对端连本机时
+    /// 其快速通道请求不再被确认（双向失效）。锁内重读后落盘。
+    pub fn untrust(&mut self, fingerprint: &str) -> Result<bool> {
+        let fp = fingerprint.to_string();
+        self.mutate_locked(|devices| devices.remove(&fp).is_some())
+    }
+
+    /// 锁内「重读 → 改 → 原子替换」：改动发生才写盘，并把落盘结果同步回
+    /// `self`（保持 `&mut self` 契约：调用方之后看到的即盘上最新）；
+    /// 无改动（如撤销未知设备）不写盘——纯内存快照的调用方视图原样保留。
+    /// 返回是否有改动。
+    fn mutate_locked(
+        &mut self,
+        f: impl Fn(&mut HashMap<String, TrustedDevice>) -> bool,
+    ) -> Result<bool> {
+        let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut fresh: TrustStore = Self::load();
+        let changed = f(&mut fresh.devices);
+        if changed {
+            fresh.save()?;
+            self.devices = fresh.devices;
+        }
+        Ok(changed)
+    }
+
+    /// 原子保存：先写 `trust.json.tmp` 再 rename 覆盖——修并发/崩溃半文件
+    /// （UI 删除线程与主机 accept 线程并发落账，v0.4.3）。
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
@@ -101,8 +244,16 @@ pub fn untrust(&mut self, device_id: &str) -> Result<bool> {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| HermitixError::Config(format!("信任库序列化失败: {e}")))?;
-        std::fs::write(&path, json)
-            .map_err(|e| HermitixError::Config(format!("写入信任库失败: {e}")))
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, &json)
+            .map_err(|e| HermitixError::Config(format!("写入信任库临时文件失败: {e}")))?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp); // 不留半成品临时文件
+            return Err(HermitixError::Config(format!("信任库原子替换失败: {e}")));
+        }
+        Ok(())
     }
 
     /// 已知设备数量。
@@ -137,31 +288,25 @@ mod tests {
 
     fn pubkey(seed: u8) -> [u8; 32] { [seed; 32] }
 
-    // 2026-11-30 「客厅主机」预置数据事故修复：旧版状态机单测直接调
-    // trust()/untrust()，save() 落到了**真实** trust.json（测试二进制
-    // current_exe() 的父目录），dev-1/「客厅主机」被复制传播到
-    // target/debug、target/release、dist bundle 与 ~/.config 旧版迁移源，
-    // 最终出现在用户设备页。修复约定：
-    // ① 状态机/枚举类断言一律内存构造（serde_json::from_str，同 IT-10 模式）；
-    // ② 唯一需要落盘覆盖的持久化用例走 HERMITIX_DATA_DIR 隔离临时目录
-    //    （paths 总闸文档钦定的测试逃生门），用完恢复环境变量。
-    // 新增单测禁止再调用任何会写用户数据路径的 API。
+    // 2026-11-30 「客厅主机」预置数据事故修复后纪律：状态机/枚举类断言一律
+    // 内存构造（serde_json::from_str，同 IT-10/config.rs 模式）；唯一需要落盘
+    // 覆盖的持久化用例走 HERMITIX_DATA_DIR 隔离临时目录（paths 总闸文档钦定的
+    // 测试逃生门），与 identity.rs 的落盘用例共用 crate::TEST_DATA_DIR_LOCK
+    // 串行（进程级环境变量禁并行）。新增单测禁止再调用任何会写用户数据路径的 API。
 
     #[test]
-    fn trust_check_new_then_trusted_then_changed() {
-        // 纯内存：无记录 → New；指纹匹配 → Trusted；指纹变化 → Changed。
+    fn trust_check_new_then_trusted() {
+        // 纯内存：无记录 → New；指纹命中 → Trusted（库键=指纹，双钥匙归一）。
         let k = pubkey(7);
-        assert_eq!(TrustStore::default().check("dev-1", &k), TrustCheck::New);
+        assert_eq!(TrustStore::default().check(&k), TrustCheck::New);
         let store: TrustStore = serde_json::from_str(&format!(
-            r#"{{"devices":{{"dev-1":{{"fingerprint":"{}","name":"自测主机","first_seen":0}}}}}}"#,
+            r#"{{"devices":{{"{}":{{"fingerprint":"{}","name":"自测主机","first_seen":0}}}}}}"#,
+            TrustStore::fingerprint(&k),
             TrustStore::fingerprint(&k),
         ))
         .unwrap();
-        assert_eq!(store.check("dev-1", &k), TrustCheck::Trusted);
-        assert!(matches!(
-            store.check("dev-1", &pubkey(9)),
-            TrustCheck::Changed { .. }
-        ));
+        assert_eq!(store.check(&k), TrustCheck::Trusted);
+        assert_eq!(store.check(&pubkey(9)), TrustCheck::New, "不同指纹即新设备");
     }
 
     #[test]
@@ -169,6 +314,24 @@ mod tests {
         assert_eq!(TrustStore::fingerprint(&pubkey(1)), TrustStore::fingerprint(&pubkey(1)));
         assert_ne!(TrustStore::fingerprint(&pubkey(1)), TrustStore::fingerprint(&pubkey(2)));
         assert_eq!(TrustStore::fingerprint(&pubkey(1)).len(), 32);
+    }
+
+    #[test]
+    fn legacy_json_defaults_to_legacy_level() {
+        // 旧库 JSON（无 level / last_verified / user 字段）必须直接反序列化：
+        // level=Legacy（不参与免验）、verified_at 回落 first_seen。
+        let k = pubkey(3);
+        let store: TrustStore = serde_json::from_str(&format!(
+            r#"{{"devices":{{"{}":{{"fingerprint":"{}","name":"旧主机","first_seen":1700000000}}}}}}"#,
+            TrustStore::fingerprint(&k),
+            TrustStore::fingerprint(&k),
+        ))
+        .unwrap();
+        let entry = &store.entries()[0].1;
+        assert_eq!(entry.level, TrustLevel::Legacy);
+        assert_eq!(entry.verified_at(), 1700000000, "旧记录 verified_at = first_seen");
+        assert!(!store.is_mutually_trusted(&k), "Legacy 不得免验");
+        assert!(TrustLevel::Legacy.needs_pin_on_reconnect());
     }
 
     #[test]
@@ -190,6 +353,63 @@ mod tests {
     }
 
     #[test]
+    fn mark_mutual_upgrades_legacy_and_is_idempotent_in_isolated_dir() {
+        // 隔离目录内实测 mark_mutual 本体：预置一份**旧版** trust.json
+        // （Legacy、无 level 字段）→ load → mark_mutual → 断言保持 first_seen、
+        // 升级 Mutual、刷新 name；二次调用幂等（first_seen 不变）。
+        let _guard = crate::TEST_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "hermitix-mark-ut-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var(DATA_DIR_ENV, &dir);
+
+        let k = pubkey(5);
+        let fp = TrustStore::fingerprint(&k);
+        std::fs::write(
+            TrustStore::path(),
+            format!(
+                r#"{{"devices":{{"{fp}":{{"fingerprint":"{fp}","name":"老名字","first_seen":100}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let mut store = TrustStore::load();
+        assert!(!store.is_mutually_trusted(&k), "旧记录默认 Legacy 不免验");
+        store.mark_mutual(&k, "新名字").unwrap();
+        let entry = TrustStore::load().entries()[0].1.clone();
+        assert_eq!(entry.first_seen, 100, "mark_mutual 保持 first_seen");
+        assert_eq!(entry.level, TrustLevel::Mutual, "Legacy → Mutual 升级");
+        assert_eq!(entry.name, "新名字", "设备名随配对刷新");
+
+        // 幂等：二次 mark_mutual 不动 first_seen，等级保持 Mutual。
+        let before = entry;
+        TrustStore::load().mark_mutual(&k, "新名字").unwrap();
+        let after = TrustStore::load().entries()[0].1.clone();
+        assert_eq!(after.first_seen, before.first_seen, "幂等：first_seen 不变");
+        assert_eq!(after.level, TrustLevel::Mutual);
+        assert!(after.last_verified >= before.last_verified, "last_verified 只进不退");
+
+        std::env::remove_var(DATA_DIR_ENV);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn has_mutual_named_matches_only_mutual_entries() {
+        let store: TrustStore = serde_json::from_str(
+            r#"{"devices":{"fp-a":{"fingerprint":"fp-a","name":"主机甲","first_seen":1,"level":"Mutual"},"fp-b":{"fingerprint":"fp-b","name":"主机乙","first_seen":2}}}"#,
+        )
+        .unwrap();
+        assert!(store.has_mutual_named("主机甲"), "Mutual 同名命中");
+        assert!(!store.has_mutual_named("主机乙"), "Legacy 不命中");
+        assert!(!store.has_mutual_named("不存在"), "无记录不命中");
+    }
+
+    #[test]
     fn untrust_unknown_device_is_noop() {
         // 未知设备：返回 false 且不写盘（成功路径的 save 由持久化用例覆盖）。
         let mut store: TrustStore = serde_json::from_str(
@@ -203,8 +423,12 @@ mod tests {
     #[test]
     fn persist_and_untrust_roundtrip_in_isolated_data_dir() {
         // 唯一落盘用例：HERMITIX_DATA_DIR（paths 总闸钦定的测试逃生门）指到
-        // 临时目录，覆盖 trust→save→load 往返与 untrust 成功路径后恢复环境变量。
-        // 本用例是 hermitix-session 测试二进制内唯一触碰路径的测试，无并发读者。
+        // 临时目录，覆盖 mark_mutual→save→load 往返、原子保存无残留 tmp、
+        // touch_verified 与 untrust 成功路径，结束后恢复环境变量。
+        // 与 identity.rs 落盘用例共用 TEST_DATA_DIR_LOCK 串行（防环境变量竞态）。
+        let _guard = crate::TEST_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "hermitix-trust-ut-{}",
             std::process::id()
@@ -215,14 +439,19 @@ mod tests {
 
         let k = pubkey(7);
         let mut store = TrustStore::default();
-        store.trust("dev-x", &k, "回环自测").unwrap();
+        store.mark_mutual(&k, "回环自测").unwrap();
         let path = TrustStore::path();
         assert!(path.starts_with(&dir), "必须写在隔离目录内: {path:?}");
-        assert!(path.is_file(), "trust 后应落盘");
+        assert!(path.is_file(), "mark_mutual 后应落盘");
+        assert!(!path.with_extension("json.tmp").exists(), "原子保存不得残留 tmp");
+
         let mut reloaded = TrustStore::load();
-        assert_eq!(reloaded.check("dev-x", &k), TrustCheck::Trusted, "save→load 往返一致");
-        assert!(reloaded.untrust("dev-x").unwrap(), "存在的设备应删除成功");
-        assert!(!reloaded.untrust("dev-x").unwrap(), "二次删除返回 false");
+        assert_eq!(reloaded.check(&k), TrustCheck::Trusted, "save→load 往返一致");
+        assert!(reloaded.is_mutually_trusted(&k), "等级应为 Mutual");
+        assert!(reloaded.touch_verified(&k).unwrap(), "存在条应刷新成功");
+        assert!(!reloaded.touch_verified(&pubkey(8)).unwrap(), "未知公钥返回 false 且不写盘");
+        assert!(reloaded.untrust(&TrustStore::fingerprint(&k)).unwrap(), "存在的设备应删除成功");
+        assert!(!reloaded.untrust(&TrustStore::fingerprint(&k)).unwrap(), "二次删除返回 false");
         assert!(!reloaded.untrust("不存在").unwrap(), "未知设备返回 false");
         assert_eq!(TrustStore::load().entries().len(), 0, "untrust 后落盘生效");
 

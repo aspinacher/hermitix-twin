@@ -28,6 +28,10 @@ pub enum HermitixError {
     /// 配对码错误：握手期校验往返失败（两端 PIN 不一致）。
     #[error("配对码不一致，握手被拒绝")]
     PinMismatch,
+    /// 互信关系失效（v0.4.3）：对端撤销互信 / 配对码已更新，需重新配对。
+    /// 与 `PinMismatch` 区分——文案指向「重新配对」而非「核对当前配对码」。
+    #[error("{0}")]
+    TrustRevoked(String),
 }
 
 /// 统一结果别名。

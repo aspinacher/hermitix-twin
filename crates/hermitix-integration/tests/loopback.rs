@@ -442,39 +442,36 @@ fn it09_fragment_reassembly_requires_all_chunks() {
 
 // ---------------------------------------------------------------- IT-10
 
-/// IT-10：TOFU 信任状态机（New/Trusted/Changed）+ 指纹确定性 + 真实握手指据。
+/// IT-10：信任状态机（New/Trusted）+ 指纹确定性 + 真实握手指据。
+///
+/// v0.4.3 互信机制起：库键即指纹——「同库不同公钥」结构性不可达，
+/// 不再有 Changed 变体（旧 TOFU「指纹变更硬失败」的判定被移除：
+/// 不同指纹就是不同设备 = New，必须完整 PIN 配对；见
+/// docs/研发实施/设备互信机制设计.md §4.4）。
 #[test]
 fn it10_trust_tofu_with_real_handshake() {
     // 内存构造（不落盘用户信任库）：
-    //   check 无记录 → New；指纹匹配 → Trusted；指纹变化 → Changed。
+    //   check 无记录 → New；指纹匹配 → Trusted。
     let trusted_pub = [0x11u8; 32];
-    let rotated_pub = [0x22u8; 32];
+    let other_pub = [0x22u8; 32];
     let fp_trusted = TrustStore::fingerprint(&trusted_pub);
     let store: TrustStore = serde_json::from_str(&format!(
-        r#"{{"devices":{{"host-001":{{"fingerprint":"{fp_trusted}","name":"客厅主机","first_seen":0}}}}}}"#
+        r#"{{"devices":{{"{fp_trusted}":{{"fingerprint":"{fp_trusted}","name":"客厅主机","first_seen":0}}}}}}"#
     ))
     .unwrap();
     assert_eq!(
-        store.check("host-001", &trusted_pub),
+        store.check(&trusted_pub),
         hermitix_session::TrustCheck::Trusted,
         "同公钥必须校验通过"
     );
     assert_eq!(
-        store.check("host-001", &rotated_pub),
-        hermitix_session::TrustCheck::Changed {
-            expected: fp_trusted.clone(),
-            got: TrustStore::fingerprint(&rotated_pub),
-        },
-        "公钥变更必须检出 Changed"
-    );
-    assert_eq!(
-        store.check("host-002", &trusted_pub),
+        store.check(&other_pub),
         hermitix_session::TrustCheck::New,
-        "未知设备必须为 New（触发 TOFU）"
+        "不同公钥即不同设备：New（需完整 PIN 配对，取代旧 Changed）"
     );
     // 指纹确定性：同一公钥多次计算一致；不同公钥几乎不可能碰撞。
     assert_eq!(TrustStore::fingerprint(&trusted_pub), fp_trusted);
-    assert_ne!(fp_trusted, TrustStore::fingerprint(&rotated_pub));
+    assert_ne!(fp_trusted, TrustStore::fingerprint(&other_pub));
 
     // 真实握手证据：Client 记录的 Host 公钥经握手端到端落到校验通过。
     let port = {
@@ -496,23 +493,20 @@ fn it10_trust_tofu_with_real_handshake() {
         .unwrap();
     let _host_ctx = host.join().unwrap();
     assert_eq!(
-        store.check("host-001", &ctx.peer_pubkey),
-        hermitix_session::TrustCheck::Changed {
-            expected: fp_trusted,
-            got: TrustStore::fingerprint(&ctx.peer_pubkey),
-        },
-        "真实握手记录的公钥与信任库不符时必须 Changed（防中间人替换）"
+        store.check(&ctx.peer_pubkey),
+        hermitix_session::TrustCheck::New,
+        "内存库里没有这把真实公钥：New（首配须走完整 PIN 流程）"
     );
-    // 把真实公钥写入内存库后必须 Trusted（等价 trust() 内存效果，不落盘）。
+    // 把真实公钥写入内存库后必须 Trusted（等价 mark_mutual 内存效果，不落盘）。
     let fp_real = TrustStore::fingerprint(&ctx.peer_pubkey);
     let store2: TrustStore = serde_json::from_str(&format!(
-        r#"{{"devices":{{"host-001":{{"fingerprint":"{fp_real}","name":"客厅主机","first_seen":0}}}}}}"#
+        r#"{{"devices":{{"{fp_real}":{{"fingerprint":"{fp_real}","name":"客厅主机","first_seen":0}}}}}}"#
     ))
     .unwrap();
     assert_eq!(
-        store2.check("host-001", &ctx.peer_pubkey),
+        store2.check(&ctx.peer_pubkey),
         hermitix_session::TrustCheck::Trusted,
-        "TOFU 建立信任后同公钥必须通过"
+        "建立信任后同公钥必须通过"
     );
     // 指纹本身来自真实公钥，非零。
     assert_ne!(ctx.peer_pubkey, [0u8; 32]);

@@ -43,7 +43,7 @@ use hermitix_core::{
 };
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
-use hermitix_session::{HostSessionState, TrustStore};
+use hermitix_session::{HostSessionState, TrustLevel, TrustStore};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -148,12 +148,16 @@ struct TrustedEntry {
     user: Option<String>,
     /// 首次互信时间（Unix 秒）。
     first_seen: u64,
+    /// 信任等级（v0.4.3）：设备页徽标 + Legacy 灰显判定。
+    level: TrustLevel,
 }
 
 /// 互信设备行文案（纯函数，单测覆盖）：名称 + 指纹前缀 + 授权账号（如有）。
+/// v0.4.3：附带信任等级徽标（互信/凭证/旧版记录）——快速通道资格一眼可辨；
+/// Legacy 行由调用方另加灰显样式（`legacy-row`），不进本纯函数。
 /// 在线态由调用方在行内另起一行标注（随发现刷新变化，不进本纯函数）。
 fn trusted_row_text(entry: &TrustedEntry) -> String {
-    let mut text = format!("🔒 {} · {}", entry.name, entry.fingerprint);
+    let mut text = format!("🔒 {} · {} · {}", entry.name, entry.fingerprint, entry.level.label());
     if let Some(user) = &entry.user {
         text.push_str(&format!(" · 账号 {user}"));
     }
@@ -491,6 +495,7 @@ fn load_css() {
          .pin-caption { opacity: 0.70; font-size: 12px; } \
          .guide-steps { opacity: 0.70; font-size: 12px; } \
          .online-text { font-size: 12px; font-weight: 600; opacity: 1.0; } \
+         .legacy-row label { opacity: 0.55; } \
          .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
          .bar-status { font-size: 12px; opacity: 0.75; } \
          .log-view { font-size: 13px; } \
@@ -1642,6 +1647,8 @@ fn set_log_area_visible(&self, visible: bool) {
         let prefix = match kind {
             FailKind::PinMismatch => "❌",
             FailKind::Timeout => "⏱",
+            // v0.4.3：互信失效/配对码轮换——图标语义是「重新走配对流程」而非报错。
+            FailKind::RePair => "🔁",
             FailKind::Other => "⚠",
         };
         self.client_error.set_text(&format!("{prefix} {msg}"));
@@ -3094,6 +3101,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     fingerprint: fp,
                     user: None,
                     first_seen: t.first_seen,
+                    level: t.level,
                 })
                 .collect();
             // 只有取到文件元数据时才写缓存（None 时下轮继续尝试读盘）。
@@ -3115,6 +3123,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                 fingerprint: "凭证授权".into(),
                 user: Some(auth.user.clone()),
                 first_seen: auth.at,
+                level: TrustLevel::Credential,
             });
         }
     }
@@ -3133,10 +3142,11 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         .iter()
         .map(|e| {
             format!(
-                "{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}",
                 e.name,
                 e.fingerprint,
                 e.user.as_deref().unwrap_or(""),
+                e.level.label(),
                 online.contains(e.name.as_str())
             )
         })
@@ -3164,6 +3174,11 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
     }
     for entry in entries {
         let row = ListBoxRow::new();
+        // v0.4.3：Legacy 旧记录灰显——不参与免 PIN 判定，避免用户误以为可直连。
+        let legacy = matches!(entry.level, TrustLevel::Legacy);
+        if legacy {
+            row.set_css_classes(&["legacy-row"]);
+        }
         let row_box = Box::new(Orientation::Horizontal, 8);
         row_box.set_margin_start(8);
         row_box.set_margin_end(8);
@@ -3176,11 +3191,13 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         name.set_selectable(true);
         text_col.append(&name);
         let online = devices.iter().any(|d| d.name == entry.name);
-        let meta = Label::new(Some(if online {
-            "在线 · 点击直接连接"
-        } else {
-            "未在线 · 点击后输入 IP 连接"
-        }));
+        let meta_text = match (online, legacy) {
+            (true, false) => "在线 · 点击直接连接",
+            (false, false) => "未在线 · 点击后输入 IP 连接",
+            (true, true) => "在线 · 旧版记录重连需配对码",
+            (false, true) => "未在线 · 旧版记录重连需配对码",
+        };
+        let meta = Label::new(Some(meta_text));
         meta.set_css_classes(&[if online { "online-text" } else { "muted" }]);
         meta.set_xalign(0.0);
         text_col.append(&meta);
@@ -4889,19 +4906,27 @@ mod tests {
 
     #[test]
     fn trusted_row_text_formats_name_fingerprint_and_optional_user() {
-        // 无授权记录：名称 + 指纹；有授权：追加账号（互信与凭证登录两种来源合并展示）。
+        // 无授权记录：名称 + 指纹 + 等级；有授权：追加账号（互信与凭证登录两种来源合并展示）。
         let base = TrustedEntry {
             name: "客厅台式机".into(),
             fingerprint: "abc12345def".into(),
             user: None,
             first_seen: 0,
+            level: TrustLevel::Mutual,
         };
-        assert_eq!(trusted_row_text(&base), "🔒 客厅台式机 · abc12345def");
+        assert_eq!(trusted_row_text(&base), "🔒 客厅台式机 · abc12345def · 互信");
         let mut with_user = base.clone();
         with_user.user = Some("aspinacher".into());
         assert_eq!(
             trusted_row_text(&with_user),
-            "🔒 客厅台式机 · abc12345def · 账号 aspinacher"
+            "🔒 客厅台式机 · abc12345def · 互信 · 账号 aspinacher"
+        );
+        // v0.4.3：Legacy 旧记录徽标可辨（快速通道资格一眼分明）。
+        let mut legacy = base.clone();
+        legacy.level = TrustLevel::Legacy;
+        assert_eq!(
+            trusted_row_text(&legacy),
+            "🔒 客厅台式机 · abc12345def · 旧版记录"
         );
     }
 
@@ -4916,6 +4941,7 @@ mod tests {
                 fingerprint: "fp".into(),
                 user: None,
                 first_seen: 0,
+                level: TrustLevel::Mutual,
             }]
         };
         let sig1 = device_combo_signature(&online, &trusted_offline("旧笔记本"));

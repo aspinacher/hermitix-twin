@@ -1,37 +1,57 @@
 //! 会话握手：X25519 密钥交换 + PIN 知识因子 + 会话密钥建立 + 配对校验往返。
 //!
 //! 包格式（UDP，前 4 字节均为 FRAME_MAGIC="HXP1"）：
-//! - HELLO     : tag=H | client_pub[32] | salt[16] | name_len[1] | name[name_len]
-//!   （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析）
-//! - HELLO_ACK : tag=R | host_pub[32]   | session[4] [| state[1]]
-//!   （M4-A：v0.3.5 起尾部附 1 字节主机会话状态，旧格式 41 字节
-//!   ACK 仍被完整解析——旧客户端只检查最小长度，额外字节被忽略）
-//! - VERIFY    : tag=V | AEAD(input_key, b"HXVERIFY", AAD=b"HXP1-VERIFY", seq=0)
+//! - HELLO     : tag=H | client_pub[32] | salt[16] | name_len[1] | name[name_len] [| flags[1]]
+//!   （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析；
+//!   v0.4.3 起尾字节 flags bit0=TRUST_FAST_REQ 请求互信免 PIN 快速通道）
+//! - HELLO_ACK : tag=R | host_pub[32]   | session[4] [| state[1] [| flags[1]]]
+//!   （M4-A：v0.3.5 起尾部附 1 字节主机会话状态；v0.4.3 再附 1 字节 flags，
+//!   bit0=TRUST_FAST_ACK 主机确认快速通道。旧格式仍被完整解析——旧客户端
+//!   只检查最小长度，额外字节被忽略）
+//! - VERIFY    : tag=V | AEAD(input_key, b"HXVERIFY", AAD=b"HXP1-VERIFY", seq=0)   （PIN 路径）
 //! - VERIFY_OK : tag=K | AEAD(av_key,   b"HXOK",     AAD=b"HXP1-VERIFY-OK", seq=0)
+//! - TRUST_OK  : tag=T | AEAD(input_key, b"HXTOK", AAD=b"HXP1-TRUST-OK", seq=0)   （信任路径）
+//! - TRUST_OK_ACK: tag=A | AEAD(av_key, b"HXTOK",  AAD=b"HXP1-TRUST-OK-ACK", seq=0)
 //! - AUTH_FAIL : tag=F（明文 1 字节标记）
 //!
 //! PIN 不在线上传输：双方各自用本地 PIN 参与 HKDF 派生（salt' = SHA256(salt || pin)）。
 //! 配对校验往返（VERIFY）：ACK 之后发起方用派生密钥发校验密文，响应方解开才回
 //! VERIFY_OK——**两端 PIN 不一致时发起方在握手期即收到 PinMismatch**，
 //! 而不是等到首帧 AEAD 失败黑屏（评审 B-1）。
+//!
+//! 信任模式（v0.4.3 互信机制）：互信设备重连时客户端 HELLO 置 TRUST_FAST_REQ，
+//! 主机按信任库（fp(client_pub) 命中 Mutual）决定是否置 TRUST_OK 快速通道——
+//! 双方以 `hxp-v1t/*` 标签派生会话钥（不含 PIN），一次 TRUST_OK 令牌往返确认，
+//! **全程不接触配对码**；主机不置确认位则客户端自动回落 PIN + VERIFY（§9.1 互连矩阵）。
 
 pub mod trust;
+pub mod identity;
+
+pub use identity::DeviceIdentity;
+pub use trust::{TrustCheck, TrustLevel, TrustStore, TrustedDevice};
+
+/// 测试专用：本 crate 单测二进制内所有改动 `HERMITIX_DATA_DIR` 的用例
+/// （trust.rs 持久化往返 / identity.rs 身份落盘）共用此锁串行——环境变量
+/// 是进程级全局，并行设置互相覆盖会让隔离断言误判（2026-11-30 事故纪律）。
+#[cfg(test)]
+pub(crate) static TEST_DATA_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use hermitix_crypto::{AeadContext, CipherKind};
 use hermitix_core::{HermitixError, Result, FRAME_MAGIC};
 use hermitix_crypto::{
-    derive_session_keys, random_salt, IdentityKeypair, SessionKeys,
+    derive_session_keys, derive_session_keys_trusted, random_salt, SessionKeys,
 };
 use sha2::{Digest, Sha256};
 use std::net::UdpSocket;
 use std::time::Duration;
 
-pub use trust::{TrustCheck, TrustStore};
-
 const HELLO_TAG: u8 = b'H';
 const ACK_TAG: u8 = b'R';
 const VERIFY_TAG: u8 = b'V';
 const VERIFY_OK_TAG: u8 = b'K';
+/// 信任模式（快速通道）确认帧：替代 VERIFY 的一次 AEAD 令牌往返。
+const TRUST_OK_TAG: u8 = b'T';
+const TRUST_OK_ACK_TAG: u8 = b'A';
 const AUTH_FAIL_TAG: u8 = b'F';
 /// 旧格式 HELLO 长度（无设备名）。
 const HELLO_LEN: usize = 4 + 1 + 32 + 16;
@@ -40,6 +60,12 @@ const HELLO_NAMED_MIN: usize = HELLO_LEN + 1;
 const ACK_LEN: usize = 4 + 1 + 32 + 4;
 /// ACK + M4-A 尾部状态字节（v0.3.5 起 Host 总是发这个长度）。
 const ACK_STATE_LEN: usize = ACK_LEN + 1;
+/// ACK + v0.4.3 尾部 flags 字节（新 Host 总是发这个长度；旧客户端按 42 字节解析）。
+const ACK_FLAGS_LEN: usize = ACK_STATE_LEN + 1;
+/// HELLO flags bit0：客户端请求互信免 PIN 快速通道（权威判定在主机查库）。
+const HELLO_FLAG_TRUST_REQ: u8 = 0x01;
+/// ACK flags bit0：主机确认快速通道（信任库命中 Mutual，按 hxp-v1t/* 派生）。
+const ACK_FLAG_TRUST_ACK: u8 = 0x01;
 const HANDSHAKE_TIMEOUT_MS: u64 = 3000;
 /// 配对校验往返：单次等待与重试次数（UDP 丢包容忍）。
 const VERIFY_TIMEOUT_MS: u64 = 1000;
@@ -51,6 +77,11 @@ const VERIFY_PLAINTEXT: &[u8] = b"HXVERIFY";
 const VERIFY_OK_PLAINTEXT: &[u8] = b"HXOK";
 const VERIFY_AAD: &[u8] = b"HXP1-VERIFY";
 const VERIFY_OK_AAD: &[u8] = b"HXP1-VERIFY-OK";
+/// 信任模式令牌（TRUST_OK 往返）：语义=「配对码校验通过后不再校验配对码」
+/// 的线上化——校验对象从共享秘密换成身份绑定（设计 §4.3）。
+const TRUST_OK_PLAINTEXT: &[u8] = b"HXTOK";
+const TRUST_OK_AAD: &[u8] = b"HXP1-TRUST-OK";
+const TRUST_OK_ACK_AAD: &[u8] = b"HXP1-TRUST-OK-ACK";
 
 /// 把随机盐与 PIN 混合成派生盐：SHA256(salt || pin_bytes)。
 /// PIN 为空时退化为 SHA256(salt)，与无 PIN 模式一致。
@@ -161,30 +192,70 @@ fn parse_ack_state(buf: &[u8], n: usize) -> HostSessionState {
     }
 }
 
+/// 从 ACK 帧解析可选尾部 flags 字节（v0.4.3 信任模式）。
+/// `n < ACK_FLAGS_LEN`（旧主机/未启用）= 0（无确认位 → 客户端回落 PIN 路径）。
+fn parse_ack_flags(buf: &[u8], n: usize) -> u8 {
+    if n < ACK_FLAGS_LEN {
+        0
+    } else {
+        buf[ACK_STATE_LEN]
+    }
+}
+
+/// 握手完整结果（v0.4.3）：会话上下文 + 主机回报的会话状态 + 是否走了免 PIN
+/// 快速通道（客户端据此刷新互信账本的 `last_verified`）。
+pub struct HandshakeOutcome {
+    pub ctx: SessionContext,
+    pub host_state: HostSessionState,
+    /// true = 信任模式快速通道（全程未接触配对码）。
+    pub fast_path: bool,
+}
+
 /// 握手发起方（Client）。
 pub struct HandshakeInitiator {
-    identity: IdentityKeypair,
+    identity: DeviceIdentity,
     salt: [u8; 16],
     pin: String,
+    /// 是否在 HELLO 请求快速通道（v0.4.3）。仅「本机信任库有该主机 Mutual
+    /// 记录」时置位；权威判定在主机侧查库，伪造标志无意义（§6.2-2）。
+    trust_fast: bool,
 }
 
 impl HandshakeInitiator {
-    /// 无 PIN 模式（兼容旧调用）。
+    /// 无 PIN 模式（兼容旧调用）：**临时身份**，不落盘。
     pub fn new() -> Result<Self> { Self::with_pin("") }
 
-    /// 带 PIN 模式。
+    /// 带 PIN 模式：**临时身份**（bench/e2e/单测用，不落盘、不锚定互信）。
+    /// 生产客户端用 [`Self::with_identity`] 传长期 `DeviceIdentity`。
     pub fn with_pin(pin: &str) -> Result<Self> {
+        Self::with_identity(DeviceIdentity::ephemeral(), pin)
+    }
+
+    /// 长期身份 + PIN（生产入口）：重启不换密钥，对端指纹跨连接稳定。
+    pub fn with_identity(identity: DeviceIdentity, pin: &str) -> Result<Self> {
         let pin = pin.trim();
         if !pin.is_empty() && !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
             return Err(HermitixError::InvalidArgument("PIN 必须是 6 位数字".into()));
         }
         Ok(Self {
-            identity: IdentityKeypair::generate()
-                .map_err(|e| HermitixError::Protocol(format!("生成身份密钥失败: {e}")))?,
+            identity,
             salt: random_salt()
                 .map_err(|e| HermitixError::Protocol(format!("生成会话盐失败: {e}")))?,
             pin: pin.to_string(),
+            trust_fast: false,
         })
+    }
+
+    /// 请求互信免 PIN 快速通道（v0.4.3）：主机确认则全程不接触配对码，
+    /// 未确认自动回落 PIN + VERIFY（对旧主机/未互信主机透明）。
+    pub fn with_trust_fast(mut self, on: bool) -> Self {
+        self.trust_fast = on;
+        self
+    }
+
+    /// 本端公钥（供调用方查信任库决定是否请求快速通道）。
+    pub fn public_key(&self) -> [u8; 32] {
+        self.identity.public_bytes()
     }
 
     /// 执行握手。`client_name` 随 HELLO 带给主机（主机界面显示"已连接：<名>"）。
@@ -204,14 +275,30 @@ impl HandshakeInitiator {
         host: &str,
         client_name: &str,
     ) -> Result<(SessionContext, HostSessionState)> {
+        self.handshake_full(socket, host, client_name)
+            .map(|o| (o.ctx, o.host_state))
+    }
+
+    /// 完整握手（v0.4.3）：见 [`HandshakeOutcome`]——`fast_path` 标志供
+    /// 调用方区分「互信直连」与「PIN 配对」，据此刷新互信账本。
+    pub fn handshake_full(
+        &self,
+        socket: &UdpSocket,
+        host: &str,
+        client_name: &str,
+    ) -> Result<HandshakeOutcome> {
         let name_bytes = sanitize_name(client_name);
-        let mut hello = Vec::with_capacity(HELLO_NAMED_MIN + name_bytes.len());
+        let mut hello = Vec::with_capacity(HELLO_NAMED_MIN + name_bytes.len() + 1);
         hello.extend_from_slice(&FRAME_MAGIC);
         hello.push(HELLO_TAG);
         hello.extend_from_slice(&self.identity.public_bytes());
         hello.extend_from_slice(&self.salt);
         hello.push(name_bytes.len() as u8);
         hello.extend_from_slice(&name_bytes);
+        // v0.4.3：仅请求快速通道时附尾字节 flags——不请求则帧长与旧版一致。
+        if self.trust_fast {
+            hello.push(HELLO_FLAG_TRUST_REQ);
+        }
         socket.send_to(&hello, host)
             .map_err(|e| HermitixError::Network(format!("发送 HELLO 失败: {e}")))?;
 
@@ -229,14 +316,30 @@ impl HandshakeInitiator {
         session_id.copy_from_slice(&buf[37..41]);
         // M4-A：ACK 尾部可选状态字节（缺失 = 旧主机，按 Available 保持旧行为）。
         let host_session_state = parse_ack_state(&buf, n);
+        // v0.4.3：ACK 尾部可选 flags——主机确认快速通道才置位。
+        let fast_path = parse_ack_flags(&buf, n) & ACK_FLAG_TRUST_ACK != 0;
 
         let shared = self.identity.diffie_hellman(host_pub);
-        let salt = pin_salt(&self.salt, &self.pin);
-        let keys = derive_session_keys(&salt, &shared)
-            .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
+        // 密钥路径二选一：信任模式用 hxp-v1t/* 标签（不含 PIN）；否则 PIN 路径。
+        // 同一对端同一会话两条路径产出不同密钥（跨模式重放隔离）。
+        let keys = if fast_path {
+            derive_session_keys_trusted(&self.salt, &shared)
+        } else {
+            derive_session_keys(&pin_salt(&self.salt, &self.pin), &shared)
+        }
+        .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
         let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: host_pub };
 
-        // 配对校验往返：用派生的 input_key 封校验密文，等响应方用同一密钥解开。
+        if fast_path {
+            // 信任模式：一次 AEAD 令牌往返确认双方密钥一致（替代 VERIFY 的
+            // 快速通道确认）——fail-fast，全程不接触配对码。
+            self.trust_round(socket, &ctx, host)?;
+            tracing::info!(session_id = ?session_id, "握手完成（Client，互信快速通道免配对码）");
+            return Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path });
+        }
+
+        // PIN 路径：配对校验往返——用派生的 input_key 封校验密文，等响应方
+        // 用同一密钥解开。
         let mut vctx = verify_ctx(ctx.input_key(), session_id);
         let (ct, seq) = vctx.encrypt(VERIFY_PLAINTEXT, VERIFY_AAD)
             .map_err(|e| HermitixError::Protocol(format!("构造配对校验失败: {e}")))?;
@@ -257,7 +360,7 @@ impl HandshakeInitiator {
                         return match okctx.decrypt_at(&buf[5..n], VERIFY_OK_AAD, seq) {
                             Ok(p) if p == VERIFY_OK_PLAINTEXT => {
                                 tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), "握手完成（Client，配对校验通过）");
-                                Ok((ctx, host_session_state))
+                                Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path: false })
                             }
                             _ => Err(HermitixError::PinMismatch),
                         };
@@ -275,32 +378,92 @@ impl HandshakeInitiator {
             "等待配对校验超时（重试 {VERIFY_RETRIES} 次无响应）——主机可能未开启共享或防火墙拦截"
         )))
     }
+
+    /// 信任模式确认往返：发 TRUST_OK（input_key 令牌）→ 收 TRUST_OK_ACK
+    /// （av_key 令牌）。解开 = 双方同路径密钥一致；解不开 = 疑似中间人/记录
+    /// 不一致，明确失败（绝不静默建会话）。
+    fn trust_round(
+        &self,
+        socket: &UdpSocket,
+        ctx: &SessionContext,
+        host: &str,
+    ) -> Result<()> {
+        let mut tctx = verify_ctx(ctx.input_key(), ctx.session_id);
+        let (ct, seq) = tctx.encrypt(TRUST_OK_PLAINTEXT, TRUST_OK_AAD)
+            .map_err(|e| HermitixError::Protocol(format!("构造信任令牌失败: {e}")))?;
+        let mut tok = Vec::with_capacity(6 + ct.len());
+        tok.extend_from_slice(&FRAME_MAGIC);
+        tok.push(TRUST_OK_TAG);
+        tok.extend_from_slice(&ct);
+
+        let mut buf = [0u8; 256];
+        for _ in 0..VERIFY_RETRIES {
+            socket.send_to(&tok, host)
+                .map_err(|e| HermitixError::Network(format!("发送信任令牌失败: {e}")))?;
+            match socket.recv_from(&mut buf) {
+                Ok((n, _)) if n >= 5 && buf[..4] == FRAME_MAGIC => match buf[4] {
+                    TRUST_OK_ACK_TAG => {
+                        let okctx = verify_ctx(ctx.av_key(), ctx.session_id);
+                        return match okctx.decrypt_at(&buf[5..n], TRUST_OK_ACK_AAD, seq) {
+                            Ok(p) if p == TRUST_OK_PLAINTEXT => Ok(()),
+                            _ => Err(HermitixError::Protocol(
+                                "信任模式令牌校验失败，会话拒绝（疑似中间人）".into(),
+                            )),
+                        };
+                    }
+                    AUTH_FAIL_TAG => {
+                        return Err(HermitixError::Protocol(
+                            "信任模式校验被主机拒绝（互信记录不一致）".into(),
+                        ));
+                    }
+                    _ => { /* 非握手包：继续等 */ }
+                },
+                Ok(_) => { /* 过短包：继续等 */ }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => { /* 重发 */ }
+                Err(e) => return Err(HermitixError::Network(format!("等待信任通道确认失败: {e}"))),
+            }
+        }
+        Err(HermitixError::Network(format!(
+            "等待信任通道确认超时（重试 {VERIFY_RETRIES} 次无响应）——主机可能未开启共享或防火墙拦截"
+        )))
+    }
 }
 
 /// 握手响应方（Host）。
 pub struct HandshakeResponder {
-    identity: IdentityKeypair,
+    identity: DeviceIdentity,
     pin: String,
     /// M4-A 会话状态探针（v0.3.5）：accept 时取一次附进 ACK 尾部。
     /// None = 未配置探针（bench/e2e 等宿主）：按 Available 回报，
     /// 客户端不弹引导卡片，与旧版行为一致。
     state_probe: Option<fn() -> HostSessionState>,
+    /// v0.4.3 信任门：HELLO 带 TRUST_FAST_REQ 时调用，fp(client_pub) 命中
+    /// Mutual 才走免 PIN 快速通道。None = 不启用快速通道（一律 PIN 路径，
+    /// 旧主机语义）。用 `fn` 指针：responder 跨线程共享，无需生命周期参数。
+    trust_gate: Option<fn(&[u8; 32]) -> bool>,
 }
 
 impl HandshakeResponder {
     pub fn new() -> Result<Self> { Self::with_pin("") }
 
-    /// 带 PIN 模式。
+    /// 带 PIN 模式：**临时身份**（bench/e2e/单测用，不落盘）。
+    /// 生产主机用 [`Self::with_identity`] 传长期 `DeviceIdentity`。
     pub fn with_pin(pin: &str) -> Result<Self> {
+        Self::with_identity(DeviceIdentity::ephemeral(), pin)
+    }
+
+    /// 长期身份 + PIN（生产入口）：重启不换密钥，客户端互信库才能跨连接命中。
+    pub fn with_identity(identity: DeviceIdentity, pin: &str) -> Result<Self> {
         let pin = pin.trim();
         if !pin.is_empty() && !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
             return Err(HermitixError::InvalidArgument("PIN 必须是 6 位数字".into()));
         }
         Ok(Self {
-            identity: IdentityKeypair::generate()
-                .map_err(|e| HermitixError::Protocol(format!("生成身份密钥失败: {e}")))?,
+            identity,
             pin: pin.to_string(),
             state_probe: None,
+            trust_gate: None,
         })
     }
 
@@ -309,6 +472,13 @@ impl HandshakeResponder {
     /// 用 `fn` 指针而非闭包：responder 跨线程共享，无需生命周期参数。
     pub fn with_state_probe(mut self, probe: fn() -> HostSessionState) -> Self {
         self.state_probe = Some(probe);
+        self
+    }
+
+    /// 配置信任门（v0.4.3）：只有门返回 true 的对端公钥可走免 PIN 快速通道。
+    /// 生产实现=「信任库 fp 命中 Mutual 且 level==Mutual」。
+    pub fn with_trust_gate(mut self, gate: fn(&[u8; 32]) -> bool) -> Self {
+        self.trust_gate = Some(gate);
         self
     }
 
@@ -333,24 +503,36 @@ impl HandshakeResponder {
         let mut salt = [0u8; 16];
         salt.copy_from_slice(&buf[37..53]);
         // 设备名：新格式（n >= 54）解析；旧格式/空名回退。
-        let client_name = if n >= HELLO_NAMED_MIN {
-            let len = (buf[53] as usize).min(n - HELLO_NAMED_MIN).min(NAME_MAX);
-            String::from_utf8_lossy(&buf[HELLO_NAMED_MIN..HELLO_NAMED_MIN + len])
+        let mut client_name = String::new();
+        let mut declared_len = 0usize;
+        if n >= HELLO_NAMED_MIN {
+            declared_len = (buf[53] as usize).min(n - HELLO_NAMED_MIN).min(NAME_MAX);
+            client_name = String::from_utf8_lossy(&buf[HELLO_NAMED_MIN..HELLO_NAMED_MIN + declared_len])
                 .trim()
-                .to_string()
-        } else {
-            String::new()
-        };
-        let client_name = if client_name.is_empty() { "未知设备".to_string() } else { client_name };
+                .to_string();
+        }
+        if client_name.is_empty() { client_name = "未知设备".to_string(); }
+        // v0.4.3：设备名之后可选 1 字节 flags（恰好多 1 字节时才解析，
+        // 旧客户端帧长不变 → 无 flags → 走 PIN 路径，后向兼容）。
+        let name_end = HELLO_NAMED_MIN + declared_len;
+        let hello_flags = if n > name_end { buf[name_end] } else { 0 };
+
+        // 快速通道判定：客户端请求 **且** 本机信任库认这个公钥（Mutual）。
+        // 伪造标志无意义——密钥路径由主机选定（§6.2-2）。
+        let fast_path = hello_flags & HELLO_FLAG_TRUST_REQ != 0
+            && self.trust_gate.is_some_and(|g| g(&client_pub));
 
         let shared = self.identity.diffie_hellman(client_pub);
-        let pin_salted = pin_salt(&salt, &self.pin);
-        let keys = derive_session_keys(&pin_salted, &shared)
-            .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
+        let keys = if fast_path {
+            derive_session_keys_trusted(&salt, &shared)
+        } else {
+            derive_session_keys(&pin_salt(&salt, &self.pin), &shared)
+        }
+        .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
         let mut session_id = [0u8; 4];
         session_id.copy_from_slice(&salt[0..4]);
 
-        let mut ack = Vec::with_capacity(ACK_STATE_LEN);
+        let mut ack = Vec::with_capacity(ACK_FLAGS_LEN);
         ack.extend_from_slice(&FRAME_MAGIC);
         ack.push(ACK_TAG);
         ack.extend_from_slice(&self.identity.public_bytes());
@@ -359,21 +541,77 @@ impl HandshakeResponder {
         // 最小长度解析 ACK，这 1 个额外字节被安全忽略——向后兼容的关键。
         let state = self.state_probe.map_or(HostSessionState::Available, |p| p());
         ack.push(state.to_byte());
+        // v0.4.3：再附 flags（确认位）。同样被旧客户端安全忽略。
+        ack.push(if fast_path { ACK_FLAG_TRUST_ACK } else { 0 });
         socket.send_to(&ack, from)
             .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
 
-        // 配对校验：等客户端的 VERIFY，用本地派生密钥解；解不开=PIN 不一致。
+        // 校验往返（PIN 路径）或信任令牌往返（快速通道）——同一把 socket 同一 ctx。
         let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: client_pub };
-        let outcome = self.verify_round(socket, &ctx);
+        let outcome = if fast_path {
+            self.trust_round(socket, &ctx)
+        } else {
+            self.verify_round(socket, &ctx)
+        };
         match outcome {
             VerifyOutcome::Ok => {
-                tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), client = %client_name, "握手完成（Host，配对校验通过）");
+                if fast_path {
+                    tracing::info!(session_id = ?session_id, client = %client_name, "握手完成（Host，互信快速通道免配对码）");
+                } else {
+                    tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), client = %client_name, "握手完成（Host，配对校验通过）");
+                }
                 Ok((ctx, from.to_string(), client_name))
             }
-            VerifyOutcome::Rejected => Err(HermitixError::PinMismatch),
+            VerifyOutcome::Rejected => {
+                if fast_path {
+                    // 快速通道令牌解不开 = 对端密钥不同 = 疑似中间人/记录不一致：
+                    // 明确拒绝（不同于 PIN 错误的文案，UI 映射到「重新配对」）。
+                    Err(HermitixError::Protocol(
+                        "信任模式校验失败：对端无法用互信密钥确认，已拒绝".into(),
+                    ))
+                } else {
+                    Err(HermitixError::PinMismatch)
+                }
+            }
             VerifyOutcome::Timeout => Err(HermitixError::Network(
                 "等待客户端配对校验超时——网络丢包或对端异常退出".into())),
         }
+    }
+
+    /// 信任模式确认往返（快速通道）：收 TRUST_OK（input_key 令牌）→ 解密 →
+    /// 回 TRUST_OK_ACK（av_key 令牌）。解不开 = 对端密钥不同：AUTH_FAIL + 拒绝。
+    fn trust_round(&self, socket: &UdpSocket, ctx: &SessionContext) -> VerifyOutcome {
+        socket.set_read_timeout(Some(Duration::from_millis(VERIFY_TIMEOUT_MS)))
+            .map_err(|e| HermitixError::Network(e.to_string())).ok();
+        let tctx = verify_ctx(ctx.input_key(), ctx.session_id);
+        let mut buf = [0u8; 512];
+        // 总等待 ≈ VERIFY_TIMEOUT_MS × (VERIFY_RETRIES + 1)，容忍客户端重发间隔。
+        for _ in 0..(VERIFY_RETRIES + 1) {
+            match socket.recv_from(&mut buf) {
+                Ok((n, from)) if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == TRUST_OK_TAG => {
+                    let opened = tctx.decrypt_at(&buf[5..n], TRUST_OK_AAD, 0)
+                        .map(|p| p == TRUST_OK_PLAINTEXT).unwrap_or(false);
+                    if opened {
+                        let mut okctx = verify_ctx(ctx.av_key(), ctx.session_id);
+                        if let Ok((ct, _)) = okctx.encrypt(TRUST_OK_PLAINTEXT, TRUST_OK_ACK_AAD) {
+                            let mut ok = Vec::with_capacity(6 + ct.len());
+                            ok.extend_from_slice(&FRAME_MAGIC);
+                            ok.push(TRUST_OK_ACK_TAG);
+                            ok.extend_from_slice(&ct);
+                            let _ = socket.send_to(&ok, from);
+                        }
+                        return VerifyOutcome::Ok;
+                    }
+                    let _ = socket.send_to(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
+                    return VerifyOutcome::Rejected;
+                }
+                Ok(_) => { /* 其他包（含迟到 VERIFY）：继续等 */ }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => { /* 继续等 */ }
+                Err(_) => return VerifyOutcome::Timeout,
+            }
+        }
+        VerifyOutcome::Timeout
     }
 
     /// 校验往返实现：收 VERIFY → 解密 → 回 VERIFY_OK / AUTH_FAIL。
@@ -583,5 +821,158 @@ mod tests {
             .unwrap();
         assert_eq!(state2, HostSessionState::Available);
         handle2.join().unwrap().unwrap();
+    }
+
+    // ---- v0.4.3 互信机制（信任模式快速通道）----
+
+    /// 信任门：全部放行（单测替身，等价于「信任库命中 Mutual」）。
+    fn gate_all(_pubkey: &[u8; 32]) -> bool { true }
+    /// 信任门：全部拒绝（等价于「未互信/已撤销」）。
+    fn gate_none(_pubkey: &[u8; 32]) -> bool { false }
+
+    /// 快速通道端到端：主机侧配信任门，客户端请求免验——**双方 PIN 完全不同
+    /// 也能建会话**（证明全程未接触配对码）；ACK 确认位置位、fast_path=true。
+    #[test]
+    fn trust_fast_path_establishes_without_pin() {
+        let responder = HandshakeResponder::with_pin("999999")
+            .unwrap()
+            .with_trust_gate(gate_all);
+        let host_socket = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:49221").unwrap());
+        let sock = host_socket.clone();
+        let handle = thread::spawn(move || responder.accept(&sock));
+        thread::sleep(Duration::from_millis(30));
+
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        // 客户端 PIN 为空——若错误地走了 PIN 路径，密钥必然不一致、握手必败。
+        let initiator = HandshakeInitiator::with_identity(DeviceIdentity::ephemeral(), "")
+            .unwrap()
+            .with_trust_fast(true);
+        let outcome = initiator
+            .handshake_full(&client_socket, "127.0.0.1:49221", "互信客户端")
+            .unwrap();
+        assert!(outcome.fast_path, "主机确认了快速通道");
+        let host_ctx = handle.join().unwrap().unwrap().0;
+        assert_eq!(outcome.ctx.session_id, host_ctx.session_id);
+        assert_eq!(outcome.ctx.av_key(), host_ctx.av_key(), "同路径派生密钥一致");
+        assert_eq!(outcome.ctx.input_key(), host_ctx.input_key());
+    }
+
+    /// 未互信回落：信任门拒绝 → 主机不置确认位 → 客户端自动回落 PIN + VERIFY，
+    /// 两端 PIN 一致时照常建会话（互连矩阵「新客户端（已互信标记但主机未认）」行）。
+    #[test]
+    fn trust_fast_denied_falls_back_to_pin_path() {
+        let responder = HandshakeResponder::with_pin("123456")
+            .unwrap()
+            .with_trust_gate(gate_none);
+        let host_socket = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:49222").unwrap());
+        let sock = host_socket.clone();
+        let handle = thread::spawn(move || responder.accept(&sock));
+        thread::sleep(Duration::from_millis(30));
+
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::with_pin("123456")
+            .unwrap()
+            .with_trust_fast(true); // 请求了，但主机不认
+        let outcome = initiator
+            .handshake_full(&client_socket, "127.0.0.1:49222", "回落客户端")
+            .unwrap();
+        assert!(!outcome.fast_path, "主机未确认 → 必须回落 PIN 路径");
+        let host_ctx = handle.join().unwrap().unwrap().0;
+        assert_eq!(outcome.ctx.av_key(), host_ctx.av_key(), "PIN 路径密钥一致");
+    }
+
+    /// 旧主机兼容：responder 未配信任门时，客户端的请求标志被忽略，
+    /// 按 PIN 路径完整握手（尾字节被旧主机安全忽略的对称面）。
+    #[test]
+    fn trust_req_is_ignored_without_gate() {
+        let (handle, _) = spawn_host("246813", 49223);
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::with_pin("246813")
+            .unwrap()
+            .with_trust_fast(true);
+        let outcome = initiator
+            .handshake_full(&client_socket, "127.0.0.1:49223", "旧主机客户端")
+            .unwrap();
+        assert!(!outcome.fast_path);
+        handle.join().unwrap().unwrap();
+    }
+
+    /// 伪造信任令牌：对端声称走快速通道（HELLO 置 REQ，主机确认了 ACK 标志），
+    /// 却用 PIN 路径密钥发 VERIFY——主机等的是 TRUST_OK 令牌，解不开即超时拒绝，
+    /// **不建立会话**（§6.2-2 伪造标志无意义 + 验收标准 5）。
+    #[test]
+    fn forged_trust_token_is_rejected() {
+        let responder = HandshakeResponder::with_pin("111111")
+            .unwrap()
+            .with_trust_gate(gate_all);
+        let host_socket = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:49224").unwrap());
+        let sock = host_socket.clone();
+        let handle = thread::spawn(move || responder.accept(&sock));
+        thread::sleep(Duration::from_millis(30));
+
+        // 手工构造 HELLO（置 REQ 标志）——绕过任何高层 API，模拟恶意客户端。
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let id = DeviceIdentity::ephemeral();
+        let salt = hermitix_crypto::random_salt().unwrap();
+        let name = b"Forger";
+        let mut hello = Vec::with_capacity(HELLO_NAMED_MIN + name.len() + 1);
+        hello.extend_from_slice(&FRAME_MAGIC);
+        hello.push(HELLO_TAG);
+        hello.extend_from_slice(&id.public_bytes());
+        hello.extend_from_slice(&salt);
+        hello.push(name.len() as u8);
+        hello.extend_from_slice(name);
+        hello.push(HELLO_FLAG_TRUST_REQ);
+        client_socket.send_to(&hello, "127.0.0.1:49224").unwrap();
+
+        // 读 ACK：主机确认了快速通道（否则本用例不成立）。
+        client_socket
+            .set_read_timeout(Some(Duration::from_millis(HANDSHAKE_TIMEOUT_MS)))
+            .unwrap();
+        let mut buf = [0u8; 256];
+        let (n, _) = client_socket.recv_from(&mut buf).unwrap();
+        assert_eq!(parse_ack_flags(&buf, n) & ACK_FLAG_TRUST_ACK, ACK_FLAG_TRUST_ACK, "主机应确认快速通道");
+
+        // 伪造者用 PIN 路径密钥（111111）封一个 VERIFY 帧发出去——主机在信任
+        // 分支只认 TRUST_OK，VERIFY 包被无视 → 超时拒绝。
+        let shared = id.diffie_hellman({
+            let mut host_pub = [0u8; 32];
+            host_pub.copy_from_slice(&buf[5..37]);
+            host_pub
+        });
+        let keys = derive_session_keys(&pin_salt(&salt, "111111"), &shared).unwrap();
+        let mut session_id = [0u8; 4];
+        session_id.copy_from_slice(&salt[0..4]);
+        let mut vctx = verify_ctx(keys.input, session_id);
+        let (ct, _) = vctx.encrypt(VERIFY_PLAINTEXT, VERIFY_AAD).unwrap();
+        let mut verify = Vec::with_capacity(6 + ct.len());
+        verify.extend_from_slice(&FRAME_MAGIC);
+        verify.push(VERIFY_TAG);
+        verify.extend_from_slice(&ct);
+        client_socket.send_to(&verify, "127.0.0.1:49224").unwrap();
+
+        let host_result = handle.join().unwrap();
+        // 不碰 Ok 值：SessionContext 含密钥材料，按设计不派生 Debug。
+        let err = match host_result {
+            Ok(_) => panic!("伪造令牌不得建立会话"),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("超时"), "应因等不到合法 TRUST_OK 而超时: {msg}");
+    }
+
+    /// ACK flags 解析：41/42 字节（旧主机/无 flags）= 0；43 字节读标志位。
+    #[test]
+    fn ack_flags_parsing_prefers_legacy_compat() {
+        let mut legacy = vec![0u8; ACK_STATE_LEN];
+        legacy[..4].copy_from_slice(&FRAME_MAGIC);
+        legacy[4] = ACK_TAG;
+        assert_eq!(parse_ack_flags(&legacy, legacy.len()), 0, "42 字节 ACK（无 flags）= 0");
+        assert_eq!(parse_ack_flags(&legacy, ACK_LEN), 0, "41 字节旧 ACK = 0");
+        let mut extended = legacy.clone();
+        extended.push(ACK_FLAG_TRUST_ACK);
+        assert_eq!(parse_ack_flags(&extended, extended.len()), ACK_FLAG_TRUST_ACK);
+        extended[ACK_STATE_LEN] = 0x02; // 约定外位：仅 bit0 有意义
+        assert_eq!(parse_ack_flags(&extended, extended.len()) & ACK_FLAG_TRUST_ACK, 0);
     }
 }

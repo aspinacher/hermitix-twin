@@ -56,6 +56,12 @@ pub fn config_path() -> PathBuf { app_data_dir().join("config.json") }
 /// 信任库路径：`应用根/trust.json`（不保证可写）。
 pub fn trust_path() -> PathBuf { app_data_dir().join("trust.json") }
 
+/// 长期设备身份私钥路径：`应用根/identity.key`（v0.4.3 互信机制身份层）。
+/// 32 字节原始 X25519 私钥，**明文落盘是已知风险**（防护等同信任库被读取
+/// 即等价于设备被冒充；Phase 2 做 Windows DPAPI / Keychain 封装）。
+/// 与 trust.json 同目录同权限策略，卸载/拷贝随应用目录一并消失。
+pub fn identity_path() -> PathBuf { app_data_dir().join("identity.key") }
+
 /// 更新可追溯历史：`应用根/update-history.jsonl`。
 pub fn history_path() -> PathBuf { app_data_dir().join("update-history.jsonl") }
 
@@ -134,7 +140,7 @@ mod tests {
     #[test]
     fn sub_paths_live_under_data_root() {
         let root = app_data_dir();
-        for p in [config_path(), trust_path(), history_path()] {
+        for p in [config_path(), trust_path(), history_path(), identity_path()] {
             assert_eq!(p.parent(), Some(root.as_path()), "{p:?} 必须位于数据根下");
         }
     }

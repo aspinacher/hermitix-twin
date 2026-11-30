@@ -22,8 +22,8 @@ use hermitix_input::Injector;
 use hermitix_media::mf::H264Encoder;
 use hermitix_media::{VideoDecoder, VideoEncoder, auto_decoder, auto_encoder_with_settings};
 use hermitix_session::{
-    HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext, TrustCheck,
-    TrustStore,
+    DeviceIdentity, HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext,
+    TrustCheck, TrustStore,
 };
 use hermitix_transport::secure::{
     CredFlow, CredPacket, DisplayFlow, DisplayPacket, SecureAudioReceiver, SecureAudioSender,
@@ -122,6 +122,8 @@ pub enum Phase {
 pub enum FailKind {
     /// 配对码不一致（握手期校验往返拒绝）。
     PinMismatch,
+    /// 互信失效（v0.4.3）：对端撤销互信或配对码已更新，需重新配对。
+    RePair,
     /// 连接/校验超时（网络不通、主机未开启、防火墙拦截）。
     Timeout,
     /// 其他错误。
@@ -140,6 +142,8 @@ fn classify_failure(e: &HermitixError) -> (FailKind, String) {
             FailKind::PinMismatch,
             "配对码不一致，握手被拒绝——请核对主机界面大字展示的 6 位配对码后重试".into(),
         ),
+        // v0.4.3：互信被对端撤销 / 配对码已轮换——「重新配对」而非「核对当前码」。
+        HermitixError::TrustRevoked(m) => (FailKind::RePair, m.clone()),
         HermitixError::Network(m) if is_timeout_message(m) => (
             FailKind::Timeout,
             format!(
@@ -155,6 +159,7 @@ fn is_permanent_error(e: &HermitixError) -> bool {
     matches!(
         e,
         HermitixError::PinMismatch
+            | HermitixError::TrustRevoked(_)
             | HermitixError::Protocol(_)
             | HermitixError::InvalidArgument(_)
             | HermitixError::Config(_)
@@ -176,6 +181,19 @@ fn is_timeout_message(message: &str) -> bool {
         || lower.contains("timed out")
         || lower.contains("10060")
         || lower.contains("10035")
+}
+
+/// 主机侧信任门（v0.4.3）：accept 时按客户端长期公钥查信任库——仅 Mutual
+/// 记录放行免 PIN 快速通道。签名随 [`HandshakeResponder::with_trust_gate`] 的
+/// `fn(&[u8; 32]) -> bool`，每次 accept 现场查库（撤销即时生效）。
+fn host_peer_is_mutual(pubkey: &[u8; 32]) -> bool {
+    TrustStore::load().is_mutually_trusted(pubkey)
+}
+
+/// 主机侧互信落账（v0.4.3）：accept 成功后记录该客户端长期公钥为 Mutual。
+/// 客户端名变化（改名）时同步覆盖；写盘失败由调用方提示但不拒会话。
+fn host_mark_peer_mutual(pubkey: &[u8; 32], name: &str) -> Result<()> {
+    TrustStore::load().mark_mutual(pubkey, name)
 }
 
 /// 配对码规范化：trim 后恰为 6 位 ASCII 数字才接受（纯函数，单测覆盖）。
@@ -486,6 +504,12 @@ impl Runtime {
                     // 把本机 PIN 交给 UI 展示。
                     let _ = tx_cap.send_blocking(UiMessage::Pin(pin.clone()));
 
+                    // v0.4.3 互信机制·身份层：本机长期身份在 host 会话开始前
+                    // 一次加载（identity.key 落盘，重启不换密钥）——对端客户端
+                    // 的互信记录才能跨重启命中。每次 accept 克隆复用，不再
+                    // 重读磁盘。
+                    let identity = DeviceIdentity::load_or_create()?;
+
                     loop {
                         if stop_cap.load(Ordering::Relaxed) {
                             return Ok(());
@@ -498,12 +522,18 @@ impl Runtime {
                         // v0.4.0「刷新配对码」：responder 每次 accept 前按当前生效码
                         // 重建（M4-A 的会话状态探针一并重装）——UI 刷新/自动轮换后，
                         // 下一个客户端即时用上新码；在途会话用旧码直到断开，不受影响。
+                        // v0.4.3 互信机制：同时装长期身份与信任门——客户端 HELLO 声明
+                        // 快速通道时，按长期公钥查信任库，确认互信才免 PIN。
                         let pin_now = host_pin
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .clone();
-                        let responder = HandshakeResponder::with_pin(&pin_now)?
-                            .with_state_probe(crate::winsession::host_session_state);
+                        let responder = HandshakeResponder::with_identity(
+                            identity.clone(),
+                            &pin_now,
+                        )?
+                        .with_state_probe(crate::winsession::host_session_state)
+                        .with_trust_gate(host_peer_is_mutual);
 
                         // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
                         let (ctx, peer, client_name) = loop {
@@ -524,6 +554,16 @@ impl Runtime {
                                     ));
                                     continue;
                                 }
+                                // v0.4.3：客户端声明互信但信任门未放行/令牌校验失败
+                                // （撤销/伪造）——非协议损坏，继续等待而非结束 accept。
+                                Err(HermitixError::Protocol(m))
+                                    if m.contains("信任模式校验失败") =>
+                                {
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(
+                                        "有客户端互信令牌校验失败，已拒绝（继续等待）".into(),
+                                    ));
+                                    continue;
+                                }
                                 Err(HermitixError::Network(m)) if is_timeout_message(&m) => {
                                     continue; // 轮询停止标志；不完整握手的超时也由下一客户端重试
                                 }
@@ -536,6 +576,14 @@ impl Runtime {
                             peer,
                             hex4(ctx.session_id)
                         )));
+                        // v0.4.3 互信账本：accept 成功后无条件落一笔 Mutual（幂等，
+                        // 覆盖 PIN 首配与快速通道 refresh 两条路径）——主机侧从此记住
+                        // 该客户端公钥，下次其 HELLO 声明快速通道即可放行。
+                        if let Err(e) = host_mark_peer_mutual(&ctx.peer_pubkey, &client_name) {
+                            let _ = tx_cap.send_blocking(UiMessage::Status(format!(
+                                "互信记录写入失败（{e}），本会话仍可用，重启后需重新配对"
+                            )));
+                        }
                         let _ = tx_cap.send_blocking(UiMessage::Phase(Phase::StreamingHost {
                             client: client_name.clone(),
                         }));
@@ -678,38 +726,61 @@ impl Runtime {
                     let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
                         let socket = bind_preferred("0.0.0.0", bind_port())?;
                         tune_udp_buffers(&socket);
-                        let initiator = HandshakeInitiator::with_pin(&pin)?;
+                        // v0.4.3 互信机制：本端长期身份（identity.key 落盘，重启不换密钥）。
+                        // 仅当本机信任库里有与该主机同名的 Mutual 记录才申请免 PIN
+                        // 快速通道（名称仅 UX 判据；权威判定在主机侧按长期公钥查库）。
+                        let want_fast = TrustStore::load().has_mutual_named(&name);
+                        let initiator = HandshakeInitiator::with_identity(
+                            DeviceIdentity::load_or_create()?,
+                            &pin,
+                        )?
+                        .with_trust_fast(want_fast);
                         let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
                             target: hs_target.clone(),
                         }));
                         // M4-A（v0.3.6）：握手同时取主机回报的会话状态。
-                        let (ctx, host_state) =
-                            initiator.handshake_with_state(&socket, &hs_target, &device_name)?;
+                        let outcome = match initiator.handshake_full(&socket, &hs_target, &device_name)
+                        {
+                            Ok(o) => o,
+                            // 申请了快速通道却被主机拒绝、随后 PIN 也不匹配：对端
+                            // 撤销互信或配对码已轮换——给「重新配对」的明确指引，
+                            // 而非歧义的「配对码不匹配」。
+                            Err(HermitixError::PinMismatch) if want_fast => {
+                                return Err(HermitixError::TrustRevoked(
+                                    "对方已取消互信或配对码已更新，请让主机重新分享配对码后重新配对"
+                                        .into(),
+                                ));
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        let (ctx, host_state) = (outcome.ctx, outcome.host_state);
                         // 主机桌面不可见（RDP 占用/锁屏安全桌面/未知）时立即上报，
                         // UI 弹 M4-B 引导卡片——先于任何纯色帧判定（首帧要等数秒）。
                         let _ = tx.send_blocking(UiMessage::HostState(host_state));
 
-                        // 信任库校验（TOFU）。
+                        // 互信账本（v0.4.3，替代旧 TOFU trust()）：
+                        // New 首配 → mark_mutual；Trusted+快速通道 → touch_verified；
+                        // Trusted+PIN 复核 → mark_mutual（幂等）。
                         let mut store = TrustStore::load();
-                        let device_id = TrustStore::fingerprint(&ctx.peer_pubkey);
-                        match store.check(&device_id, &ctx.peer_pubkey) {
-                            TrustCheck::Changed { expected, got } => {
-                                return Err(HermitixError::Protocol(
-                                    format!(
-                                "对端公钥变更（期望 {expected}，实际 {got}），疑似中间人，已拒绝"),
-                                ));
-                            }
+                        let fp = TrustStore::fingerprint(&ctx.peer_pubkey);
+                        match store.check(&ctx.peer_pubkey) {
                             TrustCheck::New => {
-                                store.trust(&device_id, &ctx.peer_pubkey, &name)?;
+                                store.mark_mutual(&ctx.peer_pubkey, &name)?;
                                 let _ = tx.send_blocking(UiMessage::Status(format!(
-                                    "首次连接，已信任设备指纹 {}",
-                                    &device_id[..8]
+                                    "首次连接，已与 {name} 建立互信，后续重连免配对码"
+                                )));
+                            }
+                            TrustCheck::Trusted if outcome.fast_path => {
+                                store.touch_verified(&ctx.peer_pubkey)?;
+                                let _ = tx.send_blocking(UiMessage::Status(format!(
+                                    "互信设备 {name} 直连成功（免配对码）"
                                 )));
                             }
                             TrustCheck::Trusted => {
+                                store.mark_mutual(&ctx.peer_pubkey, &name)?;
                                 let _ = tx.send_blocking(UiMessage::Status(format!(
-                                    "已信任设备，指纹 {}",
-                                    &device_id[..8]
+                                    "已互信设备 {name}（指纹 {}），配对校验通过",
+                                    &fp[..8]
                                 )));
                             }
                         }
@@ -2810,6 +2881,63 @@ mod tests {
         (guard, port)
     }
 
+    // ---- v0.4.3 互信机制测试辅助：单进程内的「两台机器」 ----
+
+    /// 生成一把随机长期身份私钥（32 字节原始 X25519 私钥，可写 identity.key）。
+    fn generate_identity_bytes() -> [u8; 32] {
+        hermitix_crypto::IdentityKeypair::generate()
+            .expect("生成测试身份失败")
+            .secret_bytes()
+    }
+
+    /// 读取隔离数据根当前的 identity.key。
+    fn read_identity_bytes() -> [u8; 32] {
+        let bytes = std::fs::read(hermitix_core::paths::identity_path())
+            .expect("读取 identity.key 失败");
+        assert_eq!(bytes.len(), 32, "identity.key 应为 32 字节私钥");
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        key
+    }
+
+    /// 把指定私钥写进隔离数据根的 identity.key。
+    ///
+    /// **为什么需要**：集成测试的客户端与主机在同一进程同一数据根——
+    /// 二者天然共享一份 identity.key（同安装=同身份，这是生产正确语义），
+    /// 但单进程里会让两侧信任条目键相同、互相覆盖名字，`has_mutual_named`
+    /// 判据失效。生产环境两台机器天然持有不同身份；测试里显式分染：
+    /// 主机线程启动时加载一次身份（见 start_host），测试在主机就绪后
+    /// 换写客户端身份，两角色即可持有不同长期密钥。
+    fn write_identity_bytes(key: &[u8; 32]) {
+        let path = hermitix_core::paths::identity_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(&path, key).expect("写入测试身份失败");
+    }
+
+    /// 等信任库出现 count 条 Mutual 记录（两侧 accept/connect 各自异步落账，
+    /// 且共享同一 trust.json 的两次 save 有先后——先握手指纹条目到齐再断言，
+    /// 消除「先写者整文件覆盖后写者」的竞态窗口）。
+    fn wait_for_mutual_entries(count: usize, timeout: Duration) -> usize {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let n = TrustStore::load()
+                .entries()
+                .into_iter()
+                .filter(|(_, t)| t.is_mutual())
+                .count();
+            if n >= count {
+                return n;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "等待 {count} 条 Mutual 记录超时，当前 {n}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// 等待并命中首个满足条件的阶段消息；等待期间产生的旧帧会被消费掉
     /// （断线静默期后排空积压帧，避免把第一段会话的尾巴误判为第二段）。
     fn wait_for_phase(
@@ -3030,6 +3158,7 @@ mod tests {
             ..VideoSettings::default()
         };
 
+        // 主机与客户端分染长期身份（单进程集成测试需要；生产天然分离）。
         let (host_tx, host_rx) = async_channel::unbounded();
         let mut host = Runtime::new();
         host.start_host(host_tx, mk_device("runtime-host-a"), settings.clone(), "135790", false)
@@ -3043,6 +3172,9 @@ mod tests {
             Duration::from_secs(8),
             &mut Vec::new(),
         );
+        let host_identity = read_identity_bytes(); // 主机线程已一次加载完成
+        let client_identity = generate_identity_bytes();
+        write_identity_bytes(&client_identity); // 客户端之后拿到另一把
 
         let (client_tx, client_rx) = async_channel::unbounded();
         let mut client = Runtime::new();
@@ -3066,17 +3198,22 @@ mod tests {
             None,
             &mut Vec::new(),
         );
+        // 首段 PIN 配对后，两侧互信账本各落一条 Mutual（主机认客户端 /
+        // 客户端认主机）。到齐再往下走，躲开共享 trust.json 的写盘竞态。
+        wait_for_mutual_entries(2, Duration::from_secs(5));
 
         // 中断当前观看会话：主机下线。客户端不重建 Runtime、不重新 connect。
         host.stop();
 
-        // 新主机上线。清空信任库以绕过 TOFU 指纹变更——主机重启产生新身份
-        // 被 Changed 拒绝是预期安全语义（真实断线重连场景主机不重启则不受影响），
-        // 本测试聚焦自动重连本身。
-        let _ = std::fs::remove_file(TrustStore::path());
+        // 新主机上线，且**配对码故意换成另一个**（246802）——客户端重连请求的
+        // 仍是旧码 135790。v0.4.3 互信机制：主机身份按 identity.key 跨重启稳定
+        // （与下线主机同一份私钥），首段会话双方已互落 Mutual，重连走免 PIN
+        // 快速通道——配对码不同也应重连成功。
+        write_identity_bytes(&host_identity); // 主机重启：换回主机身份再启动
         let (host2_tx, host2_rx) = async_channel::unbounded();
         let mut host2 = Runtime::new();
-        host2.start_host(host2_tx, mk_device("runtime-host-b"), settings, "135790", false)
+        host2
+            .start_host(host2_tx, mk_device("runtime-host-a"), settings, "246802", false)
             .unwrap();
         let _ = next_ui_pin(
             &host2_rx,
@@ -3084,6 +3221,7 @@ mod tests {
             Duration::from_secs(8),
             &mut Vec::new(),
         );
+        write_identity_bytes(&client_identity); // 客户端重连时其身份必须与首段一致
 
         // 等待自动重连阶段：12s 无帧判定 + 1s 退避后才出现；等待期间第一段
         // 会话积压的旧帧被消费掉，不会把断线前的尾巴误判为重连后的画面。
@@ -3123,6 +3261,132 @@ mod tests {
         }
         assert!(!saw_frame_after_stop, "手动断开后仍产出画面");
         assert!(!saw_reconnect_after_stop, "手动断开后仍继续重连");
+        host2.stop();
+    }
+
+    /// v0.4.3 互信机制回归：主机侧撤销对客户端的互信后，客户端重连：
+    /// ① 快速通道请求被主机的信任门拒绝（记录已不在库）；
+    /// ② 自动回落 PIN 路径，但主机已轮换配对码 → PinMismatch；
+    /// ③ 因客户端原本申请了快速通道，错误升级为「重新配对」文案
+    ///     （FailKind::RePair，永久错误不再无限重连）。
+    /// 端到端证明 G-4「免验通道使用过期码」的修复闭环。
+    #[cfg(windows)]
+    #[test]
+    fn runtime_mutual_revoked_on_host_reports_reapair_message() {
+        let _home = TestHome::new();
+        let (_port_guard, test_port) = use_free_test_port();
+        let mk_device = |name: &str| DeviceInfo {
+            id: name.into(),
+            name: name.into(),
+            addr: "127.0.0.1".into(),
+            port: test_port,
+            caps: String::new(),
+            last_seen: 0,
+        };
+        let settings = VideoSettings {
+            capture_backend: CaptureBackend::Cpu,
+            gpu_adapter: 0,
+            fps: 20,
+            quality: 70,
+            ..VideoSettings::default()
+        };
+
+        let (host_tx, host_rx) = async_channel::unbounded();
+        let mut host = Runtime::new();
+        host.start_host(host_tx, mk_device("runtime-host-a"), settings.clone(), "135790", false)
+            .unwrap();
+        let _ = next_ui_pin(
+            &host_rx,
+            "主机 Pin（等待端口就绪）",
+            Duration::from_secs(8),
+            &mut Vec::new(),
+        );
+        let host_identity = read_identity_bytes();
+        let client_identity = generate_identity_bytes();
+        write_identity_bytes(&client_identity); // 客户端持有另一把长期身份
+
+        let (client_tx, client_rx) = async_channel::unbounded();
+        let mut client = Runtime::new();
+        client
+            .start_client(
+                client_tx,
+                "127.0.0.1",
+                "runtime-host-a",
+                "135790",
+                false,
+                "runtime-client",
+                8,
+            )
+            .unwrap();
+        let _ = next_ui_frame(
+            &client_rx,
+            "撤销前首帧",
+            Duration::from_secs(20),
+            None,
+            &mut Vec::new(),
+        );
+        wait_for_mutual_entries(2, Duration::from_secs(5));
+
+        // 主机下线后，主机侧撤销对客户端的互信记录——只删主机为客户端写的
+        // 那条（按客户端公钥指纹），客户端侧「认主机」的记录不动，
+        // 因此客户端重连时仍会申请快速通道（UX 判据成立）。
+        host.stop();
+        let client_pub = hermitix_crypto::IdentityKeypair::from_bytes(client_identity)
+            .public_bytes();
+        let client_fp = TrustStore::fingerprint(&client_pub);
+        let mut store = TrustStore::load();
+        assert!(
+            store.untrust(&client_fp).expect("撤销互信记录失败"),
+            "首段会话后应存在该客户端的互信记录"
+        );
+        drop(store);
+
+        // 新主机上线并轮换配对码：信任门不认得这个客户端公钥（已撤销）。
+        write_identity_bytes(&host_identity); // 主机重启：换回主机身份
+        let (host2_tx, host2_rx) = async_channel::unbounded();
+        let mut host2 = Runtime::new();
+        host2
+            .start_host(host2_tx, mk_device("runtime-host-a"), settings, "246802", false)
+            .unwrap();
+        let _ = next_ui_pin(
+            &host2_rx,
+            "第二台主机 Pin",
+            Duration::from_secs(8),
+            &mut Vec::new(),
+        );
+        write_identity_bytes(&client_identity); // 客户端重连时其身份必须与首段一致
+
+        // 12s 无帧判定 + 退避 → 重连请求被拒 → 永久错误立即上报 Failed。
+        // （若修复缺失：要么无限重连不到点，要么误报「配对码不匹配」。）
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut trails = Vec::new();
+        let (kind, message) = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "未等到失败上报；轨迹：{trails:?}");
+            match client_rx.try_recv() {
+                Ok(UiMessage::Failed(kind, message)) => break (kind, message),
+                Ok(UiMessage::Phase(p)) => trails.push(format!("{p:?}")),
+                Ok(UiMessage::Status(s)) | Ok(UiMessage::Error(s)) => {
+                    trails.push(format!("status: {s}"))
+                }
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(50).min(remaining));
+                }
+                Err(e) => panic!("客户端消息通道关闭：{e}；轨迹：{trails:?}"),
+            }
+        };
+        assert_eq!(
+            kind,
+            FailKind::RePair,
+            "撤销互信后应报「重新配对」而非 {kind:?}；消息：{message}"
+        );
+        assert!(
+            message.contains("重新配对"),
+            "文案应引导重新配对：{message}"
+        );
+        eprintln!("Runtime 撤销互信闭环：{kind:?} / {message}");
+        client.stop();
         host2.stop();
     }
 }

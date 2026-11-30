@@ -8,7 +8,8 @@ pub mod kex;
 pub use aead::{AeadContext, CipherKind};
 pub use error::CryptoError;
 pub use kex::{
-    derive_session_keys, random_pin6, random_salt, IdentityKeypair, SessionKeys,
+    derive_session_keys, derive_session_keys_trusted, random_pin6, random_salt,
+    DhSharedSecret, IdentityKeypair, SessionKeys,
     INFO_AV, INFO_C2H, INFO_H2C, INFO_INPUT, INFO_REKEY,
 };
 
