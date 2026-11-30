@@ -42,6 +42,12 @@ pub struct AudioJitterBuffer {
     stats: JitterStats,
 }
 
+impl Default for AudioJitterBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AudioJitterBuffer {
     /// 预填充 3 帧（30ms）、容量 40 帧（400ms）。
     pub fn new() -> Self {

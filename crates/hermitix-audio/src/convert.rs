@@ -84,6 +84,12 @@ impl FrameFramer {
     }
 }
 
+impl Default for FrameFramer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 便携设备格式转换链：f32 输入 → （重采样到 48k）→ （声道适配）→ 定长帧。
 pub struct CaptureConverter {
     framer: FrameFramer,

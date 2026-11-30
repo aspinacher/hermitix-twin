@@ -115,7 +115,7 @@ mod imp {
                 .get_current_padding()
                 .ok()
                 .unwrap_or(0);
-            (padding as u32) * 1000 / AUDIO_SAMPLE_RATE as u32
+            padding * 1000 / AUDIO_SAMPLE_RATE
         }
 
         /// 累计写入/丢弃帧数（统计用）。

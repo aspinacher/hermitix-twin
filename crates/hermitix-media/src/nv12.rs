@@ -21,7 +21,7 @@ pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, Vec<u8>, 
     // Y 平面：行主序线性循环（自动向量化友好）。
     for (row_out, row) in y.chunks_exact_mut(stride).enumerate() {
         let src = &rgba[row_out * w * 4..row_out * w * 4 + w * 4];
-        for (out, px) in row.iter_mut().zip(src.chunks_exact(4)) {
+        for (out, px) in row.iter_mut().zip(src.as_chunks::<4>().0) {
             let r = px[0] as i32;
             let g = px[1] as i32;
             let b = px[2] as i32;
@@ -35,7 +35,7 @@ pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, Vec<u8>, 
         let row = uv_row * 2;
         let src = &rgba[row * w * 4..row * w * 4 + w * 4];
         let out = &mut uv[uv_row * uv_w * 2..uv_row * uv_w * 2 + uv_w * 2];
-        for (i, px) in src.chunks_exact(4).step_by(2).enumerate() {
+        for (i, px) in src.as_chunks::<4>().0.iter().step_by(2).enumerate() {
             let r = px[0] as i32;
             let g = px[1] as i32;
             let b = px[2] as i32;

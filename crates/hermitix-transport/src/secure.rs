@@ -948,10 +948,8 @@ impl SecureAudioReceiver {
             return None;
         }
         let mut ct = Vec::new();
-        for p in asm.parts.iter() {
-            if let Some(x) = p {
-                ct.extend_from_slice(x);
-            }
+        for x in asm.parts.iter().flatten() {
+            ct.extend_from_slice(x);
         }
         self.assembling.remove(&frame_id);
         let aad = AeadContext::build_aad(self.session.session_id, epoch, STREAM_AUDIO, frame_id);

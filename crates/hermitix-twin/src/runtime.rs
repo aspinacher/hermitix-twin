@@ -628,6 +628,8 @@ impl Runtime {
 
     /// 启动真实 Client：单端口握手 + 信任校验 + 接收显示 + 输入发送器 + 音频播放。
     /// `audio_enabled` 控制握手成功后是否创建音频抖动缓冲并派生播放线程。
+    // 线程管线参数直传：拆参数结构体会拉长全部调用点且无行为收益，按管线惯例放行。
+    #[allow(clippy::too_many_arguments)]
     pub fn start_client(
         &mut self,
         tx: async_channel::Sender<UiMessage>,
@@ -1178,10 +1180,10 @@ pub fn probe_verdict(samples: &[Option<bool>]) -> GpuProbeVerdict {
     if samples.is_empty() {
         return GpuProbeVerdict::Neutral;
     }
-    if samples.iter().any(|s| *s == Some(false)) {
+    if samples.contains(&Some(false)) {
         return GpuProbeVerdict::Pass;
     }
-    if samples.iter().any(|s| *s == Some(true)) {
+    if samples.contains(&Some(true)) {
         return GpuProbeVerdict::Uniform;
     }
     GpuProbeVerdict::Neutral
@@ -1295,6 +1297,8 @@ pub fn uniform_desktop_switch(uniform_ms: u64) -> bool {
 /// GPU 失败不再是一次性降级：环境性失败（RDP/锁屏/驱动重置）保持 CPU 推流并
 /// 后台按 2s→30s 指数退避自动重试 GPU，恢复即切回；永久失败只降级不重试。
 /// 设置变化在当前会话内重建，不向客户端发送断流，也不要求重启应用。
+// 线程管线参数直传（共享句柄/停止标志/设置表），拆结构体无行为收益，按管线惯例放行。
+#[allow(clippy::too_many_arguments)]
 fn run_host_capture(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
@@ -1388,6 +1392,8 @@ fn run_host_capture(
 /// Host CPU 捕获路径（Tier3，全平台）：抓屏→缩放→按 MediaKind 编码→加密分片发送
 /// （目标=握手来源地址）。编码器由 `auto_encoder` 能力探测：Windows MF H.264
 /// （含硬件）优先，JPEG 软编回退。
+// 线程管线参数直传（共享句柄/停止标志/设置表），拆结构体无行为收益，按管线惯例放行。
+#[allow(clippy::too_many_arguments)]
 fn host_cpu_loop(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
@@ -1575,6 +1581,8 @@ impl HostGpu {
 /// 桌面纹理的 DXGI 生命周期约束：VP Blt 与编码必须在 release_frame 前完成
 /// （resource 纹理仅在两次 ReleaseFrame 之间有效）。
 #[cfg(windows)]
+// 线程管线参数直传（共享句柄/停止标志/设置表），拆结构体无行为收益，按管线惯例放行。
+#[allow(clippy::too_many_arguments)]
 fn host_gpu_loop(
     mut pipe: HostGpu,
     stop: Arc<AtomicBool>,
@@ -1767,23 +1775,21 @@ fn host_gpu_loop(
         let cur = pipe.dx.current_size();
         if cur != pipe.in_size || pipe.conv.is_none() {
             let out = target_size_for(cur.0, cur.1, &settings);
-            match GpuConverter::new(
+            {
+                let c = GpuConverter::new(
                 pipe.dx.d3d_device(),
                 pipe.dx.d3d_context(),
                 cur.0,
                 cur.1,
                 out.0,
                 out.1,
-            ) {
-                Ok(c) => {
-                    pipe.conv = Some(c);
-                    pipe.in_size = cur;
-                    pipe.out_size = out;
-                    let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "分辨率变化 → GPU 管线重建（输入 {cur:?} → 输出 {out:?}）"
-                    )));
-                }
-                Err(e) => return Err(e),
+            )?;
+                pipe.conv = Some(c);
+                pipe.in_size = cur;
+                pipe.out_size = out;
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "分辨率变化 → GPU 管线重建（输入 {cur:?} → 输出 {out:?}）"
+                )));
             }
         }
         let (tw, th) = pipe.out_size;
@@ -2055,7 +2061,7 @@ fn run_client_frames(
                             }
                         }
                     }
-                    if audio_frames % 100 == 0 {
+                    if audio_frames.is_multiple_of(100) {
                         let level = jitter
                             .as_ref()
                             .and_then(|(j, _)| j.lock().ok().map(|g| g.level_ms()))
@@ -2791,7 +2797,7 @@ mod tests {
                     assert!(w >= 2 && h >= 2, "{label} 尺寸异常：{w}x{h}");
                     assert_eq!(bytes.len(), (w * h * 4) as usize, "{label} BGRA 长度错误");
                     assert!(
-                        bytes.chunks_exact(4).any(|px| px[..3] != [0, 0, 0]),
+                        bytes.as_chunks::<4>().0.iter().any(|px| px[..3] != [0, 0, 0]),
                         "{label} 收到全黑 RGB 帧"
                     );
                     if expected_size.is_none_or(|expected| expected == (w, h)) {

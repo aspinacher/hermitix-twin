@@ -161,6 +161,9 @@ fn trusted_row_text(entry: &TrustedEntry) -> String {
 }
 
 /// UI 全局状态。
+/// 信任库文件缓存：(mtime, len, 解析出的基础条目)。
+type TrustCacheEntry = Option<(Option<std::time::SystemTime>, u64, Vec<TrustedEntry>)>;
+
 struct App {
     config: RefCell<Config>,
     stack: Stack,
@@ -281,7 +284,7 @@ struct App {
     /// 互信列表重建签名：3s 发现刷新内容未变则跳过整表重建（防行闪烁与焦点丢失）。
     trusted_sig: RefCell<String>,
     /// 信任库文件缓存（mtime, len, 解析出的基础条目）：文件未变不重读磁盘。
-    trust_cache: RefCell<Option<(Option<std::time::SystemTime>, u64, Vec<TrustedEntry>)>>,
+    trust_cache: RefCell<TrustCacheEntry>,
     /// 在线主机列表重建签名：设备集未变跳过重建（同上，防闪烁）。
     dev_list_sig: RefCell<String>,
     /// 设置页错误标签弱引用：进入设置页时清空上次遗留错误（页面态常驻，
@@ -1303,8 +1306,8 @@ fn set_log_area_visible(&self, visible: bool) {
         }
         let pos = self.log_pane.position();
         let log_h = clamp_log_height(total - pos - LOG_AREA_EXTRA_PX);
-        if self.log_height.get() != log_h as u32 {
-            self.log_height.set(log_h as u32);
+        if self.log_height.get() != log_h {
+            self.log_height.set(log_h);
             return true;
         }
         false
@@ -4441,12 +4444,11 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let app = app.clone();
         motion.connect_motion(move |_, x, y| {
             // 沉浸态：鼠标一动就重新显示浮动退出条并重启淡出计时（4s 后自动藏）。
-            if app.immersive.get().is_immersive() {
-                if !app.immersive_hint.is_visible() {
+            if app.immersive.get().is_immersive()
+                && !app.immersive_hint.is_visible() {
                     app.immersive_hint.set_visible(true);
                     app.schedule_immersive_hint_fade();
                 }
-            }
             let (nx, ny) = normalize(&app, x, y);
             send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
         });
@@ -4660,7 +4662,7 @@ mod tests {
     /// 或跳回首行默认项）——「选远程主机自动跳默认」的回归防线。
     #[test]
     fn selection_restores_by_id_across_reordered_refresh() {
-        let first = vec![mk_device("mdns-A", "主机A"), mk_device("mdns-B", "主机B")];
+        let first = [mk_device("mdns-A", "主机A"), mk_device("mdns-B", "主机B")];
         let reordered = vec![mk_device("mdns-B", "主机B"), mk_device("mdns-A", "主机A")];
         let host_c = mk_device("mdns-C", "主机C");
         // 旧列表选中 index 0（主机A）；刷新后顺序反转 → id 在新列表的位置应变 1。
@@ -4669,7 +4671,7 @@ mod tests {
 
         // 选中目标下线：恢复函数返回 None（上层按此清除选中，不连已消失设备）。
         assert_eq!(
-            restore_selection_position(&[host_c.clone()], selected),
+            restore_selection_position(std::slice::from_ref(&host_c), selected),
             None
         );
         // 没有选中目标时不得恢复任何行。

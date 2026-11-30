@@ -17,7 +17,7 @@ const FRAMES: usize = 40;
 /// 每场景最长测量墙钟时间（桌面静止时超时帧快速跳过）。
 const SCENE_BUDGET: Duration = Duration::from_secs(10);
 
-fn stat(name: &str, samples: &mut Vec<f64>) {
+fn stat(name: &str, samples: &mut [f64]) {
     if samples.is_empty() {
         println!("{name:<16} (无样本：桌面全程静止或无新帧)");
         return;

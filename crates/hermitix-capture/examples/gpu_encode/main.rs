@@ -129,7 +129,7 @@ fn main() {
     let mut p_frames = 0usize;
     for (i, f) in frames.iter().enumerate() {
         let types = nal_types(f);
-        if types.iter().any(|t| *t == 5) {
+        if types.contains(&5) {
             idr_frames += 1;
         } else {
             p_frames += 1;

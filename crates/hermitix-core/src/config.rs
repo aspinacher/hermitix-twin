@@ -299,8 +299,7 @@ mod tests {
 
     #[test]
     fn log_panel_height_roundtrip_preserves_dragged_size() {
-        let mut cfg = Config::default();
-        cfg.log_panel_height = 320;
+        let cfg = Config { log_panel_height: 320, ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.log_panel_height, 320);
     }
@@ -309,8 +308,7 @@ mod tests {
     fn log_area_visibility_roundtrip_and_default_hidden() {
         // 默认完全隐藏：☰ 菜单打开前窗口底部没有任何日志残条。
         assert!(!Config::default().log_area_visible);
-        let mut cfg = Config::default();
-        cfg.log_area_visible = true;
+        let cfg = Config { log_area_visible: true, ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert!(decoded.log_area_visible);
     }

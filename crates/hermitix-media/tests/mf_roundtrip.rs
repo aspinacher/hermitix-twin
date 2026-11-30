@@ -45,10 +45,10 @@ fn mf_h264_encode_decode_roundtrip() {
         }
         // NAL 结构抽查：SPS(7)/IDR(5) 应出现。
         let types = nal_types(&data);
-        if types.iter().any(|t| *t == 7) {
+        if types.contains(&7) {
             saw_sps = true;
         }
-        if types.iter().any(|t| *t == 5) {
+        if types.contains(&5) {
             saw_idr = true;
         }
         // 解码：MS 解码器有深度缓冲，多轮喂帧触发吐帧。
@@ -80,7 +80,7 @@ fn mf_h264_encode_decode_roundtrip() {
     enc.set_bitrate_kbps(2_000);
     let (new_w, new_h) = (640u32, 360u32);
     let mut resized_rgba = vec![0u8; (new_w * new_h * 4) as usize];
-    for px in resized_rgba.chunks_exact_mut(4) {
+    for px in resized_rgba.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[0x40, 0xa0, 0xe0, 0xff]);
     }
     let mut decoded_resized = false;

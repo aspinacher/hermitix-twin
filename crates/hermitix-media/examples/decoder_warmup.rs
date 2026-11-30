@@ -149,8 +149,8 @@ fn main() {
     let mut dec3 = auto_decoder(MediaKind::H264);
     let t2 = std::time::Instant::now();
     let mut got = false;
-    for f in 0..total as usize {
-        if matches!(dec3.decode(&frames[f].0), Ok(Some(_))) {
+    for (f, frame) in frames.iter().enumerate().take(total as usize) {
+        if matches!(dec3.decode(&frame.0), Ok(Some(_))) {
             let ms = t2.elapsed().as_millis();
             println!("   首个输出出现在输入帧 #{f}，{} ms", ms);
             got = true;

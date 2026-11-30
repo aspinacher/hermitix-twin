@@ -2,10 +2,10 @@
 //!
 //! 包格式（UDP，前 4 字节均为 FRAME_MAGIC="HXP1"）：
 //! - HELLO     : tag=H | client_pub[32] | salt[16] | name_len[1] | name[name_len]
-//!               （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析）
+//!   （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析）
 //! - HELLO_ACK : tag=R | host_pub[32]   | session[4] [| state[1]]
-//!               （M4-A：v0.3.5 起尾部附 1 字节主机会话状态，旧格式 41 字节
-//!                ACK 仍被完整解析——旧客户端只检查最小长度，额外字节被忽略）
+//!   （M4-A：v0.3.5 起尾部附 1 字节主机会话状态，旧格式 41 字节
+//!   ACK 仍被完整解析——旧客户端只检查最小长度，额外字节被忽略）
 //! - VERIFY    : tag=V | AEAD(input_key, b"HXVERIFY", AAD=b"HXP1-VERIFY", seq=0)
 //! - VERIFY_OK : tag=K | AEAD(av_key,   b"HXOK",     AAD=b"HXP1-VERIFY-OK", seq=0)
 //! - AUTH_FAIL : tag=F（明文 1 字节标记）
@@ -423,7 +423,16 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    fn spawn_host(host_pin: &str, port: u16) -> (thread::JoinHandle<Result<(SessionContext, String, String)>>, std::sync::Arc<UdpSocket>) {
+    /// accept() 的完整返回（会话上下文 + 客户端设备名 + 主机声明的设备名）。
+    type AcceptResult = Result<(SessionContext, String, String)>;
+
+    fn spawn_host(
+        host_pin: &str,
+        port: u16,
+    ) -> (
+        thread::JoinHandle<AcceptResult>,
+        std::sync::Arc<UdpSocket>,
+    ) {
         let responder = HandshakeResponder::with_pin(host_pin).unwrap();
         let host_socket = std::sync::Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
         let sock = host_socket.clone();

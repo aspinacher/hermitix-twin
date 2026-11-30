@@ -121,10 +121,8 @@ impl FrameReceiver {
             asm.received += 1;
             if asm.received == total {
                 let mut frame = Vec::new();
-                for part in asm.parts.iter() {
-                    if let Some(p) = part {
-                        frame.extend_from_slice(p);
-                    }
+                for p in asm.parts.iter().flatten() {
+                    frame.extend_from_slice(p);
                 }
                 self.assembling.remove(&frame_id);
                 return Ok((frame_id, frame));

@@ -43,7 +43,7 @@ fn main() {
                 // 验证画面中心（移动方块处）偏红。
                 let cx = (f * 12).clamp(24, w as i32 - 25) as usize;
                 let cy = (h / 2) as usize;
-                let idx = ((cy * w as usize + cx) * 4) as usize;
+                let idx = (cy * w as usize + cx) * 4;
                 if decoded_ok <= 2 {
                     println!("帧 {f}: {} {} 字节 → 解码 {dw}x{dh}, 中心 BGRA=({},{},{},{})",
                         kind.label(), data.len(),

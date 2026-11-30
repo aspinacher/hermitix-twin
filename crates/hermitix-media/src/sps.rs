@@ -78,7 +78,7 @@ impl<'a> BitReader<'a> {
     /// 读有符号指数哥伦布编码（se(v)）。
     fn se(&mut self) -> Option<i32> {
         let code = self.ue()?;
-        Some(if code % 2 == 0 { -((code / 2) as i32) } else { ((code + 1) / 2) as i32 })
+        Some(if code % 2 == 0 { -((code / 2) as i32) } else { code.div_ceil(2) as i32 })
     }
 }
 

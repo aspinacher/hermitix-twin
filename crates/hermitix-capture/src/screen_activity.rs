@@ -41,7 +41,7 @@ impl Jiggle {
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map(|d| d.as_millis() / 100)
                                 .unwrap_or(0);
-                            let dx = if toggle % 2 == 0 { 1 } else { -1 };
+                            let dx = if toggle.is_multiple_of(2) { 1 } else { -1 };
                             let _ = SetCursorPos(p.x + dx, p.y);
                         }
                     }

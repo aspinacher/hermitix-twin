@@ -137,8 +137,10 @@ impl GpuConverter {
             for _ in 0..RING_N {
                 let tex = make_nv12(device, out_w, out_h)?;
                 let mut out_view: Option<ID3D11VideoProcessorOutputView> = None;
-                let mut out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC::default();
-                out_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+                let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                    ..Default::default()
+                };
                 vdevice.CreateVideoProcessorOutputView(
                     &tex,
                     &enumerator,
@@ -175,8 +177,10 @@ impl GpuConverter {
         self.ring = (self.ring + 1) % RING_N;
         self.last_written = slot;
         unsafe {
-            let mut in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC::default();
-            in_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+            let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
             let mut in_view: Option<ID3D11VideoProcessorInputView> = None;
             self.device
                 .CreateVideoProcessorInputView(src, &self.enumerator, std::ptr::addr_of!(in_desc), Some(&mut in_view))

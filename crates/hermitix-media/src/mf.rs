@@ -473,7 +473,7 @@ impl H264Encoder {
     /// 每帧关键帧属性：GOP 间隔 + 单次请求；首帧恒关键帧（SPS/PPS 起点）。
     fn apply_frame_attrs(&mut self) {
         let pending = std::mem::take(&mut self.pending_keyframe);
-        let force = pending || (self.frame_index as u64) % self.keyframe_interval == 0;
+        let force = pending || (self.frame_index as u64).is_multiple_of(self.keyframe_interval);
         if let Ok(attrs) = unsafe { self.transform.GetAttributes() } {
             let _ = unsafe { attrs.SetUINT32(&CODECAPI_AVEncVideoForceKeyFrame, force as u32) };
         }
@@ -711,15 +711,15 @@ impl H264Decoder {
         // 仅在当前帧不含参数集时前置此前缓存的 SPS/PPS（避免与帧内自带参数集重复，
         // 重复参数集会导致 MF 解码器 ProcessInput 失败）。
         let in_frame_ps = annexb::extract_parameter_sets(annexb);
-        let input;
-        if !in_frame_ps.is_empty() {
+        
+        let input = if !in_frame_ps.is_empty() {
             self.param_sets = in_frame_ps;
-            input = annexb.to_vec();
+            annexb.to_vec()
         } else if !self.param_sets.is_empty() {
-            input = [self.param_sets.as_slice(), annexb].concat();
+            [self.param_sets.as_slice(), annexb].concat()
         } else {
-            input = annexb.to_vec();
-        }
+            annexb.to_vec()
+        };
 
         // 从首帧 SPS 解析真实帧尺寸并显式配置（MS H.264 解码器要求输入/输出
         // 类型都带真实尺寸：只有默认类型时它无限缓冲输入、ProcessOutput 恒
