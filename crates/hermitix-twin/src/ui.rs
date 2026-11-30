@@ -475,7 +475,12 @@ fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
         "
-         .role-card { padding: 20px; } \
+         .page-title { font-size: 20px; font-weight: 700; letter-spacing: 0.2px; } \
+         .page-subtitle { font-size: 12px; opacity: 0.70; } \
+         .section-card { background-color: alpha(currentColor, 0.05); \
+           border: 1px solid alpha(currentColor, 0.12); border-radius: 12px; \
+           padding: 16px 20px; } \
+         .section-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
          .guide-card { padding: 20px 22px; border-radius: 12px; \
            background-color: alpha(currentColor, 0.10); border: 1px solid alpha(currentColor, 0.28); } \
          .video-canvas { background: #0e1220; border-radius: 12px; } \
@@ -496,18 +501,25 @@ fn load_css() {
          .guide-steps { opacity: 0.70; font-size: 12px; } \
          .online-text { font-size: 12px; font-weight: 600; opacity: 1.0; } \
          .legacy-row label { opacity: 0.55; } \
+         .status-chip { font-size: 12px; opacity: 0.75; padding: 2px 10px; \
+           border-radius: 999px; background-color: alpha(currentColor, 0.08); margin-left: 10px; } \
          .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
          .bar-status { font-size: 12px; opacity: 0.75; } \
          .log-view { font-size: 13px; } \
          .error-text { color: #d64545; font-weight: 600; font-size: 13px; } \
+         .nav-brand { padding: 14px 14px 10px; } \
+         .nav-brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; } \
+         .nav-brand-ver { font-size: 11px; opacity: 0.60; } \
          list.nav-sidebar { background-color: alpha(currentColor, 0.04); \
-           border-right: 1px solid alpha(currentColor, 0.10); padding: 10px 0; min-width: 172px; } \
+           border-right: 1px solid alpha(currentColor, 0.10); padding: 4px 0 10px; min-width: 188px; } \
          list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
            transition: background-color 130ms ease; } \
          list.nav-sidebar > row:hover { background-color: alpha(currentColor, 0.07); } \
          list.nav-sidebar > row:selected { background-color: alpha(currentColor, 0.13); } \
          list.nav-sidebar > row:selected label { font-weight: 600; } \
-         headerbar { min-height: 36px; padding-left: 10px; } \
+         .watch-bar { padding: 8px 10px; border-radius: 10px; \
+           background-color: alpha(currentColor, 0.05); border: 1px solid alpha(currentColor, 0.10); } \
+         headerbar { min-height: 40px; padding-left: 10px; } \
          .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 12px; \
            background-color: alpha(currentColor, 0.12); border: 1px solid alpha(currentColor, 0.28); \
            transition: background-color 130ms ease, border-color 130ms ease; } \
@@ -691,7 +703,7 @@ let header = app.header.clone();
     let title_row = Box::new(Orientation::Horizontal, 0);
     let app_title = Label::new(Some("Hermitix Twin"));
     app_title.set_css_classes(&["app-title"]);
-    app.header_status.set_css_classes(&["top-status"]);
+    app.header_status.set_css_classes(&["status-chip"]);
     app.header_status.set_text("就绪 — 选择要观看的主机");
     title_row.append(&app_title);
     title_row.append(&app.header_status);
@@ -2168,6 +2180,42 @@ fn copy_to_clipboard(text: &str) {
 // ---------------------------------------------------------------- 左侧导航（v0.4.0：远程协助/设备/设置）
 
 /// 侧边栏导航行：图标 + 文案。
+/// 页头（v0.4.4 布局重设计统一）：页面大标题 + 副标题说明，供各内容页
+/// 顶部贯穿排放（远程协助/设备/设置共用同一层级语言）。
+fn page_header(title: &str, subtitle: &str) -> Box {
+    let col = Box::new(Orientation::Vertical, 2);
+    let t = Label::new(Some(title));
+    t.set_css_classes(&["page-title"]);
+    t.set_xalign(0.0);
+    col.append(&t);
+    let s = Label::new(Some(subtitle));
+    s.set_css_classes(&["page-subtitle"]);
+    s.set_xalign(0.0);
+    s.set_wrap(true);
+    s.set_max_width_chars(76);
+    col.append(&s);
+    col
+}
+
+/// 分区卡（v0.4.4 布局重设计统一）：表面色 + 描边 + 圆角容器，取代旧的
+/// `Frame::new(Some(title))` 分区样式。返回 `(card, head, content)`：
+/// head 已含分区标题（左）且右侧留白可挂 trailing 控件（开关/按钮），
+/// content 接分区内容；卡片间距由外层页面 Box spacing 统一控制。
+fn section_card(title: &str) -> (Box, Box, Box) {
+    let card = Box::new(Orientation::Vertical, 10);
+    card.set_css_classes(&["section-card"]);
+    let head = Box::new(Orientation::Horizontal, 8);
+    let t = Label::new(Some(title));
+    t.set_css_classes(&["section-title"]);
+    t.set_xalign(0.0);
+    t.set_hexpand(true);
+    head.append(&t);
+    card.append(&head);
+    let content = Box::new(Orientation::Vertical, 10);
+    card.append(&content);
+    (card, head, content)
+}
+
 fn nav_row(icon: &str, label: &str) -> ListBoxRow {
     let row = ListBoxRow::new();
     let row_box = Box::new(Orientation::Horizontal, 8);
@@ -2176,6 +2224,7 @@ fn nav_row(icon: &str, label: &str) -> ListBoxRow {
     row_box.set_margin_top(7);
     row_box.set_margin_bottom(7);
     let img = Image::from_icon_name(icon);
+    img.set_pixel_size(16);
     img.set_css_classes(&["nav-icon"]);
     row_box.append(&img);
     let text = Label::new(Some(label));
@@ -2185,9 +2234,29 @@ fn nav_row(icon: &str, label: &str) -> ListBoxRow {
     row
 }
 
-/// 侧边栏（v0.4.0：远程协助 / 设备 / 设置）。行序即索引：
-/// 0=远程协助 1=设备 2=设置（独立页面，不再是弹窗）。
-fn build_sidebar(app: &AppRef) -> ListBox {
+/// 侧边栏（v0.4.4 布局重设计）：品牌头（图标 + 应用名 + 版本）+ 导航列表。
+/// 行序即索引：0=远程协助 1=设备 2=设置（独立页面，不再是弹窗）。
+fn build_sidebar(app: &AppRef) -> Box {
+    let root = Box::new(Orientation::Vertical, 0);
+    // 品牌头：给侧栏一个稳定的视觉锚点（与导航行以底色分区自然分隔）。
+    let brand = Box::new(Orientation::Horizontal, 10);
+    brand.set_css_classes(&["nav-brand"]);
+    let logo = Image::from_icon_name("video-display-symbolic");
+    logo.set_pixel_size(22);
+    logo.set_valign(Align::Center);
+    brand.append(&logo);
+    let brand_col = Box::new(Orientation::Vertical, 0);
+    let name = Label::new(Some("Hermitix Twin"));
+    name.set_css_classes(&["nav-brand-name"]);
+    name.set_xalign(0.0);
+    brand_col.append(&name);
+    let ver = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    ver.set_css_classes(&["nav-brand-ver"]);
+    ver.set_xalign(0.0);
+    brand_col.append(&ver);
+    brand.append(&brand_col);
+    root.append(&brand);
+
     let nav = app.nav_list.clone();
     nav.set_css_classes(&["nav-sidebar"]);
     nav.set_selection_mode(SelectionMode::Single);
@@ -2221,7 +2290,8 @@ fn build_sidebar(app: &AppRef) -> ListBox {
     }
     // 初始选中跟随默认首屏（远程协助）。
     app.sync_nav_selection();
-    nav
+    root.append(&nav);
+    root
 }
 
 // ---------------------------------------------------------------- P1 远程协助页（v0.4.0）
@@ -2232,31 +2302,28 @@ fn build_sidebar(app: &AppRef) -> ListBox {
 /// v0.4.0：移除「远程桌面/远程文件」勾选（连接即远程桌面，单一语义）；
 /// 主机推流统计收在本机卡内（原投屏/副屏主机页已移除）。
 fn build_ra_page(app: &AppRef) -> gtk4::Widget {
-    let page = Box::new(Orientation::Vertical, 12);
-    page.set_margin_start(20);
-    page.set_margin_end(20);
-    page.set_margin_top(16);
-    page.set_margin_bottom(16);
+    let page = Box::new(Orientation::Vertical, 16);
+    page.set_margin_start(24);
+    page.set_margin_end(24);
+    page.set_margin_top(20);
+    page.set_margin_bottom(18);
+    page.append(&page_header(
+        "远程协助",
+        "作为主机把本机屏幕分享给对方，或作为客户端连接对方——同一局域网通道，握手与画面全程加密。",
+    ));
 
-    // ---- 区一：远程协助本机 ----
-    let my_frame = Frame::new(Some("远程协助本机"));
-    let my_box = Box::new(Orientation::Vertical, 10);
-    my_box.set_margin_start(14);
-    my_box.set_margin_end(14);
-    my_box.set_margin_top(12);
-    my_box.set_margin_bottom(12);
-
-    let sw_row = Box::new(Orientation::Horizontal, 10);
+    // ---- 区一：远程协助本机（v0.4.4：Frame → section_card，开关移卡片头右侧）----
+    let (my_card, my_head, my_box) = section_card("远程协助本机");
+    // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，
+    // 配对码区在开关开启后才显现（与旧版行为完全一致）。
     let sw_cap = Label::new(Some("共享本机屏幕"));
-    sw_cap.set_css_classes(&["role-title"]);
-    sw_cap.set_xalign(0.0);
-    sw_cap.set_hexpand(true);
-    sw_row.append(&sw_cap);
-    sw_row.append(&app.ra_host_switch);
+    sw_cap.set_css_classes(&["muted"]);
+    sw_cap.set_valign(Align::Center);
+    my_head.append(&sw_cap);
+    my_head.append(&app.ra_host_switch);
     app.ra_host_switch.set_valign(Align::Center);
     app.ra_host_switch
         .set_tooltip_text(Some("开启后本机进入主机模式，生成配对码等待对方连接"));
-    my_box.append(&sw_row);
     {
         // 开关与设置页「投屏共享」共用同一事实源 host_mode；幂等由 toggle_host_mode 保证。
         let app_sw = app.clone();
@@ -2315,16 +2382,14 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_status
         .set_text("打开开关后，本机即可被局域网内的对方连接（配对码将自动生成）。");
     my_box.append(&app.ra_host_status);
-    my_frame.set_child(Some(&my_box));
-    page.append(&my_frame);
+    page.append(&my_card);
 
-    // ---- 区二：远程协助他人 ----
-    let peer_frame = Frame::new(Some("远程协助他人"));
-    let peer_box = Box::new(Orientation::Vertical, 10);
-    peer_box.set_margin_start(14);
-    peer_box.set_margin_end(14);
-    peer_box.set_margin_top(12);
-    peer_box.set_margin_bottom(12);
+    // ---- 区二：远程协助他人（v0.4.4：Frame → section_card；设备计数与
+    //      「查看设备」上移卡片头右侧，内容区只留表单三行 + 错误行）----
+    let (peer_card, peer_head, peer_box) = section_card("远程协助他人");
+    // 卡片头右侧：在线/互信计数 + 设备页入口（原在内容区底部一行）。
+    peer_head.append(&app.ra_dev_count);
+    peer_head.append(&app.ra_open_dev);
 
     // v0.4.0：设备选择改为下拉框——候选 = 局域网在线主机 + 互信设备（含未在线），
     // 首项「手动输入识别码…」兜底手工 IP。选中在线主机即预填地址，
@@ -2358,20 +2423,13 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     opt_row.append(&app.client_audio);
     peer_box.append(&opt_row);
 
-    let dev_row = Box::new(Orientation::Horizontal, 8);
-    app.ra_dev_count.set_css_classes(&["muted"]);
-    dev_row.append(&app.ra_dev_count);
-    app.ra_open_dev.set_css_classes(&["flat"]);
-    dev_row.append(&app.ra_open_dev);
-    peer_box.append(&dev_row);
-
     app.client_error.set_wrap(true);
     app.client_error.set_css_classes(&["error-text"]);
     peer_box.append(&app.client_error);
 
-    peer_frame.set_child(Some(&peer_box));
-    page.append(&peer_frame);
-    peer_frame.set_vexpand(true);
+    page.append(&peer_card);
+    // 「他人」卡占据剩余空间：首屏两卡按 1:1 视觉权重，他人卡随窗口拉伸。
+    peer_card.set_vexpand(true);
 
     {
         let app = app.clone();
@@ -2525,22 +2583,22 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
 /// 矮窗口（或内容变高）时整页可滚动，避免互信列表/在线主机区溢出窗口外——
 /// 与远程协助页同构（外层 ScrolledWindow，内层列表各自有界）。
 fn build_devices_page(app: &AppRef) -> gtk4::Widget {
-    let page = Box::new(Orientation::Vertical, 10);
-    page.set_margin_start(20);
-    page.set_margin_end(20);
-    page.set_margin_top(16);
-    page.set_margin_bottom(16);
+    let page = Box::new(Orientation::Vertical, 16);
+    page.set_margin_start(24);
+    page.set_margin_end(24);
+    page.set_margin_top(20);
+    page.set_margin_bottom(18);
 
     let head = Box::new(Orientation::Horizontal, 10);
     let title_col = Box::new(Orientation::Vertical, 2);
     let title = Label::new(Some("设备"));
-    title.set_css_classes(&["role-title"]);
+    title.set_css_classes(&["page-title"]);
     title.set_xalign(0.0);
     title_col.append(&title);
     let hint = Label::new(Some(
         "互信设备 = 握手密钥已验证（TOFU）或凭证登录授权过的设备；点击即可发起连接。\n未在线的设备请让对端开启共享，或直接输入其 IP 连接。",
     ));
-    hint.set_css_classes(&["muted"]);
+    hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
     title_col.append(&hint);
     head.append(&title_col);
@@ -2549,39 +2607,28 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     head.append(&spacer);
     let refresh_btn = Button::with_label("刷新");
     refresh_btn.set_css_classes(&["flat"]);
+    refresh_btn.set_valign(Align::Center);
     head.append(&refresh_btn);
     page.append(&head);
 
-    // ---- 主区：互信设备（TOFU 信任库 + 授权记录）----
-    let trusted_frame = Frame::new(Some("认证互信的设备"));
-    let trusted_box = Box::new(Orientation::Vertical, 8);
-    trusted_box.set_margin_start(10);
-    trusted_box.set_margin_end(10);
-    trusted_box.set_margin_top(10);
-    trusted_box.set_margin_bottom(10);
+    // ---- 主区：互信设备（TOFU 信任库 + 授权记录）（v0.4.4：Frame → section_card）----
+    let (trusted_card, _trusted_head, trusted_box) = section_card("认证互信的设备");
     let trusted_scroll = ScrolledWindow::new();
     trusted_scroll.set_child(Some(&app.trusted_list));
     trusted_scroll.set_min_content_height(200);
     trusted_scroll.set_vexpand(true);
     trusted_box.append(&trusted_scroll);
-    trusted_frame.set_child(Some(&trusted_box));
-    trusted_frame.set_vexpand(true);
-    page.append(&trusted_frame);
+    page.append(&trusted_card);
+    trusted_card.set_vexpand(true);
 
-    // ---- 次级区：局域网在线主机（mDNS 发现）----
-    let dev_frame = Frame::new(Some("局域网在线的主机"));
-    let dev_box = Box::new(Orientation::Vertical, 8);
-    dev_box.set_margin_start(10);
-    dev_box.set_margin_end(10);
-    dev_box.set_margin_top(10);
-    dev_box.set_margin_bottom(10);
+    // ---- 次级区：局域网在线主机（mDNS 发现）（v0.4.4：Frame → section_card）----
+    let (dev_card, _dev_head, dev_box) = section_card("局域网在线的主机");
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&app.device_list));
     scroll.set_min_content_height(180);
     scroll.set_vexpand(true);
     dev_box.append(&scroll);
-    dev_frame.set_child(Some(&dev_box));
-    page.append(&dev_frame);
+    page.append(&dev_card);
 
     {
         let app = app.clone();
@@ -2782,7 +2829,9 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     page.append(&overlay);
 
     // 底部控制条：加密信息 / 音量 / 音频状态 / 断开（沉浸态隐藏，退出时恢复）。
+    // v0.4.4：底条表面化（与分区卡同一令牌语言），与画面区形成稳定分隔。
     let bar = app.watch_controls.clone();
+    bar.set_css_classes(&["watch-bar"]);
     let sec = Label::new(Some("🔒 已加密"));
     sec.set_css_classes(&["muted"]);
     bar.append(&sec);
@@ -3547,23 +3596,23 @@ fn monitor_choices() -> Vec<(u32, String)> {
 /// 更新/诊断/关于/日志区/沉浸切换/退出全部整合进本页）：
 /// 所有新字段均有旧配置默认值，保存后视频管线热重建。
 fn build_settings_page(app: &AppRef) -> Box {
-    let outer = Box::new(Orientation::Vertical, 10);
-    outer.set_margin_start(20);
-    outer.set_margin_end(20);
-    outer.set_margin_top(16);
-    outer.set_margin_bottom(16);
+    let outer = Box::new(Orientation::Vertical, 16);
+    outer.set_margin_start(24);
+    outer.set_margin_end(24);
+    outer.set_margin_top(20);
+    outer.set_margin_bottom(18);
 
     // ---- 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）----
     let head = Box::new(Orientation::Horizontal, 10);
     let head_col = Box::new(Orientation::Vertical, 2);
     let title = Label::new(Some("设置"));
-    title.set_css_classes(&["role-title"]);
+    title.set_css_classes(&["page-title"]);
     title.set_xalign(0.0);
     head_col.append(&title);
     let hint = Label::new(Some(
         "修改后点「保存并应用」；活动会话内的视频/音频/缓冲类设置即时热生效。",
     ));
-    hint.set_css_classes(&["muted"]);
+    hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
     head_col.append(&hint);
     head.append(&head_col);
@@ -3585,25 +3634,23 @@ fn build_settings_page(app: &AppRef) -> Box {
 
     let scroll = ScrolledWindow::new();
     scroll.set_vexpand(true);
-    let form = Box::new(Orientation::Vertical, 10);
+    let form = Box::new(Orientation::Vertical, 16);
     scroll.set_child(Some(&form));
     outer.append(&scroll);
 
     // ---- 更新分区（自动更新）：置顶排放 ----
     // 用户常找不到更新入口（此前埋在设置最底部，默认 760px 窗口一屏放不下）。
     // 置顶后打开设置即可见「立即检查更新」与全部更新配置项。
-    let update_title = Label::new(Some("自动更新"));
-    update_title.set_xalign(0.0);
-    update_title.set_css_classes(&["role-title"]);
-    form.append(&update_title);
+    // v0.4.4：分区标题并入 section_card 头部，行内容进卡内 content。
+    let (update_card, _update_head, update_box) = section_card("自动更新");
     let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
-    setting_row(&form, "当前版本", &current_label);
+    setting_row(&update_box, "当前版本", &current_label);
     let latest_label = Label::new(Some("未检查"));
-    setting_row(&form, "最新版本", &latest_label);
+    setting_row(&update_box, "最新版本", &latest_label);
     let last_check_label = Label::new(Some(&describe_last_check(
         app.last_check.load(Ordering::SeqCst),
     )));
-    setting_row(&form, "上次检查", &last_check_label);
+    setting_row(&update_box, "上次检查", &last_check_label);
     let interval_combo = ComboBoxText::new();
     for (id, label) in [
         ("0", "仅手动检查"),
@@ -3622,10 +3669,10 @@ fn build_settings_page(app: &AppRef) -> Box {
             interval_combo.set_active_id(Some("24"));
         }
     }
-    setting_row(&form, "检查周期", &interval_combo);
+    setting_row(&update_box, "检查周期", &interval_combo);
     let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
     auto_dl_check.set_active(app.config.borrow().auto_download);
-    form.append(&auto_dl_check);
+    update_box.append(&auto_dl_check);
     let update_btn_row = Box::new(Orientation::Horizontal, 8);
     let check_btn = Button::with_label("立即检查更新");
     let download_btn = Button::with_label("下载并更新");
@@ -3641,7 +3688,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     update_btn_row.append(&download_btn);
     update_btn_row.append(&apply_btn);
     update_btn_row.append(&page_btn);
-    form.append(&update_btn_row);
+    update_box.append(&update_btn_row);
     let status_label = app.update_status.clone();
     status_label.set_wrap(true);
     status_label.set_xalign(0.0);
@@ -3651,7 +3698,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     if status_label.text().is_empty() {
         status_label.set_text("尚未检查更新");
     }
-    form.append(&status_label);
+    update_box.append(&status_label);
     {
         // 发布页：交系统默认浏览器（gio AppInfo，无额外依赖）。
         page_btn.connect_clicked(move |_| open_url(updater::RELEASES_PAGE_URL));
@@ -3734,13 +3781,17 @@ fn build_settings_page(app: &AppRef) -> Box {
     host_pointer.set_wrap(true);
     host_pointer.set_max_width_chars(56);
     host_pointer.set_css_classes(&["muted"]);
-    form.append(&host_pointer);
+    form.append(&update_card);
 
+    // ---- 主机推流（视频）分区（v0.4.4 新增节标题：此前的采集/分辨率/帧率/
+    //      画质/码率/GOP 设置都挂在「自动更新」节下无头排放，归属不清）----
+    let (video_card, _video_head, video_box) = section_card("主机推流（视频）");
+    video_box.append(&host_pointer);
 
     let cfg = app.config.borrow();
     let name_entry = Entry::new();
     name_entry.set_text(&cfg.device_name);
-    setting_row(&form, "设备名（对外广播）", &name_entry);
+    setting_row(&video_box, "设备名（对外广播）", &name_entry);
 
     let backend_combo = ComboBoxText::new();
     backend_combo.append(Some("cpu"), "CPU 兼容采集");
@@ -3749,7 +3800,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         hermitix_core::CaptureBackend::Cpu => "cpu",
         hermitix_core::CaptureBackend::Gpu => "gpu",
     }));
-    setting_row(&form, "采集后端", &backend_combo);
+    setting_row(&video_box, "采集后端", &backend_combo);
 
     let monitor_combo = ComboBoxText::new();
     let monitors = monitor_choices();
@@ -3766,7 +3817,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     if monitor_combo.active().is_none() {
         monitor_combo.set_active(Some(0));
     }
-    setting_row(&form, "捕获显示器（主机推流源）", &monitor_combo);
+    setting_row(&video_box, "捕获显示器（主机推流源）", &monitor_combo);
 
     let gpu_combo = ComboBoxText::new();
     let adapters = adapter_choices();
@@ -3825,7 +3876,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     if gpu_combo.active().is_none() {
         gpu_combo.set_active(Some(0));
     }
-    setting_row(&form, "显卡（GPU 后端）", &gpu_combo);
+    setting_row(&video_box, "显卡（GPU 后端）", &gpu_combo);
     gpu_combo.set_sensitive(cfg.capture_backend == hermitix_core::CaptureBackend::Gpu);
     {
         let gpu_combo = gpu_combo.clone();
@@ -3866,7 +3917,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     custom_resolution.append(&width_entry);
     custom_resolution.append(&Label::new(Some("×")));
     custom_resolution.append(&height_entry);
-    setting_row(&form, "自定义宽 × 高", &custom_resolution);
+    setting_row(&video_box, "自定义宽 × 高", &custom_resolution);
     custom_resolution.set_visible(known_resolution.is_none());
     {
         let custom_resolution = custom_resolution.clone();
@@ -3874,7 +3925,7 @@ fn build_settings_page(app: &AppRef) -> Box {
             custom_resolution.set_visible(combo.active_id().as_deref() == Some("custom"));
         });
     }
-    setting_row(&form, "输出分辨率", &resolution_combo);
+    setting_row(&video_box, "输出分辨率", &resolution_combo);
 
     let fps_combo = ComboBoxText::new();
     for (id, label) in [
@@ -3896,11 +3947,11 @@ fn build_settings_page(app: &AppRef) -> Box {
         120 => "120",
         _ => "custom",
     }));
-    setting_row(&form, "目标帧率", &fps_combo);
+    setting_row(&video_box, "目标帧率", &fps_combo);
     let fps_entry = Entry::new();
     fps_entry.set_placeholder_text(Some("1–240"));
     fps_entry.set_text(&cfg.fps.to_string());
-    setting_row(&form, "自定义帧率", &fps_entry);
+    setting_row(&video_box, "自定义帧率", &fps_entry);
     fps_entry.set_visible(fps_combo.active_id().as_deref() == Some("custom"));
     {
         let fps_entry = fps_entry.clone();
@@ -3912,7 +3963,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     let quality_scale = Scale::with_range(Orientation::Horizontal, 1.0, 100.0, 1.0);
     quality_scale.set_value(cfg.jpeg_quality.clamp(1, 100) as f64);
     quality_scale.set_draw_value(true);
-    setting_row(&form, "画质（1–100）", &quality_scale);
+    setting_row(&video_box, "画质（1–100）", &quality_scale);
 
     let bitrate_combo = ComboBoxText::new();
     for (id, label) in [
@@ -3933,11 +3984,11 @@ fn build_settings_page(app: &AppRef) -> Box {
         20000 => "20000",
         _ => "custom",
     }));
-    setting_row(&form, "H.264 码率", &bitrate_combo);
+    setting_row(&video_box, "H.264 码率", &bitrate_combo);
     let bitrate_entry = Entry::new();
     bitrate_entry.set_placeholder_text(Some("500–100000 kbps"));
     bitrate_entry.set_text(&cfg.bitrate_kbps.to_string());
-    setting_row(&form, "自定义码率（kbps）", &bitrate_entry);
+    setting_row(&video_box, "自定义码率（kbps）", &bitrate_entry);
     bitrate_entry.set_visible(bitrate_combo.active_id().as_deref() == Some("custom"));
     {
         let bitrate_entry = bitrate_entry.clone();
@@ -3968,18 +4019,18 @@ fn build_settings_page(app: &AppRef) -> Box {
         "H.264 关键帧间隔（按当前帧率换算）：间隔内丢包劣化最多持续该时长；\
          JPEG 回退逐帧独立编码，此项不生效",
     ));
-    setting_row(&form, "关键帧间隔（GOP）", &keyframe_combo);
+    setting_row(&video_box, "关键帧间隔（GOP）", &keyframe_combo);
 
     // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
     let audio_check = CheckButton::with_label("共享/播放音频");
     audio_check.set_active(cfg.audio_enabled);
-    form.append(&audio_check);
+    video_box.append(&audio_check);
 
-    // ---- 观看（客户端）分区（v0.3.7 重组：客户端专属项独立成节）----
-    let watch_title = Label::new(Some("观看（客户端）"));
-    watch_title.set_xalign(0.0);
-    watch_title.set_css_classes(&["role-title"]);
-    form.append(&watch_title);
+    
+    form.append(&video_card);
+
+        // ---- 观看（客户端）分区（v0.3.7 重组：客户端专属项独立成节；v0.4.4 入卡）----
+    let (watch_card, _watch_head, watch_box) = section_card("观看（客户端）");
 
     // 观看连接后的沉浸模式（v0.3.5 全屏 / 无边框窗口）：自动进入的默认值。
     let immersive_combo = ComboBoxText::new();
@@ -3993,7 +4044,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     immersive_combo.set_tooltip_text(Some(
         "连接成功后自动进入的窗口形态；会话中仍可随时用 F11 / ESC 切换",
     ));
-    setting_row(&form, "观看连接后自动进入", &immersive_combo);
+    setting_row(&watch_box, "观看连接后自动进入", &immersive_combo);
     {
         // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
         let app_cfg = app.clone();
@@ -4016,21 +4067,21 @@ fn build_settings_page(app: &AppRef) -> Box {
     jitter_scale.set_width_request(220);
     jitter_scale.set_draw_value(true);
     jitter_row.append(&jitter_scale);
-    setting_row(&form, "音频起播缓冲（ms）", &jitter_row);
+    setting_row(&watch_box, "音频起播缓冲（ms）", &jitter_row);
     let jitter_val = Label::new(None);
 
     let disc_check = CheckButton::with_label("自动发现局域网主机");
     disc_check.set_active(cfg.auto_discover);
-    form.append(&disc_check);
+    watch_box.append(&disc_check);
 
     let keymap_title = Label::new(Some("客户端按键映射（每行：本地键=远端键）"));
     keymap_title.set_xalign(0.0);
-    form.append(&keymap_title);
+    watch_box.append(&keymap_title);
     let keymap_hint = Label::new(Some("例如 f1=ctrl、f12=delete。"));
     keymap_hint.set_xalign(0.0);
     keymap_hint.set_wrap(true);
     keymap_hint.set_css_classes(&["muted"]);
-    form.append(&keymap_hint);
+    watch_box.append(&keymap_hint);
     let keymap_view = gtk4::TextView::new();
     keymap_view.set_monospace(true);
     let keymap_text = cfg
@@ -4043,24 +4094,22 @@ fn build_settings_page(app: &AppRef) -> Box {
     let keymap_scroll = ScrolledWindow::new();
     keymap_scroll.set_min_content_height(110);
     keymap_scroll.set_child(Some(&keymap_view));
-    form.append(&keymap_scroll);
+    watch_box.append(&keymap_scroll);
+    form.append(&watch_card);
 
-    // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节）----
-    let general_title = Label::new(Some("常规"));
-    general_title.set_xalign(0.0);
-    general_title.set_css_classes(&["role-title"]);
-    form.append(&general_title);
+        // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
+    let (general_card, _general_head, general_box) = section_card("常规");
 let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
     single_check.set_active(cfg.single_instance);
-    form.append(&single_check);
+    general_box.append(&single_check);
 let close_check = CheckButton::with_label("点关闭按钮最小化而非退出（设置页「退出」仍真正退出）");
 close_check.set_active(cfg.minimize_on_close);
-form.append(&close_check);
+general_box.append(&close_check);
 // 托盘开关：最小化去向通知区域（托盘小图标）而非任务栏；关闭时置灰。
 let tray_check = CheckButton::with_label("最小化到任务栏通知区域（托盘小图标，左键恢复/右键菜单）");
 tray_check.set_active(cfg.minimize_to_tray);
 tray_check.set_sensitive(cfg.minimize_on_close);
-form.append(&tray_check);
+general_box.append(&tray_check);
 {
     // 关掉「最小化而非退出」时托盘选项没有意义：联动置灰。
     let tray_ref = tray_check.clone();
@@ -4074,22 +4123,21 @@ log_area_check.set_active(app.log_area_visible.get());
     let app_log = app.clone();
     log_area_check.connect_toggled(move |c| app_log.set_log_area_visible(c.is_active()));
 }
-form.append(&log_area_check);
+general_box.append(&log_area_check);
     drop(cfg);
+    form.append(&general_card);
 
     // ---- M4-D 登录授权记录（v0.3.7）----
     // 凭证登录验证成功后写入：仅「目标设备 + 主机账号 + 授权时间」，
     // 从数据结构上不可能携带口令（Config::record_trusted_auth 不接收口令参数）。
-    let auth_title = Label::new(Some("登录授权记录"));
-    auth_title.set_xalign(0.0);
-    form.append(&auth_title);
+    let (auth_card, _auth_head, auth_box) = section_card("登录授权记录");
     let auth_hint = Label::new(Some(
         "验证成功后记录的授权状态：仅设备、主机账号与授权时间——口令从不写入本文件。",
     ));
     auth_hint.set_xalign(0.0);
     auth_hint.set_wrap(true);
     auth_hint.set_css_classes(&["muted"]);
-    form.append(&auth_hint);
+    auth_box.append(&auth_hint);
     let auth_list = Box::new(Orientation::Vertical, 4);
     let trusted_now: Vec<_> = app.config.borrow().trusted_auth.clone();
     if trusted_now.is_empty() {
@@ -4111,7 +4159,7 @@ form.append(&log_area_check);
             auth_list.append(&row);
         }
     }
-    form.append(&auth_list);
+    auth_box.append(&auth_list);
     let auth_clear = Button::with_label("清除全部授权记录");
     auth_clear.set_css_classes(&["flat"]);
     auth_clear.set_tooltip_text(Some("仅清除授权状态记录（下次登录需重新验证）"));
@@ -4126,14 +4174,10 @@ form.append(&log_area_check);
             b.set_label("已清除");
         });
     }
-    form.append(&auth_clear);
+    auth_box.append(&auth_clear);
+    form.append(&auth_card);
 
-    // ---- 应用与关于（v0.4.0：右上角菜单移除，功能并入设置页）----
-    // 诊断/关于/沉浸模式切换/退出原为主菜单项，现集中于此，避免层层菜单埋入口。
-    let misc_title = Label::new(Some("应用与关于"));
-    misc_title.set_xalign(0.0);
-    misc_title.set_css_classes(&["role-title"]);
-    form.append(&misc_title);
+    let (misc_card, _misc_head, misc_box) = section_card("应用与关于");
     // 两行排放：常规操作一行、沉浸模式手动切换一行（六键单行会在窄窗口溢出）。
     let misc_row = Box::new(Orientation::Horizontal, 8);
     {
@@ -4158,7 +4202,7 @@ form.append(&log_area_check);
         exit_btn.connect_clicked(move |_| app_exit.exit_app());
         misc_row.append(&exit_btn);
     }
-    form.append(&misc_row);
+    misc_box.append(&misc_row);
     let immersive_row = Box::new(Orientation::Horizontal, 8);
     {
         // 沉浸模式手动切换：与「观看连接后自动进入」互补（后者只在新连接时生效）。
@@ -4188,7 +4232,7 @@ form.append(&log_area_check);
         immersive_label.set_valign(Align::Center);
         immersive_row.prepend(&immersive_label);
     }
-    form.append(&immersive_row);
+    misc_box.append(&immersive_row);
     let misc_hint = Label::new(Some(
         "会话中沉浸模式可用 F11（常规↔全屏往返）/ ESC（全屏态退出）快捷键；诊断报告可复制回贴用于报障。",
     ));
@@ -4196,7 +4240,8 @@ form.append(&log_area_check);
     misc_hint.set_wrap(true);
     misc_hint.set_max_width_chars(56);
     misc_hint.set_css_classes(&["muted"]);
-    form.append(&misc_hint);
+    misc_box.append(&misc_hint);
+    form.append(&misc_card);
 
     // ---- 保存（页面态：取消已无意义，直接保存并即时反馈）----
     {
