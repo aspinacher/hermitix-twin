@@ -182,6 +182,25 @@ pub fn normalize_pin6(pin: &str) -> Option<String> {
         .then(|| trimmed.to_string())
 }
 
+/// 主机/客户端网络绑定端口。生产与发布构建恒为 `consts::DEFAULT_PORT`（48010，
+/// 单端口约定不变）；仅 `cargo test` 且设置 `HT_TEST_PORT` 时改用自定义端口——
+/// 本机 48010 被 Sunshine 等占用时，两条 Runtime 集成测试可在空闲端口真实跑通，
+/// 不再「跳过即假绿」。测试侧用 PORT_HOOK_LOCK 串行，避免进程级环境变量竞争。
+#[cfg(test)]
+fn bind_port() -> u16 {
+    std::env::var("HT_TEST_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(consts::DEFAULT_PORT)
+}
+
+/// 非测试构建：端口永远等于协议约定的 DEFAULT_PORT（内联为零开销常量）。
+#[cfg(not(test))]
+#[inline]
+fn bind_port() -> u16 {
+    consts::DEFAULT_PORT
+}
+
 /// 客户端视频看门狗：区分“从未出首帧”和“播放中断”，避免观看页无限等待。
 fn video_stall_reason(
     started: Instant,
@@ -310,7 +329,7 @@ impl Runtime {
             display_handle: Arc::new(Mutex::new(None)),
             audio_volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             audio_on: Arc::new(AtomicBool::new(true)),
-            input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", consts::DEFAULT_PORT))),
+            input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", bind_port()))),
             video_settings: Arc::new(Mutex::new(VideoSettings::default())),
             audio_jitter_frames: Arc::new(AtomicU32::new(3)),
             host_pin: Arc::new(Mutex::new(String::new())),
@@ -440,8 +459,10 @@ impl Runtime {
                 // 回到 accept，后续客户端免重启直连（v0.2.4 修复第二客户端连不上）。
                 let result = (|| -> Result<()> {
                     let socket = Arc::new(
-                        UdpSocket::bind(format!("0.0.0.0:{}", consts::DEFAULT_PORT))
-                            .map_err(|e| HermitixError::Network(format!("绑定 48010 失败: {e}")))?,
+                        UdpSocket::bind(format!("0.0.0.0:{}", bind_port()))
+                            .map_err(|e| {
+                                HermitixError::Network(format!("绑定 {} 失败: {e}", bind_port()))
+                            })?,
                     );
                     tune_udp_buffers(socket.as_ref());
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
@@ -640,9 +661,9 @@ impl Runtime {
                     // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
                     // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
                     // connect_once 内部闭包作用域遮挡。
-                    let hs_target = format!("{}:{}", host, consts::DEFAULT_PORT);
+                    let hs_target = format!("{}:{}", host, bind_port());
                     let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
-                        let socket = bind_preferred("0.0.0.0", consts::DEFAULT_PORT)?;
+                        let socket = bind_preferred("0.0.0.0", bind_port())?;
                         tune_udp_buffers(&socket);
                         let initiator = HandshakeInitiator::with_pin(&pin)?;
                         let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
@@ -746,10 +767,10 @@ impl Runtime {
                                 DisplayFlow::Mode,
                             ));
                         *input_target_for_client.lock().unwrap() =
-                            format!("{}:{}", host, consts::DEFAULT_PORT);
+                            format!("{}:{}", host, bind_port());
                         let _ = tx_recv.send_blocking(UiMessage::Status(format!(
                             "输入回传已就绪 → {host}:{}",
-                            consts::DEFAULT_PORT
+                            bind_port()
                         )));
 
                         // 音频播放线程（常驻；开关由 audio_on 热门控，关闭期间写静音保时钟连续）。
@@ -2656,18 +2677,23 @@ mod tests {
     }
 
     #[cfg(windows)]
-    /// 本机有应用（含另一实例 hermitix-twin 或其他串流软件如 Sunshine）
-    /// 占用 UDP/TCP 48010 时跳过集成回归。CI/无人值守环境不会命中该分支；
-    /// 开发机被占端口时给出明确提示而非假通过。
-    fn port_48010_busy() -> bool {
-        // 必须与 start_host 的 bind 目标一致（0.0.0.0）：探测 127.0.0.1 在
-        // Windows 上会被允许与通配地址共存，漏过正在运行的实例。
-        // TCP 也要探：Windows 上对 0.0.0.0:48010 的 TCP 监听会让随后同端口的
-        // UDP bind 失败（WSAEADDRINUSE，跨协议怪相，实测复现）——只探 UDP 会漏判。
-        if std::net::UdpSocket::bind("0.0.0.0:48010").is_err() {
-            return true;
-        }
-        std::net::TcpListener::bind("0.0.0.0:48010").is_err()
+    /// HT_TEST_PORT 是进程级环境变量：两条集成测试必须串行设置/使用，
+    /// 否则并行测试会互相覆盖端口（cargo test 默认多线程）。
+    static PORT_HOOK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(windows)]
+    /// 为集成测试分配空闲端口并写入 HT_TEST_PORT（生产构建不含此钩子，
+    /// 单端口 48010 约定不变）。返回（串行守卫, 端口）：守卫随测试结束释放；
+    /// 端口仅用于 DeviceInfo 展示一致性。取代旧「48010 被占即跳过」——
+    /// 本机跑 Sunshine 等占用 48010 时，两条 Runtime 闭环回归仍真实执行。
+    fn use_free_test_port() -> (std::sync::MutexGuard<'static, ()>, u16) {
+        let guard = PORT_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let port = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.local_addr())
+            .map(|a| a.port())
+            .expect("无法分配空闲测试端口");
+        std::env::set_var("HT_TEST_PORT", port.to_string());
+        (guard, port)
     }
 
     /// 等待并命中首个满足条件的阶段消息；等待期间产生的旧帧会被消费掉
@@ -2787,12 +2813,7 @@ mod tests {
     #[test]
     fn runtime_ui_messages_deliver_client_first_frame() {
         let _home = TestHome::new();
-        if port_48010_busy() {
-            eprintln!(
-                "跳过：48010 被本机其他应用占用（另一实例 hermitix-twin 或其他串流软件如 Sunshine），退出占用该端口的应用后可跑本条回归"
-            );
-            return;
-        }
+        let (_port_guard, test_port) = use_free_test_port();
         let (host_tx, host_rx) = async_channel::unbounded();
         let (client_tx, client_rx) = async_channel::unbounded();
         let mut host = Runtime::new();
@@ -2800,7 +2821,7 @@ mod tests {
             id: "runtime-host".into(),
             name: "runtime-host".into(),
             addr: "127.0.0.1".into(),
-            port: consts::DEFAULT_PORT,
+            port: test_port,
             caps: String::new(),
             last_seen: 0,
         };
@@ -2877,17 +2898,12 @@ mod tests {
     #[test]
     fn runtime_client_auto_reconnects_after_watching_session_breaks() {
         let _home = TestHome::new();
-        if port_48010_busy() {
-            eprintln!(
-                "跳过：48010 被本机其他应用占用（另一实例 hermitix-twin 或其他串流软件如 Sunshine），退出占用该端口的应用后可跑本条回归"
-            );
-            return;
-        }
+        let (_port_guard, test_port) = use_free_test_port();
         let mk_device = |name: &str| DeviceInfo {
             id: name.into(),
             name: name.into(),
             addr: "127.0.0.1".into(),
-            port: consts::DEFAULT_PORT,
+            port: test_port,
             caps: String::new(),
             last_seen: 0,
         };
