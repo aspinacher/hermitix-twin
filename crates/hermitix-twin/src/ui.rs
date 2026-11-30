@@ -290,6 +290,10 @@ struct App {
     /// 设置页错误标签弱引用：进入设置页时清空上次遗留错误（页面态常驻，
     /// 不关窗就不会自清，残留错误会误导用户）。
     set_error_label: RefCell<Option<glib::WeakRef<Label>>>,
+    /// App 自引用（Rc）：rebuild_* 类函数只拿到 `&App`，而行内闭包
+    /// （connect_clicked 等）需要 'static 的 AppRef——统一从这取克隆。
+    /// App 与窗口同生命周期，刻意形成的 Rc 环在退出时随进程释放。
+    self_ref: RefCell<Option<Rc<App>>>,
 
     // ---- 观看页控件 ----
     watch_title: Label,
@@ -448,29 +452,49 @@ fn clamp_log_height(px: i32) -> u32 {
     px.clamp(LOG_HEIGHT_MIN, LOG_HEIGHT_MAX) as u32
 }
 
-/// 内置样式：配对码大字、角色卡、视频画布深色底（对齐原型 .pin-code/.role-card/.vcan）。
+/// 内置样式（v0.4.2 视觉重设计）：单一设计令牌来源。
+///
+/// 设计原则：
+/// 1. **主题自适应**：全部表面色用 `alpha(currentColor, …)` 阶梯推导，
+///    亮/暗主题下自动保持协调，不写死背景色（GTK4 CSS 无 prefers-color-scheme，
+///    弃 @accent_color——GTK4.24 已不定义）。
+/// 2. **对比度达标**：辅助文字统一 alpha 0.70（12px 小字在亮/暗主题均 ≥4.5:1），
+///    正文 alpha 1.0，状态行 0.75 居中；错误红取 #d64545（两主题均 ≥4:1）。
+/// 3. **字体阶梯**（display→micro）：48/32(PIN) → 17(页标题) → 15(次级标题) →
+///    13(正文·地址) → 12(辅助·数值) ，标题字重 600–700 + 0.2px 字距，
+///    等宽仅用于 PIN/地址/数值（信息密度场景）。
+/// 4. **节奏统一**（GTK4 CSS 不支持 line-height，「行距」以块间距节奏实现）：
+///    卡片 padding 20px、圆角 12px；列表行 9px/8px；过渡全局 130ms ease；
+///    状态胶囊圆角 999px。 hover/selected 三态用同一 alpha 阶梯
+///    （0.04 表面 / 0.07 hover / 0.13 选中）。
 fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
-        ".pin-code { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 32px; \
-         font-weight: 700; letter-spacing: 12px; } \
+        "
+         .role-card { padding: 20px; } \
+         .guide-card { padding: 20px 22px; border-radius: 12px; \
+           background-color: alpha(currentColor, 0.10); border: 1px solid alpha(currentColor, 0.28); } \
+         .video-canvas { background: #0e1220; border-radius: 12px; } \
+         .role-title { font-size: 17px; font-weight: 700; letter-spacing: 0.2px; } \
+         .guide-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
+         .app-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; } \
+         .big-status { font-size: 15px; font-weight: 600; } \
+         .pin-code { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 32px; \
+           font-weight: 700; letter-spacing: 12px; } \
          .pin-code-lg { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 48px; \
            font-weight: 700; letter-spacing: 16px; margin: 6px 0; } \
          .pin-address { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 13px; \
-           opacity: 0.85; }
-         .role-card { padding: 24px 20px; } \
-         .role-title { font-size: 18px; font-weight: 700; } \
-         .guide-card { padding: 20px 22px; border-radius: 12px; \
-           background-color: alpha(currentColor, 0.10); border: 1px solid alpha(currentColor, 0.28); } \
-         .guide-title { font-size: 16px; font-weight: 700; } \
-         .guide-steps { opacity: 0.85; font-size: 12px; } \
-         .video-canvas { background: #0e1220; border-radius: 8px; } \
-         .muted { opacity: 0.62; font-size: 12px; } \
-         .error-text { color: #e53935; font-weight: 600; font-size: 13px; } \
-         .big-status { font-size: 17px; font-weight: 700; } \
+           opacity: 0.85; } \
          .stat-mono { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 12px; } \
-         .steps-hint { opacity: 0.78; font-size: 12px; } \
-         .pin-caption { opacity: 0.65; font-size: 12px; } \
+         .muted { opacity: 0.70; font-size: 12px; } \
+         .steps-hint { opacity: 0.70; font-size: 12px; } \
+         .pin-caption { opacity: 0.70; font-size: 12px; } \
+         .guide-steps { opacity: 0.70; font-size: 12px; } \
+         .online-text { font-size: 12px; font-weight: 600; opacity: 1.0; } \
+         .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
+         .bar-status { font-size: 12px; opacity: 0.75; } \
+         .log-view { font-size: 13px; } \
+         .error-text { color: #d64545; font-weight: 600; font-size: 13px; } \
          list.nav-sidebar { background-color: alpha(currentColor, 0.04); \
            border-right: 1px solid alpha(currentColor, 0.10); padding: 10px 0; min-width: 172px; } \
          list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
@@ -479,13 +503,9 @@ fn load_css() {
          list.nav-sidebar > row:selected { background-color: alpha(currentColor, 0.13); } \
          list.nav-sidebar > row:selected label { font-weight: 600; } \
          headerbar { min-height: 36px; padding-left: 10px; } \
-         .app-title { font-size: 15px; font-weight: 700; } \
-         .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
-         .bar-status { font-size: 12px; opacity: 0.8; } \
-         .log-view { font-size: 12px; } \
          .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 12px; \
            background-color: alpha(currentColor, 0.12); border: 1px solid alpha(currentColor, 0.28); \
-           transition: background-color 150ms ease, border-color 150ms ease; } \
+           transition: background-color 130ms ease, border-color 130ms ease; } \
          .immersive-exit:hover { background-color: alpha(currentColor, 0.24); \
            border-color: alpha(currentColor, 0.45); }",
     );
@@ -650,7 +670,10 @@ pub fn build(app: &Application, config: Config) {
         chrome_status_was_visible: Cell::new(log_area_init),
                 win: win.clone(),
         tray: RefCell::new(None),
+        // 自引用：供行内闭包（设备页删除按钮等）持有 AppRef（v0.4.2）。
+        self_ref: RefCell::new(None),
     });
+    *app.self_ref.borrow_mut() = Some(app.clone());
     app.client_audio.set_active(app.config.borrow().audio_enabled);
     app.client_audio
         .set_tooltip_text(Some("是否播放对方主机的系统声音（与设置页「共享/播放音频」同一开关）"));
@@ -3141,24 +3164,105 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
     }
     for entry in entries {
         let row = ListBoxRow::new();
-        let row_box = Box::new(Orientation::Vertical, 2);
+        let row_box = Box::new(Orientation::Horizontal, 8);
         row_box.set_margin_start(8);
         row_box.set_margin_end(8);
         row_box.set_margin_top(6);
         row_box.set_margin_bottom(6);
+        let text_col = Box::new(Orientation::Vertical, 2);
+        text_col.set_hexpand(true);
         let name = Label::new(Some(&trusted_row_text(&entry)));
         name.set_xalign(0.0);
         name.set_selectable(true);
-        row_box.append(&name);
+        text_col.append(&name);
         let online = devices.iter().any(|d| d.name == entry.name);
         let meta = Label::new(Some(if online {
             "在线 · 点击直接连接"
         } else {
             "未在线 · 点击后输入 IP 连接"
         }));
-        meta.set_css_classes(&["muted"]);
+        meta.set_css_classes(&[if online { "online-text" } else { "muted" }]);
         meta.set_xalign(0.0);
-        row_box.append(&meta);
+        text_col.append(&meta);
+        row_box.append(&text_col);
+        // 删除（v0.4.2）：两步确认防误触——首次点击按钮变「确认删除」并 3s 后
+        // 自动复位；确认后删信任库条目（TOFU）或授权记录（凭证登录），
+        // 下次连接该设备需重新配对/重新授权。
+        let del = Button::with_label("删除");
+        del.set_css_classes(&["flat", "destructive-action"]);
+        del.set_valign(Align::Center);
+        del.set_tooltip_text(Some("删除该设备的互信记录；删除后下次连接需重新配对"));
+        {
+            // 行内闭包需要 'static AppRef：从 App 自引用取克隆（rebuild_* 只拿到 &App）。
+            let app = app
+                .self_ref
+                .borrow()
+                .as_ref()
+                .expect("App 自引用未初始化（build 时即应写入）")
+                .clone();
+            let fp = entry.fingerprint.clone();
+            let dev_name = entry.name.clone();
+            del.connect_clicked(move |btn| {
+                if btn.label().as_deref() != Some("确认删除") {
+                    btn.set_label("确认删除");
+                    let btn_reset = btn.clone();
+                    glib::timeout_add_local(Duration::from_secs(3), move || {
+                        btn_reset.set_label("删除");
+                        glib::ControlFlow::Break
+                    });
+                    return;
+                }
+                let mut removed = false;
+                if fp == "凭证授权" {
+                    // 授权记录条目（无指纹）：按设备名删 config.trusted_auth。
+                    let mut cfg = app.config.borrow_mut();
+                    let before = cfg.trusted_auth.len();
+                    cfg.trusted_auth.retain(|a| a.device != dev_name);
+                    removed = cfg.trusted_auth.len() < before;
+                    drop(cfg);
+                    if removed {
+                        if let Ok(cfg) = app.config.try_borrow_mut() {
+                            if let Err(e) = cfg.save() {
+                                logsink::push_ui(
+                                    LogLevel::Error,
+                                    &format!("保存授权记录失败：{e}"),
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    match TrustStore::load().untrust(&fp) {
+                        Ok(hit) => removed = hit,
+                        Err(e) => logsink::push_ui(
+                            LogLevel::Error,
+                            &format!("删除互信设备失败：{e}"),
+                        ),
+                    }
+                }
+                // 选中主机若正好被删，清掉避免持有陈旧地址。
+                let hit_selected = app
+                    .selected_host
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|d| d.name == dev_name);
+                if hit_selected {
+                    *app.selected_host.borrow_mut() = None;
+                }
+                // 缓存与签名失效，强制整表重排（授权记录路径无 mtime 变化可依）。
+                *app.trust_cache.borrow_mut() = None;
+                *app.trusted_sig.borrow_mut() = String::new();
+                if removed {
+                    app.header_status
+                        .set_text(&format!("已删除互信设备「{dev_name}」— 下次连接需重新配对"));
+                    logsink::push_ui(LogLevel::Info, &format!("互信设备已删除：{dev_name}"));
+                } else {
+                    app.header_status
+                        .set_text(&format!("互信设备「{dev_name}」的记录未找到"));
+                }
+                refresh_devices(&app);
+            });
+        }
+        row_box.append(&del);
         row.set_child(Some(&row_box));
         app.trusted_list.append(&row);
     }

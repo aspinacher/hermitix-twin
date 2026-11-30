@@ -81,7 +81,18 @@ impl TrustStore {
         self.save()
     }
 
-    /// 保存。
+    /// 撤销（删除）一个设备的互信记录。返回是否确实删除了一条
+/// （设备不存在时返回 false 且不写盘）。删除后下次连接重新走 TOFU
+/// （需重新校验配对码）——用于设备页「删除」入口。
+pub fn untrust(&mut self, device_id: &str) -> Result<bool> {
+    let removed = self.devices.remove(device_id).is_some();
+    if removed {
+        self.save()?;
+    }
+    Ok(removed)
+}
+
+/// 保存。
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
@@ -152,5 +163,16 @@ mod tests {
         assert_eq!(entries.len(), 2, "枚举应覆盖全部互信设备");
         assert_eq!(entries[0].0, "dev-a", "应按首次信任时间升序");
         assert_eq!(entries[1].1.name, "主机B");
+    }
+
+    #[test]
+    fn untrust_removes_entry_and_unknown_is_noop() {
+        let mut store = TrustStore::default();
+        store.trust("dev-a", &pubkey(1), "主机A").unwrap();
+        assert!(store.untrust("dev-a").unwrap(), "存在的设备应删除成功");
+        assert_eq!(store.check("dev-a", &pubkey(1)), TrustCheck::New, "删除后按新设备处理");
+        assert!(!store.untrust("dev-a").unwrap(), "不存在的设备返回 false");
+        assert!(!store.untrust("不存在").unwrap(), "不存在的设备返回 false");
+        assert_eq!(store.entries().len(), 0);
     }
 }
