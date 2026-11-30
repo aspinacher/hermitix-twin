@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.3.7",
-  "min_supported": "0.3.7",
-  "published_at": "2026-11-29T21:29:10+08:00",
+  "latest": "0.4.0",
+  "min_supported": "0.4.0",
+  "published_at": "2026-11-30T14:11:21+08:00",
   "channel": "stable",
-  "notes": "见仓库提交历史与 RELEASE 记录。",
+  "notes": "# v0.4.0 发布说明\n\n**界面四页重构（本期主题）**：远程协助 / 设备 / 设置 / 观看四页 Stack 结构；主机功能收敛进远程协助页「远程协助本机」区；移除投屏副屏页与右上角 ☰ 菜单（功能并入设置页「应用与关于」+「常规」）；设置页从弹窗改为常驻独立页（页头保存 + 「已保存」反馈）。\n\n**远程协助**\n- 协助他人改「设备下拉」（在线主机 + 互信未在线 + 手动输入三态，签名防抖：3s 发现刷新不会抽换开展中的下拉）；\n- 「刷新配对码」按钮 + 配对码 30 秒自动轮换（主机侧热写入，下次 accept 即时生效，在途会话不受影响）；\n- 配对码连接规范化（恰 6 位数字），空识别码/非法码在连接前即拦截并给出中文提示，PIN 框支持回车直连。\n\n**设备页**\n- 主区 = 认证互信设备列表（TOFU 信任库 + 登录授权记录合并，按最近互信排序），点击行直接发起连接（在线预填地址跳远程协助页聚焦配对码；未在线预填设备名提示改 IP）；\n- 次级区 = 局域网在线主机（mDNS 发现），选中预填识别码并跳回远程协助页；\n- 三类刷新防抖（信任库 mtime 缓存 + 内容签名 / 在线主机 id·name·addr 签名）：3s 刷新不重排行、不闪列表、不丢焦点与选中。\n\n**稳定性与打磨**\n- 设备名空值兜底 hermitix-<pid>：手工把配置改空时不再向局域网广播空名；\n- 设备页/远程协助页整页可滚动，矮窗口内容不再溢出；\n- 设置页错误跨访问残留清除（进页即清）；\n- 集成测试改用 HT_TEST_PORT 空闲端口钩子：48010 被其他软件占用时测试照常真实运行（不再假绿跳过）。\n\n**协议与安全（不变）**：HXP1 握手 + AEAD + TOFU 不变；单入口 48010；配对码每会话新生成、绝不复用；M4 会话状态探测与引导卡片、凭证登录通道沿用既有实现。\n\n**质量**：全 workspace 189 个测试通过（0 失败）；`cargo build --all-targets` 零警告；启动冒烟通过。\n\n**已知边界**：未签名（SmartScreen 提示，RK-05 待证书）；GTK 层交互建议按《UI验收清单》D43–D50 真人走查；物理双机/实体 GPU/远端按键仍待真人验收。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.3.7-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.3.7/hermitix-twin-v0.3.7-win64-portable.zip",
-      "sha256": "0182cbca2cf304b19761120e6823954a535b2dde584b15014a20e404c05c04f5",
-      "size_bytes": 16086701
+      "name": "hermitix-twin-v0.4.0-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.4.0/hermitix-twin-v0.4.0-win64-portable.zip",
+      "sha256": "171fbe32f06d255f4b0a8789bcd47dde7aacd4a3ad15b0504d442703d5a7846f",
+      "size_bytes": 16112848
     }
   ]
 }
