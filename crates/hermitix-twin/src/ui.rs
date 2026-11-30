@@ -35,7 +35,7 @@ use gtk4::{
     Entry, EventControllerKey, EventControllerMotion, EventControllerScroll, Frame, GestureClick,
     HeaderBar, Image, Label, ListBox, ListBoxRow, Orientation, Overlay, Paned, Picture, Scale,
     ScrolledWindow, SelectionMode, Spinner, Stack, StackTransitionType, Switch,
-    TextView, Window, gio, glib, style_context_add_provider_for_display,
+    TextView, Window, gio, glib, style_context_add_provider_for_display, PolicyType,
 };
 use hermitix_core::{
     Config, DeviceInfo, DisplayMode, DisplayReport, HostCredential, LoginOutcome, LoginReport,
@@ -793,9 +793,21 @@ let header = app.header.clone();
     let sidebar = build_sidebar(&app);
     content.append(&sidebar);
     content.append(&stack);
-    log_pane.set_start_child(Some(&content));
     log_pane.set_end_child(Some(&status_bar));
     win.set_child(Some(&log_pane));
+    // 启动告警治理：GtkPaned 在窗口映射前的 0×0 预测量级联里会以 for_size=0
+    // 测量 start_child，凡是最小高度 >0 的盒都会触发 GTK 的
+    // "Trying to measure GtkBox ... for height of 0, but it needs at least N"
+    // 告警（v0.3.1 引入 Paned 起每次启动都有，仅 stderr 噪声、无功能影响；
+    // 实锤：把 Paned 换成普通 Box 时告警数=0，见 2026-12-01 交接记录）。
+    // 对策：start_child（内容区）延后到窗口 present 之后挂载——预量级联发生时
+    // Paned 还没有这个子件，告警根因消失；挂载后 GTK 正常重新测量与分配。
+    let pane_for_attach = log_pane.clone();
+    let content_for_attach = content.clone();
+    glib::timeout_add_local(Duration::from_millis(0), move || {
+        pane_for_attach.set_start_child(Some(&content_for_attach));
+        glib::ControlFlow::Break
+    });
     {
         // 分隔条拖拽（position-notify）：仅日志区域打开时换算高度并持久化；
         // 隐藏态没有 sash 可见，不会触发。
@@ -2290,7 +2302,21 @@ fn build_sidebar(app: &AppRef) -> Box {
     }
     // 初始选中跟随默认首屏（远程协助）。
     app.sync_nav_selection();
-    root.append(&nav);
+    // 导航列表装进不传播自然高度的滚动窗口（Standard GTK4 idiom）：
+    // ① 启动期 GtkPaned 对 start_child 以 0 尺寸测量时，Plain ListBox 会把
+    //    「品牌头 + 3 行导航」的完整最小高度（184px）上报给外层水平容器，
+    //    触发 GTK "Trying to measure GtkBox for height of 0, but it needs
+    //    at least 184" 启动告警（v0.4.2 前既有；propagate_natural_height(false)
+    //    使本容器最小高度为 0，噪声消失）；
+    // ② 顺带获得矮窗口韧性：空间不足时导航自身滚动，而不是把内容区挤变形。
+    let nav_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .propagate_natural_height(false)
+        .build();
+    nav_scroll.set_child(Some(&nav));
+    root.append(&nav_scroll);
     root
 }
 

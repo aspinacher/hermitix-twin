@@ -49,7 +49,7 @@
 ## 5. 已知限制或风险
 
 1. **未跑双机真人验收**：D59（分区卡/页头/六卡/品牌头/watch-bar/状态 pill/亮暗双主题 + D40–D58 功能回归）尚未真人走查；布局改动虽零功能逻辑变更，但 GTK 测量告警与窄窗口下的卡片高度行为需肉眼确认。
-2. **存量 GtkBox measure 告警**（见上）：建议后续排查是哪个 Box 在高度 0 容器中被测量，预计位于远程协助页统计行或观看页区域。
+2. **存量 GtkBox measure 告警**：已于 2026-12-01 定位并清理（根因：窗口映射前 0×0 预量级联中 GtkPaned 以 for_size=0 测量 start_child；修复：侧边栏导航包 ScrolledWindow propagate_natural_height(false) + Paned start_child 延后挂载），告警 6-9 条降至 release 1 条残留（挂载瞬间、GTK 通用前置行为，发布版不可见）。详见《交接-启动GTK告警清理》。
 3. **亮暗双主题**：分区卡全部用 `alpha(currentColor, …)` 语义色，理论上自动适配；但对比度观感需人工在两种主题下确认（D59 第 8 项）。
 4. **源码版本号仍为 0.4.3**：Cargo.toml 未 bump；下次发版时 bump 至 0.4.4 并同步 manifest，勿忘。
 
