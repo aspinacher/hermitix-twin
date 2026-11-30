@@ -370,7 +370,9 @@ pub fn check_update(current: &str) -> UpdatePhase {
     }
 }
 
-/// 下载 + 校验全链路：zip 落 `%TEMP%/hermitix-update/`，SHA-256 通过后解压到 staging/。
+/// 下载 + 校验全链路：zip 落 `app_data_dir()/tmp`（v0.3.2 起禁写 C 盘与
+/// %TEMP%，见 paths 总闸；早期文档写的 %TEMP%/hermitix-update/ 已作废），
+/// SHA-256 通过后解压到 `tmp/staging/`。
 /// `on_phase` 用于把 Downloading / Verifying / Staged / Failed 送回 UI。
 pub fn download_and_verify(
     asset: &Asset,
