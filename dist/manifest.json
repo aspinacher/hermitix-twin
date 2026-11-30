@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.4.3",
-  "min_supported": "0.4.3",
-  "published_at": "2026-12-01T00:57:43+08:00",
+  "latest": "0.4.4",
+  "min_supported": "0.4.4",
+  "published_at": "2026-12-01T07:30:34+08:00",
   "channel": "stable",
-  "notes": "# v0.4.3 设备互信机制 Phase 1 —— 配对后不再重复校验配对码\n\n修登录根因链 G-1~G-4（详见《docs/研发实施/设备互信机制设计.md》v1.1）：\n\n## 长期设备身份（身份层）\n- 每安装一份 X25519 静态密钥对落盘 `identity.key`（与 trust.json 同目录同权限），**重启不换密钥**——对端指纹跨连接稳定，互信才能锚定。\n- 私钥丢失/损坏按换机语义重建；明文落盘为已知风险（Phase 2 DPAPI 加固）。\n\n## 互信信任库（信任层）\n- `TrustLevel` 三级：互信（Mutual）/ 凭证（Credential）/ 旧版记录（Legacy，旧 trust.json 缺省直读）。\n- 库键统一为指纹；不同公钥 = 不同设备 = New，必须完整 PIN 配对（30s 轮换码即冒充门禁）。\n- 原子写盘 + 并发落账合并（修同安装双角色写 trust.json 丢更新）。\n\n## 免 PIN 快速通道（协议层）\n- HELLO/ACK 尾字节标志位：主机按对端**长期公钥**查库确认互信才放行，客户端伪造标志无意义。\n- 信任模式独立 HKDF 标签组（`hxp-v1t/*`），与 PIN 路径密码学隔离，会话录音无法跨模式重放。\n- `TRUST_OK/TRUST_OK_ACK` AEAD 令牌往返替代配对校验；旧版本按固定偏移解析、尾字节安全忽略（前后向兼容）。\n\n## 应用层\n- 主机配对码刷新/30s 轮换、主机进程重启后，客户端断线**自动免配对码重连**（现网「配对码不匹配」报错修复）。\n- 设备页互信徽标（互信/凭证/旧版记录），旧版记录灰显并标注「重连需配对码」。\n- 对端取消互信或配对码已更新时，明确提示「🔁 对方已取消互信或配对码已更新，请让主机重新分享配对码后重新配对」，不再歧义报「配对码不匹配」，也不再无限自动重连。\n\n## 质量\n- 全 workspace 208/208 测试通过、clippy 零警告；新增环测：异配对码免 PIN 重连、主机撤销互信后重新配对文案。\n- 升级方式：绿色版解压即用（自动更新从 manifest 获取 0.4.3）；协议仅尾字节扩展，与旧版互连自动回落 PIN 校验。",
+  "notes": "## v0.4.4 更新说明\n\n视觉重设计（补做）+ 启动告警清理 + 全量代码走查第二轮。\n\n### 布局重设计（补做 v0.4.2 只交付配色令牌时跳过的部分）\n- section_card 分区卡系统取代旧 Frame 分区\n- page_header 页头体系，三页（远程协助/设备/设置）统一\n- 远程协助页：头部开关与连接计数右置\n- 设置页：六卡片布局，新增「主机推流（视频）」设置节\n- 侧边栏品牌头（ListBox → Box）\n- watch-bar 表面化\n- status-chip 改为 pill 形态\n- 功能入口 / 信号 / 保存逻辑零改动\n\n### 启动 GTK measure 告警清理\n- 根因：窗口映射前的 0×0 预测量级联中，GtkPaned 以 for_size=0 测量\n  start_child，凡最小高度 >0 的盒都会触发 GTK 的\n  \"Trying to measure GtkBox ... for height of 0\" 告警\n- 修复：侧边栏导航包 ScrolledWindow（propagate_natural_height=false）+\n  start_child 延后到窗口 present 之后挂载\n- 效果：启动告警 6~9 条 → release 下 0 条；附带收益：矮窗口侧边栏可滚动\n\n### 质量\n- 全量代码走查第二轮：约 23,590 行 / 14 crate / 60 个 src 文件，\n  风险面收敛式通读（unwrap/panic/unsafe/线程/FFI 强转/算术下溢），\n  生产路径 unwrap/panic 零新增\n- 传输安全面（secure.rs 四条接收路径）与更新链（SHA-256 强校验、\n  抗目录穿越解压）逐面无改动确认\n- 测试 208/208 通过，clippy 零警告，release 冒烟通过\n\n### 制品\n- 便携 zip：hermitix-twin-v0.4.4-win64-portable.zip\n- MSI 安装器：hermitix-twin-v0.4.4-x64.msi",
   "assets": [
     {
-      "name": "hermitix-twin-v0.4.3-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.4.3/hermitix-twin-v0.4.3-win64-portable.zip",
-      "sha256": "ac34e590663937b0c8f296cb072a32d15363f970bc3f366bd047c85113691445",
-      "size_bytes": 16130041
+      "name": "hermitix-twin-v0.4.4-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.4.4/hermitix-twin-v0.4.4-win64-portable.zip",
+      "sha256": "de989609fc95dc7fe6153cfd68ca668f850219f39301c3f2c2bd88ae89f1e2cf",
+      "size_bytes": 16132943
     }
   ]
 }
