@@ -16,7 +16,8 @@
 //! （FFmpeg/GStreamer 接入），当前自动回退 JPEG 软编路径。
 //!
 //! 已知简化：标量 RGB↔NV12（性能债，后续 SSE/AVX——GPU 纹理路径不经此路）；
-//! GOP 默认每帧关键帧（原型无重传的最稳选择），`set_keyframe_interval` 可调。
+//! GOP 默认约 1 秒关键帧（v0.4.2：0 秒=每帧 IDR 是旧默认，见
+//! DEFAULT_KEYFRAME_INTERL；`set_keyframe_interval` 可调）。
 
 use super::annexb;
 use super::decoder::VideoDecoder;
@@ -53,8 +54,9 @@ const DEFAULT_FPS: u32 = 30;
 const DEFAULT_BITRATE_KBPS: u32 = 0;
 /// 解码器默认 100ns 时间戳步进。
 const DEFAULT_FRAME_DURATION_100NS: i64 = 10_000_000 / DEFAULT_FPS as i64;
-/// GOP 关键帧间隔默认 1 = 每帧 IDR（原型无重传的最稳选择；可用 set_keyframe_interval 调大）。
-const DEFAULT_KEYFRAME_INTERVAL: u64 = 1;
+/// GOP 关键帧间隔默认 30 帧 = 30fps 下约 1 秒（v0.4.2：v0.4.1 及以前为
+/// 1 = 每帧 IDR，原生高分辨率下码率浪费大；用 set_keyframe_interval 调回 1）。
+const DEFAULT_KEYFRAME_INTERVAL: u64 = 30;
 
 fn clamp_fps(fps: u32) -> u32 {
     fps.clamp(1, 240)
@@ -372,7 +374,9 @@ impl H264Encoder {
         self.pending_keyframe = true;
     }
 
-    /// 设置 GOP 关键帧间隔（帧）。1 = 每帧 IDR（默认，原型无重传的最稳选择）。
+    /// 设置 GOP 关键帧间隔（帧）。1 = 每帧 IDR（旧默认，无重传链路上最稳）；
+    /// 默认 30（30fps 约 1 秒）——一个关键帧的帧内编码约等于 3～5 个 P 帧，
+    /// 每帧 IDR 会把 30% 以上码率预算耗在帧内编码上。
     pub fn set_keyframe_interval(&mut self, frames: u64) {
         self.keyframe_interval = frames.max(1);
     }
@@ -604,6 +608,11 @@ impl VideoEncoder for H264Encoder {
 
     fn name(&self) -> String {
         format!("H.264（{}）", self.name)
+    }
+
+    fn set_keyframe_interval(&mut self, frames: u64) {
+        // 显式走固有方法（trait 方法与固有方法同名，避开递归歧义）。
+        H264Encoder::set_keyframe_interval(self, frames);
     }
 }
 

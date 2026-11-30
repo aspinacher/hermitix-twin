@@ -3825,6 +3825,30 @@ fn build_settings_page(app: &AppRef) -> Box {
         });
     }
 
+    // GOP 关键帧间隔（v0.4.2）：每帧 IDR 是旧默认（最稳但码率高），
+    // 约 1 秒 GOP 在局域网丢包极少场景下是码率与劣化时长的平衡点。
+    let keyframe_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("0", "每帧 IDR（最稳，码率最高）"),
+        ("1", "约 1 秒（默认）"),
+        ("2", "约 2 秒"),
+        ("3", "约 3 秒"),
+    ] {
+        keyframe_combo.append(Some(id), label);
+    }
+    keyframe_combo.set_active_id(Some(match cfg.keyframe_secs {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        _ => "1",
+    }));
+    keyframe_combo.set_tooltip_text(Some(
+        "H.264 关键帧间隔（按当前帧率换算）：间隔内丢包劣化最多持续该时长；\
+         JPEG 回退逐帧独立编码，此项不生效",
+    ));
+    setting_row(&form, "关键帧间隔（GOP）", &keyframe_combo);
+
     // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
     let audio_check = CheckButton::with_label("共享/播放音频");
     audio_check.set_active(cfg.audio_enabled);
@@ -4091,6 +4115,12 @@ form.append(&log_area_check);
                         .map_err(|_| "码率档位无效".to_string())?,
                     None => return Err("请选择码率".into()),
                 };
+                let keyframe_secs = match keyframe_combo.active_id().as_deref() {
+                    Some(value) => value
+                        .parse::<u32>()
+                        .map_err(|_| "关键帧档位无效".to_string())?,
+                    None => return Err("请选择关键帧间隔".into()),
+                };
                 let buffer = keymap_view.buffer();
                 let keymap =
                     parse_keymap(&buffer.text(&buffer.start_iter(), &buffer.end_iter(), false))?;
@@ -4126,6 +4156,7 @@ form.append(&log_area_check);
                     cfg.fps = fps;
                     cfg.jpeg_quality = quality_scale.value().round() as u8;
                     cfg.bitrate_kbps = bitrate_kbps;
+                    cfg.keyframe_secs = keyframe_secs;
                     cfg.keymap = keymap;
                     cfg.audio_enabled = audio_check.is_active();
                     cfg.auto_discover = disc_check.is_active();

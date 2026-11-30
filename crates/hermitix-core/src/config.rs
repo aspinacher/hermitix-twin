@@ -64,6 +64,13 @@ pub struct Config {
     /// H.264 码率（kbps）；0 表示按分辨率与画质自动估算。
     #[serde(default)]
     pub bitrate_kbps: u32,
+    /// GOP 关键帧间隔（秒）：0 = 每帧 IDR（v0.4.1 及以前的默认行为，
+    /// 无重传链路上最稳但码率偏高），1 = 约 1 秒一个关键帧（默认，
+    /// 1080p 下省约三成码率；丢包劣化最多持续 1 秒），2 = 约 2 秒。
+    /// 实际帧数 = 秒 × fps（见 runtime::keyframe_interval_frames）。
+    /// JPEG 回退逐帧独立编码，此设置不生效。
+    #[serde(default = "default_keyframe_secs")]
+    pub keyframe_secs: u32,
     /// 关闭主窗口时隐藏到任务栏而非退出；菜单「退出」始终真正退出。
     #[serde(default = "default_minimize_on_close")]
     pub minimize_on_close: bool,
@@ -128,6 +135,9 @@ fn default_jitter_ms() -> u32 {
 fn default_stream_width() -> u32 {
     0
 }
+fn default_keyframe_secs() -> u32 {
+    crate::consts::DEFAULT_KEYFRAME_SECS
+}
 fn default_minimize_on_close() -> bool {
     true
 }
@@ -171,6 +181,7 @@ impl Default for Config {
             stream_width: default_stream_width(),
             stream_height: 0,
             bitrate_kbps: 0,
+            keyframe_secs: default_keyframe_secs(),
             minimize_on_close: default_minimize_on_close(),
             minimize_to_tray: default_minimize_to_tray(),
             log_panel_height: default_log_panel_height(),
@@ -311,6 +322,19 @@ mod tests {
         let cfg = Config { log_area_visible: true, ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert!(decoded.log_area_visible);
+    }
+
+    #[test]
+    fn keyframe_secs_roundtrip_and_default_one_second() {
+        // v0.4.2：GOP 默认约 1 秒；旧配置 JSON 缺字段经 serde default 自动获得。
+        assert_eq!(Config::default().keyframe_secs, 1);
+        let cfg = Config { keyframe_secs: 0, ..Default::default() };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.keyframe_secs, 0, "0 = 每帧 IDR（旧行为）可显式保留");
+        // 无 keyframe_secs 字段的旧 JSON → 反序列化得到默认 1。
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.keyframe_secs, 1);
     }
 
     #[test]

@@ -22,6 +22,11 @@ pub const DEFAULT_FPS: u32 = 30;
 /// 默认画质（0-100；v0.4.0.1：72 → 80。同时驱动 JPEG 回退编码与
 /// H.264 自动码率估算（w*h*4*quality/80），80 档 1080p ≈ 8.3 Mbps）。
 pub const DEFAULT_JPEG_QUALITY: u8 = 80;
+/// 默认 GOP 关键帧间隔（秒）：1 = 约 1 秒一个关键帧（v0.4.2 起从「每帧
+/// IDR」调整——每帧 IDR 在原生 1080p/30fps 下把 30% 以上预算耗在帧内编码上，
+/// 1 秒 GOP 是局域网串流的行业基线；0 = 每帧 IDR（旧行为，设置页可切回）。
+/// 换算帧数 = 秒 × fps（runtime::keyframe_interval_frames）。
+pub const DEFAULT_KEYFRAME_SECS: u32 = 1;
 /// 设备发现广播间隔（毫秒）。
 pub const DISCOVERY_INTERVAL_MS: u64 = 3000;
 /// 设备超时：超过该时长未收到广播视为离线（毫秒）。

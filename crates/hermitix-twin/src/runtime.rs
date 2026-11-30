@@ -253,6 +253,9 @@ pub struct VideoSettings {
     pub fps: u32,
     pub quality: u8,
     pub bitrate_kbps: u32,
+    /// GOP 关键帧间隔（秒）：0 = 每帧 IDR，1（默认）= 约 1 秒，2 = 约 2 秒。
+    /// 换算帧数 = 秒 × fps（keyframe_interval_frames）；JPEG 回退不适用。
+    pub keyframe_secs: u32,
 }
 
 impl Default for VideoSettings {
@@ -268,6 +271,7 @@ impl Default for VideoSettings {
             fps: consts::DEFAULT_FPS,
             quality: consts::DEFAULT_JPEG_QUALITY,
             bitrate_kbps: 0,
+            keyframe_secs: consts::DEFAULT_KEYFRAME_SECS,
         }
     }
 }
@@ -283,6 +287,7 @@ impl From<&Config> for VideoSettings {
             fps: cfg.fps,
             quality: cfg.jpeg_quality,
             bitrate_kbps: cfg.bitrate_kbps,
+            keyframe_secs: cfg.keyframe_secs,
         }
     }
 }
@@ -1021,6 +1026,18 @@ fn settings_changed(shared: &Arc<Mutex<VideoSettings>>, applied: &VideoSettings)
         .unwrap_or(true)
 }
 
+/// GOP 关键帧间隔（秒）→ 帧数：0 秒 = 每帧 IDR（1 帧），否则 秒 × fps。
+/// 供 H.264 编码器按秒配置在任意帧率下都得到约 N 秒的 GOP。
+pub fn keyframe_interval_frames(keyframe_secs: u32, fps: u32) -> u64 {
+    if keyframe_secs == 0 {
+        1
+    } else {
+        (keyframe_secs as u64)
+            .saturating_mul(fps.max(1) as u64)
+            .max(1)
+    }
+}
+
 /// GPU 失败分类（异常回退治理的核心）：区分「环境性失败」（会话/驱动层面，
 /// 可自动恢复）与「永久失败」（配置/硬件层面，需人工介入）。
 ///
@@ -1222,6 +1239,10 @@ fn try_gpu_pipe(
     let mut encoder = H264Encoder::new(settings.quality)?;
     encoder.set_fps(settings.fps);
     encoder.set_bitrate_kbps(settings.bitrate_kbps);
+    encoder.set_keyframe_interval(keyframe_interval_frames(
+        settings.keyframe_secs,
+        settings.fps,
+    ));
     let mut pipe = HostGpu::start(
         encoder,
         settings,
@@ -1411,6 +1432,10 @@ fn host_cpu_loop(
     let mut capturer = Capturer::new_for(settings.quality, settings.monitor_index)?;
     let mut encoder =
         auto_encoder_with_settings(settings.quality, settings.fps, settings.bitrate_kbps);
+    encoder.set_keyframe_interval(keyframe_interval_frames(
+        settings.keyframe_secs,
+        settings.fps,
+    ));
     let mut encoder_started = Instant::now();
     let mut encoder_has_output = false;
     let mut sender = SecureFrameSender::shared(socket, ctx);
@@ -2405,6 +2430,7 @@ mod tests {
         assert_eq!(s.fps, 30);
         assert_eq!(s.quality, 80);
         assert_eq!(s.bitrate_kbps, 0, "码率 0 = 按分辨率与画质自动估算");
+        assert_eq!(s.keyframe_secs, 1, "GOP 默认约 1 秒（v0.4.2 起不再每帧 IDR）");
         // 原生语义：任何尺寸都按原样（偶数对齐后）输出，不放宽也不缩窄。
         assert_eq!(target_size_for(1920, 1080, &s), (1920, 1080));
         assert_eq!(target_size_for(3840, 2160, &s), (3840, 2160));
@@ -2415,6 +2441,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(target_size_for(1920, 1080, &scaled), (1280, 720));
+    }
+
+    /// v0.4.2 GOP 间隔换算：秒 × fps；0 秒 = 每帧 IDR；fps 缺省钳 1。
+    #[test]
+    fn keyframe_interval_frames_maps_seconds_to_frames() {
+        assert_eq!(keyframe_interval_frames(0, 30), 1, "0 秒 = 每帧 IDR");
+        assert_eq!(keyframe_interval_frames(1, 30), 30);
+        assert_eq!(keyframe_interval_frames(2, 60), 120);
+        assert_eq!(keyframe_interval_frames(1, 0), 1, "fps 0 钳成 1，间隔至少 1 帧");
+        assert_eq!(keyframe_interval_frames(3, 15), 45);
     }
 
     /// v0.4.0「刷新配对码」：规范化函数是显示与校验的唯一标准——
@@ -2921,6 +2957,7 @@ mod tests {
             fps: 15,
             quality: 75,
             bitrate_kbps: 2000,
+            keyframe_secs: 1,
         });
         let (_, _, rw, rh) = next_ui_frame(
             &client_rx,

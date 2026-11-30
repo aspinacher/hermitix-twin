@@ -13,6 +13,10 @@ pub trait VideoEncoder {
 
     /// 编码器名称（日志/UI）。
     fn name(&self) -> String;
+
+    /// GOP 关键帧间隔（帧）：1 = 每帧 IDR。H.264 生效；JPEG 逐帧独立
+    /// 编码无 GOP 概念，忽略此设置。
+    fn set_keyframe_interval(&mut self, _frames: u64) {}
 }
 
 /// JPEG 编码（软编回退路径）。
