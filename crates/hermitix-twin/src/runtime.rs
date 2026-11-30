@@ -68,6 +68,10 @@ pub enum UiMessage {
     Pin(String),
     /// 每秒流统计快照（统计面板数据源）。
     Stats(StreamStats),
+    /// Host 推送侧每秒诊断行（v0.4.0.1 修复引入）：只进日志面板，
+    /// **不刷新远程协助页状态行**——状态行保留「已连接 xx」摘要，
+    /// fps/码率由 host_stats 标签展示（Stats 的同源数据）。
+    HostTick(String),
     /// 音频子系统状态文本（就绪 / 不可用 / 静音）。
     AudioStatus(String),
     /// Client 音频抖动缓冲水位（毫秒）。
@@ -257,7 +261,9 @@ impl Default for VideoSettings {
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
             monitor_index: 0,
-            stream_width: 1280,
+            // v0.4.0.1：默认流宽 1280 → 0（原生分辨率）。1080p/2K/4K 显示器
+            // 不再被统一降采样——糊画面的最大单一根因。
+            stream_width: 0,
             stream_height: 0,
             fps: consts::DEFAULT_FPS,
             quality: consts::DEFAULT_JPEG_QUALITY,
@@ -1868,11 +1874,14 @@ fn capture_cpu_frame(
     }
     let image = image::RgbaImage::from_raw(w, h, bytes)
         .ok_or_else(|| HermitixError::Capture("捕获 RGBA 缓冲尺寸异常".into()))?;
+    // v0.4.0.1：Nearest → Triangle（双线性）。最近邻在 1080p→1280 这类
+    // 非整数倍降采样下产生锯齿/闪烁文本边缘，是「糊」的第二根因；
+    // 双线性开销在 30fps 预算内可忽略，文字锐度可感知提升。
     let resized = image::imageops::resize(
         &image,
         target.0,
         target.1,
-        image::imageops::FilterType::Nearest,
+        image::imageops::FilterType::Triangle,
     );
     Ok((resized.into_raw(), target.0, target.1))
 }
@@ -1919,7 +1928,8 @@ impl HostTicker {
             chunks: self.chunks,
             ..Default::default()
         }));
-        let _ = tx.send_blocking(UiMessage::Status(format!(
+        // 诊断行走 HostTick 而非 Status：UI 只写日志面板，不刷状态行摘要。
+        let _ = tx.send_blocking(UiMessage::HostTick(format!(
             "Host 加密推送 {:.1} fps（帧 #{fid}，分片 {}/s）",
             self.frames as f64 / secs,
             self.chunks
@@ -2133,6 +2143,13 @@ fn run_client_frames(
                             frames = 0;
                             lost = 0;
                             bytes = 0;
+                        }
+                        // 停机前最后一道闸（v0.4.0.1）：帧已解码完成但停机标志
+                        // 可能在此刻才被置位——不再把画面推给已停的 UI 通道。
+                        // 否则 stop() 返回后通道里会残留一帧「合法在途帧」，
+                        // 被停机语义误判为持续产出。
+                        if stop.load(Ordering::Relaxed) {
+                            return Ok(());
                         }
                         let _ = tx.send_blocking(UiMessage::Frame(fid, bgra, w, h));
                     }
@@ -2371,6 +2388,28 @@ fn run_client_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.4.0.1 清晰度/卡顿默认值回归：原生流宽（不降采样）+ 30fps + 画质 80。
+    /// 这三项是被用户实测「糊/卡」逼出来的默认值修正，防止未来被无意改回。
+    #[test]
+    fn default_settings_favor_clarity_and_smoothness() {
+        let s = VideoSettings::default();
+        assert_eq!(s.stream_width, 0, "默认必须原生分辨率（1080p+ 不再降到 1280）");
+        assert_eq!(s.stream_height, 0);
+        assert_eq!(s.fps, 30);
+        assert_eq!(s.quality, 80);
+        assert_eq!(s.bitrate_kbps, 0, "码率 0 = 按分辨率与画质自动估算");
+        // 原生语义：任何尺寸都按原样（偶数对齐后）输出，不放宽也不缩窄。
+        assert_eq!(target_size_for(1920, 1080, &s), (1920, 1080));
+        assert_eq!(target_size_for(3840, 2160, &s), (3840, 2160));
+        assert_eq!(target_size_for(1280, 800, &s), (1280, 800));
+        // 旧版 1280 缩窄档仍在（低带宽可手动选）：
+        let scaled = VideoSettings {
+            stream_width: 1280,
+            ..Default::default()
+        };
+        assert_eq!(target_size_for(1920, 1080, &scaled), (1280, 720));
+    }
 
     /// v0.4.0「刷新配对码」：规范化函数是显示与校验的唯一标准——
     /// 恰 6 位 ASCII 数字（容忍首尾空白）才接受；其余长度/字符一律拒绝。
@@ -2993,6 +3032,9 @@ mod tests {
         eprintln!("Runtime 自动重连闭环：重连后恢复 {rw}x{rh} 画面");
 
         // 手动断开：stop 后不得再有画面或重连阶段产出。
+        // 先排空停机前会话仍在产出的积压帧（那是合法的在途帧，不是泄漏），
+        // 再 stop（join 全部线程 → 通道自此冻结），停机后的残留才等于泄漏。
+        while client_rx.try_recv().is_ok() {}
         client.stop();
         let mut saw_frame_after_stop = false;
         let mut saw_reconnect_after_stop = false;

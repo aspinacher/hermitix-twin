@@ -1905,6 +1905,11 @@ fn set_log_area_visible(&self, visible: bool) {
                 );
                 self.on_failed(kind, &m)
             }
+            // v0.4.0.1 修复：Host 每秒 fps 诊断行只进日志面板，不再覆盖
+            // ra_host_status 的「已连接 xx」会话摘要（stats 标签已同源展示）。
+            UiMessage::HostTick(s) => {
+                logsink::push_ui(LogLevel::Info, &s);
+            }
             UiMessage::Status(s) => {
                 logsink::push_ui(LogLevel::Info, &s);
                 if self.page.get() == PAGE_WATCH {
@@ -3705,13 +3710,15 @@ fn build_settings_page(app: &AppRef) -> Box {
         });
     }
 
+    // v0.4.0.1：默认输出改为「原生分辨率」（原默认 1280 宽会把任何显示器
+    // 降采样，是糊画面主因）；低带宽用户仍可显式选 1280 等比缩放档。
     let resolution_combo = ComboBoxText::new();
     for (id, label) in [
-        ("scaled", "1280 宽 · 等比缩放（默认）"),
+        ("native", "原生分辨率（默认）"),
         ("720p", "1280 × 720"),
         ("1080p", "1920 × 1080"),
         ("1440p", "2560 × 1440"),
-        ("native", "原生分辨率"),
+        ("scaled", "1280 宽 · 等比缩放"),
         ("custom", "自定义分辨率"),
     ] {
         resolution_combo.append(Some(id), label);
@@ -3747,9 +3754,10 @@ fn build_settings_page(app: &AppRef) -> Box {
 
     let fps_combo = ComboBoxText::new();
     for (id, label) in [
+        // v0.4.0.1：默认帧率 20 → 30（跟手性；20 档保留给低配/省电选择）。
         ("15", "15 fps"),
-        ("20", "20 fps（默认）"),
-        ("30", "30 fps"),
+        ("20", "20 fps"),
+        ("30", "30 fps（默认）"),
         ("60", "60 fps"),
         ("120", "120 fps"),
         ("custom", "自定义帧率"),

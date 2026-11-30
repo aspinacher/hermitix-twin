@@ -16,10 +16,12 @@ pub const SECURE_MAGIC: [u8; 4] = *b"HXS1";
 pub const CHUNK_PAYLOAD_MAX: usize = 1400;
 /// 视频帧头长度：magic(4) + frame_id(u64) + idx(u16) + total(u16) + len(u16) = 18。
 pub const FRAME_HEADER_LEN: usize = 18;
-/// 默认目标帧率。
-pub const DEFAULT_FPS: u32 = 20;
-/// 默认 JPEG 编码质量（0-100）。
-pub const DEFAULT_JPEG_QUALITY: u8 = 72;
+/// 默认目标帧率（v0.4.0.1：20 → 30；30 是串流跟手性的行业保底值，
+/// CPU 采集路径在 1080p 下仍有足够余量，卡顿用户可在设置页调回 15/20）。
+pub const DEFAULT_FPS: u32 = 30;
+/// 默认画质（0-100；v0.4.0.1：72 → 80。同时驱动 JPEG 回退编码与
+/// H.264 自动码率估算（w*h*4*quality/80），80 档 1080p ≈ 8.3 Mbps）。
+pub const DEFAULT_JPEG_QUALITY: u8 = 80;
 /// 设备发现广播间隔（毫秒）。
 pub const DISCOVERY_INTERVAL_MS: u64 = 3000;
 /// 设备超时：超过该时长未收到广播视为离线（毫秒）。

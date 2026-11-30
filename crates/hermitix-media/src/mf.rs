@@ -47,8 +47,8 @@ use windows::Win32::System::Com::{
 };
 use windows::core::Interface;
 
-/// 默认帧率（与 consts::DEFAULT_FPS 对齐）。
-const DEFAULT_FPS: u32 = 20;
+/// 默认帧率（与 consts::DEFAULT_FPS 对齐；v0.4.0.1 起 30）。
+const DEFAULT_FPS: u32 = 30;
 /// 默认码率：0 = 沿用分辨率与质量的自动估算。
 const DEFAULT_BITRATE_KBPS: u32 = 0;
 /// 解码器默认 100ns 时间戳步进。
@@ -1115,10 +1115,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_encoding_settings_match_legacy_behavior() {
-        assert_eq!(DEFAULT_FPS, 20);
+    fn default_encoding_settings_match_current_behavior() {
+        // v0.4.0.1：默认帧率 20 → 30（跟手性），其余沿用估算语义。
+        assert_eq!(DEFAULT_FPS, 30);
         assert_eq!(DEFAULT_BITRATE_KBPS, 0);
-        assert_eq!(frame_duration_100ns(DEFAULT_FPS), 500_000);
+        assert_eq!(frame_duration_100ns(DEFAULT_FPS), 333_333);
         assert_eq!(bitrate_bps(1280, 720, 80, DEFAULT_BITRATE_KBPS), 3_686_400);
         assert_eq!(bitrate_bps(320, 240, 80, DEFAULT_BITRATE_KBPS), 1_000_000);
     }

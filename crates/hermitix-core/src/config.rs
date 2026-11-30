@@ -53,7 +53,9 @@ pub struct Config {
     /// 0 = 第一块，通常为主显示器）。主机推流源，越界时运行时回退第一块。
     #[serde(default)]
     pub capture_monitor: u32,
-    /// 输出宽度；1280 沿用旧版行为，0 表示原生尺寸。
+    /// 输出宽度；v0.4.0.1 起默认 0 = 原生分辨率（清晰度优先，不再把
+    /// 1080p/2K/4K 显示器统一降采样到 1280 宽）；1280 为旧版等比缩窄行为，
+    /// 低带宽场景仍可在设置页显式选择。
     #[serde(default = "default_stream_width")]
     pub stream_width: u32,
     /// 输出高度；0 表示按宽度等比缩放，非 0 时输出精确宽×高。
@@ -121,8 +123,10 @@ fn default_single_instance() -> bool {
 fn default_jitter_ms() -> u32 {
     30
 }
+/// v0.4.0.1：默认输出宽度 1280 → 0（原生分辨率）。任何显示器都不再被
+/// 强制缩到 1280 宽——这是「画面糊」的最大单一根因。
 fn default_stream_width() -> u32 {
-    1280
+    0
 }
 fn default_minimize_on_close() -> bool {
     true
@@ -257,7 +261,9 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.capture_backend, CaptureBackend::Cpu);
         assert_eq!(cfg.capture_monitor, 0);
-        assert_eq!(cfg.stream_width, 1280);
+        // v0.4.0.1：缺省流宽从 1280 改为 0（原生分辨率）——旧配置（JSON 里
+        // 没有 stream_width 字段）升级后自动获得原生清晰度，无需手动改设置。
+        assert_eq!(cfg.stream_width, 0);
         assert_eq!(cfg.stream_height, 0);
         assert_eq!(cfg.bitrate_kbps, 0);
         assert!(cfg.minimize_on_close);
