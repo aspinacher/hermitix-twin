@@ -278,6 +278,12 @@ struct App {
     /// 「远程协助他人」下拉候选签名（device_combo_signature 上次值）：
     /// 3s 发现刷新时签名未变则跳过重建，避免开展中的下拉被抽换。
     ra_combo_sig: RefCell<String>,
+    /// 互信列表重建签名：3s 发现刷新内容未变则跳过整表重建（防行闪烁与焦点丢失）。
+    trusted_sig: RefCell<String>,
+    /// 信任库文件缓存（mtime, len, 解析出的基础条目）：文件未变不重读磁盘。
+    trust_cache: RefCell<Option<(Option<std::time::SystemTime>, u64, Vec<TrustedEntry>)>>,
+    /// 在线主机列表重建签名：设备集未变跳过重建（同上，防闪烁）。
+    dev_list_sig: RefCell<String>,
     /// 设置页错误标签弱引用：进入设置页时清空上次遗留错误（页面态常驻，
     /// 不关窗就不会自清，残留错误会误导用户）。
     set_error_label: RefCell<Option<glib::WeakRef<Label>>>,
@@ -595,6 +601,9 @@ pub fn build(app: &Application, config: Config) {
         nav_syncing: Cell::new(false),
         dev_syncing: Cell::new(false),
         ra_combo_sig: RefCell::new(String::new()),
+        trusted_sig: RefCell::new(String::new()),
+        trust_cache: RefCell::new(None),
+        dev_list_sig: RefCell::new(String::new()),
         set_error_label: RefCell::new(None),
 
         watch_title: Label::new(None),
@@ -1422,9 +1431,19 @@ fn set_log_area_visible(&self, visible: bool) {
         let ip = local_ip()
             .map(|v| v.to_string())
             .unwrap_or_else(|| "127.0.0.1".into());
+        // 设备名兜底：用户手工把 config.json 改空（或历史配置为空）时，
+        // 不能广播空名——对端列表会显示空白行。回退 hermitix-<pid> 与保存兜底一致。
+        let device_name = {
+            let name = self.config.borrow().device_name.trim().to_string();
+            if name.is_empty() {
+                format!("hermitix-{}", std::process::id())
+            } else {
+                name
+            }
+        };
         let device = DeviceInfo {
             id: format!("host-{}", std::process::id()),
-            name: self.config.borrow().device_name.clone(),
+            name: device_name.clone(),
             addr: ip.clone(),
             port: self.config.borrow().port,
             caps: "role=host".into(),
@@ -1451,7 +1470,7 @@ fn set_log_area_visible(&self, visible: bool) {
                         self.ra_host_switch.set_active(true);
                         self.ra_host_code.set_visible(true);
                         self.ra_host_ident
-                            .set_text(&format!("{} · {}:{}", self.config.borrow().device_name, ip, self.config.borrow().port));
+                            .set_text(&format!("{} · {}:{}", device_name, ip, self.config.borrow().port));
                         self.ra_host_pin.set_text(&pin);
                         self.ra_host_status.set_text("共享服务已开启，等待客户端连接…");
                         self.ra_host_stop.set_sensitive(true);
@@ -2465,7 +2484,9 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
 /// （TOFU 信任库 + 登录授权记录），行点击直接发起连接（预填 + 聚焦配对码，
 /// PIN 每个会话由主机新生成、绝不复用旧码——安全模型不变）；
 /// 次级区 = 局域网在线主机（mDNS 发现），选中预填并跳远程协助页。
-fn build_devices_page(app: &AppRef) -> Box {
+/// 矮窗口（或内容变高）时整页可滚动，避免互信列表/在线主机区溢出窗口外——
+/// 与远程协助页同构（外层 ScrolledWindow，内层列表各自有界）。
+fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     let page = Box::new(Orientation::Vertical, 10);
     page.set_margin_start(20);
     page.set_margin_end(20);
@@ -2588,7 +2609,11 @@ fn build_devices_page(app: &AppRef) -> Box {
             }
         });
     }
-    page
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&page));
+    scroll.set_vexpand(true);
+    scroll.set_hexpand(true);
+    scroll.into()
 }
 
 // ---------------------------------------------------------------- P4 观看页
@@ -2944,6 +2969,17 @@ fn loopback_entry_visible() -> bool {
     })
 }
 
+/// 设备页在线主机列表签名（纯函数）：id/名称/地址的有序拼接。
+/// 不含 last_seen（mDNS 每轮都变）——3s 刷新签名未变即跳过整表重建。
+fn device_list_signature(devices: &[DeviceInfo]) -> String {
+    let mut keyed: Vec<String> = devices
+        .iter()
+        .map(|d| format!("{}|{}|{}", d.id, d.name, d.addr))
+        .collect();
+    keyed.sort();
+    keyed.join(",")
+}
+
 /// 远程协助页「远程协助他人」下拉候选签名（纯函数，单测覆盖）：
 /// 在线主机（addr 键）+ 互信未在线设备（trusted:name 键）的有序拼接。
 /// 刷新（每 3s）只在签名变化时重建下拉内容——避免弹窗开展中被抽换。
@@ -3003,16 +3039,39 @@ fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[Trusted
 /// 按名去重（同一设备既 TOFU 互信又有授权记录时并行列账号）；
 /// 在线态按当前发现列表名匹配标注。行数据镜像到 trusted_snapshots 供点击取用。
 fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
-    let mut entries: Vec<TrustedEntry> = TrustStore::load()
-        .entries()
-        .into_iter()
-        .map(|(fp, t)| TrustedEntry {
-            name: t.name,
-            fingerprint: fp,
-            user: None,
-            first_seen: t.first_seen,
-        })
-        .collect();
+    // 信任库文件未变（mtime + 长度）时复用缓存：3s 发现刷新不应每轮重读磁盘。
+    let file_stat = std::fs::metadata(TrustStore::path())
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    let mut entries: Vec<TrustedEntry> = {
+        let cache = app.trust_cache.borrow().clone();
+        let cache_hit = matches!(
+            (&file_stat, &cache),
+            (
+                Some((Some(mtime), len)),
+                Some((Some(cached_mtime), cached_len, cached))
+            ) if mtime == cached_mtime && len == cached_len
+        );
+        if cache_hit {
+            cache.map(|c| c.2).unwrap_or_default()
+        } else {
+            let fresh: Vec<TrustedEntry> = TrustStore::load()
+                .entries()
+                .into_iter()
+                .map(|(fp, t)| TrustedEntry {
+                    name: t.name,
+                    fingerprint: fp,
+                    user: None,
+                    first_seen: t.first_seen,
+                })
+                .collect();
+            // 只有取到文件元数据时才写缓存（None 时下轮继续尝试读盘）。
+            if let Some((mtime, len)) = &file_stat {
+                *app.trust_cache.borrow_mut() = Some((*mtime, *len, fresh.clone()));
+            }
+            fresh
+        }
+    };
     // 授权记录按设备名并进去重（账号来自凭证登录授权；授权记录无指纹）。
     for auth in app.config.borrow().trusted_auth.iter() {
         if let Some(e) = entries.iter_mut().find(|e| e.name == auth.device) {
@@ -3029,12 +3088,33 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         }
     }
     // 最近互信在前（desc）；时间戳相同（同毫秒批量写入）时按名称稳定 tiebreak，
-// 否则 3s 发现刷新会让互信列表在两行之间反复跳动（「凭证授权」指纹同串更需稳定）。
+    // 否则 3s 发现刷新会让互信列表在两行之间反复跳动（「凭证授权」指纹同串更需稳定）。
     entries.sort_by(|a, b| {
         b.first_seen
             .cmp(&a.first_seen)
             .then_with(|| a.name.cmp(&b.name))
     });
+    // 签名（内容 + 在线态）未变 → 跳过整表重建：3s 刷新不重排行，
+    // 行内焦点/选中不丢，也不再闪一下（snapshots 与上轮一致，无需重写）。
+    let online: std::collections::BTreeSet<&str> =
+        devices.iter().map(|d| d.name.as_str()).collect();
+    let signature = entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{}|{}|{}|{}",
+                e.name,
+                e.fingerprint,
+                e.user.as_deref().unwrap_or(""),
+                online.contains(e.name.as_str())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if *app.trusted_sig.borrow() == signature {
+        return;
+    }
+    *app.trusted_sig.borrow_mut() = signature;
     *app.trusted_snapshots.borrow_mut() = entries.clone();
 
     while let Some(child) = app.trusted_list.first_child() {
@@ -3111,9 +3191,17 @@ fn refresh_devices(app: &App) {
     // 远程协助页「局域网内发现 N 台主机」提示（与设备页同源）。
     app.ra_dev_count
         .set_text(&format!("局域网内发现 {} 台主机", devices.len()));
-    // v0.4.0：互信设备列表与协助下拉随发现刷新一并重建（下拉带签名防抖）。
+    // v0.4.0：互信设备列表与协助下拉随发现刷新一并重建（各自带签名防抖）。
     rebuild_trusted_list(app, &devices);
     rebuild_ra_device_combo(app, &devices, &app.trusted_snapshots.borrow());
+    // 设备集签名未变（不含 last_seen：mDNS 每轮都会变）：整表跳过重建——
+    // 3s 定时刷新只改计数文本，行与选中态原样保留（防闪烁、防焦点丢失、
+    // 防用户点选瞬间被抽换）。选中态本就与上轮一致，无需按 id 重放。
+    let devices_sig = device_list_signature(&devices);
+    if *app.dev_list_sig.borrow() == devices_sig {
+        return;
+    }
+    app.dev_list_sig.borrow_mut().clone_from(&devices_sig);
     // 记住当前选中的设备 id：整表重建后按 id 恢复选中，不再跳回首行默认项。
     let selected_id = app.selected_host.borrow().as_ref().map(|d| d.id.clone());
     // 清掉已消失的旧条目（mdns-sd 的 Remove 事件由 poll 内部处理）。
@@ -4699,6 +4787,22 @@ mod tests {
         // 同候选、显示名变化（用户改了设备名）不触发重建——id 才是候选键。
         let renamed = vec![mk_device("mdns-A", "改了名")];
         assert_eq!(device_combo_signature(&renamed, &trusted_offline("旧笔记本")), sig1);
+    }
+
+    #[test]
+    fn device_list_signature_ignores_order_and_last_seen() {
+        // 设备页整表重建签名：mDNS 顺序波动与每轮 last_seen 变化都不应触发
+        // 重建（否则 3s 刷新整表闪烁、点选瞬间被抽换）；设备进出必须变签名。
+        let mut a = mk_device("mdns-A", "主机A");
+        a.last_seen = 100;
+        let mut b = mk_device("mdns-B", "主机B");
+        b.last_seen = 200;
+        let sig_ab = device_list_signature(&[a.clone(), b.clone()]);
+        assert_eq!(device_list_signature(&[b.clone(), a.clone()]), sig_ab);
+        let mut a_tick = a.clone();
+        a_tick.last_seen = 999; // mDNS 每轮 last_seen 都会变
+        assert_eq!(device_list_signature(&[a_tick, b.clone()]), sig_ab);
+        assert_ne!(device_list_signature(&[a]), sig_ab);
     }
 
     #[test]
