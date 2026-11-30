@@ -133,18 +133,35 @@ pub fn untrust(&mut self, device_id: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hermitix_core::paths::DATA_DIR_ENV;
 
     fn pubkey(seed: u8) -> [u8; 32] { [seed; 32] }
 
+    // 2026-11-30 「客厅主机」预置数据事故修复：旧版状态机单测直接调
+    // trust()/untrust()，save() 落到了**真实** trust.json（测试二进制
+    // current_exe() 的父目录），dev-1/「客厅主机」被复制传播到
+    // target/debug、target/release、dist bundle 与 ~/.config 旧版迁移源，
+    // 最终出现在用户设备页。修复约定：
+    // ① 状态机/枚举类断言一律内存构造（serde_json::from_str，同 IT-10 模式）；
+    // ② 唯一需要落盘覆盖的持久化用例走 HERMITIX_DATA_DIR 隔离临时目录
+    //    （paths 总闸文档钦定的测试逃生门），用完恢复环境变量。
+    // 新增单测禁止再调用任何会写用户数据路径的 API。
+
     #[test]
     fn trust_check_new_then_trusted_then_changed() {
-        let mut store = TrustStore::default();
+        // 纯内存：无记录 → New；指纹匹配 → Trusted；指纹变化 → Changed。
         let k = pubkey(7);
-        assert_eq!(store.check("dev-1", &k), TrustCheck::New);
-        store.trust("dev-1", &k, "客厅主机").unwrap();
+        assert_eq!(TrustStore::default().check("dev-1", &k), TrustCheck::New);
+        let store: TrustStore = serde_json::from_str(&format!(
+            r#"{{"devices":{{"dev-1":{{"fingerprint":"{}","name":"自测主机","first_seen":0}}}}}}"#,
+            TrustStore::fingerprint(&k),
+        ))
+        .unwrap();
         assert_eq!(store.check("dev-1", &k), TrustCheck::Trusted);
-        let changed = store.check("dev-1", &pubkey(9));
-        assert!(matches!(changed, TrustCheck::Changed { .. }));
+        assert!(matches!(
+            store.check("dev-1", &pubkey(9)),
+            TrustCheck::Changed { .. }
+        ));
     }
 
     #[test]
@@ -156,23 +173,60 @@ mod tests {
 
     #[test]
     fn entries_returns_all_trusted_devices_sorted_by_first_seen() {
-        let mut store = TrustStore::default();
-        store.trust("dev-b", &pubkey(2), "主机B").unwrap();
-        store.trust("dev-a", &pubkey(1), "主机A").unwrap();
+        // 内存构造（不落盘）；时间戳取同值——同秒批量信任也按设备 ID tiebreak 稳定。
+        let store: TrustStore = serde_json::from_str(&format!(
+            r#"{{"devices":{{
+                "dev-b":{{"fingerprint":"{}","name":"主机B","first_seen":100}},
+                "dev-a":{{"fingerprint":"{}","name":"主机A","first_seen":100}}
+            }}}}"#,
+            TrustStore::fingerprint(&pubkey(2)),
+            TrustStore::fingerprint(&pubkey(1)),
+        ))
+        .unwrap();
         let entries = store.entries();
         assert_eq!(entries.len(), 2, "枚举应覆盖全部互信设备");
-        assert_eq!(entries[0].0, "dev-a", "应按首次信任时间升序");
+        assert_eq!(entries[0].0, "dev-a", "时间相同按设备 ID tiebreak 稳定排序");
         assert_eq!(entries[1].1.name, "主机B");
     }
 
     #[test]
-    fn untrust_removes_entry_and_unknown_is_noop() {
-        let mut store = TrustStore::default();
-        store.trust("dev-a", &pubkey(1), "主机A").unwrap();
-        assert!(store.untrust("dev-a").unwrap(), "存在的设备应删除成功");
-        assert_eq!(store.check("dev-a", &pubkey(1)), TrustCheck::New, "删除后按新设备处理");
-        assert!(!store.untrust("dev-a").unwrap(), "不存在的设备返回 false");
+    fn untrust_unknown_device_is_noop() {
+        // 未知设备：返回 false 且不写盘（成功路径的 save 由持久化用例覆盖）。
+        let mut store: TrustStore = serde_json::from_str(
+            r#"{"devices":{"dev-a":{"fingerprint":"aa","name":"主机A","first_seen":1}}}"#,
+        )
+        .unwrap();
         assert!(!store.untrust("不存在").unwrap(), "不存在的设备返回 false");
-        assert_eq!(store.entries().len(), 0);
+        assert_eq!(store.entries().len(), 1, "未命中不得改动信任库");
+    }
+
+    #[test]
+    fn persist_and_untrust_roundtrip_in_isolated_data_dir() {
+        // 唯一落盘用例：HERMITIX_DATA_DIR（paths 总闸钦定的测试逃生门）指到
+        // 临时目录，覆盖 trust→save→load 往返与 untrust 成功路径后恢复环境变量。
+        // 本用例是 hermitix-session 测试二进制内唯一触碰路径的测试，无并发读者。
+        let dir = std::env::temp_dir().join(format!(
+            "hermitix-trust-ut-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var(DATA_DIR_ENV, &dir);
+
+        let k = pubkey(7);
+        let mut store = TrustStore::default();
+        store.trust("dev-x", &k, "回环自测").unwrap();
+        let path = TrustStore::path();
+        assert!(path.starts_with(&dir), "必须写在隔离目录内: {path:?}");
+        assert!(path.is_file(), "trust 后应落盘");
+        let mut reloaded = TrustStore::load();
+        assert_eq!(reloaded.check("dev-x", &k), TrustCheck::Trusted, "save→load 往返一致");
+        assert!(reloaded.untrust("dev-x").unwrap(), "存在的设备应删除成功");
+        assert!(!reloaded.untrust("dev-x").unwrap(), "二次删除返回 false");
+        assert!(!reloaded.untrust("不存在").unwrap(), "未知设备返回 false");
+        assert_eq!(TrustStore::load().entries().len(), 0, "untrust 后落盘生效");
+
+        std::env::remove_var(DATA_DIR_ENV);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

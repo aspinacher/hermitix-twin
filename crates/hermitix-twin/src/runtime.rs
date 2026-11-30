@@ -2707,17 +2707,41 @@ mod tests {
         assert!(settings_changed(&shared, &applied));
     }
 
-    /// 将 TOFU 写入隔离到 target，避免测试改写真实用户信任库。
+    /// 将测试期的数据根（TOFU 信任库 / 配置 / 日志）整体隔离到
+    /// `target/runtime-ui-test-home/<pid-ms>`，避免测试改写真实用户数据。
+    /// 双保险：`HERMITIX_DATA_DIR` 指到隔离目录（v0.3.2 起 trust/config/日志
+    /// 全部走 paths 总闸改道），`USERPROFILE/HOME` 同指（旧版迁移路径旁路）。
+    /// 2026-11-30 事故修复：此前只改了 USERPROFILE/HOME，而信任库路径实为
+    /// `current_exe()` 父目录（= 测试二进制的 build/<pkg>/<hash>/out 目录），
+    /// runtime 闭环测试的真实握手 trust() 会向该处写 trust.json——曾被人手
+    /// 复制传播成用户设备页「预置数据」。本守卫从根上截断这条路径。
+    ///
+    /// TestHome 生命周期互斥锁：两条集成测试的隔离窗口不得交叠。
+    /// `HERMITIX_DATA_DIR` 等是进程级环境变量——A 测试 set 后 B 测试的
+    /// `TestHome::new` 立即覆盖，随后谁先 Drop 就整栈恢复成快照值，另一
+    /// 测试的隔离当场失效（客户端线程的 trust() 落到真实 out 目录，正是
+    /// 2026-11-30 并行污染事故的根因）。必须先于 PORT_HOOK_LOCK 获取：
+    /// 两个用例都是 TestHome::new 先于 use_free_test_port 调用，顺序一致，
+    /// 不成环。单测验证：单跑自动重连环测不写 out/trust.json，全量并行必写。
+    #[cfg(windows)]
+    static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(windows)]
     struct TestHome {
         path: std::path::PathBuf,
         userprofile: Option<std::ffi::OsString>,
         home: Option<std::ffi::OsString>,
+        data_dir: Option<std::ffi::OsString>,
+        /// 隔离窗口锁：随结构体存活，drop 时最后释放（字段声明序保证）。
+        _lock: std::sync::MutexGuard<'static, ()>,
     }
 
     #[cfg(windows)]
     impl TestHome {
         fn new() -> Self {
+            // 先锁后设变量：两个集成测试的 TestHome 严格串行，杜绝并行
+            // 测试的 Drop 把别的测试的隔离当场拔掉（根因见 TEST_HOME_LOCK）。
+            let lock = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let path = std::path::PathBuf::from("target/runtime-ui-test-home").join(format!(
                 "{}-{}",
                 std::process::id(),
@@ -2726,15 +2750,19 @@ mod tests {
             std::fs::create_dir_all(&path).unwrap();
             let userprofile = std::env::var_os("USERPROFILE");
             let home = std::env::var_os("HOME");
+            let data_dir = std::env::var_os(hermitix_core::paths::DATA_DIR_ENV);
             // SAFETY：本测试二进制中只有看门狗测试并行运行，它不读取或修改环境。
             unsafe {
                 std::env::set_var("USERPROFILE", &path);
                 std::env::set_var("HOME", &path);
+                std::env::set_var(hermitix_core::paths::DATA_DIR_ENV, &path);
             }
             Self {
                 path,
                 userprofile,
                 home,
+                data_dir,
+                _lock: lock,
             }
         }
     }
@@ -2742,7 +2770,8 @@ mod tests {
     #[cfg(windows)]
     impl Drop for TestHome {
         fn drop(&mut self) {
-            // SAFETY：与 new 相同，测试进程内没有并发环境访问。
+            // SAFETY：与 new 相同，TEST_HOME_LOCK 保证本进程没有并发的
+            // 环境变量读写（另一持锁测试阻塞在 new()，不会走到这里）。
             unsafe {
                 match &self.userprofile {
                     Some(value) => std::env::set_var("USERPROFILE", value),
@@ -2751,6 +2780,10 @@ mod tests {
                 match &self.home {
                     Some(value) => std::env::set_var("HOME", value),
                     None => std::env::remove_var("HOME"),
+                }
+                match &self.data_dir {
+                    Some(value) => std::env::set_var(hermitix_core::paths::DATA_DIR_ENV, value),
+                    None => std::env::remove_var(hermitix_core::paths::DATA_DIR_ENV),
                 }
             }
             let _ = std::fs::remove_dir_all(&self.path);
