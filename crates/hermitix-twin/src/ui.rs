@@ -457,17 +457,28 @@ fn clamp_log_height(px: i32) -> u32 {
     px.clamp(LOG_HEIGHT_MIN, LOG_HEIGHT_MAX) as u32
 }
 
-/// 内置样式（v0.4.2 视觉重设计）：单一设计令牌来源。
+/// 内置样式（v0.4.2 视觉重设计 → v0.4.7 可读性修订）：单一设计令牌来源。
 ///
 /// 设计原则：
 /// 1. **主题自适应**：全部表面色用 `alpha(currentColor, …)` 阶梯推导，
 ///    亮/暗主题下自动保持协调，不写死背景色（GTK4 CSS 无 prefers-color-scheme，
 ///    弃 @accent_color——GTK4.24 已不定义）。
-/// 2. **对比度达标**：辅助文字统一 alpha 0.70（12px 小字在亮/暗主题均 ≥4.5:1），
-///    正文 alpha 1.0，状态行 0.75 居中；错误红取 #d64545（两主题均 ≥4:1）。
-/// 3. **字体阶梯**（display→micro）：48/32(PIN) → 17(页标题) → 15(次级标题) →
-///    13(正文·地址) → 12(辅助·数值) ，标题字重 600–700 + 0.2px 字距，
-///    等宽仅用于 PIN/地址/数值（信息密度场景）。
+/// 2. **对比度达标**（v0.4.7 修订，量化口径见交接文档）：
+///    辅助文字不再靠低透明度压层次——0.6~0.75 的 opacity 叠 11~12px 小字
+///    在亮/暗两主题都发虚（用户实机反馈「看不清」）。修订后：
+///    - 辅助文字（muted/steps-hint/guide-steps/page-subtitle）统一 13px + 0.88；
+///    - 状态行（status-chip/top-status/bar-status）13px + 0.92；
+///    - 旧版记录行（legacy-row）弱化但仍读：label 0.75；
+///    - 等宽地址（pin-address）0.95；
+///    - 正文/标题维持原阶梯与字重；错误红由 `apply_error_text_theme`
+///      在 present 后按主题亮度换色（再经 CSS 规则一次单条覆盖）。
+/// 3. **字体阶梯**（display→micro）：48/32(PIN) → 20(页标题) → 17(角色标题) →
+///    15(次级标题) → 14(正文) → 13(辅助·状态·数值·沉浸退出条) → 12(仅品牌
+///    版本号，纯拉丁数字) ；标题字重 600–700 + 0.2px 字距，等宽仅用于
+///    PIN/地址/数值（信息密度场景）。
+///    **CJK 可读性下限**：含中文的辅助/正文文字不低于 13px——11~12px 的中文
+///    笔画密度下必然糊成一片；window 级字体栈固定 Segoe UI → 雅黑回退，
+///    消除各页面 Pango 逐字形回退导致的字体不一致。
 /// 4. **节奏统一**（GTK4 CSS 不支持 line-height，「行距」以块间距节奏实现）：
 ///    卡片 padding 20px、圆角 12px；列表行 9px/8px；过渡全局 130ms ease；
 ///    状态胶囊圆角 999px。 hover/selected 三态用同一 alpha 阶梯
@@ -476,8 +487,9 @@ fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
         "
+         window { font-family: 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif; } \
          .page-title { font-size: 20px; font-weight: 700; letter-spacing: 0.2px; } \
-         .page-subtitle { font-size: 12px; opacity: 0.70; } \
+         .page-subtitle { font-size: 13px; opacity: 0.88; } \
          .section-card { background-color: alpha(currentColor, 0.05); \
            border: 1px solid alpha(currentColor, 0.12); border-radius: 12px; \
            padding: 16px 20px; } \
@@ -494,23 +506,22 @@ fn load_css() {
          .pin-code-lg { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 48px; \
            font-weight: 700; letter-spacing: 16px; margin: 6px 0; } \
          .pin-address { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 13px; \
-           opacity: 0.85; } \
-         .stat-mono { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 12px; } \
-         .muted { opacity: 0.70; font-size: 12px; } \
-         .steps-hint { opacity: 0.70; font-size: 12px; } \
-         .pin-caption { opacity: 0.70; font-size: 12px; } \
-         .guide-steps { opacity: 0.70; font-size: 12px; } \
-         .online-text { font-size: 12px; font-weight: 600; opacity: 1.0; } \
-         .legacy-row label { opacity: 0.55; } \
-         .status-chip { font-size: 12px; opacity: 0.75; padding: 2px 10px; \
+           opacity: 0.95; } \
+         .stat-mono { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 13px; } \
+         .muted { opacity: 0.88; font-size: 13px; } \
+         .steps-hint { opacity: 0.88; font-size: 13px; } \
+         .guide-steps { opacity: 0.88; font-size: 13px; } \
+         .online-text { font-size: 13px; font-weight: 600; opacity: 1.0; } \
+         .legacy-row label { opacity: 0.75; } \
+         .status-chip { font-size: 13px; opacity: 0.92; padding: 2px 10px; \
            border-radius: 999px; background-color: alpha(currentColor, 0.08); margin-left: 10px; } \
-         .top-status { font-size: 12px; opacity: 0.75; margin-left: 10px; } \
-         .bar-status { font-size: 12px; opacity: 0.75; } \
-         .log-view { font-size: 13px; } \
+         .top-status { font-size: 13px; opacity: 0.92; margin-left: 10px; } \
+         .bar-status { font-size: 13px; opacity: 0.92; } \
+         .log-view { font-size: 14px; } \
          .error-text { color: #d64545; font-weight: 600; font-size: 13px; } \
          .nav-brand { padding: 14px 14px 10px; } \
          .nav-brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; } \
-         .nav-brand-ver { font-size: 11px; opacity: 0.60; } \
+         .nav-brand-ver { font-size: 12px; opacity: 0.80; } \
          list.nav-sidebar { background-color: alpha(currentColor, 0.04); \
            border-right: 1px solid alpha(currentColor, 0.10); padding: 4px 0 10px; min-width: 188px; } \
          list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
@@ -521,12 +532,41 @@ fn load_css() {
          .watch-bar { padding: 8px 10px; border-radius: 10px; \
            background-color: alpha(currentColor, 0.05); border: 1px solid alpha(currentColor, 0.10); } \
          headerbar { min-height: 40px; padding-left: 10px; } \
-         .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 12px; \
+         .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 13px; \
            background-color: alpha(currentColor, 0.12); border: 1px solid alpha(currentColor, 0.28); \
            transition: background-color 130ms ease, border-color 130ms ease; } \
          .immersive-exit:hover { background-color: alpha(currentColor, 0.24); \
            border-color: alpha(currentColor, 0.45); }",
     );
+    if let Some(display) = gtk4::gdk::Display::default() {
+        style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+/// 错误红主题感知换色（v0.4.7 可读性修订）。
+///
+/// 单一红色无法同时在亮/暗主题达 WCAG AA：`#d64545` 亮主题 4.19:1（差一点）、
+/// 暗主题仅 2.80:1（登录/连接报错行在暗主题下发虚）。GTK4 CSS 无
+/// prefers-color-scheme，改为运行时探针：读窗口解析前景色的感知亮度，
+/// 亮度大于 0.5 判暗主题。亮主题换 `#c03a3a`（约 5.2:1），暗主题换
+/// `#ff8f8f`（约 5.6:1），两主题均不低于 4.5:1。以同优先级**后加载**的
+/// provider 覆盖 load_css 的 `.error-text` 单条规则；探测不可用（亮度为 0）
+/// 时保留主题默认红兜底。
+fn apply_error_text_theme(win: &ApplicationWindow) {
+    let rgba = win.style_context().color();
+    let lum = 0.2126 * rgba.red() + 0.7152 * rgba.green() + 0.0722 * rgba.blue();
+    if lum <= 0.0 {
+        return; // 级联未解析：保留 load_css 的 #d64545
+    }
+    let color = if lum > 0.5 { "#ff8f8f" } else { "#c03a3a" };
+    let css = CssProvider::new();
+    css.load_from_data(&format!(
+        ".error-text {{ color: {color}; font-weight: 600; font-size: 13px; }}"
+    ));
     if let Some(display) = gtk4::gdk::Display::default() {
         style_context_add_provider_for_display(
             &display,
@@ -980,6 +1020,13 @@ let header = app.header.clone();
             }
         });
     }
+    // 错误红主题感知换色（v0.4.7）：present 后首个 idle 探针窗口前景亮度，
+    // 按亮/暗主题换 AA 达标红（单条规则覆盖，探测失败回落 #d64545）。
+    let win_probe = win.clone();
+    glib::idle_add_local(move || {
+        apply_error_text_theme(&win_probe);
+        glib::ControlFlow::Break
+    });
     win.present();
 }
 
@@ -2759,7 +2806,24 @@ fn build_watch_page(app: &AppRef) -> Box {
     // 沉浸态同样可见（不随 chrome 收束）：引导信息比画面装饰更重要。
     let card = app.guide_card.clone();
     card.set_css_classes(&["guide-card"]);
+    // 宽度自适应（v0.4.7）：固定 540 在窄窗口下会被 overlay 裁剪（登录表单
+    // 被切掉半截）。GTK4 CSS 无 max-width、size-allocate 信号不可连接，
+    // 故用 250ms 门控轮询：仅观看页活动时读取 overlay 实际宽度并请求
+    // 卡宽（封顶 540 保持宽窗口既观光感、下限 340、永不超出画布），
+    // 变更守卫保证宽度稳定后零重量排。
     card.set_width_request(540);
+    let card_alloc = card.clone();
+    let overlay_alloc = overlay.clone();
+    let app_alloc = app.clone();
+    glib::timeout_add_local(Duration::from_millis(250), move || {
+        if app_alloc.page.get() == PAGE_WATCH {
+            let want = (overlay_alloc.width() - 40).clamp(340, 540);
+            if card_alloc.width_request() != want {
+                card_alloc.set_width_request(want);
+            }
+        }
+        glib::ControlFlow::Continue
+    });
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
     card.set_visible(false); // 仅 HostState 需要引导时显示
