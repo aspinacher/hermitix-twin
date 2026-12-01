@@ -142,7 +142,15 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.5.1 已上线（Gitee Release id 1393929，当前唯一在线 Release；tag v0.5.1，manifest latest=0.5.1）**：**v0.5.0 制品实机反馈的 7 项界面问题修复**（UI 修复批次，无协议/网络/存储行为变更；详见《交接-UI七项修复-v0.5.0后》）：
+**v0.5.2 已上线（Gitee Release id 1394267，当前唯一在线 Release；tag v0.5.2，manifest latest=0.5.2）**：**本机发现过滤 + 标题栏机制回归 + 会话提示乱码修复**（详见《交接-v0.5.2发版》）：
+- **对端列表不再出现本机**：发现服务按「广播 ID + 本机地址集合」双重过滤自身条目，并修掉重启后旧 pid 残留条目匹配不到导致本机重复出现的问题（v0.5.1 实机回归）。
+- **标题栏回归 GTK 默认机制**：应用名 + 版本走 HeaderBar title_widget（居左），移除「空容器占位抑制中央标题」的自造轮子 hack；halign 死代码清理。
+- **Windows 会话提示乱码修复**：tscon 等系统工具输出按系统 ANSI 代码页（MultiByteToWideChar/CP_ACP）解码，替代错误的 UTF-8 lossy 解码——失败提示不再出现 U+FFFD 替换符。
+- **主题细节**：色板与控件样式微调。
+
+验证：全 workspace **223/223** 测试通过、clippy 零警告、release 构建通过、release.sh 测试门禁全过。制品：`dist/hermitix-twin-v0.5.2-win64-portable.zip`（18,705,570 字节，sha256 `7cb80470…06f6a`）+ `dist/hermitix-twin-v0.5.2-x64.msi`（14,713,484 字节，sha256 `9238b45f…8274`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {421CD1A6-5E58-4DAA-B065-7563FD9903B9} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.5.2。按「只保留最新版制品」策略，v0.5.1 Release（id 1393929）已移除（tag 保留）。已知限制：启动即占用端口 48010（同机多实例第二实例提示启动失败，不影响使用）。
+
+**v0.5.1 已上线（Gitee Release id 1393929，按策略已被 v0.5.2 取代：tag 保留，制品记录见 dist/releases/v0.5.1.md）**：**v0.5.0 制品实机反馈的 7 项界面问题修复**（UI 修复批次，无协议/网络/存储行为变更；详见《交接-UI七项修复-v0.5.0后》）：
 - **远程协助本机默认打开**：冷启动即进入主机模式（present 后走开关同一 notify 链路——广告/配对码/识别码卡/状态行全同步，与手动打开同一入口）；每次启动默认共享，可随时「停止共享」。
 - **配对码自动轮换周期 30s→60s**（用户原话「调整为1分钟」）：常量 + 文案同口径。
 - **日志栏正常收起**：根因 = GtkPaned 不因子件隐藏而收缩窗格（sash 原位保留致底部空白带）；修复 = 收起时显式把 sash 压至末端 + 迟一拍重试收敛（`snap_log_sash_to_collapsed`，`log_sash_guard` 防程序置位被误判拖拽持久化）。

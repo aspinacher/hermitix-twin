@@ -7,7 +7,7 @@
 - workspace 14 crate，hermitix-* 前缀；错误三层 HermitixError/HermitixDomainError/HermitixProblem；bin=项目名 hermitix-twin。
 - 单实例双防护（互斥体+FindWindowW 置前+activate 守卫；设置页开关可关，HT_ALLOW_MULTI=1 旁路）；WiX 必带 -ext WixToolset.UI.wixext；MSI 每次 wix build 重生成 ProductCode，复建须同步 releases/README/UI验收清单/product_code.txt 四处。
 - 工具链系统 stable（勿建 rust-toolchain.toml）。git 身份 aspinacher <aspinacher@qq.com>；远端 gitee。2026-11-30 历史手术已强推，旧 SHA 全废（映射见 docs/研发实施/git历史重写记录-2026-11-30.md）。
-- GTK 坑：CSS 不支持 /* */ 与 line-height；GTK4.24 无 outline（用 alpha(currentColor)）；glib 0.22 无 MainContext::channel；事件控制器回调返回 Propagation；Paned 末端 Box 需 vexpand(true)；路径含零宽 U+200C（Read/Grep/Glob 绝对路径，Edit/Write 相对路径）。
+- GTK 坑：CSS 不支持 /* */ 与 line-height；GTK4.24 无 outline（用 alpha(currentColor)）；glib 0.22 无 MainContext::channel；事件控制器回调返回 Propagation；Paned 末端 Box 需 vexpand(true)；路径零宽 U+200C 已消除（2026-12-02 工作区改名纯名 hermitix-twin）。
 - 单测落盘纪律：测试严禁写真实数据路径；落盘用例用 HERMITIX_DATA_DIR 隔离子目录并 remove_var 收尾，其余内存构造；updater 用例落 target/updater-test。
 - 发布链：scripts/release.sh（测试门禁 cargo test --workspace --all-targets --test-threads=1 →bundle→zip+sha→manifest→commit/tag/push→Gitee Release 上传→匿名复核；GITEE_TOKEN 存 ~/.gitee_token 不进 git，无 token 以 42 停）；scripts/build_msi.sh 固化 MSI；dist 被 gitignore，git add 需 -f。
 - 自主推进纪律：目标/范围明确直接做；仅三种情况暂停（不可逆操作[发版链除外]/可能破坏现有代码或数据/关键歧义）。每轮迭代提交推送 gitee。
@@ -15,8 +15,8 @@
 - 最小任务交接文档纪律：每个可独立验证任务完成即出交接文档（七要素），落 docs/研发实施/交接-<主题>.md；未达可交付状态不提前生成。
 
 ## 里程碑（v0.2.x~v0.4.1 细节见 README/dist/releases/交接文档）
-- v0.4.2 GOP 优化+设备删除+视觉重设计；v0.4.3 互信 Phase 1（DeviceIdentity/TrustLevel 三级/免 PIN 快速通道 TRUST_OK，修登录四缺口 G-1~G-4）；v0.4.4 UI 布局重设计（section_card/page_header）；v0.4.5 文案 22 条+纯自动发现选主（删手动输入；跨网段主机补法=设置页高级静态主机，未做）；v0.4.6 冒烟告警微修（变更守卫）；v0.4.7 可读性+引导卡窄窗口+主机可用性（ICMP 10054/10053 瞬态容忍+回环绑 0.0.0.0:0）；v0.4.8 显式色板 8 套 WCAG AA+主题切换（core ThemeChoice）；v0.5.0 CSD 标题栏+底部状态栏+自动更新全功能（分钟级周期/重试退避 30→90→240→600s/UPDATE_BAT 保留用户数据+CRLF 修复）；v0.5.1 UI 七项实机反馈修复（默认开主机/配对码 60s/日志收起留白/配色斑秃收编/标题移除/四字导航/CSD 收口）。
-- **当前（2026-12-02）**：v0.5.1 已上线，唯一在线 Release id 1393929，tag v0.5.1（v0.5.0 Release 已删）。223/223+clippy 0。git main 与 gitee 同步、工作树干净。自动更新假 manifest 服务器全链路 e2e 已补齐（见 2026-12-02 日志）。
+- v0.4.2 GOP 优化+设备删除+视觉重设计；v0.4.3 互信 Phase 1（DeviceIdentity/TrustLevel 三级/免 PIN 快速通道 TRUST_OK，修登录四缺口 G-1~G-4）；v0.4.4 UI 布局重设计（section_card/page_header）；v0.4.5 文案 22 条+纯自动发现选主（删手动输入；跨网段主机补法=设置页高级静态主机，未做）；v0.4.6 冒烟告警微修（变更守卫）；v0.4.7 可读性+引导卡窄窗口+主机可用性（ICMP 10054/10053 瞬态容忍+回环绑 0.0.0.0:0）；v0.4.8 显式色板 8 套 WCAG AA+主题切换（core ThemeChoice）；v0.5.0 CSD 标题栏+底部状态栏+自动更新全功能（分钟级周期/重试退避 30→90→240→600s/UPDATE_BAT 保留用户数据+CRLF 修复）；v0.5.1 UI 七项实机反馈修复（默认开主机/配对码 60s/日志收起留白/配色斑秃收编/标题移除/四字导航/CSD 收口）；v0.5.2 本机发现过滤（广播 ID+本机地址集，修旧 pid 残留复现）+标题栏回归 HeaderBar title_widget 默认机制（删空容器占位 hack）+tscon 输出按 CP_ACP 解码（修 U+FFFD 乱码，Cargo 新增 Win32_Globalization）。
+- **当前（2026-12-02）**：v0.5.2 已上线，唯一在线 Release id 1394267，tag v0.5.2（v0.5.1 Release 已删）。223/223+clippy 0。双附件（zip 7cb80470…06f6a / MSI 9238b45f…8274，ProductCode {421CD1A6-5E58-4DAA-B065-7563FD9903B9}）匿名复核一致；GUI 冒烟已跑（状态栏实证「发现列表已过滤本机自发现条目」）。git main 与 gitee 同步、工作树干净。工作区目录已改纯名 D:\workspace\hermitix-twin。
 
 ## 关键历史结论
 - Gtk measure 告警：0×0 预测量级联（Paned for_size=0 测 start_child）为 GTK 通用前置行为，release 残留 1 条记录在案；min/natural 告警对已被变更守卫消除。
