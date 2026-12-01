@@ -1,6 +1,6 @@
-# 交接 — UI 七项实机反馈修复（v0.5.0 制品后批次，未发版）
+# 交接 — UI 七项实机反馈修复（v0.5.0 制品后批次 → 已随 v0.5.1 发版上线）
 
-> 版本定位：源码已合入 main，**尚未发版**（v0.5.0 Release id 1393360 为当前唯一在线制品）。
+> 版本定位：源码已合入 main 并**已发版**——v0.5.1（Gitee Release id 1393929/tag v0.5.1，当前唯一在线 Release；zip 18,703,073B sha `64fee44f…b6ad` + MSI 14,713,484B sha `e0a5cb17…5691`、ProductCode {6153C85C-6081-46EB-B4B0-919E4E3B858A}，双附件匿名复核一致；manifest latest=0.5.1）。v0.5.0 Release（id 1393360）按「只留最新版」策略已删（tag 保留）。
 > 修复对象 = v0.5.0 制品实机反馈的 7 项 UI 问题，逐条「明确问题直修」落地。
 
 ## 1. 任务目标
@@ -93,9 +93,9 @@
 
 ## 6. 未完成事项
 
-1. **D72–D78 真人走查**（自建 `cargo run -p hermitix-twin --release` 或下一发版制品）：重点是 D75（亮/暗双主题列表行/外框/sash/combobox 观感）与 D78（右上角只剩一套按钮 + 拖动移窗 + 最大化图标切换）。
+1. **D72–D78 真人走查**（制品 `dist/hermitix-twin-v0.5.1-win64-portable.zip` 已上线，解压即用）：重点是 D75（亮/暗双主题列表行/外框/sash/combobox 观感）与 D78（右上角只剩一套按钮 + 拖动移窗 + 最大化图标切换）。本批发版会话无桌面显示环境，GUI 冒烟未跑（release 构建 + 全量测试门禁已过，非制品问题）。
 2. 自动更新全链路 e2e（本地假 manifest 服务器跑 检测→下载→应用→重启→版本确认）仍待执行（v0.5.0 遗留）。
-3. 下一发版决策（v0.5.1？）：本批次是否单独发版或并入后续版本，待用户裁决；发版链按 `scripts/release.sh` 既有流程（测试门禁→bundle→zip→manifest→tag/push→Release 上传→MSI 补建→四处记录同步→冒烟）执行。
+3. ~~下一发版决策~~：已于 2026-12-02 按「发版零确认」新规直接发版 v0.5.1（见文首定位）。
 4. 若用户反馈「不要每次启动都开共享」：再评估 `host_auto_start` 配置项（当前固执念：无配置）。
 
 ## 7. 后续接手所需上下文
@@ -104,4 +104,4 @@
 - **theme.rs**：`build_css` @356（v0.5.0 扩面注释在文档头）；守卫测试 `css_contains_all_surface_and_semantic_rules` 与 `all_palettes_css_is_structurally_sound` 同在 tests mod；8 套色板常量表不变。
 - **验收登记**：`docs/研发实施/UI验收清单.md` D72–D78（含复测步骤与预期）；D66 预期已按新架构改写。
 - **环境事实**：Bash 工具会话无桌面（GUI 冒烟不可用）；用户实机会话 RDP-Tcp#15 运行 dist/hermitix-twin-0.5.0-win64 实例（PID 67432），测试启动会被单实例防护拦下（HT_ALLOW_MULTI=1 旁路，但无桌面仍起不来）。
-- **版本基线**：工作树版本号仍为 0.5.0（未 bump）；线上唯一 Release = v0.5.0（id 1393360）。
+- **版本基线**：工作树版本号 = 0.5.1（tag v0.5.1，提交 36d1596 bump / 62d15dd 发布记录）；线上唯一 Release = v0.5.1（id 1393929，双附件匿名复核一致）。发版链执行记录：release.sh 本地全流程通过，远端 Release 创建首遇 Gitee curl 连接重置、续跑创建成功（1393929）；MSI 由 build_msi.sh 补建并作第二附件上传，回读 ProductCode {6153C85C-6081-46EB-B4B0-919E4E3B858A}；v0.5.0 Release（1393360）按既定策略删除。

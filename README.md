@@ -142,7 +142,7 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.5.0 后 UI 修复批次（源码已合入 main，尚未发版）**：用户对 v0.5.0 制品实机反馈 7 项 UI 问题，逐条修复（详情见《交接-UI七项修复-v0.5.0后》；验收项 D72–D78，需 `cargo run -p hermitix-twin --release` 自建）：
+**v0.5.1 已上线（Gitee Release id 1393929，当前唯一在线 Release；tag v0.5.1，manifest latest=0.5.1）**：**v0.5.0 制品实机反馈的 7 项界面问题修复**（UI 修复批次，无协议/网络/存储行为变更；详见《交接-UI七项修复-v0.5.0后》）：
 - **远程协助本机默认打开**：冷启动即进入主机模式（present 后走开关同一 notify 链路——广告/配对码/识别码卡/状态行全同步，与手动打开同一入口）；每次启动默认共享，可随时「停止共享」。
 - **配对码自动轮换周期 30s→60s**（用户原话「调整为1分钟」）：常量 + 文案同口径。
 - **日志栏正常收起**：根因 = GtkPaned 不因子件隐藏而收缩窗格（sash 原位保留致底部空白带）；修复 = 收起时显式把 sash 压至末端 + 迟一拍重试收敛（`snap_log_sash_to_collapsed`，`log_sash_guard` 防程序置位被误判拖拽持久化）。
@@ -151,9 +151,9 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 - **导航四字中文**：远程协助 / 设备管理 / 系统设置（页头大标题同步）。
 - **窗口按钮「多了一份」修复（CSD 架构迁正）**：v0.4.9 的 GdkToplevel 层 `set_decorated(false)` 实机未生效（原生 □—× 与自绘按钮并存）；改走 v0.4.9 第一阶段实证有效的 `GtkWindow::set_decorated(false)`，自绘 header 从 `set_titlebar` 退位为内容区顶部子件（否则 title_box 整体隐形）+ GdkToplevel 层双保险。右上角只剩一套自绘按钮，HeaderBar 拖动移窗不依赖 titlebar 注册。
 
-验证：全 workspace **222/222** 测试通过、clippy 零警告、release 构建通过；新增色板结构守卫单测（8 套色板 CSS 括号配平/占位符物化/声明闭合）。本批次尚未发版（线上唯一 Release 仍为 v0.5.0 id 1393360）；真人观感走查见《UI验收清单》D72–D78。
+验证：全 workspace **223/223** 测试通过（新增色板 CSS 结构守卫单测 `all_palettes_css_is_structurally_sound`）、clippy 零警告、release 构建通过、release.sh 测试门禁全过。制品：`dist/hermitix-twin-v0.5.1-win64-portable.zip`（18,703,073 字节，sha256 `64fee44f…b6ad`）+ `dist/hermitix-twin-v0.5.1-x64.msi`（14,713,484 字节，sha256 `e0a5cb17…5691`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {6153C85C-6081-46EB-B4B0-919E4E3B858A} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 一致；manifest latest=0.5.1。按「只保留最新版制品」策略，v0.5.0 Release（id 1393360）已移除（tag 保留）。已知限制：本批发版会话无桌面显示环境，GUI 冒烟未跑（release 构建 + 全量测试门禁已过）——真人观感走查见《UI验收清单》D72–D78；启动即占用端口 48010（同机多实例第二实例提示启动失败，不影响使用）。
 
-**v0.5.0 已上线（Gitee Release id 1393360，当前唯一在线 Release；tag v0.5.0，manifest latest=0.5.0）**：本版合并两个批次——**v0.4.9（CSD 标题栏二段修复 + 底部状态栏）**与 **v0.5.0（自动更新全功能）**。
+**v0.5.0 已上线（Gitee Release id 1393360，按策略已被 v0.5.1 取代：tag 保留，制品记录见 dist/releases/v0.5.0.md）**：本版合并两个批次——**v0.4.9（CSD 标题栏二段修复 + 底部状态栏）**与 **v0.5.0（自动更新全功能）**。
 - **CSD 标题栏回归修复**（用户实机反馈「右上角关闭/最小化/最大化没了，也不能移动窗口」）：根因经 gtk-4-24 源码实证——`GtkWindow::set_decorated(false)` 把 `set_titlebar` 注册的整个 HeaderBar 置为不可见（按钮消失与不能移窗同根）。修复为分层开关：GdkToplevel 层 `set_decorated(false)`（去原生边框）+ GtkWindow 层恒 `decorated=true`（放行自绘标题行）+ HeaderBar 补 `GestureDrag`→`begin_move` 拖窗（阈值 6px 后 claim，点按钮与拖空白互不抢占）；沉浸模式切换不再触碰 `set_decorated`。
 - **底部状态栏恒可见**（用户需求「界面下方添加状态栏，含折叠/展开日志区域的小按钮；日志区域支持手动调整大小/高度」）：日志区改为状态栏内可折叠面板，高度拖动持久化（800ms 防抖落盘）+ 展开 snap 恢复；删除 `chrome_status_was_visible` 字段（不兼容旧代码纪律）。
 - **自动更新全功能**（用户原话：「定期检查服务器上的最新版本信息，检查间隔可配置且最短为每分钟一次；一旦发现新版本，自动下载并安装更新，随后自动重启应用并切换到新版本运行（可配置）。要求更新过程中保留用户数据和配置，若下载或安装失败需自动重试或回滚到当前稳定版本，并记录更新日志以便排查问题。」）：① 检查周期分钟化——`update_interval_min`（默认 360，钳制 1..=525600，0=仅手动），设置页 10 档（仅手动/每分钟/5/15/30 分钟/1/6/12 小时/每天/每周），周期线程改常驻轮询（60s 粒度判 stop/到期）+ `busy` swap 防与手动任务并发写同一文件；② 发现新版自动下载（`auto_download`）；③ **auto_apply 新开关**（默认关）——下载完成即自动安装并重启，会话进行中推迟到 `stop_session` 出口应用（不打断共享/观看）；④ 下载自动重试（4 次尝试、退避 30/90/240s、600s 封顶，每步写 updater.log）；⑤ **用户数据保留**——UPDATE_BAT 替换行去 `/MIR` 改 `/E /XD backup logs tmp /XF config.json trust.json identity.key` 无删除复制（用户数据与程序同处 exe 应用根，镜像替换曾会摧毁全部配置/互信/身份/日志；用户数据名单升为 Rust 常量单一数据源注入）；⑥ **CRLF 归一化修复既有缺陷**——Rust 模板 LF-only 写出的 .bat 在 cmd.exe 下 goto/label 跳飞（e2e 实证备份/替换/事件全部静默丢失；原 UPDATE_BAT 同病，只因生产 e2e 从未跑过）；⑦ 更新日志补 retry/auto-apply 事件。
