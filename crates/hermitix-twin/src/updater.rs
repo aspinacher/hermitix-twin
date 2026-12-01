@@ -869,6 +869,9 @@ exit /b 0
 
 /// 渲染最终 helper 脚本：把用户数据名单从 Rust 常量注入占位符（单一数据源，
 /// 测试与生产走同一条路径）。占位符必须全部清零（debug 断言兜底）。
+/// **必须归一化为 CRLF 行尾**：Rust 模板是 LF-only，而 cmd.exe 对 LF-only
+/// 批处理的 goto/label 跳转会跳飞（2026-12-01 e2e 实证：替换/备份/事件
+/// 全部静默丢失，只打印碎片命令错误）——写盘前统一 `\n` → `\r\n`。
 pub fn render_update_bat() -> String {
     let bat = UPDATE_BAT_TEMPLATE
         .replace("__USER_DATA_DIRS__", USER_DATA_DIRS)
@@ -877,7 +880,8 @@ pub fn render_update_bat() -> String {
         !bat.contains("__USER_DATA"),
         "helper 占位符必须全部注入（用户数据名单单一数据源被破坏）"
     );
-    bat
+    // 模板恒为 LF-only；先消去可能已有的 CR 再统一补 CR，避免双 CR。
+    bat.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 #[cfg(test)]
@@ -1137,6 +1141,13 @@ mod tests {
         }
         // 占位符全部注入。
         assert!(!bat.contains("__USER_DATA"), "渲染后不得残留占位符: {bat}");
+        // CRLF 行尾（cmd.exe 对 LF-only 批处理的 goto/label 会跳飞——
+        // 2026-12-01 e2e 实证：备份/替换/事件全部静默丢失）。
+        assert!(
+            !bat.replace("\r\n", "").contains('\n'),
+            "helper 必须为 CRLF 行尾（LF-only 会让 cmd 跳飞）: 发现裸 LF"
+        );
+        assert!(bat.ends_with("\r\n"), "helper 应以 CRLF 收尾");
     }
 
     #[test]
@@ -1240,5 +1251,20 @@ mod tests {
             "解压+提升后暂存根必须含 {EXE_NAME}"
         );
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// 手动 e2e 辅助（CI 不跑）：把渲染后的 helper 脚本落盘到
+    /// `target/updater-test/e2e-bat/update.bat`，供在隔离目录里手工驱动
+    /// bat 验证 robocopy 排除语义（见交接文档 v0.5.0「e2e」节）。
+    /// 运行：`cargo test -p hermitix-twin updater::tests::materialize_update_bat -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn materialize_update_bat_for_manual_e2e() {
+        let dir = test_tmp("e2e-bat");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update.bat");
+        std::fs::write(&path, render_update_bat()).unwrap();
+        println!("{}", path.display());
     }
 }
