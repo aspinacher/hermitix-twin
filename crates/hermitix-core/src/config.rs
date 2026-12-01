@@ -110,12 +110,18 @@ pub struct Config {
     /// Ctrl/Alt/Shift/Win 仍作为独立事件回传，因此可与映射键组成快捷键。
     #[serde(default)]
     pub keymap: BTreeMap<String, String>,
-    /// 自动更新检查周期（小时）；0 = 仅手动检查（见《自动更新方案.md》）。
-    #[serde(default = "default_update_interval_hours")]
-    pub update_interval_hours: u32,
-    /// 发现新版本后自动下载（仍需用户确认重启应用）。
+    /// 自动更新检查周期（**分钟**，v0.5.0 起替代原小时粒度字段）；0 = 仅手动检查。
+    /// 合法范围 0 或 1..=525600（1 分钟 ~ 1 年），其余值由 `clamp_update_interval_min`
+    /// 钳制——最短间隔 1 分钟（用户规格下限）。
+    #[serde(default = "default_update_interval_min")]
+    pub update_interval_min: u32,
+    /// 发现新版本后自动下载（仍需用户确认重启应用；`auto_apply` 打开时全自动）。
     #[serde(default)]
     pub auto_download: bool,
+    /// 发现新版本后**自动下载并安装、随后自动重启**（v0.5.0）：下载校验通过即等效于
+    /// 用户点击「应用并重启」，无需人工介入；失败仍走重试/回滚链路并写更新日志。
+    #[serde(default)]
+    pub auto_apply: bool,
     /// 更新通道：stable / beta（beta 制品线尚未开放，仅预留）。
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
@@ -175,8 +181,21 @@ fn default_log_panel_height() -> u32 {
 fn default_log_area_visible() -> bool {
     false
 }
-fn default_update_interval_hours() -> u32 {
-    24
+/// 自动更新检查周期默认 360 分钟（6 小时）：既不会对版本服务器造成无谓压力，
+/// 也保证一个工作日内至少有一次自动检查机会。
+fn default_update_interval_min() -> u32 {
+    360
+}
+/// 检查周期钳制（纯函数，单测覆盖）：0 = 仅手动检查（原样保留该语义值）；
+/// 其余钳到 1..=`UPDATE_INTERVAL_MAX_MIN`——1 分钟是用户规格的间隔下限，
+/// 1 年（525600 分钟）是上限兜底，防手写/旧配置中的越界值打爆轮询。
+pub fn clamp_update_interval_min(v: u32) -> u32 {
+    const MAX_MINUTES: u32 = 525_600; // 1 年
+    if v == 0 {
+        0
+    } else {
+        v.clamp(1, MAX_MINUTES)
+    }
 }
 fn default_update_channel() -> String {
     "stable".into()
@@ -210,8 +229,9 @@ impl Default for Config {
             log_panel_height: default_log_panel_height(),
             log_area_visible: default_log_area_visible(),
             keymap: BTreeMap::new(),
-            update_interval_hours: default_update_interval_hours(),
+            update_interval_min: default_update_interval_min(),
             auto_download: false,
+            auto_apply: false,
             update_channel: default_update_channel(),
             last_update_check: 0,
             immersive_on_connect: default_immersive_on_connect(),
@@ -310,9 +330,12 @@ mod tests {
         // 日志区域可见性向后兼容：旧配置缺省 = 完全隐藏（v0.3.1 起 ☰ 菜单控制，
         // 不再默认折叠成底部残条）。
         assert!(!cfg.log_area_visible);
-        // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 24h/手动下载/stable）。
-        assert_eq!(cfg.update_interval_hours, 24);
+        // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 360 分钟/手动下载/
+        // 不自动应用/stable）；旧版 JSON 中的 update_interval_hours 为未知字段被忽略，
+        // 属「不兼容旧代码」纪律下的有意丢弃（小时粒度字段已在 v0.5.0 移除）。
+        assert_eq!(cfg.update_interval_min, 360);
         assert!(!cfg.auto_download);
+        assert!(!cfg.auto_apply);
         assert_eq!(cfg.update_channel, "stable");
         assert_eq!(cfg.last_update_check, 0);
         // roundtrip 保持 last_update_check（设置页“上次检查”的数据源）。
@@ -414,5 +437,24 @@ mod tests {
         // 小写序列化（与其它枚举字段口径一致）。
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains(r#""theme":"brand""#), "theme 应小写序列化: {json}");
+    }
+
+    #[test]
+    fn update_interval_min_clamp_and_default() {
+        // 默认 360 分钟（6 小时）：分钟粒度替代 v0.5.0 前的 update_interval_hours。
+        assert_eq!(Config::default().update_interval_min, 360);
+        // 0 = 仅手动检查：钳制必须原样保留这个语义值，不能抬到 1。
+        assert_eq!(clamp_update_interval_min(0), 0);
+        // 最低间隔 1 分钟（用户规格下限）。
+        assert_eq!(clamp_update_interval_min(1), 1);
+        // 常规值透传。
+        assert_eq!(clamp_update_interval_min(5), 5);
+        assert_eq!(clamp_update_interval_min(1440), 1440);
+        // 越界大值钳到 1 年（525600 分钟），防打爆轮询。
+        assert_eq!(clamp_update_interval_min(4_000_000_000), 525_600);
+        // roundtrip 保留分钟粒度（设置页周期下拉的数据源）。
+        let cfg = Config { update_interval_min: 15, ..Default::default() };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.update_interval_min, 15);
     }
 }

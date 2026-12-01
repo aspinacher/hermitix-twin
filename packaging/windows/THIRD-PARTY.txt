@@ -1,0 +1,21 @@
+Hermitix Twin Windows 便携包第三方组件声明
+============================================
+
+本便携包随本应用一同分发以下第三方组件（应用主体源码为 Apache-2.0）：
+
+1. GTK4 运行时及依赖（*.dll）
+   来源：GNOME / gvsbuild（GTK 4.x on Windows）
+   许可：GNU Lesser General Public License v2.1（LGPL-2.1）
+
+2. Adwaita 图标主题（share/icons/Adwaita）
+   来源：GNOME Adwaita icon theme
+   许可：Creative Commons Attribution-ShareAlike 3.0（CC BY-SA 3.0）
+   用途：侧边栏导航与界面的 symbolic 图标（computer-symbolic 等）
+
+3. Microsoft Visual C++ 运行时（VCRUNTIME140.dll / VCRUNTIME140_1.dll / MSVCP140.dll）
+   来源：Microsoft
+   许可：Microsoft Software License Terms（随 Visual Studio 可再发行）
+
+各组件版权归其各自作者所有。许可全文见各项目官方站点：
+- GTK:   https://www.gnu.org/licenses/lgpl-2.1.html
+- Adwaita: https://creativecommons.org/licenses/by-sa/3.0/

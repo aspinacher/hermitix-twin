@@ -345,14 +345,32 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// 周期到期判定：interval_hours = 0 表示仅手动；last = 0 表示从未检查（视为到期）。
-/// 用秒数差值判定，不受跨天/时区影响（设计 D10）。
-pub fn due_for_check(last: u64, interval_hours: u32, now: u64) -> bool {
-    if interval_hours == 0 {
+/// 周期到期判定：interval_min = 0 表示仅手动；last = 0 表示从未检查（视为到期）。
+/// **分钟粒度**（v0.5.0 起替代原小时参数——用户规格「检查间隔可配置且最短为
+/// 每分钟一次」）。用秒数差值判定，不受跨天/时区影响（设计 D10）。
+pub fn due_for_check(last: u64, interval_min: u32, now: u64) -> bool {
+    if interval_min == 0 {
         return false;
     }
     let elapsed = now.saturating_sub(last);
-    elapsed >= interval_hours as u64 * 3600
+    elapsed >= interval_min as u64 * 60
+}
+
+/// 下载/安装链路的自动重试上限（v0.5.0「若下载或安装失败需自动重试」规格）：
+/// 单轮共 4 次尝试（首次 + 3 次退避重试），最坏约 6 分钟（30+90+240 秒退避，
+/// 600 秒为档位封顶值）后放弃——既不无限占用更新线程，也覆盖绝大多数瞬时
+/// 网络故障；彻底失败时由用户手动重试或回滚到当前稳定版本。
+pub const DOWNLOAD_MAX_ATTEMPTS: u32 = 4;
+
+/// 第 N 次尝试失败后的退避秒数（N 从 1 开始；第 0 次视同首次档）。
+/// 阶梯：30s → 90s → 240s → 600s 封顶（纯函数，单测覆盖）。
+pub fn retry_delay_secs(attempt: u32) -> u64 {
+    match attempt {
+        1 => 30,
+        2 => 90,
+        3 => 240,
+        _ => 600,
+    }
 }
 
 /// 执行一次检查：拉清单 → 比较版本 → 结构化状态。
@@ -403,6 +421,54 @@ pub fn download_and_verify(
         dir: staging.clone(),
     });
     Ok(staging)
+}
+
+/// 带自动重试的下载 + 校验（v0.5.0「下载失败自动重试」规格）：单轮共
+/// [`DOWNLOAD_MAX_ATTEMPTS`] 次尝试，退避阶梯见 [`retry_delay_secs`]；每次失败
+/// 都写更新日志（`warn`，末次一并汇总）以便事后排查。重试前通过 `on_phase`
+/// 下发 `Downloading{recv:0}`，UI 据此显示「重试中」而不是假进度。
+pub fn download_with_retry(
+    asset: &Asset,
+    on_phase: &mut dyn FnMut(UpdatePhase),
+) -> Result<std::path::PathBuf> {
+    let mut last_reason: Option<String> = None;
+    for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
+        if attempt > 1 {
+            let delay = retry_delay_secs(attempt - 1);
+            log_event(
+                "warn",
+                &format!(
+                    "download retry {attempt}/{DOWNLOAD_MAX_ATTEMPTS}: 退避 {delay}s（上次失败：{}）",
+                    last_reason.as_deref().unwrap_or("未知原因")
+                ),
+            );
+            on_phase(UpdatePhase::Downloading { recv: 0, total: asset.size_bytes });
+            std::thread::sleep(Duration::from_secs(delay));
+        }
+        match download_and_verify(asset, on_phase) {
+            Ok(staging) => {
+                if attempt > 1 {
+                    log_event(
+                        "info",
+                        &format!("download retry succeeded on attempt {attempt}"),
+                    );
+                }
+                return Ok(staging);
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                log_event(
+                    "warn",
+                    &format!("download failed on attempt {attempt}/{DOWNLOAD_MAX_ATTEMPTS}: {reason}"),
+                );
+                last_reason = Some(reason);
+            }
+        }
+    }
+    Err(HermitixError::Network(format!(
+        "自动重试 {DOWNLOAD_MAX_ATTEMPTS} 次后下载仍失败：{}",
+        last_reason.unwrap_or_else(|| "未知原因".into())
+    )))
 }
 
 /// 从制品名解出版本号（`hermitix-twin-v0.3.0-win64-portable.zip` → `0.3.0`）。
@@ -689,7 +755,7 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
         .to_path_buf();
     let _ = std::fs::create_dir_all(logs_dir());
     let bat = download_dir().join("update.bat");
-    std::fs::write(&bat, UPDATE_BAT)
+    std::fs::write(&bat, render_update_bat())
         .map_err(|e| HermitixError::Config(format!("写入更新助手失败: {e}")))?;
 
     log_event(
@@ -724,11 +790,23 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
     Ok(())
 }
 
-/// 更新助手（U3 核心）：等待旧进程退出 → 整目录备份 → 镜像替换 → 失败回滚 → 重启。
-/// 参数：%~1 暂存目录 %~2 安装目录 %~3 备份根 %~4 exe 名 %~5 版本 %~6 事件文件。
-/// 只依赖 Windows 内置命令（robocopy/ping/tasklist/start），结果以 `stage=.. result=..`
-/// 追加到事件文件，由 Rust 下次启动归并进 update-history.jsonl。
-const UPDATE_BAT: &str = r#"@echo off
+/// 安装目录内的用户数据项——更新替换时**绝不触碰**的物理实体（v0.5.0）。
+/// 用户数据与程序同处 exe 应用根目录：`config.json`（配置）/`trust.json`（互信）/
+/// `identity.key`（长期设备身份）+ `logs/`（更新与运行日志）/`backup/`（旧版备份）/
+/// `tmp/`（下载与暂存）。早期 helper 的替换步骤用 robocopy `/MIR` 镜像，
+/// 会把 staging 里不存在的这些文件一并**删除**——直接摧毁用户数据与配置，
+/// 正是「更新过程中保留用户数据和配置」要修的头号缺陷。目录名进 robocopy
+/// `/XD`、文件名进 `/XF`，末位注入 [`UPDATE_BAT_TEMPLATE`] 的占位符。
+pub const USER_DATA_DIRS: &str = "backup logs tmp";
+pub const USER_DATA_FILES: &str = "config.json trust.json identity.key";
+
+/// 更新助手（U3 核心）模板：等待旧进程退出 → 整目录备份 → **无镜像**覆盖替换 →
+/// 失败回滚 → 重启。参数：%~1 暂存目录 %~2 安装目录 %~3 备份根 %~4 exe 名
+/// %~5 版本 %~6 事件文件。只依赖 Windows 内置命令（robocopy/ping/tasklist/start），
+/// 结果以 `stage=.. result=..` 追加到事件文件，由 Rust 下次启动归并进
+/// update-history.jsonl。`__USER_DATA_DIRS__` / `__USER_DATA_FILES__` 为
+/// 注入占位符（见 [`render_update_bat`]）——用户数据名单只保留 Rust 单一数据源。
+const UPDATE_BAT_TEMPLATE: &str = r#"@echo off
 setlocal EnableExtensions
 set "STAGING=%~1"
 set "INSTALL=%~2"
@@ -751,7 +829,7 @@ if %WAITED% GEQ 90 goto exited
 goto waitloop
 :exited
 
-REM ---- 1) 整目录备份（robocopy /MIR 保留旧版完整副本）----
+REM ---- 1) 整目录备份（robocopy /MIR 保留旧版完整快照）----
 if exist "%BK%" rmdir /S /Q "%BK%"
 robocopy "%INSTALL%" "%BK%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
 if errorlevel 8 goto backup_failed
@@ -763,17 +841,22 @@ echo stage=backup result=failed ver=%VER%>>"%EVENTS%"
 echo stage=replace result=skipped ver=%VER%>>"%EVENTS%"
 goto relaunch
 
-REM ---- 2) 镜像替换（staging -> install）----
+REM ---- 2) 覆盖替换（staging -> install）----
+REM 严禁 /MIR：用户数据（config.json/trust.json/identity.key/logs/backup/tmp）
+REM 与程序同目录，镜像会把 staging 中不存在的用户文件全部删除（v0.5.0 修复）。
+REM /E 复制子树（含空目录）；/XD、/XF 双重排除用户数据，即使未来发布包
+REM 误带同名文件也不会覆盖用户数据。
 :replace
-robocopy "%STAGING%" "%INSTALL%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+robocopy "%STAGING%" "%INSTALL%" /E /XD __USER_DATA_DIRS__ /XF __USER_DATA_FILES__ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
 if errorlevel 8 goto replace_failed
 echo stage=replace result=ok ver=%VER%>>"%EVENTS%"
 goto relaunch
 
-REM ---- 3) 替换失败：从备份整目录回滚 ----
+REM ---- 3) 替换失败：从备份回滚程序文件（镜像恢复 + 同样排除用户数据，
+REM           不删除用户数据、不用旧快照覆盖用户数据）----
 :replace_failed
 echo stage=replace result=failed ver=%VER%>>"%EVENTS%"
-robocopy "%BK%" "%INSTALL%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+robocopy "%BK%" "%INSTALL%" /MIR /XD __USER_DATA_DIRS__ /XF __USER_DATA_FILES__ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
 if errorlevel 8 (echo stage=rollback result=failed ver=%VER%>>"%EVENTS%") else (echo stage=rollback result=ok ver=%VER%>>"%EVENTS%")
 
 REM ---- 4) 重启新版本（无论成败：失败时重启回滚后的旧版）----
@@ -783,6 +866,19 @@ echo stage=relaunch result=ok ver=%VER%>>"%EVENTS%"
 endlocal
 exit /b 0
 "#;
+
+/// 渲染最终 helper 脚本：把用户数据名单从 Rust 常量注入占位符（单一数据源，
+/// 测试与生产走同一条路径）。占位符必须全部清零（debug 断言兜底）。
+pub fn render_update_bat() -> String {
+    let bat = UPDATE_BAT_TEMPLATE
+        .replace("__USER_DATA_DIRS__", USER_DATA_DIRS)
+        .replace("__USER_DATA_FILES__", USER_DATA_FILES);
+    debug_assert!(
+        !bat.contains("__USER_DATA"),
+        "helper 占位符必须全部注入（用户数据名单单一数据源被破坏）"
+    );
+    bat
+}
 
 #[cfg(test)]
 mod tests {
@@ -949,12 +1045,29 @@ mod tests {
         assert!(!due_for_check(0, 0, now));
         assert!(!due_for_check(now - 999_999, 0, now));
         // 从未检查（last=0）视为到期。
-        assert!(due_for_check(0, 24, now));
-        // 24h 周期：23h59m 不到期，正好 24h 到期。
-        assert!(!due_for_check(now - 24 * 3600 + 60, 24, now));
-        assert!(due_for_check(now - 24 * 3600, 24, now));
+        assert!(due_for_check(0, 24 * 60, now));
+        // 24h 周期（分钟语义）：23h59m 不到期，正好 24h 到期。
+        assert!(!due_for_check(now - 24 * 3600 + 60, 24 * 60, now));
+        assert!(due_for_check(now - 24 * 3600, 24 * 60, now));
+        // 分钟粒度下限：1 分钟周期，59s 不到期、60s 到期（v0.5.0 规格最短间隔）。
+        assert!(!due_for_check(now - 59, 1, now));
+        assert!(due_for_check(now - 60, 1, now));
         // 时钟回拨（last 在未来）不会误判为到期。
         assert!(!due_for_check(now + 3600, 1, now));
+    }
+
+    #[test]
+    fn retry_policy_backs_off_and_caps() {
+        // v0.5.0 自动重试阶梯：30s → 90s → 240s → 600s 封顶。
+        assert_eq!(retry_delay_secs(1), 30);
+        assert_eq!(retry_delay_secs(2), 90);
+        assert_eq!(retry_delay_secs(3), 240);
+        assert_eq!(retry_delay_secs(4), 600);
+        assert_eq!(retry_delay_secs(99), 600, "封顶后不再增长");
+        // 单轮尝试上限与最坏总耗时（不含下载本身）自洽。
+        assert_eq!(DOWNLOAD_MAX_ATTEMPTS, 4);
+        let worst_wait: u64 = (1..DOWNLOAD_MAX_ATTEMPTS).map(retry_delay_secs).sum();
+        assert_eq!(worst_wait, 30 + 90 + 240, "最坏退避合计约 6 分钟");
     }
 
     #[test]
@@ -971,19 +1084,59 @@ mod tests {
         // 四阶段事件行必须齐全（Rust 侧据此归并历史）。
         for stage in ["begin", "backup", "replace", "rollback", "relaunch"] {
             assert!(
-                UPDATE_BAT.contains(&format!("stage={stage} result=")),
+                UPDATE_BAT_TEMPLATE.contains(&format!("stage={stage} result=")),
                 "helper 缺少事件行: {stage}"
             );
         }
-        // 关键能力：robocopy 镜像、等待退出、重启新版本、六个参数占位。
-        assert!(UPDATE_BAT.contains("robocopy \"%INSTALL%\" \"%BK%\" /MIR"));
-        assert!(UPDATE_BAT.contains("robocopy \"%STAGING%\" \"%INSTALL%\" /MIR"));
-        assert!(UPDATE_BAT.contains("robocopy \"%BK%\" \"%INSTALL%\" /MIR"));
-        assert!(UPDATE_BAT.contains("tasklist /NH /FI \"IMAGENAME eq %EXE%\""));
-        assert!(UPDATE_BAT.contains("start \"\" \"%INSTALL%\\%EXE%\""));
+        // 关键能力：备份镜像、无镜像替换、回滚镜像恢复、等待退出、重启、六参数占位。
+        assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%INSTALL%\" \"%BK%\" /MIR"));
+        assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%STAGING%\" \"%INSTALL%\" /E"));
+        assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%BK%\" \"%INSTALL%\" /MIR"));
+        assert!(UPDATE_BAT_TEMPLATE.contains("tasklist /NH /FI \"IMAGENAME eq %EXE%\""));
+        assert!(UPDATE_BAT_TEMPLATE.contains("start \"\" \"%INSTALL%\\%EXE%\""));
         for arg in ["%~1", "%~2", "%~3", "%~4", "%~5", "%~6"] {
-            assert!(UPDATE_BAT.contains(arg), "helper 缺少参数占位 {arg}");
+            assert!(UPDATE_BAT_TEMPLATE.contains(arg), "helper 缺少参数占位 {arg}");
         }
+    }
+
+    /// v0.5.0 头号缺陷守卫：用户数据与程序同目录（config.json/trust.json/
+    /// identity.key/logs/backup/tmp），替换步骤若用 /MIR 镜像会把这些文件
+    /// 一并删除——直接违背「更新过程中保留用户数据和配置」。
+    #[test]
+    fn replace_step_never_mirrors_and_excludes_user_data() {
+        let bat = render_update_bat();
+        let replace_line = bat
+            .lines()
+            .find(|l| l.contains("\"%STAGING%\" \"%INSTALL%\""))
+            .expect("helper 必须含替换行");
+        assert!(
+            !replace_line.contains("/MIR"),
+            "替换行严禁 /MIR 镜像（会删除用户数据）: {replace_line}"
+        );
+        assert!(replace_line.contains("/E "), "替换需 /E 含子目录: {replace_line}");
+        for dir in USER_DATA_DIRS.split_whitespace() {
+            assert!(
+                replace_line.contains("/XD") && replace_line.contains(dir),
+                "替换行未排除用户数据目录 {dir}: {replace_line}"
+            );
+        }
+        for file in USER_DATA_FILES.split_whitespace() {
+            assert!(
+                replace_line.contains("/XF") && replace_line.contains(file),
+                "替换行未排除用户数据文件 {file}: {replace_line}"
+            );
+        }
+        // 回滚行：镜像恢复旧版程序文件，但同样排除用户数据（不删除、不用旧快照覆盖）。
+        let rollback_line = bat
+            .lines()
+            .find(|l| l.contains("\"%BK%\" \"%INSTALL%\""))
+            .expect("helper 必须含回滚行");
+        assert!(rollback_line.contains("/MIR"), "回滚需 /MIR 恢复旧版程序文件: {rollback_line}");
+        for dir in USER_DATA_DIRS.split_whitespace() {
+            assert!(rollback_line.contains(dir), "回滚行未排除用户数据目录 {dir}: {rollback_line}");
+        }
+        // 占位符全部注入。
+        assert!(!bat.contains("__USER_DATA"), "渲染后不得残留占位符: {bat}");
     }
 
     #[test]

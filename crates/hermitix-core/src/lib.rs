@@ -7,7 +7,7 @@ pub mod error;
 pub mod model;
 pub mod paths;
 
-pub use config::{CaptureBackend, Config, ThemeChoice};
+pub use config::{clamp_update_interval_min, CaptureBackend, Config, ThemeChoice};
 pub use consts::{
     CHUNK_PAYLOAD_MAX, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, DEFAULT_PORT, FRAME_HEADER_LEN,
     FRAME_MAGIC, SECURE_MAGIC, SERVICE_TYPE,

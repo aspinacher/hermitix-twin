@@ -10,3 +10,7 @@ cabi_probe.exe
 # 冒烟/测试隔离数据目录（HERMITIX_DATA_DIR 指向的即用即删产物，防误提交）
 .workbuddy/smoke-*
 .workbuddy/tmp_*
+
+# Agent 调查取证截图与 e2e 隔离包（42MB 解包制品，非仓库材料；launch.py 按需强加）
+.workbuddy/*.png
+.workbuddy/update-e2e/

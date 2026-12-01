@@ -329,6 +329,9 @@ struct App {
     latest_known: RefCell<Option<String>>,
     /// 已暂存就绪的更新目录（设置页「应用并重启」按钮的数据源）。
     staged_dir: RefCell<Option<std::path::PathBuf>>,
+    /// v0.5.0 auto_apply 排队项：下载校验就绪时若会话进行中，推迟到会话结束后
+    /// 自动应用（不打断正在进行的共享/观看）。stop_session 出口消费。
+    pending_auto_apply: RefCell<bool>,
 
     // ---- 底部状态栏 + 日志面板（v0.4.9：状态栏恒可见，日志面板可折叠/拖高）----
     /// 状态栏摘要：logsink 最近一行（无日志时占位「状态：就绪」）。
@@ -757,6 +760,7 @@ pub fn build(app: &Application, config: Config) {
         update_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         latest_known: RefCell::new(None),
         staged_dir: RefCell::new(None),
+        pending_auto_apply: RefCell::new(false),
 
         log_status: Label::new(None),
         log_toggle: Button::new(),
@@ -1634,6 +1638,23 @@ fn set_log_area_visible(&self, visible: bool) {
         self.connect_btn.set_sensitive(true);
         self.connect_spinner.stop();
         self.client_error.set_text("");
+        // v0.5.0 auto_apply：会话结束即消费排队项（下载时就绪但被推迟的更新）。
+        self.apply_pending_update();
+    }
+
+    /// v0.5.0 auto_apply 排队项消费：取走标志并应用已暂存的更新。
+    /// 前置条件（无排队项/无暂存目录/无 auto_apply 开关）即静默返回；
+    /// 进入 apply_update_now 前先清标志，防止其内部 stop_session 回调
+    /// 递归再次触发（apply_update_now 失败路径会调 stop_session）。
+    fn apply_pending_update(&self) {
+        if !self.pending_auto_apply.replace(false) {
+            return;
+        }
+        if !self.config.borrow().auto_apply || self.staged_dir.borrow().is_none() {
+            return;
+        }
+        self.update_status.set_text("正在应用更新，即将重启…");
+        self.apply_update_now();
     }
 
     /// 主机模式（投屏共享）开关：远程协助页/设置页开关的唯一入口。
@@ -1945,45 +1966,60 @@ fn set_log_area_visible(&self, visible: bool) {
 
     // ---- 自动更新（impl App 方法）----
 
-    /// （重）启动周期检查线程：停旧起新；interval=0 表示仅手动（线程即退）。
-    /// 启动时若从未检查或已到期，先查一次；之后每 interval 小时一次，
-    /// 每 60s 分段睡眠以便及时响应停止标志（设置页改周期立即生效）。
-    fn spawn_update_thread(&self) {
-        let old = self.update_stop.borrow().clone();
-        old.store(true, Ordering::SeqCst);
-        let stop = Arc::new(AtomicBool::new(false));
-        *self.update_stop.borrow_mut() = stop.clone();
+/// （重）启动周期检查线程：停旧起新；interval_min=0 表示仅手动（线程即退）。
+/// **分钟粒度**（v0.5.0）：检查间隔可配置、最短 1 分钟（用户规格下限）。
+/// 线程**持续运行**（不再单次轮询后退出）：每 60s 醒一次，到点才真正查
+/// （网络调用不频发，1 分钟档也就是每分钟一次）；停止标志分段响应，
+/// 设置页改周期/改手动即停旧起新、立即生效。auto_download/auto_apply 为
+/// 启动时从 config 取的快照（线程不可跨 Rc 借条）；改设置后保存处理器会
+/// 重建本线程，新值随之生效。
+fn spawn_update_thread(&self) {
+    let old = self.update_stop.borrow().clone();
+    old.store(true, Ordering::SeqCst);
+    let stop = Arc::new(AtomicBool::new(false));
+    *self.update_stop.borrow_mut() = stop.clone();
 
-        let interval_hours = self.config.borrow().update_interval_hours;
-        if interval_hours == 0 {
-            return; // 仅手动检查
-        }
-        let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
-            return;
-        };
-        let busy = self.update_busy.clone();
-        let last_check = self.last_check.clone();
-        let auto_download = self.config.borrow().auto_download;
-        std::thread::spawn(move || {
+    let interval_min =
+        hermitix_core::clamp_update_interval_min(self.config.borrow().update_interval_min);
+    if interval_min == 0 {
+        return; // 仅手动检查
+    }
+    let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
+        return;
+    };
+    let busy = self.update_busy.clone();
+    let last_check = self.last_check.clone();
+    let auto_download = self.config.borrow().auto_download;
+    let auto_apply = self.config.borrow().auto_apply;
+    std::thread::spawn(move || {
+        let period_secs = interval_min as u64 * 60; // 1 分钟档 = 60s
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            // 到点判定：从未检查/已到期才真正查（周期 1 分钟时每分钟判一次）。
+            // busy 占用判定：手动检查/下载在飞时跳过本轮（下一 tick 再判，
+            // 最坏晚一个周期）——否则周期线程与手动任务并发跑同一下载文件，
+            // 这正是 busy 标志要防的事（v0.5.0 持续轮询后概率大增）。
             let now = updater::unix_now();
             let last = last_check.load(Ordering::SeqCst);
-            if updater::due_for_check(last, interval_hours, now) {
-                check_once(&tx, &busy, &last_check, auto_download);
+            if updater::due_for_check(last, interval_min, now)
+                && !busy.swap(true, Ordering::SeqCst)
+            {
+                check_once(&tx, &busy, &last_check, auto_download, auto_apply);
             }
-            let period = interval_hours as u64 * 3600;
-            let mut waited = 0u64;
-            while waited < period {
+            // 睡满一个周期；60s 分段以便停止标志及时响应。
+            let mut slept = 0u64;
+            while slept < period_secs {
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
                 std::thread::sleep(Duration::from_secs(60));
-                waited += 60;
+                slept += 60;
             }
-            if !stop.load(Ordering::SeqCst) {
-                check_once(&tx, &busy, &last_check, auto_download);
-            }
-        });
-    }
+        }
+    });
+}
 
     /// 手动触发一次检查（设置页「立即检查更新」按钮）。
     fn check_update_now(&self) {
@@ -1998,8 +2034,9 @@ fn set_log_area_visible(&self, visible: bool) {
         let busy = self.update_busy.clone();
         let last_check = self.last_check.clone();
         let auto_download = self.config.borrow().auto_download;
+        let auto_apply = self.config.borrow().auto_apply;
         std::thread::spawn(move || {
-            check_once(&tx, &busy, &last_check, auto_download);
+            check_once(&tx, &busy, &last_check, auto_download, auto_apply);
         });
     }
 
@@ -2220,6 +2257,24 @@ fn set_log_area_visible(&self, visible: bool) {
                     _ => {}
                 }
                 self.update_status.set_text(&phase.describe());
+                // v0.5.0 auto_apply：下载校验通过即自动安装并重启（可配置开关）。
+                // 放在 describe() 之后：apply_update_now 的「正在应用/失败」
+                // 状态不被覆盖；会话（共享/观看）进行中则排队到结束后应用，
+                // 不打断正在进行的连接。
+                if let UpdatePhase::Staged { latest, .. } = &phase {
+                    if self.config.borrow().auto_apply {
+                        if self.runtime.borrow().is_some() {
+                            *self.pending_auto_apply.borrow_mut() = true;
+                            self.update_status.set_text(&format!(
+                                "v{latest} 已就绪，将在当前会话结束后自动应用"
+                            ));
+                            updater::log_event("info", "auto-apply deferred: session active");
+                        } else {
+                            updater::log_event("info", "auto-apply: staged, applying now");
+                            self.apply_update_now();
+                        }
+                    }
+                }
             }
             UiMessage::UpdateCheckStamp(ts) => {
                 self.last_check.store(ts, Ordering::SeqCst);
@@ -2322,13 +2377,16 @@ fn schedule_persist_log_height(app: &AppRef) {
 
 // ---------------------------------------------------------------- 自动更新（线程侧）
 
-/// 执行一次检查（线程入口）：Checking → 结果 → 回写时间戳；auto_download 时接下载。
-/// busy 占用的释放统一放在本函数出口（含自动下载路径），调用方进入前已 swap 占用。
+/// 执行一次检查（线程入口）：Checking → 结果 → 回写时间戳；
+/// auto_download / auto_apply 任一开启时接下载（auto_apply 隐含自动下载——
+/// 「一旦发现新版本，自动下载并安装更新」）。busy 占用的释放统一放在本函数
+/// 出口（含自动下载路径），调用方进入前已 swap 占用。
 fn check_once(
     tx: &async_channel::Sender<UiMessage>,
     busy: &AtomicBool,
     last_check: &AtomicU64,
     auto_download: bool,
+    auto_apply: bool,
 ) {
     let _ = tx.send_blocking(UiMessage::Update(UpdatePhase::Checking));
     let current = env!("CARGO_PKG_VERSION").to_string();
@@ -2338,7 +2396,13 @@ fn check_once(
     let now = updater::unix_now();
     last_check.store(now, Ordering::SeqCst);
     let _ = tx.send_blocking(UiMessage::UpdateCheckStamp(now));
-    if matches!(phase, UpdatePhase::NewAvailable { .. }) && auto_download {
+    if matches!(phase, UpdatePhase::NewAvailable { .. }) && (auto_download || auto_apply) {
+        updater::log_event(
+            "info",
+            &format!(
+                "auto download after check (auto_download={auto_download}, auto_apply={auto_apply})"
+            ),
+        );
         download_once(tx, busy);
     }
     busy.store(false, Ordering::SeqCst);
@@ -2346,6 +2410,8 @@ fn check_once(
 
 /// 下载 + 校验 + 暂存（线程入口）：进度/失败经 UiMessage 回主线程；
 /// 出口统一释放 busy（本函数不自行占用，进入前调用方已占用）。
+/// v0.5.0：下载走 `download_with_retry`（4 次尝试 + 30/90/240s 退避），
+/// 每次失败写更新日志；彻底失败保留当前稳定版本不变（替换未开始）。
 fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &AtomicBool) {
     let send = |phase: &UpdatePhase| {
         let _ = tx.send_blocking(UiMessage::Update(phase.clone()));
@@ -2358,6 +2424,7 @@ fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &AtomicBool) {
     }) {
         Ok(a) => a,
         Err(e) => {
+            updater::log_event("error", &format!("fetch asset before download failed: {e}"));
             send(&UpdatePhase::Failed {
                 reason: e.to_string(),
             });
@@ -2365,13 +2432,17 @@ fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &AtomicBool) {
             return;
         }
     };
-    match updater::download_and_verify(&asset, &mut |p| send(&p)) {
+    match updater::download_with_retry(&asset, &mut |p| send(&p)) {
         Ok(_staging) => {
-            // Staged 文案已由 on_phase 发出；U3 落地退出-替换-重启后再补「应用」入口。
+            // Staged 文案已由 on_phase 发出；是否自动应用由主线程 Staged 分支
+            // 按 config.auto_apply 决定（会话中推迟）。
         }
-        Err(e) => send(&UpdatePhase::Failed {
-            reason: e.to_string(),
-        }),
+        Err(e) => {
+            updater::log_event("error", &format!("download exhausted retries: {e}"));
+            send(&UpdatePhase::Failed {
+                reason: e.to_string(),
+            })
+        }
     }
     busy.store(false, Ordering::SeqCst);
 }
@@ -3928,27 +3999,39 @@ fn build_settings_page(app: &AppRef) -> Box {
     )));
     setting_row(&update_box, "上次检查", &last_check_label);
     let interval_combo = ComboBoxText::new();
+    // v0.5.0：分钟粒度（用户规格「检查间隔可配置且最短为每分钟一次」）。
+    // id 即分钟数：0 = 仅手动；1 分钟为下限档；默认 360（6 小时）。
     for (id, label) in [
         ("0", "仅手动检查"),
-        ("1", "每 1 小时"),
-        ("6", "每 6 小时"),
-        ("12", "每 12 小时"),
-        ("24", "每 24 小时（默认）"),
-        ("168", "每 7 天"),
+        ("1", "每 1 分钟"),
+        ("5", "每 5 分钟"),
+        ("15", "每 15 分钟"),
+        ("30", "每 30 分钟"),
+        ("60", "每 1 小时"),
+        ("360", "每 6 小时（默认）"),
+        ("720", "每 12 小时"),
+        ("1440", "每 24 小时"),
+        ("10080", "每 7 天"),
     ] {
         interval_combo.append(Some(id), label);
     }
     {
         let cfg = app.config.borrow();
-        interval_combo.set_active_id(Some(&cfg.update_interval_hours.to_string()));
+        interval_combo.set_active_id(Some(&cfg.update_interval_min.to_string()));
         if interval_combo.active().is_none() {
-            interval_combo.set_active_id(Some("24"));
+            interval_combo.set_active_id(Some("360"));
         }
     }
     setting_row(&update_box, "检查周期", &interval_combo);
     let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
     auto_dl_check.set_active(app.config.borrow().auto_download);
     update_box.append(&auto_dl_check);
+    // v0.5.0 auto_apply：下载校验通过即自动安装并重启，无需人工点「应用并重启」。
+    // 会话（共享/观看）进行中则推迟到结束后，不打断正在进行的连接。
+    let auto_apply_check =
+        CheckButton::with_label("下载完成后自动安装并重启（会话进行中则推迟到结束后）");
+    auto_apply_check.set_active(app.config.borrow().auto_apply);
+    update_box.append(&auto_apply_check);
     let update_btn_row = Box::new(Orientation::Horizontal, 8);
     let check_btn = Button::with_label("立即检查更新");
     let download_btn = Button::with_label("下载并更新");
@@ -4626,10 +4709,12 @@ setting_row(&general_box, "主题", &theme_combo);
                 };
                 let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
                 jitter_val.set_text(&format!("{jitter_ms} ms"));
-                let update_interval_hours = interval_combo
-                    .active_id()
-                    .and_then(|id| id.parse::<u32>().ok())
-                    .unwrap_or(24);
+                // v0.5.0：检查周期为分钟粒度（id 即分钟数；0 = 仅手动）。钳制交给
+// core 纯函数（最短 1 分钟、上限 1 年），UI 只管给出合法档位。
+let update_interval_min = interval_combo
+    .active_id()
+    .and_then(|id| id.parse::<u32>().ok())
+    .unwrap_or(360);
                 {
                     let mut cfg = app.config.borrow_mut();
                     cfg.device_name = name_entry.text().trim().to_string();
@@ -4651,8 +4736,9 @@ setting_row(&general_box, "主题", &theme_combo);
                     cfg.minimize_on_close = close_check.is_active();
                     cfg.minimize_to_tray = tray_check.is_active();
                     cfg.jitter_ms = jitter_ms;
-                    cfg.update_interval_hours = update_interval_hours;
+                    cfg.update_interval_min = hermitix_core::clamp_update_interval_min(update_interval_min);
                     cfg.auto_download = auto_dl_check.is_active();
+                    cfg.auto_apply = auto_apply_check.is_active();
                     cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
                 }
                 let video = VideoSettings::from(&*app.config.borrow());
@@ -4667,19 +4753,23 @@ setting_row(&general_box, "主题", &theme_combo);
                     .set_active(app.config.borrow().audio_enabled);
                 // 周期改动即时生效（停旧线程起新线程）。
                 app.spawn_update_thread();
-                // 勾选自动下载且已知有新版本：立即触发一次下载。
-                let known_newer = app
-                    .latest_known
-                    .borrow()
-                    .as_deref()
-                    .map(|v| updater::version_newer(v, env!("CARGO_PKG_VERSION")))
-                    .unwrap_or(false);
-                if app.config.borrow().auto_download
-                    && known_newer
-                    && !app.update_busy.load(Ordering::SeqCst)
-                {
-                    app.download_update_now();
-                }
+// 勾选自动下载（或 auto_apply，其隐含自动下载）且已知有新版本：立即触发下载。
+let known_newer = app
+    .latest_known
+    .borrow()
+    .as_deref()
+    .map(|v| updater::version_newer(v, env!("CARGO_PKG_VERSION")))
+    .unwrap_or(false);
+{
+    let cfg = app.config.borrow();
+    if (cfg.auto_download || cfg.auto_apply)
+        && known_newer
+        && !app.update_busy.load(Ordering::SeqCst)
+    {
+        drop(cfg);
+        app.download_update_now();
+    }
+}
                 Ok(())
             })();
             if let Err(message) = result {
