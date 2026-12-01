@@ -28,6 +28,7 @@
 
 use crate::logsink::{self, LogLevel};
 use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
+use crate::theme;
 use crate::tray::TrayHandle;
 use crate::updater::{self, UpdatePhase};
 use gtk4::prelude::*;
@@ -40,7 +41,7 @@ use gtk4::{
 };
 use hermitix_core::{
     Config, DeviceInfo, DisplayMode, DisplayReport, HostCredential, LoginOutcome, LoginReport,
-    consts,
+    ThemeChoice, consts,
 };
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
@@ -457,32 +458,29 @@ fn clamp_log_height(px: i32) -> u32 {
     px.clamp(LOG_HEIGHT_MIN, LOG_HEIGHT_MAX) as u32
 }
 
-/// 内置样式（v0.4.2 视觉重设计 → v0.4.7 可读性修订）：单一设计令牌来源。
+/// 内置静态样式（v0.4.8 起拆分：**只含版式规则，不含任何色值**）。
 ///
-/// 设计原则：
-/// 1. **主题自适应**：全部表面色用 `alpha(currentColor, …)` 阶梯推导，
-///    亮/暗主题下自动保持协调，不写死背景色（GTK4 CSS 无 prefers-color-scheme，
-///    弃 @accent_color——GTK4.24 已不定义）。
-/// 2. **对比度达标**（v0.4.7 修订，量化口径见交接文档）：
-///    辅助文字不再靠低透明度压层次——0.6~0.75 的 opacity 叠 11~12px 小字
-///    在亮/暗两主题都发虚（用户实机反馈「看不清」）。修订后：
-///    - 辅助文字（muted/steps-hint/guide-steps/page-subtitle）统一 13px + 0.88；
-///    - 状态行（status-chip/top-status/bar-status）13px + 0.92；
-///    - 旧版记录行（legacy-row）弱化但仍读：label 0.75；
-///    - 等宽地址（pin-address）0.95；
-///    - 正文/标题维持原阶梯与字重；错误红由 `apply_error_text_theme`
-///      在 present 后按主题亮度换色（再经 CSS 规则一次单条覆盖）。
-/// 3. **字体阶梯**（display→micro）：48/32(PIN) → 20(页标题) → 17(角色标题) →
+/// v0.4.2–v0.4.7 本函数是「单一设计令牌来源」，表面色用
+/// `alpha(currentColor, …)` 阶梯推导——单一色相、无品牌色、无语义色，
+/// 用户要求的配色重构未真正落地。v0.4.8 起：
+/// - 版式规则（字体阶梯、字号、字距、padding、圆角、min-width、过渡）
+///   保留在本函数，随窗口生命周期一次挂载、不再变动；
+/// - 全部色值（表面/描边/品牌/语义）移交 `crate::theme`：运行时按
+///   （主题选择 × 系统亮暗）物化为色板 CSS，切换主题即换 provider；
+///   两套 provider 同优先级（APPLICATION），主题规则后加载者胜。
+///
+/// 版式设计要点（v0.4.7 可读性修订口径延续）：
+/// 1. **对比度达标**：辅助文字不靠低透明度压层次——muted/steps-hint/
+///    guide-steps/page-subtitle 统一 13px + 0.88；状态行 13px + 0.92；
+///    legacy-row 弱化但仍读（label 0.75）；等宽地址 0.95。
+/// 2. **字体阶梯**（display→micro）：48/32(PIN) → 20(页标题) → 17(角色标题) →
 ///    15(次级标题) → 14(正文) → 13(辅助·状态·数值·沉浸退出条) → 12(仅品牌
-///    版本号，纯拉丁数字) ；标题字重 600–700 + 0.2px 字距，等宽仅用于
-///    PIN/地址/数值（信息密度场景）。
-///    **CJK 可读性下限**：含中文的辅助/正文文字不低于 13px——11~12px 的中文
-///    笔画密度下必然糊成一片；window 级字体栈固定 Segoe UI → 雅黑回退，
-///    消除各页面 Pango 逐字形回退导致的字体不一致。
-/// 4. **节奏统一**（GTK4 CSS 不支持 line-height，「行距」以块间距节奏实现）：
-///    卡片 padding 20px、圆角 12px；列表行 9px/8px；过渡全局 130ms ease；
-///    状态胶囊圆角 999px。 hover/selected 三态用同一 alpha 阶梯
-///    （0.04 表面 / 0.07 hover / 0.13 选中）。
+///    版本号)；标题字重 600–700 + 0.2px 字距；等宽仅用于 PIN/地址/数值。
+///    **CJK 可读性下限**：含中文文字不低于 13px；window 级字体栈固定
+///    Segoe UI → 雅黑回退，消除 Pango 逐字形回退导致的字体不一致。
+/// 3. **节奏统一**（GTK4 CSS 不支持 line-height，「行距」以块间距实现）：
+///    卡片 padding 16px 20px、圆角 12px；列表行 9px/8px；过渡全局 130ms ease；
+///    状态胶囊圆角 999px。描边只声明宽度与线型，颜色由 theme provider 给。
 fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
@@ -490,12 +488,11 @@ fn load_css() {
          window { font-family: 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif; } \
          .page-title { font-size: 20px; font-weight: 700; letter-spacing: 0.2px; } \
          .page-subtitle { font-size: 13px; opacity: 0.88; } \
-         .section-card { background-color: alpha(currentColor, 0.05); \
-           border: 1px solid alpha(currentColor, 0.12); border-radius: 12px; \
+         .section-card { border-width: 1px; border-style: solid; border-radius: 12px; \
            padding: 16px 20px; } \
          .section-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
          .guide-card { padding: 20px 22px; border-radius: 12px; \
-           background-color: alpha(currentColor, 0.10); border: 1px solid alpha(currentColor, 0.28); } \
+           border-width: 1px; border-style: solid; } \
          .video-canvas { background: #0e1220; border-radius: 12px; } \
          .role-title { font-size: 17px; font-weight: 700; letter-spacing: 0.2px; } \
          .guide-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
@@ -514,29 +511,25 @@ fn load_css() {
          .online-text { font-size: 13px; font-weight: 600; opacity: 1.0; } \
          .legacy-row label { opacity: 0.75; } \
          .status-chip { font-size: 13px; opacity: 0.92; padding: 2px 10px; \
-           border-radius: 999px; background-color: alpha(currentColor, 0.08); margin-left: 10px; } \
+           border-radius: 999px; margin-left: 10px; } \
          .top-status { font-size: 13px; opacity: 0.92; margin-left: 10px; } \
          .bar-status { font-size: 13px; opacity: 0.92; } \
          .log-view { font-size: 14px; } \
-         .error-text { color: #d64545; font-weight: 600; font-size: 13px; } \
          .nav-brand { padding: 14px 14px 10px; } \
          .nav-brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; } \
          .nav-brand-ver { font-size: 12px; opacity: 0.80; } \
-         list.nav-sidebar { background-color: alpha(currentColor, 0.04); \
-           border-right: 1px solid alpha(currentColor, 0.10); padding: 4px 0 10px; min-width: 188px; } \
+         list.nav-sidebar { border-right-width: 1px; border-right-style: solid; \
+           padding: 4px 0 10px; min-width: 188px; } \
          list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
-           transition: background-color 130ms ease; } \
-         list.nav-sidebar > row:hover { background-color: alpha(currentColor, 0.07); } \
-         list.nav-sidebar > row:selected { background-color: alpha(currentColor, 0.13); } \
+           border-left-width: 3px; border-left-style: solid; \
+           transition: background-color 130ms ease, border-color 130ms ease; } \
          list.nav-sidebar > row:selected label { font-weight: 600; } \
          .watch-bar { padding: 8px 10px; border-radius: 10px; \
-           background-color: alpha(currentColor, 0.05); border: 1px solid alpha(currentColor, 0.10); } \
+           border-width: 1px; border-style: solid; } \
          headerbar { min-height: 40px; padding-left: 10px; } \
          .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 13px; \
-           background-color: alpha(currentColor, 0.12); border: 1px solid alpha(currentColor, 0.28); \
-           transition: background-color 130ms ease, border-color 130ms ease; } \
-         .immersive-exit:hover { background-color: alpha(currentColor, 0.24); \
-           border-color: alpha(currentColor, 0.45); }",
+           border-width: 1px; border-style: solid; \
+           transition: background-color 130ms ease, border-color 130ms ease; }",
     );
     if let Some(display) = gtk4::gdk::Display::default() {
         style_context_add_provider_for_display(
@@ -547,32 +540,28 @@ fn load_css() {
     }
 }
 
-/// 错误红主题感知换色（v0.4.7 可读性修订）。
-///
-/// 单一红色无法同时在亮/暗主题达 WCAG AA：`#d64545` 亮主题 4.19:1（差一点）、
-/// 暗主题仅 2.80:1（登录/连接报错行在暗主题下发虚）。GTK4 CSS 无
-/// prefers-color-scheme，改为运行时探针：读窗口解析前景色的感知亮度，
-/// 亮度大于 0.5 判暗主题。亮主题换 `#c03a3a`（约 5.2:1），暗主题换
-/// `#ff8f8f`（约 5.6:1），两主题均不低于 4.5:1。以同优先级**后加载**的
-/// provider 覆盖 load_css 的 `.error-text` 单条规则；探测不可用（亮度为 0）
-/// 时保留主题默认红兜底。
-fn apply_error_text_theme(win: &ApplicationWindow) {
-    let rgba = win.style_context().color();
-    let lum = 0.2126 * rgba.red() + 0.7152 * rgba.green() + 0.0722 * rgba.blue();
-    if lum <= 0.0 {
-        return; // 级联未解析：保留 load_css 的 #d64545
+/// 16 进制色 → RGBA（解析失败退黑色，不该发生——常量表由推导脚本产出）。
+fn rgba_of(hex: &str) -> gtk4::gdk::RGBA {
+    gtk4::gdk::RGBA::parse(hex).unwrap_or_else(|_| gtk4::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))
+}
+
+/// 日志级别 TextTag 前景随主题色板刷新（v0.4.8）。
+/// TextTag 是 TextBuffer 级对象，不继承 widget CSS：CSS 换色影响不到
+/// 已渲染的日志行，必须在主题切换/刷新时显式更新 tag 前景。
+fn sync_log_tag_colors(app: &App) {
+    let p = theme::current_palette();
+    let table = app.log_view.buffer().tag_table();
+    if let Some(tag) = table.lookup("log-error").and_then(|t| t.downcast::<gtk4::TextTag>().ok()) {
+        tag.set_foreground_rgba(Some(&rgba_of(p.danger_fg)));
     }
-    let color = if lum > 0.5 { "#ff8f8f" } else { "#c03a3a" };
-    let css = CssProvider::new();
-    css.load_from_data(&format!(
-        ".error-text {{ color: {color}; font-weight: 600; font-size: 13px; }}"
-    ));
-    if let Some(display) = gtk4::gdk::Display::default() {
-        style_context_add_provider_for_display(
-            &display,
-            &css,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+    if let Some(tag) = table.lookup("log-warn").and_then(|t| t.downcast::<gtk4::TextTag>().ok()) {
+        tag.set_foreground_rgba(Some(&rgba_of(p.warning_fg)));
+    }
+    if let Some(tag) = table.lookup("log-info").and_then(|t| t.downcast::<gtk4::TextTag>().ok()) {
+        tag.set_foreground_rgba(Some(&rgba_of(p.info_fg)));
+    }
+    if let Some(tag) = table.lookup("log-debug").and_then(|t| t.downcast::<gtk4::TextTag>().ok()) {
+        tag.set_foreground_rgba(Some(&rgba_of(p.text_dim)));
     }
 }
 
@@ -740,6 +729,11 @@ pub fn build(app: &Application, config: Config) {
         .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
     app.volume_scale.set_width_request(140);
 
+    // ---- 主题色板（v0.4.8 颜色重构）：窗口建好后立即挂载，日志 TextTag 与
+    // 页面控件都从这里取色；present 后按真实系统亮度再刷新一次（见函数尾部）。
+    let theme_choice = app.config.borrow().theme;
+    theme::apply_theme(&win, theme_choice);
+
 // ---- 顶栏（v0.4.0：☰ 菜单按钮已移除，功能并入设置页；标题栏=应用名+状态 chip）----
 let header = app.header.clone();
     let title_row = Box::new(Orientation::Horizontal, 0);
@@ -791,14 +785,20 @@ let header = app.header.clone();
     app.log_view.add_css_class("log-view");
     {
         let buffer = app.log_view.buffer();
+        // 日志级别色随主题色板（v0.4.8）：v0.4.2 起的固定 #e53935/#e08a00/
+        // #9aa0a6 在亮/暗两主题下对比度不一致——error 亮板 4.19:1、暗板 2.50:1。
+        // 改为从 theme::current_palette() 取语义前景（danger/warning/info/
+        // text_dim，WCAG AA 校准）；主题切换时由 sync_log_tag_colors 整表刷新。
+        // info 行显式给信息色：空 color 属性才触发 Gtk-WARNING（v0.2.9 教训），
+        // 给实际色值无此问题。
+        let p = theme::current_palette();
         buffer.create_tag(
             Some("log-error"),
-            &[("foreground", &"#e53935"), ("weight", &700i32)],
+            &[("foreground", &p.danger_fg), ("weight", &700i32)],
         );
-        buffer.create_tag(Some("log-warn"), &[("foreground", &"#e08a00")]);
-        // info 不设前景色（空串触发 Gtk-WARNING "Don't know color ''"，0.2.9 起每次启动都报）。
-        buffer.create_tag(Some("log-info"), &[]);
-        buffer.create_tag(Some("log-debug"), &[("foreground", &"#9aa0a6")]);
+        buffer.create_tag(Some("log-warn"), &[("foreground", &p.warning_fg)]);
+        buffer.create_tag(Some("log-info"), &[("foreground", &p.info_fg)]);
+        buffer.create_tag(Some("log-debug"), &[("foreground", &p.text_dim)]);
     }
     let log_frame = Frame::new(None);
     log_frame.set_child(Some(&app.log_view));
@@ -1020,11 +1020,14 @@ let header = app.header.clone();
             }
         });
     }
-    // 错误红主题感知换色（v0.4.7）：present 后首个 idle 探针窗口前景亮度，
-    // 按亮/暗主题换 AA 达标红（单条规则覆盖，探测失败回落 #d64545）。
+    // 主题色板刷新（v0.4.8）：present 后首个 idle 再探一次窗口前景亮度——
+    // 此刻样式级联已解析，探针拿到真实系统亮暗，按（主题 × 系统亮度）
+    // 物化最终色板；日志 TextTag 前景同步更新（buffer 级对象不继承 CSS）。
+    let app_theme = app.clone();
     let win_probe = win.clone();
     glib::idle_add_local(move || {
-        apply_error_text_theme(&win_probe);
+        theme::apply_theme(&win_probe, app_theme.config.borrow().theme);
+        sync_log_tag_colors(&app_theme);
         glib::ControlFlow::Break
     });
     win.present();
@@ -4227,6 +4230,53 @@ log_area_check.set_active(app.log_area_visible.get());
     log_area_check.connect_toggled(move |c| app_log.set_log_area_visible(c.is_active()));
 }
 general_box.append(&log_area_check);
+// 主题选择器（v0.4.8 颜色重构）：4 套主题 + 跟随系统。亮/暗两板均由
+// 系统亮度决定（GTK4 CSS 无 prefers-color-scheme，运行时探针窗口前景亮度）；
+// 「跟随系统」即默认品牌紫罗兰相。切换即时物化新色板并持久化。
+let theme_combo = ComboBoxText::new();
+theme_combo.append(Some("auto"), "跟随系统（默认 · 品牌紫罗兰）");
+theme_combo.append(Some("saas"), "SaaS 靛蓝");
+theme_combo.append(Some("mobile"), "移动绿");
+theme_combo.append(Some("commerce"), "商务红");
+theme_combo.append(Some("brand"), "品牌紫罗兰");
+let theme_id = match cfg.theme {
+    ThemeChoice::Auto => "auto",
+    ThemeChoice::Saas => "saas",
+    ThemeChoice::Mobile => "mobile",
+    ThemeChoice::Commerce => "commerce",
+    ThemeChoice::Brand => "brand",
+};
+theme_combo.set_active_id(Some(theme_id));
+if theme_combo.active().is_none() {
+    theme_combo.set_active_id(Some("auto"));
+}
+theme_combo.set_tooltip_text(Some(
+    "界面配色主题；亮/暗板跟随系统亮度自动切换，切换后即时生效",
+));
+setting_row(&general_box, "主题", &theme_combo);
+{
+    // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
+    let app_theme = app.clone();
+    let combo = theme_combo.clone();
+    combo.connect_changed(move |c| {
+        let Some(id) = c.active_id() else { return };
+        let choice = match id.as_str() {
+            "saas" => ThemeChoice::Saas,
+            "mobile" => ThemeChoice::Mobile,
+            "commerce" => ThemeChoice::Commerce,
+            "brand" => ThemeChoice::Brand,
+            _ => ThemeChoice::Auto,
+        };
+        if let Ok(mut cfg) = app_theme.config.try_borrow_mut() {
+            cfg.theme = choice;
+            if cfg.save().is_err() {
+                logsink::push_ui(LogLevel::Warn, "保存主题设置失败");
+            }
+        }
+        theme::apply_theme(&app_theme.win, choice);
+        sync_log_tag_colors(&app_theme);
+    });
+}
     drop(cfg);
     form.append(&general_card);
 

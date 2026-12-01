@@ -20,6 +20,25 @@ pub enum CaptureBackend {
     Gpu,
 }
 
+/// 界面主题（v0.4.8 颜色重构）：设置页主题选择器的持久化值。
+/// 色板数据与运行时物化见 `hermitix-twin/src/theme.rs`（WCAG AA 校准）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    /// 跟随系统亮暗：亮 → 所选主题亮板，暗 → 所选主题暗板；
+    /// 未选主题时默认 brand（紫罗兰）系。
+    #[default]
+    Auto,
+    /// SaaS 靛蓝系（#3d5afe）。
+    Saas,
+    /// 移动绿系（#00b578）。
+    Mobile,
+    /// 商务红系（#ff4d4f）。
+    Commerce,
+    /// 品牌紫罗兰系（#7c6cf5）。
+    Brand,
+}
+
 /// 应用配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -113,6 +132,10 @@ pub struct Config {
     /// `AUTH_TRUSTED_MAX` 条（超出丢弃最旧）。旧配置缺省 = 空列表。
     #[serde(default)]
     pub trusted_auth: Vec<TrustedAuth>,
+    /// 界面主题（v0.4.8）：Auto = 跟随系统亮暗（默认品牌紫罗兰色相）；
+    /// 显式选定某主题时，亮暗仍跟随系统、仅切换色相。
+    #[serde(default)]
+    pub theme: ThemeChoice,
 }
 
 fn default_audio_enabled() -> bool {
@@ -193,6 +216,7 @@ impl Default for Config {
             last_update_check: 0,
             immersive_on_connect: default_immersive_on_connect(),
             trusted_auth: Vec::new(),
+            theme: ThemeChoice::Auto,
         }
     }
 }
@@ -374,5 +398,21 @@ mod tests {
         // 清除后回到空列表。
         cfg.clear_trusted_auth();
         assert!(cfg.trusted_auth.is_empty());
+    }
+
+    #[test]
+    fn theme_default_auto_and_roundtrip() {
+        // v0.4.8：旧配置 JSON 无 theme 字段 → serde 缺省 Auto（跟随系统亮暗）。
+        assert_eq!(Config::default().theme, ThemeChoice::Auto);
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.theme, ThemeChoice::Auto);
+        // 显式选主题后 roundtrip 保持（设置页主题选择器数据源）。
+        let cfg = Config { theme: ThemeChoice::Brand, ..Default::default() };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.theme, ThemeChoice::Brand);
+        // 小写序列化（与其它枚举字段口径一致）。
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""theme":"brand""#), "theme 应小写序列化: {json}");
     }
 }

@@ -15,6 +15,7 @@ mod logsink;
 mod display;
 mod runtime;
 mod single_instance;
+mod theme;
 mod tray;
 mod ui;
 mod updater;
