@@ -693,7 +693,7 @@ pub fn build(app: &Application, config: Config) {
     *app.self_ref.borrow_mut() = Some(app.clone());
     app.client_audio.set_active(app.config.borrow().audio_enabled);
     app.client_audio
-        .set_tooltip_text(Some("是否播放对方主机的系统声音（与设置页「共享/播放音频」同一开关）"));
+        .set_tooltip_text(Some("是否播放对方主机的系统声音（与设置页「播放主机声音」同一开关）"));
     app.volume_scale
         .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
     app.volume_scale.set_width_request(140);
@@ -704,7 +704,7 @@ let header = app.header.clone();
     let app_title = Label::new(Some("Hermitix Twin"));
     app_title.set_css_classes(&["app-title"]);
     app.header_status.set_css_classes(&["status-chip"]);
-    app.header_status.set_text("就绪 — 选择要观看的主机");
+    app.header_status.set_text("就绪 — 远程协助");
     title_row.append(&app_title);
     title_row.append(&app.header_status);
     header.set_title_widget(Some(&title_row));
@@ -961,7 +961,7 @@ let header = app.header.clone();
                     win.set_visible(false);
                     logsink::push_ui(
                         LogLevel::Info,
-                        "已最小化到通知区域（托盘）；左键图标或右键菜单恢复窗口",
+                        "已最小化到通知区域（托盘）；左键单击图标或右键菜单可恢复窗口",
                     );
                 } else {
                     // 未启用/启动失败：退化为任务栏最小化（原行为）。
@@ -1163,7 +1163,7 @@ fn set_log_area_visible(&self, visible: bool) {
         }
         logsink::push_ui(
             LogLevel::Warn,
-            &format!("M4-B 引导卡片：{title} — {reason}"),
+            &format!("主机桌面引导：{title} — {reason}"),
         );
     }
 
@@ -1224,7 +1224,7 @@ fn set_log_area_visible(&self, visible: bool) {
                 ));
                 logsink::push_ui(
                     LogLevel::Info,
-                    &format!("M4-C 已发送凭证登录请求（主机账号 {user}；口令不记录）"),
+                    &format!("凭证登录请求已发送（主机账号 {user}；口令不记录）"),
                 );
             }
             Err(e) => {
@@ -1544,7 +1544,7 @@ fn set_log_area_visible(&self, visible: bool) {
             Err(e) => {
                 self.ra_host_switch.set_active(false);
                 self.ra_host_status
-                    .set_text(&format!("mDNS 服务（进程内）启动失败：{e}"));
+                    .set_text(&format!("内置 mDNS 服务启动失败：{e}"));
             }
         }
     }
@@ -1559,7 +1559,7 @@ fn set_log_area_visible(&self, visible: bool) {
         let Some(new_pin) = random_pin6().ok() else {
             self.ra_host_status
                 .set_text("刷新失败：随机数源不可用——请重启应用或停止共享");
-            logsink::push_ui(LogLevel::Error, "刷新配对码失败：random_pin6 返回错误");
+            logsink::push_ui(LogLevel::Error, "刷新配对码失败：系统随机数源不可用");
             return;
         };
         // runtime 侧写入（无活动会话/异常时仅界面刷新，不影响使用）。
@@ -1606,7 +1606,7 @@ fn set_log_area_visible(&self, visible: bool) {
                 .cloned()
             {
                 Some(d) => (d.addr.clone(), d.name.clone()),
-                None => (ident.clone(), "手动输入的主机".to_string()),
+                None => (ident.clone(), ident.clone()),
             }
         } else if let Some(d) = self.selected_host.borrow().as_ref() {
             (d.addr.clone(), d.name.clone())
@@ -1943,7 +1943,7 @@ fn set_log_area_visible(&self, visible: bool) {
                         LoginOutcome::Accepted => LogLevel::Info,
                         LoginOutcome::WrongCredential | LoginOutcome::Unsupported => LogLevel::Warn,
                     },
-                    &format!("M4-C 凭证登录：{} — {}", report.outcome.label(), report.detail),
+                    &format!("凭证登录结果：{} — {}", report.outcome.label(), report.detail),
                 );
                 if self.page.get() == PAGE_WATCH {
                     if !self.guide_card.is_visible() {
@@ -1958,7 +1958,7 @@ fn set_log_area_visible(&self, visible: bool) {
             UiMessage::Failed(kind, m) => {
                 logsink::push_ui(
                     LogLevel::Error,
-                    &format!("失败[{kind:?}] {m}"),
+                    &format!("连接失败：{m}"),
                 );
                 self.on_failed(kind, &m)
             }
@@ -2033,7 +2033,7 @@ fn set_log_area_visible(&self, visible: bool) {
                 if let Err(e) = self.config.borrow().save() {
                     logsink::push_ui(
                         LogLevel::Warn,
-                        &format!("保存 last_update_check 失败：{e}"),
+                        &format!("保存「上次检查时间」失败：{e}"),
                     );
                 }
             }
@@ -2825,7 +2825,7 @@ login_row.append(&app.guide_login_btn);
 login_box.append(&login_row);
 let login_opts = Box::new(Orientation::Horizontal, 8);
 app.guide_login_remember.set_tooltip_text(Some(
-    "勾选后口令仅保存在本次运行内存中（断开即丢弃，不写入磁盘）——用于自动重连后一键重发",
+    "勾选后口令仅保存在本次运行内存中（断开即丢弃，不写入磁盘）；重连后可用「用上次口令重试」一键重发",
 ));
 app.guide_login_resend
     .set_tooltip_text(Some("用本次运行内暂存的上次口令重试（不重新输入）"));
@@ -2839,7 +2839,9 @@ app.guide_login_status.set_wrap(true);
 app.guide_login_status.set_max_width_chars(52);
 app.guide_login_status.set_css_classes(&["guide-steps"]);
 app.guide_login_status
-    .set_text("口令经加密通道直达主机校验，不写入本机磁盘。连续失败 3 次将锁定 30 秒。");
+    .set_text(&format!(
+        "口令经加密通道直达主机校验，不写入本机磁盘。连续失败 {AUTH_MAX_ATTEMPTS} 次将锁定 {AUTH_LOCK_SECS} 秒。"
+    ));
 login_box.append(&app.guide_login_status);
 card.append(&login_box);
 let card_btns = Box::new(Orientation::Horizontal, 8);
@@ -2953,7 +2955,7 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
                 Some(cred) => {
                     if cred.user != current {
                         app.guide_login_status.set_text(&format!(
-                            "账号与上次登录不一致（上次：{}）——请改回该账号后再重试。",
+                            "与上次登录的账号不一致（上次登录：{}）——请改回该账号后再重试。",
                             cred.user
                         ));
                         return;
@@ -3345,7 +3347,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                 *app.trusted_sig.borrow_mut() = String::new();
                 if removed {
                     app.header_status
-                        .set_text(&format!("已删除互信设备「{dev_name}」— 下次连接需重新配对"));
+                        .set_text(&format!("已删除互信设备「{dev_name}」——下次连接需重新配对"));
                     logsink::push_ui(LogLevel::Info, &format!("互信设备已删除：{dev_name}"));
                 } else {
                     app.header_status
@@ -3366,7 +3368,7 @@ fn refresh_devices(app: &App) {
             Ok(d) => *app.discoverer.borrow_mut() = Some(d),
             Err(e) => {
                 app.client_error
-                    .set_text(&format!("设备发现启动失败（进程内 mDNS）：{e}"));
+                    .set_text(&format!("设备发现启动失败（内置 mDNS）：{e}"));
                 return;
             }
         }
@@ -3636,7 +3638,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     title.set_xalign(0.0);
     head_col.append(&title);
     let hint = Label::new(Some(
-        "修改后点「保存并应用」；活动会话内的视频/音频/缓冲类设置即时热生效。",
+        "修改后点「保存并应用」；活动会话内的视频/音频/缓冲类设置即时生效。",
     ));
     hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
@@ -3800,9 +3802,9 @@ fn build_settings_page(app: &AppRef) -> Box {
     // 主机模式开关/配对码/刷新只在远程协助页「远程协助本机」区出现：
     // 共享是会话动作而非持久配置，两处各放一个开关会让状态源不一致。
     // 此处仅保留导航级提示。
-    let host_pointer = Label::new(Some(
-        "共享本机屏幕：请前往「远程协助」页的「远程协助本机」区开启（配对码每 30 秒自动轮换，也可手动刷新）。",
-    ));
+    let host_pointer = Label::new(Some(&format!(
+        "共享本机屏幕：请前往「远程协助」页的「远程协助本机」区开启（配对码每 {PIN_REFRESH_SECS} 秒自动轮换，也可手动刷新）。"
+    )));
     host_pointer.set_xalign(0.0);
     host_pointer.set_wrap(true);
     host_pointer.set_max_width_chars(56);
@@ -3817,7 +3819,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     let cfg = app.config.borrow();
     let name_entry = Entry::new();
     name_entry.set_text(&cfg.device_name);
-    setting_row(&video_box, "设备名（对外广播）", &name_entry);
+    setting_row(&video_box, "设备名（局域网内对方可见的名称）", &name_entry);
 
     let backend_combo = ComboBoxText::new();
     backend_combo.append(Some("cpu"), "CPU 兼容采集");
@@ -3843,7 +3845,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     if monitor_combo.active().is_none() {
         monitor_combo.set_active(Some(0));
     }
-    setting_row(&video_box, "捕获显示器（主机推流源）", &monitor_combo);
+    setting_row(&video_box, "采集显示器（主机画面来源）", &monitor_combo);
 
     let gpu_combo = ComboBoxText::new();
     let adapters = adapter_choices();
@@ -4048,7 +4050,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     setting_row(&video_box, "关键帧间隔（GOP）", &keyframe_combo);
 
     // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
-    let audio_check = CheckButton::with_label("共享/播放音频");
+    let audio_check = CheckButton::with_label("播放主机声音");
     audio_check.set_active(cfg.audio_enabled);
     video_box.append(&audio_check);
 
@@ -4070,7 +4072,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     immersive_combo.set_tooltip_text(Some(
         "连接成功后自动进入的窗口形态；会话中仍可随时用 F11 / ESC 切换",
     ));
-    setting_row(&watch_box, "观看连接后自动进入", &immersive_combo);
+    setting_row(&watch_box, "连接后自动进入的窗口形态", &immersive_combo);
     {
         // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
         let app_cfg = app.clone();
@@ -4125,7 +4127,7 @@ fn build_settings_page(app: &AppRef) -> Box {
 
         // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
     let (general_card, _general_head, general_box) = section_card("常规");
-let single_check = CheckButton::with_label("单实例模式（关闭可多开测试，下次启动生效）");
+let single_check = CheckButton::with_label("同时只运行一个实例（关闭后下次启动可多开）");
     single_check.set_active(cfg.single_instance);
     general_box.append(&single_check);
 let close_check = CheckButton::with_label("点关闭按钮最小化而非退出（设置页「退出」仍真正退出）");
@@ -4209,7 +4211,7 @@ general_box.append(&log_area_check);
     {
         let app_diag = app.clone();
         let diag_btn = Button::with_label("运行诊断…");
-        diag_btn.set_tooltip_text(Some("自检版本 / 本机 IP / 端口 / 防火墙 / mDNS"));
+        diag_btn.set_tooltip_text(Some("自检版本 / 本机 IP / 端口 / 防火墙 / mDNS（网络发现）"));
         diag_btn.connect_clicked(move |_| open_diagnostics(&app_diag));
         misc_row.append(&diag_btn);
     }
@@ -4231,7 +4233,7 @@ general_box.append(&log_area_check);
     misc_box.append(&misc_row);
     let immersive_row = Box::new(Orientation::Horizontal, 8);
     {
-        // 沉浸模式手动切换：与「观看连接后自动进入」互补（后者只在新连接时生效）。
+        // 沉浸模式手动切换：与「连接后自动进入的窗口形态」互补（后者只在新连接时生效）。
         let app_fs = app.clone();
         let fs_btn = Button::with_label("全屏");
         fs_btn.set_tooltip_text(Some("立即进入全屏（等同于 F11 往返）"));

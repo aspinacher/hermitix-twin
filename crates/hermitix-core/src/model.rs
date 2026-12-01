@@ -117,7 +117,7 @@ impl LoginReport {
 /// 用途：授权状态留痕、设置页授权列表、重连时默认账号预填。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedAuth {
-    /// 目标设备标识（发现列表的设备名；手动输入时为「手动输入的主机」）。
+    /// 目标设备标识（发现列表的设备名；手动输入时为输入的识别码——设备名或 IP——本身）。
     pub device: String,
     /// 已验证通过的主机账号（明文账号可接受；口令禁止落盘）。
     pub user: String,
