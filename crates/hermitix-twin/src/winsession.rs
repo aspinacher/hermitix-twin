@@ -176,6 +176,34 @@ pub fn validate_credential(user: &str, password: &str) -> Result<(), LogonFailur
     Ok(())
 }
 
+/// 子进程输出按系统 ANSI 代码页（CP_ACP，中文 Windows = GBK/cp936）解码。
+/// tscon 等系统工具的 stderr 输出是 ANSI 而非 UTF-8——v0.5.1 用
+/// from_utf8_lossy 按 UTF-8 解码 GBK 字节，中文整段变成 U+FFFD 替换符
+/// （用户实机截图「自动交还控制台失败（tscon …❖❖❖…）」）。CP_ACP 在
+/// 系统开启 UTF-8 代码页时即 UTF-8，两种环境都正确；转换失败回退 UTF-8。
+#[cfg(windows)]
+fn ansi_lossy(bytes: &[u8]) -> String {
+    use windows::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+    if bytes.is_empty() {
+        return String::new();
+    }
+    // 先量后转：None 传参得所需 UTF-16 长度，再实转。
+    use windows::Win32::Globalization::MULTI_BYTE_TO_WIDE_CHAR_FLAGS;
+    let len =
+        unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None) };
+    if len <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut wide = vec![0u16; len as usize];
+    let written = unsafe {
+        MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut wide))
+    };
+    if written <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    String::from_utf16_lossy(&wide[..written as usize])
+}
+
 /// 把本会话交还物理控制台（`tscon <session> /dest:console`）。
 /// Ok = 已在控制台或成功执行；Err = 执行失败原因（人话）。
 #[cfg(windows)]
@@ -199,9 +227,9 @@ pub fn try_console_reattach() -> Result<String, String> {
             "已执行 tscon {current} /dest:console（会话交还控制台）"
         )),
         Ok(out) => {
-            let mut detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let mut detail = ansi_lossy(&out.stderr).trim().to_string();
             if detail.is_empty() {
-                detail = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                detail = ansi_lossy(&out.stdout).trim().to_string();
             }
             Err(format!(
                 "自动交还控制台失败（tscon {current} /dest:console{detail}）"

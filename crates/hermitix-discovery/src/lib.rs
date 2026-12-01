@@ -165,14 +165,35 @@ pub fn local_ip() -> Option<std::net::Ipv4Addr> {
 
 /// 过滤「本机自发现」条目：Host 开启共享后 mDNS 会把本机的广播也解析进
 /// 对端列表（用户反馈：开机共享后「局域网内 1 台主机」列表里是自己）。
-/// 判据 = 条目 id 与本机当前广播 id 相同（Advertiser 注册的 DeviceInfo.id，
-/// 对端（含本机）解析时经 TXT "id" 原样带回，与地址枚举无关、可测）。
-/// `self_id` 为 None（未开启广播）时原样返回。
-pub fn filter_self(devices: Vec<DeviceInfo>, self_id: Option<&str>) -> Vec<DeviceInfo> {
-    let Some(self_id) = self_id else {
-        return devices;
-    };
-    devices.into_iter().filter(|d| d.id != self_id).collect()
+/// 双判据，命中任一即剔除：
+/// ① id 与本机当前广播 id 相同（Advertiser 注册的 DeviceInfo.id，对端（含
+///    本机）解析时经 TXT "id" 原样带回）；
+/// ② 条目 addr 落在本机地址集合内——物理层判据，与 id 无关。本机广播 id
+///    含进程 pid（每次启动都变），应用重启后 discoverer 缓存/局域网里的
+///    旧 pid 残留条目用 ① 匹配不到（v0.5.1 实机回归：重启后本机又出现在
+///    列表）；按地址剔除对历史条目恒定成立。
+/// `self_id` 为 None（未开启广播）时仅按地址过滤。
+pub fn filter_self(
+    devices: Vec<DeviceInfo>,
+    self_id: Option<&str>,
+    self_addrs: &[std::net::Ipv4Addr],
+) -> Vec<DeviceInfo> {
+    devices
+        .into_iter()
+        .filter(|d| {
+            let id_hit = self_id.is_some_and(|sid| d.id == sid);
+            let addr_hit = d
+                .addr
+                .parse::<std::net::IpAddr>()
+                .ok()
+                .and_then(|ip| match ip {
+                    std::net::IpAddr::V4(v) => Some(v),
+                    std::net::IpAddr::V6(_) => None,
+                })
+                .is_some_and(|v| self_addrs.contains(&v));
+            !(id_hit || addr_hit)
+        })
+        .collect()
 }
 
 /// 等待指定时长（供演示轮询使用）。
@@ -292,10 +313,11 @@ mod tests {
                 last_seen: 0,
             },
         ];
-        let filtered = filter_self(devices, Some("host-1234"));
+        let self_addrs = ["192.168.1.5".parse::<std::net::Ipv4Addr>().unwrap()];
+        let filtered = filter_self(devices, Some("host-1234"), &self_addrs);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "对端主机");
-        // 未开启广播：不过滤（None 直通）。
+        // 未开启广播：仅按地址过滤（id 判据缺位，地址判据兜底）。
         let devices = vec![DeviceInfo {
             id: "host-1234".into(),
             name: "本机".into(),
@@ -304,6 +326,50 @@ mod tests {
             caps: "role=host".into(),
             last_seen: 0,
         }];
-        assert_eq!(filter_self(devices, None).len(), 1);
+        assert_eq!(filter_self(devices, None, &self_addrs).len(), 0);
+    }
+
+    /// v0.5.2 回归修复：本机广播 id 含 pid（每次启动都变），应用重启后
+    /// discoverer 缓存/局域网里旧 pid 的本机残留条目按当前 id 匹配不到，
+    /// 曾漏进列表（用户实机反馈「过滤掉本机又出现了」）。地址判据对历史
+    /// 条目恒定成立：旧 id + 本机地址 → 剔除；对端 id + 对端地址 → 保留。
+    #[test]
+    fn filter_self_drops_stale_self_entries_by_addr() {
+        let devices = vec![
+            DeviceInfo {
+                id: "host-9999".into(), // 重启前的旧 pid 广播 id
+                name: "本机".into(),
+                addr: "192.168.1.5".into(),
+                port: 48010,
+                caps: "role=host".into(),
+                last_seen: 0,
+            },
+            DeviceInfo {
+                id: "host-5678".into(),
+                name: "对端主机".into(),
+                addr: "192.168.1.9".into(),
+                port: 48010,
+                caps: "role=host".into(),
+                last_seen: 0,
+            },
+        ];
+        let self_addrs = [
+            "192.168.1.5".parse::<std::net::Ipv4Addr>().unwrap(),
+            std::net::Ipv4Addr::LOCALHOST,
+        ];
+        // 当前广播 id 已换代（host-1234），旧 id 条目仍须按地址剔除。
+        let filtered = filter_self(devices, Some("host-1234"), &self_addrs);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "对端主机");
+        // 回环地址同样判本机。
+        let loopback = vec![DeviceInfo {
+            id: "host-7777".into(),
+            name: "本机".into(),
+            addr: "127.0.0.1".into(),
+            port: 48010,
+            caps: "role=host".into(),
+            last_seen: 0,
+        }];
+        assert_eq!(filter_self(loopback, Some("host-1234"), &self_addrs).len(), 0);
     }
 }

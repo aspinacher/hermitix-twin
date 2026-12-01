@@ -44,7 +44,7 @@ pub struct Palette {
     pub bg_subtle: &'static str,
     /// 卡片表面（section-card / watch-bar / log-view / entry）。
     pub surface_2: &'static str,
-    /// 芯片表面（status-chip / guide-card / immersive-exit / flat:hover）。
+    /// 芯片表面（guide-card / immersive-exit / flat:hover）。
     pub surface_3: &'static str,
     /// 常规描边。
     pub border: &'static str,
@@ -364,8 +364,9 @@ fn destructive_fg(p: &Palette) -> &'static str {
 fn build_css(p: &Palette) -> String {
     let destructive_fg = destructive_fg(p);
     format!(
-        "window {{ background-color: {bg}; color: {text_1}; }} \
-         headerbar {{ background-color: {bg_subtle}; color: {text_1}; }} \
+        "         window {{ background-color: {bg}; color: {text_1}; }} \
+         headerbar {{ background-color: {bg_subtle}; color: {text_1}; \
+           background-image: none; box-shadow: none; border-bottom-color: {border}; }} \
          entry {{ background-color: {surface_2}; color: {text_1}; border-color: {border}; }} \
          entry:focus-within {{ border-color: {accent}; }} \
          textview {{ background-color: {surface_2}; color: {text_2}; border-color: {border}; }} \
@@ -374,7 +375,6 @@ fn build_css(p: &Palette) -> String {
          entry text placeholder, entry > text > placeholder {{ opacity: 0.55; }} \
          .section-card {{ background-color: {surface_2}; border-color: {border}; }} \
          .guide-card {{ background-color: {surface_3}; border-color: {border_strong}; }} \
-         .status-chip {{ background-color: {surface_3}; }} \
          list.nav-sidebar {{ background-color: {bg_subtle}; border-right-color: {border}; }} \
          list.nav-sidebar > row {{ border-left-color: transparent; }} \
          list.nav-sidebar > row:hover {{ background-color: {surface_2}; }} \
@@ -462,11 +462,13 @@ fn build_css(p: &Palette) -> String {
            border-color: {border}; background-image: none; box-shadow: none; }} \
          combobox button:hover {{ background-color: {brand_50}; \
            border-color: {brand_200}; background-image: none; }} \
-         button.win-ctrl {{ background-color: transparent; color: {text_2}; \
-           border-color: transparent; background-image: none; }} \
-         button.win-ctrl:hover {{ background-color: {surface_3}; color: {text_1}; }} \
-         button.win-ctrl-close:hover {{ background-color: {danger_fg}; \
-           color: {destructive_fg}; }}",
+         button.minimize, button.maximize, button.close {{ \
+           background-color: transparent; color: {text_2}; border-color: transparent; \
+           background-image: none; }} \
+         button.minimize:hover, button.maximize:hover {{ background-color: {surface_3}; \
+           color: {text_1}; background-image: none; }} \
+         button.close:hover {{ background-color: {danger_fg}; \
+           color: {destructive_fg}; background-image: none; }}",
         bg = p.bg,
         text_1 = p.text_1,
         text_dim = p.text_dim,
@@ -640,7 +642,6 @@ mod tests {
         for key in [
             ".section-card",
             ".guide-card",
-            ".status-chip",
             "list.nav-sidebar > row:selected",
             "list.nav-sidebar > row:selected label",
             "list.nav-sidebar > row:selected image",
@@ -663,7 +664,7 @@ mod tests {
             "combobox button",
             "popover.background",
             "combobox",
-            "button.win-ctrl",
+            "button.close",
         ] {
             assert!(css.contains(key), "CSS 缺规则 {key}: {css}");
         }

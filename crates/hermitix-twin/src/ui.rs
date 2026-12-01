@@ -536,13 +536,11 @@ fn load_css() {
          .guide-steps { opacity: 0.88; font-size: 13px; } \
          .online-text { font-size: 13px; font-weight: 600; opacity: 1.0; } \
          .legacy-row label { opacity: 0.75; } \
-         .status-chip { font-size: 13px; opacity: 0.92; padding: 2px 10px; \
-           border-radius: 999px; margin-left: 10px; } \
          .top-status { font-size: 13px; opacity: 0.92; margin-left: 10px; } \
          .bar-status { font-size: 13px; opacity: 0.92; } \
          .log-view { font-size: 14px; } \
-         .nav-brand { padding: 10px 14px 8px; } \
-         .nav-brand-name { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; } \
+         .app-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; } \
+         .app-title-version { font-size: 12px; opacity: 0.72; } \
          list.nav-sidebar { border-right-width: 1px; border-right-style: solid; \
            padding: 4px 0 10px; min-width: 188px; } \
          list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
@@ -793,67 +791,35 @@ pub fn build(app: &Application, config: Config) {
     let theme_choice = app.config.borrow().theme;
     theme::apply_theme(&win, theme_choice);
 
-// ---- 顶栏（v0.4.0：☰ 菜单按钮已移除，功能并入设置页；标题栏=状态 chip）----
-// v0.5.0：原「Hermitix Twin」应用名标签移除——侧边栏品牌头（图标+应用名+
-// 版本）已是唯一名称展示位，标题栏再放一份属于「左上角多余的标题」
-// （用户实机反馈）；顶栏只保留状态 chip。
+// ---- 顶栏（v0.5.2：标题回归标题栏 + 原生窗口控制按钮 + 状态 chip 移交状态栏）----
+// v0.5.0 曾把应用名从标题栏移除（当时侧栏品牌头是唯一名称展示位）；用户
+// 实机反馈「左上角多出来的标题」「标题应该在标题栏」——标题的正确位置是
+// 标题栏，侧栏不再重复。应用名+版本号 pack_start 于标题栏左侧。
+// 状态 chip（「主机，等待连接」等）v0.4.0 起放在标题栏中央（带底色药丸），
+// 用户 v0.5.2 裁决：这行字应该在状态栏而不是标题栏，且其底色与周围不一致
+// ——移入底部状态栏首行，去药丸底色，与日志摘要同排展示。
+// 窗口控制按钮（最小化/最大化/关闭）不再自绘：GTK4 HeaderBar 在 root 为
+// GtkWindow 时会自动挂载原生 GtkWindowControls（贴窗口右上角，标准 –□×
+// 顺序），v0.4.9 起的自绘按钮与之并存形成「右上角两套按钮」（用户实机
+// 反馈）。v0.5.2 删除自绘实现；原生按钮样式由 theme.rs 统一收编
+// （透明底 + hover 反馈 + 关闭键 hover 红，选择器 button.minimize 等）。
 let header = app.header.clone();
-    let title_row = Box::new(Orientation::Horizontal, 0);
-    app.header_status.set_css_classes(&["status-chip"]);
-    app.header_status.set_text("就绪 — 远程协助");
-    title_row.append(&app.header_status);
+    // 标题走 HeaderBar 默认 title_widget 机制（不 pack_start 自摆、不占位
+    // 抑制）：GtkHeaderBar 的标题槽位承载「应用名 + 版本」，居中显示
+    // （GTK 默认布局；title_widget 非空即不回落显示 GtkWindow::title，
+    // 中央无重复标题）。v0.5.2 用户裁决：标题在标题栏、仅此一份。
+    let title_row = Box::new(Orientation::Horizontal, 6);
+    let app_title = Label::new(Some("Hermitix Twin"));
+    app_title.set_css_classes(&["app-title"]);
+    app_title.set_valign(Align::Center);
+    let app_title_ver = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    app_title_ver.set_css_classes(&["app-title-version"]);
+    app_title_ver.set_valign(Align::Center);
+    title_row.append(&app_title);
+    title_row.append(&app_title_ver);
     header.set_title_widget(Some(&title_row));
-
-    // ---- 窗口控制按钮（v0.4.9 CSD）：set_decorated(false) 去掉原生标题栏，
-    //      最小化/最大化/关闭由 headerbar 右侧自绘（此前原生 □—× 灰色按钮
-    //      漂在右上角，与 headerbar 设计语言冲突）。关闭键 hover 用 danger 红。----
-    {
-        let ctrl = Image::from_icon_name("window-minimize-symbolic");
-        ctrl.set_pixel_size(14);
-        let btn_min = Button::new();
-        btn_min.set_child(Some(&ctrl));
-        btn_min.set_css_classes(&["flat", "win-ctrl"]);
-        btn_min.set_tooltip_text(Some("最小化"));
-        let win_min = win.clone();
-        btn_min.connect_clicked(move |_| win_min.minimize());
-        header.pack_end(&btn_min);
-
-        let ctrl = Image::from_icon_name("window-maximize-symbolic");
-        ctrl.set_pixel_size(14);
-        let btn_max = Button::new();
-        btn_max.set_child(Some(&ctrl));
-        btn_max.set_css_classes(&["flat", "win-ctrl"]);
-        btn_max.set_tooltip_text(Some("最大化 / 还原"));
-        let win_max = win.clone();
-        let btn_weak = btn_max.downgrade();
-        btn_max.connect_clicked(move |_| {
-            // 图标随窗口态切换（gtk4 0.11 的 Image 无 set_from_icon_name，
-            // 直接替换子控件；按钮自身用 WeakRef 避免自引用移入闭包）。
-            let icon = if win_max.is_maximized() {
-                win_max.unmaximize();
-                "window-maximize-symbolic"
-            } else {
-                win_max.maximize();
-                "window-restore-symbolic"
-            };
-            if let Some(btn) = btn_weak.upgrade() {
-                let img = Image::from_icon_name(icon);
-                img.set_pixel_size(14);
-                btn.set_child(Some(&img));
-            }
-        });
-        header.pack_end(&btn_max);
-
-        let ctrl = Image::from_icon_name("window-close-symbolic");
-        ctrl.set_pixel_size(14);
-        let btn_close = Button::new();
-        btn_close.set_child(Some(&ctrl));
-        btn_close.set_css_classes(&["flat", "win-ctrl", "win-ctrl-close"]);
-        btn_close.set_tooltip_text(Some("关闭"));
-        let win_close = win.clone();
-        btn_close.connect_clicked(move |_| win_close.close());
-        header.pack_end(&btn_close);
-    }
+    // 状态 chip 已移入底部状态栏（见状态栏组装段，用户裁决）。
+    // 标题栏 = 左侧标题（title_widget）+ 右侧原生窗口按钮。
 
     // ---- 标题栏拖动移窗（v0.4.9）：GtkWindow 不会给内容区子件自动挂
     //      移动手势（gtkwindow.c 只有 resize 边缘热区；GtkWindowHandle 才自带
@@ -917,6 +883,11 @@ let header = app.header.clone();
     // ---- 底部状态栏 + 可折叠日志面板（默认折叠；展开后分隔条可拖拽调高度）----
     // v0.4.9：状态栏恒可见（见上方 status_bar 构造），折叠按钮改为普通
     // 非 flat 按钮——常驻状态下需要明确的控件边界，避免用户找不到入口。
+    // v0.5.2：状态 chip（角色/连接状态）自标题栏移入状态栏首行（用户裁决
+    // 「主机等待连接这几个字应该在状态栏而不是标题栏」），去药丸底色，
+    // 与日志摘要同排：[角色状态] [日志摘要…] [显示日志 ▾]。
+    app.header_status.set_text("就绪 — 远程协助");
+    status_row.append(&app.header_status);
     app.log_status.set_css_classes(&["bar-status"]);
     app.log_status.set_hexpand(true);
     app.log_status.set_xalign(0.0);
@@ -1263,6 +1234,9 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         // 分隔面板末端 Box 不会自动拉伸子部件：打开时必须让面板 vexpand
         // 吃掉分隔条划出的高度，否则底部会留一条空白带。
         self.log_panel.set_vexpand(visible);
+        // 折叠按钮标签与实际状态同步（v0.5.2 实测：切态后标签停在初始
+        // 「显示日志 ▾」，展开态下按钮文字与面板状态自相矛盾）。
+        self.log_toggle.set_label(log_toggle_label(visible));
         if visible {
             self.snap_log_sash_to_log_height();
             self.refresh_log_panel();
@@ -1620,11 +1594,13 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
             return false;
         }
         let want = self.log_height.get() as i32 + LOG_AREA_EXTRA_PX;
+        // 末端窗格（状态行 + 日志面板）的最小高度用 measure 取，钳制上界
+        // 保证底部拿到不低于最小内容的高度。不依赖 GtkPaned:max_position——
+        // 该属性默认 INT_MAX 且不按子件最小高度折算，靠它钳制无效（越界
+        // 分配会触发 "Allocation height too small" 并把状态栏挤没）。
+        let end_min = self.status_bar.measure(Orientation::Vertical, -1).0;
         let lo = self.log_pane.min_position();
-        // 上界用 max_position：GTK 已按末端窗格最小高度折算，钳到它可保证
-        // 底部区域拿到不低于最小内容的高度（历史教训：越界分配会触发
-        // "Allocation height too small" 并把状态栏挤没——用户报障原点）。
-        let hi = self.log_pane.max_position().max(lo);
+        let hi = (total - end_min).max(lo);
         let pos = (total - want).clamp(lo, hi);
         self.log_sash_guard.set(true);
         self.log_pane.set_position(pos);
@@ -1643,10 +1619,16 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         if total <= 1 {
             return false;
         }
-        let lo = self.log_pane.min_position();
-        let hi = self.log_pane.max_position().max(lo);
+        // 收起后末端窗格只剩状态行：分隔条压到「总高 - 状态栏最小高度」。
+        // 不用 GtkPaned:max_position——该属性默认 INT_MAX 且不按子件最小
+        // 高度折算，压到它会把状态行整个挤出可视区（v0.5.2 实测复现
+        // 用户报障「显示日志按钮消失」）。
+        let end_min = self.status_bar.measure(Orientation::Vertical, -1).0;
+        if end_min <= 0 {
+            return false; // 状态行尚未完成测量，交由调用方重试兜底
+        }
         self.log_sash_guard.set(true);
-        self.log_pane.set_position(hi);
+        self.log_pane.set_position(total - end_min);
         self.log_sash_guard.set(false);
         true
     }
@@ -2568,23 +2550,8 @@ fn nav_row(icon: &str, label: &str) -> ListBoxRow {
 /// v0.5.0：导航项统一四字中文（远程协助/设备管理/系统设置）。
 fn build_sidebar(app: &AppRef) -> Box {
     let root = Box::new(Orientation::Vertical, 0);
-    // 品牌头（v0.4.9 精简：原「22px 图标 + 双行文字」被用户反馈像「一坨」，
-    // 改为 18px 图标 + 单行「应用名 + 小版本号」，padding 收紧）。
-    let brand = Box::new(Orientation::Horizontal, 8);
-    brand.set_css_classes(&["nav-brand"]);
-    let logo = Image::from_icon_name("video-display-symbolic");
-    logo.set_pixel_size(18);
-    logo.set_valign(Align::Center);
-    brand.append(&logo);
-    let name = Label::new(Some(&format!(
-        "Hermitix Twin  v{}",
-        env!("CARGO_PKG_VERSION")
-    )));
-    name.set_css_classes(&["nav-brand-name"]);
-    name.set_xalign(0.0);
-    brand.append(&name);
-    root.append(&brand);
-
+    // v0.5.2：品牌头（图标+应用名+版本）整体移除——应用名标题按用户裁决
+    // 「标题应该在标题栏」移入 HeaderBar（pack_start），侧栏不再重复展示。
     let nav = app.nav_list.clone();
     nav.set_css_classes(&["nav-sidebar"]);
     nav.set_selection_mode(SelectionMode::Single);
@@ -2622,9 +2589,9 @@ fn build_sidebar(app: &AppRef) -> Box {
     app.sync_nav_selection();
     // 导航列表装进不传播自然高度的滚动窗口（Standard GTK4 idiom）：
     // ① 启动期 GtkPaned 对 start_child 以 0 尺寸测量时，Plain ListBox 会把
-    //    「品牌头 + 3 行导航」的完整最小高度（184px）上报给外层水平容器，
-    //    触发 GTK "Trying to measure GtkBox for height of 0, but it needs
-    //    at least 184" 启动告警（v0.4.2 前既有；propagate_natural_height(false)
+    //    导航列表的完整最小高度上报给外层水平容器，触发 GTK "Trying to
+    //    measure GtkBox for height of 0, but it needs at least N" 启动告警
+    //    （v0.4.2 前既有；propagate_natural_height(false)
     //    使本容器最小高度为 0，噪声消失）；
     // ② 顺带获得矮窗口韧性：空间不足时导航自身滚动，而不是把内容区挤变形。
     let nav_scroll = ScrolledWindow::builder()
@@ -3394,13 +3361,12 @@ fn restore_selection_position(devices: &[DeviceInfo], selected_id: Option<&str>)
     devices.iter().position(|d| d.id == id)
 }
 
-/// 「本机回环」条目只用于同机双实例测试：正式发布版（release）不显示，
-/// 测试机可通过环境变量显式打开（或直接跑 debug 构建）。
+/// 「本机回环」条目只用于同机双实例测试：仅显式设置 HT_SHOW_LOOPBACK 环境
+/// 变量时显示（v0.5.2 收紧：debug 构建默认不再显示——用户实机反馈正式
+/// 列表里出现「本机回环（同机测试）」即本机条目，被当作本机过滤失效）。
 fn loopback_entry_visible() -> bool {
     static SHOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SHOW.get_or_init(|| {
-        cfg!(debug_assertions) || std::env::var_os("HT_SHOW_LOOPBACK").is_some()
-    })
+    *SHOW.get_or_init(|| std::env::var_os("HT_SHOW_LOOPBACK").is_some())
 }
 
 /// 设备页在线主机列表签名（纯函数）：id/名称/地址的有序拼接。
@@ -3723,22 +3689,25 @@ fn refresh_devices(app: &App) {
         .and_then(|d| d.poll().ok())
         .unwrap_or_default();
     // 本机自发现过滤：Host 开启共享后本机的 mDNS 广播会被自己解析出来，
-    // 出现在「局域网内 N 台主机」里（用户反馈）。按本机当前广播 id 剔除，
-    // 对端主机/同机双实例（id 各自独立）不受影响。
+    // 出现在「局域网内 N 台主机」里（用户反馈）。双判据剔除：当前广播 id
+    // 匹配，或条目地址落在本机地址集合（v0.5.2：重启后旧 pid 残留条目按
+    // id 匹配不到，地址判据恒定成立）；对端主机/同机双实例不受影响。
     let self_id = app
         .advertiser
         .borrow()
         .as_ref()
         .map(|a| a.device().id.clone());
-    if self_id.is_some() {
-        let before = devices.len();
-        devices = hermitix_discovery::filter_self(devices, self_id.as_deref());
-        if devices.len() != before {
-            logsink::push_ui(
-                LogLevel::Debug,
-                "发现列表已过滤本机自发现条目（Host 共享开启时 mDNS 自解析）",
-            );
-        }
+    let mut self_addrs = vec![std::net::Ipv4Addr::LOCALHOST];
+    if let Some(ip) = local_ip() {
+        self_addrs.push(ip);
+    }
+    let before = devices.len();
+    devices = hermitix_discovery::filter_self(devices, self_id.as_deref(), &self_addrs);
+    if devices.len() != before {
+        logsink::push_ui(
+            LogLevel::Debug,
+            "发现列表已过滤本机自发现条目（mDNS 自解析 / 历史残留）",
+        );
     }
     // 首行本机回环：仅测试开关可见（同机双实例测试主路径，不依赖 mDNS/防火墙）。
     if loopback_entry_visible() {
