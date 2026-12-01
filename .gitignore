@@ -6,3 +6,7 @@
 
 # gcc 生成的 C ABI 自检工具（scripts/cabi_probe.c 的构建产物）
 cabi_probe.exe
+
+# 冒烟/测试隔离数据目录（HERMITIX_DATA_DIR 指向的即用即删产物，防误提交）
+.workbuddy/smoke-*
+.workbuddy/tmp_*
