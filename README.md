@@ -142,6 +142,17 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
+**v0.5.0 后 UI 修复批次（源码已合入 main，尚未发版）**：用户对 v0.5.0 制品实机反馈 7 项 UI 问题，逐条修复（详情见《交接-UI七项修复-v0.5.0后》；验收项 D72–D78，需 `cargo run -p hermitix-twin --release` 自建）：
+- **远程协助本机默认打开**：冷启动即进入主机模式（present 后走开关同一 notify 链路——广告/配对码/识别码卡/状态行全同步，与手动打开同一入口）；每次启动默认共享，可随时「停止共享」。
+- **配对码自动轮换周期 30s→60s**（用户原话「调整为1分钟」）：常量 + 文案同口径。
+- **日志栏正常收起**：根因 = GtkPaned 不因子件隐藏而收缩窗格（sash 原位保留致底部空白带）；修复 = 收起时显式把 sash 压至末端 + 迟一拍重试收敛（`snap_log_sash_to_collapsed`，`log_sash_guard` 防程序置位被误判拖拽持久化）。
+- **界面配色斑秃收编**（「颜色一块一块」）：theme provider 补齐 GTK 默认残留——普通 ListBox 行 hover/selected（设备/互信/设置页系统蓝块）、`frame > border`（日志面板/视频画布外框环）、`paned > separator`（sash）、`combobox button`（内部按钮含默认 box-shadow），全部随 8 套色板；导航行规则特异性更高不受影响。
+- **左上角多余标题移除**：顶栏「Hermitix Twin」应用名标签删除（侧边栏品牌头为唯一名称位），死 CSS 类同步清除。
+- **导航四字中文**：远程协助 / 设备管理 / 系统设置（页头大标题同步）。
+- **窗口按钮「多了一份」修复（CSD 架构迁正）**：v0.4.9 的 GdkToplevel 层 `set_decorated(false)` 实机未生效（原生 □—× 与自绘按钮并存）；改走 v0.4.9 第一阶段实证有效的 `GtkWindow::set_decorated(false)`，自绘 header 从 `set_titlebar` 退位为内容区顶部子件（否则 title_box 整体隐形）+ GdkToplevel 层双保险。右上角只剩一套自绘按钮，HeaderBar 拖动移窗不依赖 titlebar 注册。
+
+验证：全 workspace **222/222** 测试通过、clippy 零警告、release 构建通过；新增色板结构守卫单测（8 套色板 CSS 括号配平/占位符物化/声明闭合）。本批次尚未发版（线上唯一 Release 仍为 v0.5.0 id 1393360）；真人观感走查见《UI验收清单》D72–D78。
+
 **v0.5.0 已上线（Gitee Release id 1393360，当前唯一在线 Release；tag v0.5.0，manifest latest=0.5.0）**：本版合并两个批次——**v0.4.9（CSD 标题栏二段修复 + 底部状态栏）**与 **v0.5.0（自动更新全功能）**。
 - **CSD 标题栏回归修复**（用户实机反馈「右上角关闭/最小化/最大化没了，也不能移动窗口」）：根因经 gtk-4-24 源码实证——`GtkWindow::set_decorated(false)` 把 `set_titlebar` 注册的整个 HeaderBar 置为不可见（按钮消失与不能移窗同根）。修复为分层开关：GdkToplevel 层 `set_decorated(false)`（去原生边框）+ GtkWindow 层恒 `decorated=true`（放行自绘标题行）+ HeaderBar 补 `GestureDrag`→`begin_move` 拖窗（阈值 6px 后 claim，点按钮与拖空白互不抢占）；沉浸模式切换不再触碰 `set_decorated`。
 - **底部状态栏恒可见**（用户需求「界面下方添加状态栏，含折叠/展开日志区域的小按钮；日志区域支持手动调整大小/高度」）：日志区改为状态栏内可折叠面板，高度拖动持久化（800ms 防抖落盘）+ 展开 snap 恢复；删除 `chrome_status_was_visible` 字段（不兼容旧代码纪律）。

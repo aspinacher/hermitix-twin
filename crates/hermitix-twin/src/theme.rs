@@ -344,6 +344,14 @@ fn destructive_fg(p: &Palette) -> &'static str {
 /// 物化色板为 CSS 规则集（与 ui.rs `load_css` 的静态版式规则互补：
 /// 静态规则只含字体/间距/圆角/过渡，不含任何色值）。
 ///
+/// v0.5.0 覆盖扩面（用户实机反馈「界面的颜色一块一块」）：v0.4.9 只收编了
+/// 按钮/开关/滑杆等带背景图层的原生控件，**未加 css 类的普通 ListBox 行**
+/// （设备页/互信页/设置页表单行——GTK Default 选中态是系统蓝块）、
+/// **Frame 描边环**（日志面板/视频画布外框）、**paned sash**、
+/// **combobox 内部 button**（含默认 box-shadow）仍裸露主题默认值，
+/// 在自有色板上呈现「一块一块」的斑秃。本轮补齐（规则按选择器特异地
+/// 收窄：`list > row` 不影响 nav-sidebar 自有更高特异规则）。
+///
 /// v0.4.9 原生控件收编（用户实机反馈「界面不应该有灰色」的直接修复）：
 /// v0.4.8 的规则只覆盖了自命名的类（section-card/status-chip/…），GTK
 /// Default 主题对原生 chrome 的灰/蓝默认值全部裸露。**背景图层陷阱**：
@@ -444,6 +452,16 @@ fn build_css(p: &Palette) -> String {
          scrollbar slider:hover, scrollbar slider:hover:active {{ \
            background-color: {accent}; }} \
          separator {{ background-color: {border}; }} \
+         paned > separator {{ background-color: {border}; background-image: none; }} \
+         list > row {{ background-color: transparent; background-image: none; }} \
+         list > row:hover {{ background-color: {surface_3}; background-image: none; }} \
+         list > row:selected {{ background-color: {brand_50}; color: {text_1}; \
+           background-image: none; }} \
+         frame > border {{ border-color: {border}; }} \
+         combobox button {{ background-color: {surface_2}; color: {text_1}; \
+           border-color: {border}; background-image: none; box-shadow: none; }} \
+         combobox button:hover {{ background-color: {brand_50}; \
+           border-color: {brand_200}; background-image: none; }} \
          button.win-ctrl {{ background-color: transparent; color: {text_2}; \
            border-color: transparent; background-image: none; }} \
          button.win-ctrl:hover {{ background-color: {surface_3}; color: {text_1}; }} \
@@ -504,6 +522,45 @@ pub fn apply_theme(win: &ApplicationWindow, choice: ThemeChoice) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 全色板 CSS 结构有效性门禁（替代无 display 环境下跑不了的 CssProvider
+    /// 解析器校验——GTK 无头 init 会 panic）：v0.5.0 色板扩面新增选择器若
+    /// 括号配平错误/残留 format 占位符/声明未闭合，运行时只会静默丢规则。
+    /// 与 `css_contains_all_surface_and_semantic_rules` 叠加：后者兜选择器
+    /// 笔误（检查键不存在即失败），本测试兜结构性语法错误。
+    #[test]
+    fn all_palettes_css_is_structurally_sound() {
+        for (label, p) in all_palettes() {
+            let css = build_css(p);
+            // ① format! 占位符必须全部物化（`{{`/`}}` 是转义残留，
+            //    单独 `{` 后跟标识符说明有命名参数没赋值）。
+            assert!(!css.contains("{{") && !css.contains("}}"), "{label} 残留转义花括号");
+            assert!(
+                !css.contains("{bg") && !css.contains("{border") && !css.contains("{accent"),
+                "{label} 残留未物化命名参数"
+            );
+            // ② 括号配平。
+            assert_eq!(
+                css.matches('{').count(),
+                css.matches('}').count(),
+                "{label} 花括号不配平"
+            );
+            // ③ 无空选择器块 `{}`、无连续右括号。
+            assert!(!css.contains("{}") && !css.contains("}}"), "{label} 存在空或畸形规则块");
+            // ④ 每条声明以分号闭合（guaranteed by 模板；防未来编辑漏写）。
+            for block in css.split('}').filter(|b| b.contains('{')) {
+                let decls = block.rsplit('{').next().unwrap_or("");
+                let decls = decls.trim_end().trim_end_matches(';');
+                for decl in decls.split(';') {
+                    let d = decl.trim();
+                    assert!(
+                        !d.is_empty(),
+                        "{label} 存在未闭合声明: {d:?}（规则块 {block:?}）"
+                    );
+                }
+            }
+        }
+    }
 
     /// sRGB 通道 → 线性光（WCAG 2.x 相对亮度定义）。
     fn lin(c: u8) -> f64 {
@@ -600,6 +657,10 @@ mod tests {
             "scale > trough",
             "scrollbar",
             "separator",
+            "paned > separator",
+            "list > row:selected",
+            "frame > border",
+            "combobox button",
             "popover.background",
             "combobox",
             "button.win-ctrl",

@@ -65,9 +65,10 @@ fn is_client_page(page: &str) -> bool {
     page == PAGE_RA || page == PAGE_DEV
 }
 
-/// 配对码自动刷新周期（v0.4.0）：共享本机屏幕开启后固定 30s 轮换一次，
-/// 与手动「刷新配对码」同一链路（写 runtime host_pin → 下一个客户端用新码）。
-const PIN_REFRESH_SECS: u64 = 30;
+/// 配对码自动刷新周期（v0.4.0 起 30s；v0.5.0 按用户指示调整为 1 分钟）：
+/// 共享本机屏幕开启后固定 60s 轮换一次，与手动「刷新配对码」同一链路
+/// （写 runtime host_pin → 下一个客户端用新码）。
+const PIN_REFRESH_SECS: u64 = 60;
 
 /// 互信但当前离线设备的下拉 id 前缀（选中=提示等待对方开启共享，无手动输入兜底）。
 const COMBO_TRUSTED_PREFIX: &str = "trusted:";
@@ -81,8 +82,8 @@ const COMBO_TRUSTED_PREFIX: &str = "trusted:";
 /// - Fullscreen：`Window::fullscreen()`，覆盖任务栏（独占整屏）；
 /// - Borderless：`maximize()`，铺满工作区但任务栏
 ///   仍在——alt-tab/点任务栏切回本机或别的窗口最省事（游戏「无边框全屏」同款）。
-///   （v0.4.9 起原生边框改由 GdkToplevel 层 suppress_native_frame 管理，
-///   ImmersiveMode 切换不再触碰 set_decorated。）
+///   （v0.5.0 起原生边框由 GtkWindow 层 set_decorated(false) 在建窗时一次
+///   性去掉，ImmersiveMode 切换不再触碰 set_decorated。）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImmersiveMode {
     Windowed,
@@ -460,25 +461,20 @@ fn clamp_log_height(px: i32) -> u32 {
     px.clamp(LOG_HEIGHT_MIN, LOG_HEIGHT_MAX) as u32
 }
 
-/// v0.4.9 CSD：从 GdkToplevel 层关闭原生窗口边框（标题栏与系统 □—×）。
+/// v0.4.9 CSD → v0.5.0 迁正：从 GdkToplevel 层关闭原生窗口边框（标题栏与
+/// 系统 □—×），现为**保险路径**（主路径 = GtkWindow::set_decorated(false)，
+/// 见 build() 的 shell 组装处）。
 ///
-/// **不能直接用 `GtkWindow::set_decorated(false)`**（源码级实证，
-/// gtk-4-24 `gtkwindow.c update_csd_visibility()`）：
-/// ```text
-/// visible = !priv->fullscreen && priv->decorated;
-/// gtk_widget_set_child_visible (priv->title_box, visible);
-/// ```
-/// 即 `decorated=false` 会把 `set_titlebar` 注册的自定义 titlebar
-/// （HeaderBar）整体置为不可见——标题行、右上角三个自绘窗口按钮、
-/// 拖动能力一起消失（v0.4.9 第一阶段实证：用户实机反馈「按钮没了、
-/// 窗口不能移动」）。而仅设 `set_titlebar` 又不能保证原生边框被压制
-/// （v0.4.7/v0.4.8 实证：原生 □—× 与 headerbar 并存）。
-///
-/// 正确姿势是分层开关：
-/// - GtkWindow 层保持 `decorated=TRUE` → titlebar 正常渲染；
-/// - GdkToplevel 层单独 `set_decorated(false)` → Win32 清除
-///   WS_CAPTION/WS_THICKFRAME 等样式位（`gdk_win32_toplevel_set_property`），
-///   原生边框与系统按钮消失。
+/// 架构变迁（用户实机反馈「按钮多了一份」驱动）：
+/// - v0.4.9 假设「GdkToplevel 层单独 set_decorated(false) 可清 Win32 样式位」，
+///   实机未生效（原生 □—× 与自绘按钮并存）；
+/// - v0.4.9 第一阶段曾用 `GtkWindow::set_decorated(false)`，实证**可**清
+///   Win32 样式位，但它同时把 set_titlebar 注册的自定义 titlebar 整体置为
+///   不可见（源码 gtkwindow.c update_csd_visibility：
+///   `visible = !priv->fullscreen && priv->decorated;`——v0.4.9 第一阶段
+///   用户反馈「按钮没了、窗口不能移动」即此因）；
+/// - v0.5.0 定案：`GtkWindow::set_decorated(false)` + header 改为内容区子件
+///   （set_titlebar 已移除）+ 本函数从 GdkToplevel 层双保险。
 ///
 /// 幂等：窗口未 realize（surface 不存在）时静默跳过，由 realize 回调补上。
 fn suppress_native_frame(win: &ApplicationWindow) {
@@ -527,7 +523,6 @@ fn load_css() {
          .video-canvas { border-radius: 12px; } \
          .role-title { font-size: 17px; font-weight: 700; letter-spacing: 0.2px; } \
          .guide-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
-         .app-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; } \
          .big-status { font-size: 15px; font-weight: 600; } \
          .pin-code { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 32px; \
            font-weight: 700; letter-spacing: 12px; } \
@@ -631,14 +626,12 @@ pub fn build(app: &Application, config: Config) {
         .default_width(1180)
         .default_height(760)
         .build();
-    // v0.4.9 CSD（第二段修复）：自定义标题栏在此平台上的正确姿势是「分层开关」——
-    // GtkWindow 层保持 decorated=TRUE，GdkToplevel 层单独关闭原生边框。
-    // 源码级实证（gtk-4-24 gtkwindow.c update_csd_visibility）：
-    //   visible = !priv->fullscreen && priv->decorated;
-    // GtkWindow::set_decorated(false) 会把 set_titlebar 注册的自定义 titlebar
-    // （HeaderBar）整体置为不可见——v0.4.9 第一阶段曾直接调用它，导致
-    // 右上角三个自绘按钮、标题行全部消失且窗口无法拖动（用户实机反馈）。
-    // 原生边框另在 realize 回调里从 GdkToplevel 层移除（见下方连接）。
+    // CSD 架构（v0.4.9 引入 → v0.5.0 收口）：自绘窗口控制按钮（最小化/
+    // 最大化/关闭）配对 GtkWindow 层 set_decorated(false)——原生标题栏与
+    // 系统 □—× 一并去掉（v0.4.9 曾试 GdkToplevel 层单独关闭，实机未生效，
+    // 导致原生按钮与自绘按钮「多了一份」，见 suppress_native_frame 文档）。
+    // header 不注册为 titlebar（否则 decorated=false 时整体隐形），改为
+    // 内容区顶部子件（见下方 shell 组装）。
 
     let stack = Stack::new();
     stack.set_transition_type(StackTransitionType::Crossfade);
@@ -800,14 +793,14 @@ pub fn build(app: &Application, config: Config) {
     let theme_choice = app.config.borrow().theme;
     theme::apply_theme(&win, theme_choice);
 
-// ---- 顶栏（v0.4.0：☰ 菜单按钮已移除，功能并入设置页；标题栏=应用名+状态 chip）----
+// ---- 顶栏（v0.4.0：☰ 菜单按钮已移除，功能并入设置页；标题栏=状态 chip）----
+// v0.5.0：原「Hermitix Twin」应用名标签移除——侧边栏品牌头（图标+应用名+
+// 版本）已是唯一名称展示位，标题栏再放一份属于「左上角多余的标题」
+// （用户实机反馈）；顶栏只保留状态 chip。
 let header = app.header.clone();
     let title_row = Box::new(Orientation::Horizontal, 0);
-    let app_title = Label::new(Some("Hermitix Twin"));
-    app_title.set_css_classes(&["app-title"]);
     app.header_status.set_css_classes(&["status-chip"]);
     app.header_status.set_text("就绪 — 远程协助");
-    title_row.append(&app_title);
     title_row.append(&app.header_status);
     header.set_title_widget(Some(&title_row));
 
@@ -862,9 +855,9 @@ let header = app.header.clone();
         header.pack_end(&btn_close);
     }
 
-    // ---- 标题栏拖动移窗（v0.4.9）：GtkWindow 不会给自定义 titlebar 自动挂
+    // ---- 标题栏拖动移窗（v0.4.9）：GtkWindow 不会给内容区子件自动挂
     //      移动手势（gtkwindow.c 只有 resize 边缘热区；GtkWindowHandle 才自带
-    //      拖动），而本平台原生标题栏已被 suppress_native_frame 去掉——窗口
+    //      拖动），而本平台原生标题栏已被 set_decorated(false) 去掉——窗口
     //      会陷入「不能移动」。这里补一个与 GtkWindowHandle 同机制的 drag
     //      手势：超过拖动阈值才 claim 并 begin_move；按钮自身的 click 手势
     //      先到先得，二者互不抢占（点按钮=点击，拖空白=移窗）。
@@ -905,13 +898,17 @@ let header = app.header.clone();
     // 默认首屏 = 远程协助（本机识别码 + 协助他人双卡）。
     stack.set_visible_child_name(PAGE_RA);
 
-    // HeaderBar 必须交给窗口作为真正的标题栏；若 append 到内容区，
-    // Windows 会同时保留系统标题栏和应用内标题栏，形成双层标题与额外留白。
-    win.set_titlebar(Some(&header));
+    // HeaderBar 不再注册为窗口 titlebar（v0.5.0 CSD 收口）：改为窗口内容区
+    // 顶部第一子件（见下方 shell 组装）。原因：v0.4.9 起 GdkToplevel 层
+    // `set_decorated(false)` 在实机未生效，原生 □—× 与自绘按钮并存
+    // （用户反馈「多了一份」）；GtkWindow 层 `set_decorated(false)` 实证
+    // 可清 Win32 样式位，但会把 set_titlebar 注册的 title_box 整体置不可见
+    // （update_csd_visibility），故 header 必须退回到内容区。
 
-    // v0.4.9 CSD：realize 时（surface 已存在、窗口尚未映射）从 GdkToplevel
-    // 层关闭原生边框——此刻样式位更新发生在映射前，无「先有框后消失」闪烁。
-    // present 后另有兜底调用（见文件末尾），双保险。
+    // CSD 兜底：realize 时（surface 已存在、窗口尚未映射）从 GdkToplevel
+    // 层再关一次原生边框——主路径是 build 尾部的 GtkWindow 层
+    // set_decorated(false)，这里是 v0.4.9 遗留的双保险。present 后另有
+    // 兜底调用（见文件末尾）。
     {
         let win_realize = win.clone();
         win.connect_realize(move |_| suppress_native_frame(&win_realize));
@@ -994,7 +991,17 @@ let header = app.header.clone();
     content.append(&sidebar);
     content.append(&stack);
     log_pane.set_end_child(Some(&status_bar));
-    win.set_child(Some(&log_pane));
+    // v0.5.0 CSD 收口（用户反馈「最大化最小化关闭的按钮多了一份」——v0.4.9
+    // 起 GdkToplevel 层 set_decorated(false) 在实机未生效，原生 □—× 与
+    // 自绘 win-ctrl 并存）。改走 GtkWindow 层 set_decorated(false)：
+    // v0.4.9 第一阶段实证该调用可清 Win32 样式位（原生按钮/边框消失），
+    // 副作用是 set_titlebar 注册的自定义 titlebar 整体隐形——故 header
+    // 已改为本 shell 的普通内容子件，不再注册为 titlebar（见上方注释）。
+    let shell = Box::new(Orientation::Vertical, 0);
+    shell.append(&header);
+    shell.append(&log_pane);
+    win.set_child(Some(&shell));
+    win.set_decorated(false);
     // 启动告警治理：GtkPaned 在窗口映射前的 0×0 预测量级联里会以 for_size=0
     // 测量 start_child，凡是最小高度 >0 的盒都会触发 GTK 的
     // "Trying to measure GtkBox ... for height of 0, but it needs at least N"
@@ -1193,6 +1200,16 @@ let header = app.header.clone();
     // v0.4.9 CSD 兜底：present 后 surface 必存在，再确保一次原生边框关闭
     // （realize 回调之外的延时/重复 present 路径均收敛到这里）。
     suppress_native_frame(&win);
+    // v0.5.0 用户指示「远程协助本机默认打开」：窗口呈现后经开关 notify 链路
+    // 启动主机（与用户手动打开完全同一入口——广告/配对码/识别码/状态行同步），
+    // 幂等由 set_active 仅在状态变化时触发 notify 保证；之后每次启动均默认共享。
+    {
+        let app_host = app.clone();
+        glib::idle_add_local(move || {
+            app_host.ra_host_switch.set_active(true);
+            glib::ControlFlow::Break
+        });
+    }
 }
 
 impl App {
@@ -1232,7 +1249,7 @@ impl App {
 /// 按钮恒可见）：打开 = 面板按 config.log_panel_height 恢复高度（分隔条
 /// 可再拖）；关闭 = 仅面板收起，状态栏仍留一行「摘要 + 显示日志 ▾」。
 /// 沉浸态例外：整个状态栏随 chrome 一起隐藏（set_immersive 负责）。
-fn set_log_area_visible(&self, visible: bool) {
+fn set_log_area_visible(self: &AppRef, visible: bool) {
         if self.log_area_visible.get() == visible {
             return;
         }
@@ -1249,6 +1266,22 @@ fn set_log_area_visible(&self, visible: bool) {
         if visible {
             self.snap_log_sash_to_log_height();
             self.refresh_log_panel();
+        } else {
+            // 收起：GtkPaned 不会因子件隐藏而自动收缩窗格——sash 位置原样
+            // 保留时底部会留下一大片空白（v0.5.0 用户报障「日志栏无法正常
+            // 收起」的根因）。显式把 sash 压到底；末端窗格的新最小高度要
+            // 等隐藏生效后的下一轮 layout 才刷新，故迟一拍重试收敛
+            // （幂等：每次都钳到当前 max_position）。
+            let app = self.clone();
+            let mut tries = 0u32;
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                tries += 1;
+                if app.snap_log_sash_to_collapsed() || tries >= 20 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
         }
         logsink::push_ui(
             LogLevel::Info,
@@ -1261,7 +1294,7 @@ fn set_log_area_visible(&self, visible: bool) {
     }
 
     /// 设置页「显示日志区域」开关与收起按钮共用的开关。
-    fn toggle_log_area(&self) {
+    fn toggle_log_area(self: &AppRef) {
         self.set_log_area_visible(!self.log_area_visible.get());
     }
 
@@ -1276,11 +1309,11 @@ fn set_log_area_visible(&self, visible: bool) {
         }
         self.immersive.set(mode);
         match mode {
-            // v0.4.9 CSD 二段修复后不再调用 set_decorated：
-            // GtkWindow 层恒 decorated=TRUE（否则自定义 titlebar 整体隐形），
-            // 原生边框统一由 suppress_native_frame 从 GdkToplevel 层管理。
-            // 无边框窗口 = maximize + chrome 隐藏（header/状态栏 set_visible），
-            // 这正是 maximize 语义，不再需要「关装饰再最大化」两步。
+            // v0.5.0 CSD 收口后：GtkWindow 层恒 decorated=FALSE（原生边框
+            // 与系统按钮在建窗时一次性去掉，不再随沉浸态切换——否则自绘
+            // header 作为 titlebar 时会整体隐形，v0.4.9 教训）。header 已是
+            // 内容区子件，无边框窗口 = maximize + chrome 隐藏
+            // （header/状态栏 set_visible）。
             ImmersiveMode::Fullscreen => {
                 // 无边框→全屏：先离开铺满态再 fullscreen，否则 maximize 态会闪一下。
                 if prev == ImmersiveMode::Borderless {
@@ -1595,6 +1628,25 @@ fn set_log_area_visible(&self, visible: bool) {
         let pos = (total - want).clamp(lo, hi);
         self.log_sash_guard.set(true);
         self.log_pane.set_position(pos);
+        self.log_sash_guard.set(false);
+        true
+    }
+
+    /// 收起态：把分隔条压到底——末端窗格只剩状态栏一行（摘要 + 折叠按钮），
+    /// 不给「面板已隐藏但 sash 位置没动」留下空白带。GtkPaned 不会因子件
+    /// set_visible(false) 自动收缩窗格（v0.5.0 用户报障根因）；max_position
+    /// 由 GTK 按末端当前最小高度折算，正好压在底部。布局未完成返回 false
+    /// 供调用方稍后重试。与打开态 snap 同理经 log_sash_guard 落位，
+    /// position-notify 不会把收起位置当成面板高度持久化。
+    fn snap_log_sash_to_collapsed(&self) -> bool {
+        let total = self.log_pane.height();
+        if total <= 1 {
+            return false;
+        }
+        let lo = self.log_pane.min_position();
+        let hi = self.log_pane.max_position().max(lo);
+        self.log_sash_guard.set(true);
+        self.log_pane.set_position(hi);
         self.log_sash_guard.set(false);
         true
     }
@@ -2512,7 +2564,8 @@ fn nav_row(icon: &str, label: &str) -> ListBoxRow {
 }
 
 /// 侧边栏（v0.4.4 布局重设计）：品牌头（图标 + 应用名 + 版本）+ 导航列表。
-/// 行序即索引：0=远程协助 1=设备 2=设置（独立页面，不再是弹窗）。
+/// 行序即索引：0=远程协助 1=设备管理 2=系统设置（独立页面，不再是弹窗）。
+/// v0.5.0：导航项统一四字中文（远程协助/设备管理/系统设置）。
 fn build_sidebar(app: &AppRef) -> Box {
     let root = Box::new(Orientation::Vertical, 0);
     // 品牌头（v0.4.9 精简：原「22px 图标 + 双行文字」被用户反馈像「一坨」，
@@ -2535,9 +2588,11 @@ fn build_sidebar(app: &AppRef) -> Box {
     let nav = app.nav_list.clone();
     nav.set_css_classes(&["nav-sidebar"]);
     nav.set_selection_mode(SelectionMode::Single);
+    // v0.5.0：导航项统一四字中文（用户反馈「菜单取名最好都是四字中文」）——
+    // 远程协助/设备管理/系统设置，整齐不别扭。
     nav.append(&nav_row("network-transmit-receive-symbolic", "远程协助"));
-    nav.append(&nav_row("computer-symbolic", "设备"));
-    nav.append(&nav_row("emblem-system-symbolic", "设置"));
+    nav.append(&nav_row("computer-symbolic", "设备管理"));
+    nav.append(&nav_row("emblem-system-symbolic", "系统设置"));
     {
         let app = app.clone();
         nav.connect_row_selected(move |_, row| {
@@ -2864,7 +2919,7 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
 
     let head = Box::new(Orientation::Horizontal, 10);
     let title_col = Box::new(Orientation::Vertical, 2);
-    let title = Label::new(Some("设备"));
+    let title = Label::new(Some("设备管理"));
     title.set_css_classes(&["page-title"]);
     title.set_xalign(0.0);
     title_col.append(&title);
@@ -3952,7 +4007,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     // ---- 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）----
     let head = Box::new(Orientation::Horizontal, 10);
     let head_col = Box::new(Orientation::Vertical, 2);
-    let title = Label::new(Some("设置"));
+    let title = Label::new(Some("系统设置"));
     title.set_css_classes(&["page-title"]);
     title.set_xalign(0.0);
     head_col.append(&title);
