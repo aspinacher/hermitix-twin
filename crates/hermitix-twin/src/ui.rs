@@ -7,7 +7,8 @@
 //!   内「远程协助本机」区（开关 + 识别码 + 配对码 + 刷新 + 推流统计）；
 //! - 右上角 ☰ 主菜单已移除：设置改为独立页面（PAGE_SET），原菜单功能
 //!   （更新/诊断/关于/日志区/沉浸切换/退出）全部落位设置页；
-//! - 远程协助他人区改「下拉框选设备」（+手动输入兜底），移除远程桌面/文件勾选；
+//! - 远程协助他人区改「自动发现 + 下拉选设备」（主机经 mDNS 自动填充，
+//!   无手动输入兜底），移除远程桌面/文件勾选；
 //! - 共享本机屏幕开启后提供「刷新配对码」按钮，配对码 30s 固定周期自动刷新；
 //! - 设备页改为「已完成认证互信的设备」列表（TOFU 信任库 + 授权记录），
 //!   点击可直接发起连接；mDNS 发现在线主机列表作为次级区保留。
@@ -66,9 +67,7 @@ fn is_client_page(page: &str) -> bool {
 /// 与手动「刷新配对码」同一链路（写 runtime host_pin → 下一个客户端用新码）。
 const PIN_REFRESH_SECS: u64 = 30;
 
-/// 远程协助页「远程协助他人」下拉的「手动输入」占位 id（选中=清空并手输识别码）。
-const COMBO_MANUAL: &str = "__manual__";
-/// 互信但当前离线设备的下拉 id 前缀（选中=预填设备名，提示改填 IP）。
+/// 互信但当前离线设备的下拉 id 前缀（选中=提示等待对方开启共享，无手动输入兜底）。
 const COMBO_TRUSTED_PREFIX: &str = "trusted:";
 
 /// 沉浸模式（观看页）：常规 / 全屏（覆盖任务栏）/ 无边框窗口（去装饰铺满工作区）。
@@ -246,13 +245,15 @@ struct App {
     /// 列表每 3s 随发现刷新重建，行内存 DeviceInfo 会失效，故镜像一份纯数据。
     trusted_snapshots: RefCell<Vec<TrustedEntry>>,
     client_error: Label,
-    /// 远程协助他人：对方识别码（设备名或 IP；选中发现列表主机时自动填入）。
-    ra_ident_entry: Entry,
     /// 远程协助他人：6 位配对码。
     ra_pin_entry: Entry,
     connect_btn: Button,
     connect_spinner: Spinner,
     client_audio: CheckButton,
+    /// 远程协助他人：发现状态行（发现中/无可用主机/已发现 N 台/发现失败）。
+    ra_disc_status: Label,
+    /// 远程协助他人：发现轮询计数（前两轮仍空 = 发现中，避免秒级误报无主机）。
+    ra_polls: Cell<u32>,
     /// 远程协助本机：共享开关（开启=启动主机，生成配对码）。
     ra_host_switch: Switch,
     /// 远程协助本机：识别码/配对码卡（host_mode 开启才可见）。
@@ -621,11 +622,12 @@ pub fn build(app: &Application, config: Config) {
         trusted_list: ListBox::new(),
         trusted_snapshots: RefCell::new(Vec::new()),
         client_error: Label::new(None),
-        ra_ident_entry: Entry::new(),
         ra_pin_entry: Entry::new(),
         connect_btn: Button::with_label("连接"),
         connect_spinner: Spinner::new(),
         client_audio: CheckButton::with_label("播放主机声音"),
+        ra_disc_status: Label::new(None),
+        ra_polls: Cell::new(0),
         ra_host_switch: Switch::new(),
         ra_host_code: Box::new(Orientation::Vertical, 8),
         ra_host_ident: Label::new(None),
@@ -905,12 +907,14 @@ let header = app.header.clone();
     // ---- 系统托盘（配置开启时：关闭按钮 → 隐藏窗口 + 通知区域图标）----
     app.reconfigure_tray();
 
-    // ---- 设备发现定时器（客户端页可见且 auto_discover 时生效；进程内 mdns-sd）----
+    // ---- 设备发现定时器（客户端页可见即生效；进程内 mdns-sd）----
+    // v0.5 起无手动输入主机兜底：发现是选设备的唯一来源，故不受
+    // auto_discover 配置开关约束（设置页开关已移除，恒开）。
     let app_disc = app.clone();
     glib::timeout_add_local(
         Duration::from_millis(consts::DISCOVERY_INTERVAL_MS),
         move || {
-            if is_client_page(app_disc.page.get()) && app_disc.config.borrow().auto_discover {
+            if is_client_page(app_disc.page.get()) {
                 refresh_devices(&app_disc);
             }
             glib::ControlFlow::Continue
@@ -946,9 +950,7 @@ let header = app.header.clone();
 
     // 默认首屏即客户端（主机库）：立即刷一次发现列表，不必等首个轮询周期
     // （Moonlight 打开即可见已发现的主机）。
-    if app.config.borrow().auto_discover {
-        refresh_devices(&app);
-    }
+    refresh_devices(&app);
 
     {
         let app = app.clone();
@@ -1580,40 +1582,25 @@ fn set_log_area_visible(&self, visible: bool) {
         );
     }
 
-    /// 远程协助他人下拉回落「手动输入」项（识别码手工输入时调用，程序置位，
-    /// dev_syncing 守卫屏蔽 changed 副作用）。
-    fn set_ra_device_combo_manual(&self) {
-        self.dev_syncing.set(true);
-        self.ra_device_combo.set_active_id(Some(COMBO_MANUAL));
-        self.dev_syncing.set(false);
-    }
-
     /// 发起客户端连接（P3 → P4）。
     fn start_client(&self) {
         let tx = match self.tx.borrow().as_ref() {
             Some(t) => t.clone(),
             None => return,
         };
-        let ident = self.ra_ident_entry.text().trim().to_string();
-        let (host_addr, host_name) = if !ident.is_empty() {
-            // 识别码既可以是发现列表里的设备名，也可以是 IP（与向日葵一致：
-            // 「本机识别码」即设备名/地址，二选一输入）。
-            match self
-                .devices
-                .borrow()
-                .iter()
-                .find(|d| d.name == ident || d.addr == ident)
-                .cloned()
-            {
-                Some(d) => (d.addr.clone(), d.name.clone()),
-                None => (ident.clone(), ident.clone()),
+        // 主机只来自自动发现下拉（v0.5 起无手动输入字段）：
+        // 选中在线主机即就绪；无选中时按发现状态给出针对性提示。
+        let (host_addr, host_name) = match self.selected_host.borrow().as_ref() {
+            Some(d) => (d.addr.clone(), d.name.clone()),
+            None => {
+                let msg = if self.devices.borrow().is_empty() {
+                    "暂未发现主机——请确认对方已在「远程协助本机」开启共享，且与本机处于同一网络；主机出现后将自动加入列表。"
+                } else {
+                    "请先在上方「选择设备」下拉中选择一台主机。"
+                };
+                self.client_error.set_text(msg);
+                return;
             }
-        } else if let Some(d) = self.selected_host.borrow().as_ref() {
-            (d.addr.clone(), d.name.clone())
-        } else {
-            self.client_error
-                .set_text("请在上方「选择设备」下拉中点选一台主机，或直接输入对方识别码（设备名或 IP）。");
-            return;
         };
         let pin = self.ra_pin_entry.text().trim().to_string();
         if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
@@ -2324,7 +2311,7 @@ fn build_sidebar(app: &AppRef) -> Box {
 
 /// 远程协助首屏（参考向日葵「远程协助」页）：
 /// 区一「远程协助本机」= 共享开关 + 本机识别码 + 配对码大字 + 刷新配对码/自动轮换；
-/// 区二「远程协助他人」= 下拉选设备（+手动输入兜底）+ 配对码 + 连接。
+/// 区二「远程协助他人」= 自动发现下拉选设备 + 配对码 + 连接（无手动输入字段）。
 /// v0.4.0：移除「远程桌面/远程文件」勾选（连接即远程桌面，单一语义）；
 /// 主机推流统计收在本机卡内（原投屏/副屏主机页已移除）。
 fn build_ra_page(app: &AppRef) -> gtk4::Widget {
@@ -2335,7 +2322,7 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_bottom(18);
     page.append(&page_header(
         "远程协助",
-        "作为主机把本机屏幕分享给对方，或作为客户端连接对方——同一局域网通道，握手与画面全程加密。",
+        "作为主机把本机屏幕分享给对方，或作为客户端连接对方——同一局域网通道，握手与画面全程加密；客户端自动发现主机，无需手动输入。",
     ));
 
     // ---- 区一：远程协助本机（v0.4.4：Frame → section_card，开关移卡片头右侧）----
@@ -2417,27 +2404,34 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     peer_head.append(&app.ra_dev_count);
     peer_head.append(&app.ra_open_dev);
 
-    // v0.4.0：设备选择改为下拉框——候选 = 局域网在线主机 + 互信设备（含未在线），
-    // 首项「手动输入识别码…」兜底手工 IP。选中在线主机即预填地址，
-    // 选中互信未在线设备预填设备名并提示改填 IP。
+    // v0.4.0：设备选择改为下拉框——候选 = 局域网在线主机（mDNS 自动发现填充）
+    // + 互信设备（含未在线，仅作状态提示）。选中在线主机即就绪连接；
+    // 无手动输入兜底：主机只能来自自动发现，确认流程零配置。
     let pick_row = Box::new(Orientation::Horizontal, 8);
     let pick_cap = Label::new(Some("选择设备"));
     pick_cap.set_css_classes(&["muted"]);
     pick_cap.set_xalign(0.0);
     pick_row.append(&pick_cap);
     pick_row.append(&app.ra_device_combo);
+    app.ra_device_combo.set_hexpand(true);
     peer_box.append(&pick_row);
 
+    // 发现状态行：发现中 / 无可用主机 / 已发现 N 台 / 发现失败（纯函数出文案）。
+    app.ra_disc_status.set_wrap(true);
+    app.ra_disc_status.set_max_width_chars(56);
+    app.ra_disc_status.set_xalign(0.0);
+    app.ra_disc_status.set_css_classes(&["muted"]);
+    peer_box.append(&app.ra_disc_status);
+
     let input_row = Box::new(Orientation::Horizontal, 8);
-    app.ra_ident_entry.set_placeholder_text(Some("对方识别码（设备名或 IP）"));
-    app.ra_ident_entry.set_hexpand(true);
-    input_row.append(&app.ra_ident_entry);
     app.ra_pin_entry.set_max_length(6);
     app.ra_pin_entry.set_width_chars(10);
     app.ra_pin_entry.set_css_classes(&["pin-code"]);
     app.ra_pin_entry.set_placeholder_text(Some("——————"));
     input_row.append(&app.ra_pin_entry);
     app.connect_btn.set_css_classes(&["suggested-action"]);
+    // 未选中主机时不可点（点也只出提示）：避免用户对空选择反复误触。
+    app.connect_btn.set_sensitive(app.selected_host.borrow().is_some());
     input_row.append(&app.connect_btn);
     input_row.append(&app.connect_spinner);
     peer_box.append(&input_row);
@@ -2462,63 +2456,45 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
         let conn_btn = app.connect_btn.clone();
         conn_btn.connect_clicked(move |_| app.start_client());
     }
-    // 配对码回车即连接；识别码回车跳到配对码（表单顺滑）。
+    // 配对码回车即连接（设备选择来自自动发现下拉，无识别码输入行）。
     {
         let app = app.clone();
         let pin = app.ra_pin_entry.clone();
         pin.connect_activate(move |_| app.start_client());
     }
-    {
-        let app = app.clone();
-        let pin_focus = app.ra_pin_entry.clone();
-        let ident = app.ra_ident_entry.clone();
-        ident.connect_activate(move |_| {
-            // 手工输入识别码：下拉回落「手动输入」，焦点移到配对码。
-            app.set_ra_device_combo_manual();
-            pin_focus.grab_focus();
-        });
-    }
-    // 下拉选设备：在线主机预填地址（存 selected_host）；互信未在线预填设备名；
-    // 「手动输入」清空并聚焦识别码框。
+    // 下拉选设备：在线主机即就绪（选中可连接）；互信未在线仅提示等待。
     {
         let app = app.clone();
         let combo = app.ra_device_combo.clone();
-        combo.connect_changed(move |c| {
+        combo.clone().connect_changed(move |c| {
             if app.dev_syncing.get() {
                 return; // 程序刷新下拉内容时不要触发选中副作用
             }
             let Some(id) = c.active_id() else { return };
-            if id == COMBO_MANUAL {
-                *app.selected_host.borrow_mut() = None;
-                app.ra_ident_entry.set_text("");
-                app.ra_ident_entry.set_tooltip_text(None);
-                app.ra_ident_entry.grab_focus();
-                return;
-            }
             if let Some(name) = id.strip_prefix(COMBO_TRUSTED_PREFIX) {
-                // 互信但当前离线：预填设备名作识别码，提示需手填 IP。
+                // 互信但当前离线：无手动 IP 兜底——提示等对方开启共享后自动出现。
                 *app.selected_host.borrow_mut() = None;
-                app.ra_ident_entry.set_text(name);
-                app.ra_ident_entry.set_tooltip_text(Some(&format!(
-                    "「{name}」当前离线——请输入对方 IP 后连接"
+                app.connect_btn.set_sensitive(false);
+                combo.set_tooltip_text(Some(&format!(
+                    "「{name}」当前离线——等对方开启共享后将自动出现在列表。"
                 )));
                 app.ra_pin_entry.grab_focus();
                 return;
             }
-            // 在线主机（id = 地址）：预填地址并记住选中设备。
+            // 在线主机（id = 地址）：记住选中设备，连接即就绪。
             let addr = id.to_string();
             let found = app.devices.borrow().iter().find(|d| d.addr == addr).cloned();
-            app.ra_ident_entry.set_text(&addr);
             match found {
                 Some(d) => {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
-                    app.ra_ident_entry
-                        .set_tooltip_text(Some(&format!("已选主机：{name}")));
+                    app.connect_btn.set_sensitive(true);
+                    combo.set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
-                    app.ra_ident_entry.set_tooltip_text(None);
+                    app.connect_btn.set_sensitive(false);
+                    combo.set_tooltip_text(None);
                 }
             }
             app.ra_pin_entry.grab_focus();
@@ -2622,7 +2598,7 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     title.set_xalign(0.0);
     title_col.append(&title);
     let hint = Label::new(Some(
-        "互信设备 = 握手密钥已验证（TOFU）或凭证登录授权过的设备；点击即可发起连接。\n未在线的设备请让对端开启共享，或直接输入其 IP 连接。",
+        "互信设备 = 握手密钥已验证（TOFU）或凭证登录授权过的设备；点击即可发起连接。\n未在线的设备请让对端开启共享，主机将自动出现在列表。",
     ));
     hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
@@ -2661,7 +2637,7 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         refresh_btn.connect_clicked(move |_| refresh_devices(&app));
     }
     // 互信设备行点击：直接发起连接——在线设备（发现列表按名匹配到地址）
-    // 预填地址并跳远程协助页聚焦配对码；未在线预填设备名并提示改 IP。
+    // 选中并跳远程协助页聚焦配对码；未在线仅提示等对方开共享（无手动 IP 输入）。
     {
         let app = app.clone();
         let list = app.trusted_list.clone();
@@ -2674,26 +2650,26 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
             match app.devices.borrow().iter().find(|d| d.name == entry.name) {
                 Some(d) => {
                     *app.selected_host.borrow_mut() = Some(d.clone());
-                    app.ra_ident_entry.set_text(&d.addr);
-                    app.ra_ident_entry
-                        .set_tooltip_text(Some(&format!("已选主机：{}", d.name)));
+                    app.connect_btn.set_sensitive(true);
+                    app.ra_device_combo
+                        .set_tooltip_text(Some(&format!("已选主机：{}（{}）", d.name, d.addr)));
                     app.switch_nav_page(PAGE_RA);
                     app.ra_pin_entry.grab_focus();
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
-                    app.ra_ident_entry.set_text(&entry.name);
-                    app.ra_ident_entry.set_tooltip_text(Some(&format!(
-                        "「{}」当前离线——请输入对方 IP 后连接",
+                    app.connect_btn.set_sensitive(false);
+                    app.ra_device_combo.set_tooltip_text(Some(&format!(
+                        "「{}」当前离线——等对方开启共享后将自动出现在列表。",
                         entry.name
                     )));
                     app.switch_nav_page(PAGE_RA);
-                    app.ra_ident_entry.grab_focus();
+                    app.ra_pin_entry.grab_focus();
                 }
             }
         });
     }
-    // 在线主机列表选中 → 预填识别码并跳回远程协助页（配对码需手工输入，安全检查）。
+    // 在线主机列表选中 → 选中该主机并跳回远程协助页（配对码需手工输入，安全检查）。
     {
         let app = app.clone();
         let list = app.device_list.clone();
@@ -2711,9 +2687,9 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     let addr = d.addr.clone();
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
-                    app.ra_ident_entry.set_text(&addr);
-                    app.ra_ident_entry
-                        .set_tooltip_text(Some(&format!("已选主机：{name}")));
+                    app.connect_btn.set_sensitive(true);
+                    app.ra_device_combo
+                        .set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
                     app.ra_pin_entry.grab_focus();
                     app.switch_nav_page(PAGE_RA);
                 }
@@ -3111,8 +3087,26 @@ fn device_combo_signature(devices: &[DeviceInfo], trusted: &[TrustedEntry]) -> S
     format!("{}|{}", online.join(","), offline.join(","))
 }
 
-/// 重建「远程协助他人」下拉：首项手动输入，其后在线主机（id=地址，🖥 名称 + 地址），
-/// 最后互信未在线设备（id=trusted:name，🔒 名称标注未在线）。
+/// 「远程协助他人」发现状态行文案（纯函数，单测覆盖四态）：
+/// 发现失败 > 发现中（前两轮轮询内仍空，mDNS browse 需要时间）>
+/// 无可用主机 > 已发现 N 台（1 台单数文案）。failed 携带失败原因。
+fn ra_discovery_status(polls: u32, count: usize, failed: Option<&str>) -> String {
+    if let Some(e) = failed {
+        return format!("主机发现失败：{e}——正在自动重试；如持续失败，请检查网络与防火墙设置。");
+    }
+    if polls < 2 {
+        return "正在发现局域网内的主机…".to_string();
+    }
+    match count {
+        0 => "暂未发现主机——请确认对方已在「远程协助本机」开启共享，且与本机处于同一网络；主机出现后将自动加入列表。"
+            .to_string(),
+        1 => "已发现 1 台主机——选中后输入配对码即可连接。".to_string(),
+        n => format!("已发现 {n} 台主机——请选择一台并输入配对码。"),
+    }
+}
+
+/// 重建「远程协助他人」下拉：在线主机（id=地址，🖥 名称 + 地址），
+/// 最后互信未在线设备（id=trusted:name，🔒 名称标注未在线；无手动输入项）。
 /// dev_syncing 守卫屏蔽重建过程中的 changed 副作用；用户原选中按 id 恢复。
 fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[TrustedEntry]) {
     // 签名防抖：候选集未变则整个跳过（含 set_active_id 的 changed 副作用）。
@@ -3122,10 +3116,9 @@ fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[Trusted
     }
     *app.ra_combo_sig.borrow_mut() = signature;
     let prev_selected = app.ra_device_combo.active_id().map(|s| s.to_string());
+    let had_prev = prev_selected.is_some();
     app.dev_syncing.set(true);
     app.ra_device_combo.remove_all();
-    app.ra_device_combo
-        .append(Some(COMBO_MANUAL), "手动输入识别码…");
     for d in devices {
         app.ra_device_combo
             .append(Some(&d.addr), &format!("🖥 {}（{}）", d.name, d.addr));
@@ -3138,15 +3131,17 @@ fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[Trusted
             );
         }
     }
-    // 恢复原选中（还在候选里）；否则回落手动输入。
-    let keep = prev_selected
-        .filter(|id| {
-            id == COMBO_MANUAL
-                || id.starts_with(COMBO_TRUSTED_PREFIX)
-                || devices.iter().any(|d| &d.addr == id)
-        })
-        .unwrap_or_else(|| COMBO_MANUAL.to_string());
-    app.ra_device_combo.set_active_id(Some(&keep));
+    // 恢复原选中（还在候选里）；无有效原选中时置空（连接按钮保持不可点，
+    // 用户需要显式从发现列表选一台——流程零配置但不隐式自动连接）。
+    let keep = prev_selected.filter(|id| {
+        id.starts_with(COMBO_TRUSTED_PREFIX) || devices.iter().any(|d| &d.addr == id)
+    });
+    if keep.is_none() && had_prev {
+        // 原选中的在线主机已消失：清陈旧选中并禁连接按钮（避免连到已下线地址）。
+        *app.selected_host.borrow_mut() = None;
+        app.connect_btn.set_sensitive(false);
+    }
+    app.ra_device_combo.set_active_id(keep.as_deref());
     app.dev_syncing.set(false);
 }
 
@@ -3240,7 +3235,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
     }
     if entries.is_empty() {
         let empty = Label::new(Some(
-            "暂无互信设备——首次成功连接主机后自动记录（TOFU 密钥互信）；\n在「远程协助他人」输入对方识别码与配对码即可发起首次连接。",
+            "暂无互信设备——首次成功连接主机后自动记录（TOFU 密钥互信）；\n在「远程协助他人」选择发现到的主机并输入配对码即可发起首次连接。",
         ));
         empty.set_css_classes(&["muted"]);
         empty.set_xalign(0.0);
@@ -3363,12 +3358,15 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
 }
 
 fn refresh_devices(app: &App) {
+    let polls = app.ra_polls.get().saturating_add(1);
+    app.ra_polls.set(polls);
     if app.discoverer.borrow().is_none() {
         match Discoverer::start() {
             Ok(d) => *app.discoverer.borrow_mut() = Some(d),
             Err(e) => {
-                app.client_error
-                    .set_text(&format!("设备发现启动失败（内置 mDNS）：{e}"));
+                // 发现失败态：状态行给出原因，3s 轮询自动重试（无需用户操作）。
+                app.ra_disc_status
+                    .set_text(&ra_discovery_status(polls, 0, Some(&e.to_string())));
                 return;
             }
         }
@@ -3394,9 +3392,15 @@ fn refresh_devices(app: &App) {
         );
     }
     *app.devices.borrow_mut() = devices.clone();
-    // 远程协助页「局域网内发现 N 台主机」提示（与设备页同源）。
-    app.ra_dev_count
-        .set_text(&format!("局域网内发现 {} 台主机", devices.len()));
+    // 远程协助页「远程协助他人」头部计数（与设备页同源）。
+    app.ra_dev_count.set_text(&if devices.is_empty() {
+        "局域网内暂未发现主机".to_string()
+    } else {
+        format!("局域网内发现 {} 台主机", devices.len())
+    });
+    // 发现状态行（发现中/无可用主机/已发现 N 台）——与计数互补的细粒度提示。
+    app.ra_disc_status
+        .set_text(&ra_discovery_status(polls, devices.len(), None));
     // v0.4.0：互信设备列表与协助下拉随发现刷新一并重建（各自带签名防抖）。
     rebuild_trusted_list(app, &devices);
     rebuild_ra_device_combo(app, &devices, &app.trusted_snapshots.borrow());
@@ -3416,7 +3420,7 @@ fn refresh_devices(app: &App) {
     }
     if devices.is_empty() {
         let empty = Label::new(Some(
-            "未发现主机——请确认对方已在「远程协助 → 共享本机屏幕」开启共享，\n且与本机处于同一网络；或在远程协助页直接输入对方 IP 连接。",
+            "未发现主机——请确认对方已在「远程协助 → 共享本机屏幕」开启共享，\n且与本机处于同一网络；对方开启共享后将自动出现在本列表。",
         ));
         empty.set_css_classes(&["muted"]);
         empty.set_margin_top(12);
@@ -4097,10 +4101,8 @@ fn build_settings_page(app: &AppRef) -> Box {
     jitter_row.append(&jitter_scale);
     setting_row(&watch_box, "音频起播缓冲（ms）", &jitter_row);
     let jitter_val = Label::new(None);
-
-    let disc_check = CheckButton::with_label("自动发现局域网主机");
-    disc_check.set_active(cfg.auto_discover);
-    watch_box.append(&disc_check);
+    // 主机自动发现：v0.5 起选设备的唯一来源（无手动输入兜底），恒开不再可关——
+    // 原「自动发现局域网主机」开关已移除；旧配置的 auto_discover 字段保留兼容但不再读取。
 
     let keymap_title = Label::new(Some("客户端按键映射（每行：本地键=远端键）"));
     keymap_title.set_xalign(0.0);
@@ -4353,7 +4355,6 @@ general_box.append(&log_area_check);
                     cfg.keyframe_secs = keyframe_secs;
                     cfg.keymap = keymap;
                     cfg.audio_enabled = audio_check.is_active();
-                    cfg.auto_discover = disc_check.is_active();
                     cfg.single_instance = single_check.is_active();
                     cfg.minimize_on_close = close_check.is_active();
                     cfg.minimize_to_tray = tray_check.is_active();
@@ -5001,6 +5002,24 @@ mod tests {
             trusted_row_text(&legacy),
             "🔒 客厅台式机 · abc12345def · 旧版记录"
         );
+    }
+
+    #[test]
+    fn ra_discovery_status_covers_four_states() {
+        // 发现失败优先于一切：带原因 + 自动重试说明。
+        let failed = ra_discovery_status(5, 0, Some("mDNS 启动失败"));
+        assert!(failed.contains("发现失败") && failed.contains("自动重试"), "{failed}");
+        // 发现中：前两轮轮询内仍空（mDNS browse 需要时间），不误报无主机。
+        assert!(ra_discovery_status(0, 0, None).contains("正在发现"));
+        assert!(ra_discovery_status(1, 0, None).contains("正在发现"));
+        // 无可用主机：第三轮起仍空才提示，并给出行动指引。
+        let empty = ra_discovery_status(2, 0, None);
+        assert!(empty.contains("暂未发现主机") && empty.contains("远程协助本机"), "{empty}");
+        // 多个主机：1 台单数文案、N 台复数文案。
+        assert!(ra_discovery_status(3, 1, None).contains("已发现 1 台"));
+        assert!(ra_discovery_status(3, 2, None).contains("已发现 2 台"));
+        // 失败态即使已发现主机也以失败为准（下次轮询即恢复）。
+        assert!(ra_discovery_status(9, 3, Some("x")).contains("发现失败"));
     }
 
     #[test]
