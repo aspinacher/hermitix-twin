@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 由 scripts/gen_installer_wxs.sh 自动生成，请勿手改（bundle: dist/hermitix-twin-0.4.6-win64） -->
+<!-- 由 scripts/gen_installer_wxs.sh 自动生成，请勿手改（bundle: dist/hermitix-twin-0.4.7-win64） -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="Hermitix Twin" Language="1033" Version="0.4.6.0"
+  <Package Name="Hermitix Twin" Language="1033" Version="0.4.7.0"
            Manufacturer="aspinacher (一颗菠菜)" UpgradeCode="{1E556DBD-0F62-6654-6DAD-718C60483AB8}"
            Codepage="65001" InstallerVersion="500" Scope="perUser">
     <SummaryInformation Description="Hermitix Twin Desktop streaming (Host/Client, single port 48010)" />
@@ -48,134 +48,134 @@
 
     <!-- 应用文件（每文件独立 Component + 显式 GUID）-->
     <ComponentGroup Id="AppFiles">
-        <Component Id="CLICENSE_TXT_0" Guid="{551363EE-4E6B-46C7-33A8-0DEF572377E1}" Directory="INSTALLFOLDER">
-          <File Id="FLICENSE_TXT_" Source="dist/hermitix-twin-0.4.6-win64/LICENSE.txt" KeyPath="yes" />
+        <Component Id="CLICENSE_TXT_0" Guid="{516A0D7F-2E13-6D19-0EC5-2435372E150B}" Directory="INSTALLFOLDER">
+          <File Id="FLICENSE_TXT_" Source="dist/hermitix-twin-0.4.7-win64/LICENSE.txt" KeyPath="yes" />
         </Component>
-        <Component Id="CMSVCP140_DLL_1" Guid="{04420A53-1939-4F78-32DC-6CB42272455C}" Directory="INSTALLFOLDER">
-          <File Id="FMSVCP140_DLL_" Source="dist/hermitix-twin-0.4.6-win64/MSVCP140.dll" KeyPath="yes" />
+        <Component Id="CMSVCP140_DLL_1" Guid="{15470887-2F5B-2EDA-6069-636F69D80C3F}" Directory="INSTALLFOLDER">
+          <File Id="FMSVCP140_DLL_" Source="dist/hermitix-twin-0.4.7-win64/MSVCP140.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CREADME_TXT_2" Guid="{67320187-7E4E-3BDB-7C39-061A159108FE}" Directory="INSTALLFOLDER">
-          <File Id="FREADME_TXT_" Source="dist/hermitix-twin-0.4.6-win64/README.txt" KeyPath="yes" />
+        <Component Id="CREADME_TXT_2" Guid="{24441B53-5372-4BD1-2CA5-669912007BC8}" Directory="INSTALLFOLDER">
+          <File Id="FREADME_TXT_" Source="dist/hermitix-twin-0.4.7-win64/README.txt" KeyPath="yes" />
         </Component>
-        <Component Id="CVCRUNTIME140_DLL_3" Guid="{1ACA1FBE-3E3F-2BF4-703B-01E4731A4A89}" Directory="INSTALLFOLDER">
-          <File Id="FVCRUNTIME140_DLL_" Source="dist/hermitix-twin-0.4.6-win64/VCRUNTIME140.dll" KeyPath="yes" />
+        <Component Id="CVCRUNTIME140_DLL_3" Guid="{02C8503A-53E1-1A52-4055-081A18DD439C}" Directory="INSTALLFOLDER">
+          <File Id="FVCRUNTIME140_DLL_" Source="dist/hermitix-twin-0.4.7-win64/VCRUNTIME140.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CVCRUNTIME140_1_DLL_4" Guid="{7C701C32-22D2-511E-7F2D-4D040FE45DC7}" Directory="INSTALLFOLDER">
-          <File Id="FVCRUNTIME140_1_DLL_" Source="dist/hermitix-twin-0.4.6-win64/VCRUNTIME140_1.dll" KeyPath="yes" />
+        <Component Id="CVCRUNTIME140_1_DLL_4" Guid="{214B7533-3144-1FF1-41DA-471B499E4F91}" Directory="INSTALLFOLDER">
+          <File Id="FVCRUNTIME140_1_DLL_" Source="dist/hermitix-twin-0.4.7-win64/VCRUNTIME140_1.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CCAIRO_2_DLL_5" Guid="{2CAA6FC3-0EE1-7B1F-67B5-22FF22E75394}" Directory="INSTALLFOLDER">
-          <File Id="FCAIRO_2_DLL_" Source="dist/hermitix-twin-0.4.6-win64/cairo-2.dll" KeyPath="yes" />
+        <Component Id="CCAIRO_2_DLL_5" Guid="{31BB7336-08AB-0FC3-769B-33B864A66C8B}" Directory="INSTALLFOLDER">
+          <File Id="FCAIRO_2_DLL_" Source="dist/hermitix-twin-0.4.7-win64/cairo-2.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CCAIRO_GOBJECT_2_DLL_6" Guid="{6BBF4420-0498-0D19-7F2D-18FE31EA75F9}" Directory="INSTALLFOLDER">
-          <File Id="FCAIRO_GOBJECT_2_DLL_" Source="dist/hermitix-twin-0.4.6-win64/cairo-gobject-2.dll" KeyPath="yes" />
+        <Component Id="CCAIRO_GOBJECT_2_DLL_6" Guid="{6565042E-18DF-1DE6-2027-4FE705F75592}" Directory="INSTALLFOLDER">
+          <File Id="FCAIRO_GOBJECT_2_DLL_" Source="dist/hermitix-twin-0.4.7-win64/cairo-gobject-2.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CCAIRO_SCRIPT_INTERPRETER_2_DLL_7" Guid="{2DC25680-179C-13AF-7CCB-43A876AC3B86}" Directory="INSTALLFOLDER">
-          <File Id="FCAIRO_SCRIPT_INTERPRETER_2_DLL_" Source="dist/hermitix-twin-0.4.6-win64/cairo-script-interpreter-2.dll" KeyPath="yes" />
+        <Component Id="CCAIRO_SCRIPT_INTERPRETER_2_DLL_7" Guid="{268F3086-55E6-14FA-7E09-682903D1031D}" Directory="INSTALLFOLDER">
+          <File Id="FCAIRO_SCRIPT_INTERPRETER_2_DLL_" Source="dist/hermitix-twin-0.4.7-win64/cairo-script-interpreter-2.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CEPOXY_0_DLL_8" Guid="{6ECB1D55-2B47-3F4C-692D-03A76CC050C6}" Directory="INSTALLFOLDER">
-          <File Id="FEPOXY_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/epoxy-0.dll" KeyPath="yes" />
+        <Component Id="CEPOXY_0_DLL_8" Guid="{0E6A58CE-1F45-43C7-1DBD-3A06275E78CE}" Directory="INSTALLFOLDER">
+          <File Id="FEPOXY_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/epoxy-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CFFI_8_DLL_9" Guid="{2A4A5CD9-1A2E-6E57-6EB8-12F915113DF9}" Directory="INSTALLFOLDER">
-          <File Id="FFFI_8_DLL_" Source="dist/hermitix-twin-0.4.6-win64/ffi-8.dll" KeyPath="yes" />
+        <Component Id="CFFI_8_DLL_9" Guid="{7EF43738-58C4-07AC-5659-1B0F59E74BA5}" Directory="INSTALLFOLDER">
+          <File Id="FFFI_8_DLL_" Source="dist/hermitix-twin-0.4.7-win64/ffi-8.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CFONTCONFIG_1_DLL_10" Guid="{20606A8F-75A7-57FB-689B-061943B627FE}" Directory="INSTALLFOLDER">
-          <File Id="FFONTCONFIG_1_DLL_" Source="dist/hermitix-twin-0.4.6-win64/fontconfig-1.dll" KeyPath="yes" />
+        <Component Id="CFONTCONFIG_1_DLL_10" Guid="{5EDA6EE7-10FC-144D-14ED-66E14C2D6926}" Directory="INSTALLFOLDER">
+          <File Id="FFONTCONFIG_1_DLL_" Source="dist/hermitix-twin-0.4.7-win64/fontconfig-1.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CFREETYPE_6_DLL_11" Guid="{4A275441-64F4-5D86-4C00-593229255689}" Directory="INSTALLFOLDER">
-          <File Id="FFREETYPE_6_DLL_" Source="dist/hermitix-twin-0.4.6-win64/freetype-6.dll" KeyPath="yes" />
+        <Component Id="CFREETYPE_6_DLL_11" Guid="{6BE86A81-2312-2B87-5863-053E6812203A}" Directory="INSTALLFOLDER">
+          <File Id="FFREETYPE_6_DLL_" Source="dist/hermitix-twin-0.4.7-win64/freetype-6.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CFRIBIDI_0_DLL_12" Guid="{6207162A-0F57-4B14-46C4-256A360A3331}" Directory="INSTALLFOLDER">
-          <File Id="FFRIBIDI_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/fribidi-0.dll" KeyPath="yes" />
+        <Component Id="CFRIBIDI_0_DLL_12" Guid="{51EA2107-36C1-3D3E-0F39-69CE6B206989}" Directory="INSTALLFOLDER">
+          <File Id="FFRIBIDI_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/fribidi-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGDK_PIXBUF_2_0_0_DLL_13" Guid="{7DD4131A-6196-3D28-2200-052825BA0236}" Directory="INSTALLFOLDER">
-          <File Id="FGDK_PIXBUF_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/gdk_pixbuf-2.0-0.dll" KeyPath="yes" />
+        <Component Id="CGDK_PIXBUF_2_0_0_DLL_13" Guid="{3AC44C08-6E24-7E58-7212-641E387B0F90}" Directory="INSTALLFOLDER">
+          <File Id="FGDK_PIXBUF_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/gdk_pixbuf-2.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGIO_2_0_0_DLL_14" Guid="{768D4B7E-5564-19B2-5545-188909721915}" Directory="INSTALLFOLDER">
-          <File Id="FGIO_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/gio-2.0-0.dll" KeyPath="yes" />
+        <Component Id="CGIO_2_0_0_DLL_14" Guid="{2B033DCF-58B6-37E7-3D5D-515A2012228D}" Directory="INSTALLFOLDER">
+          <File Id="FGIO_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/gio-2.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGLIB_2_0_0_DLL_15" Guid="{53AE782E-33E7-479D-3A38-551A16645F1E}" Directory="INSTALLFOLDER">
-          <File Id="FGLIB_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/glib-2.0-0.dll" KeyPath="yes" />
+        <Component Id="CGLIB_2_0_0_DLL_15" Guid="{31DE74AB-4E4A-7ED7-64F7-566276957C74}" Directory="INSTALLFOLDER">
+          <File Id="FGLIB_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/glib-2.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGMODULE_2_0_0_DLL_16" Guid="{01BA174F-0409-0CA6-5CF0-38552EC3447C}" Directory="INSTALLFOLDER">
-          <File Id="FGMODULE_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/gmodule-2.0-0.dll" KeyPath="yes" />
+        <Component Id="CGMODULE_2_0_0_DLL_16" Guid="{09BF7851-73C4-43A5-744C-58F67F4A0D6D}" Directory="INSTALLFOLDER">
+          <File Id="FGMODULE_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/gmodule-2.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGOBJECT_2_0_0_DLL_17" Guid="{05A348C2-1494-34B4-435F-6CA829E46178}" Directory="INSTALLFOLDER">
-          <File Id="FGOBJECT_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/gobject-2.0-0.dll" KeyPath="yes" />
+        <Component Id="CGOBJECT_2_0_0_DLL_17" Guid="{1EEA3B6A-0B8E-0584-1712-132D4BF71E09}" Directory="INSTALLFOLDER">
+          <File Id="FGOBJECT_2_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/gobject-2.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGRAPHENE_1_0_0_DLL_18" Guid="{73A94839-1932-7E98-3248-2ABF4F776CE5}" Directory="INSTALLFOLDER">
-          <File Id="FGRAPHENE_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/graphene-1.0-0.dll" KeyPath="yes" />
+        <Component Id="CGRAPHENE_1_0_0_DLL_18" Guid="{1CE365B6-2168-59E2-4FC0-70196B257711}" Directory="INSTALLFOLDER">
+          <File Id="FGRAPHENE_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/graphene-1.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CGTK_4_1_DLL_19" Guid="{482B39C8-70ED-788A-4C37-3D2349BD31F5}" Directory="INSTALLFOLDER">
-          <File Id="FGTK_4_1_DLL_" Source="dist/hermitix-twin-0.4.6-win64/gtk-4-1.dll" KeyPath="yes" />
+        <Component Id="CGTK_4_1_DLL_19" Guid="{2DB94AE6-2F7C-32C4-03D1-362A4D372807}" Directory="INSTALLFOLDER">
+          <File Id="FGTK_4_1_DLL_" Source="dist/hermitix-twin-0.4.7-win64/gtk-4-1.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CHARFBUZZ_SUBSET_DLL_20" Guid="{720D6599-1E1C-63AD-5D2B-1A1E0BB618D9}" Directory="INSTALLFOLDER">
-          <File Id="FHARFBUZZ_SUBSET_DLL_" Source="dist/hermitix-twin-0.4.6-win64/harfbuzz-subset.dll" KeyPath="yes" />
+        <Component Id="CHARFBUZZ_SUBSET_DLL_20" Guid="{204D0A4E-42DF-155C-000A-1C7E3D684619}" Directory="INSTALLFOLDER">
+          <File Id="FHARFBUZZ_SUBSET_DLL_" Source="dist/hermitix-twin-0.4.7-win64/harfbuzz-subset.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CHARFBUZZ_DLL_21" Guid="{525E55CE-002A-79C7-5032-616249F7284E}" Directory="INSTALLFOLDER">
-          <File Id="FHARFBUZZ_DLL_" Source="dist/hermitix-twin-0.4.6-win64/harfbuzz.dll" KeyPath="yes" />
+        <Component Id="CHARFBUZZ_DLL_21" Guid="{556B17AF-1B12-4AF2-237A-74393AC367DD}" Directory="INSTALLFOLDER">
+          <File Id="FHARFBUZZ_DLL_" Source="dist/hermitix-twin-0.4.7-win64/harfbuzz.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CHERMITIX_TWIN_EXE_22" Guid="{12913961-3269-1DDD-6C36-358D071E6CF9}" Directory="INSTALLFOLDER">
-          <File Id="FHERMITIX_TWIN_EXE_" Source="dist/hermitix-twin-0.4.6-win64/hermitix-twin.exe" KeyPath="yes" />
+        <Component Id="CHERMITIX_TWIN_EXE_22" Guid="{0FC362A1-5086-4DA9-4583-5A310214234E}" Directory="INSTALLFOLDER">
+          <File Id="FHERMITIX_TWIN_EXE_" Source="dist/hermitix-twin-0.4.7-win64/hermitix-twin.exe" KeyPath="yes" />
         </Component>
-        <Component Id="CICONV_DLL_23" Guid="{22624A47-14C0-73D5-3B9B-2C0047FA10CD}" Directory="INSTALLFOLDER">
-          <File Id="FICONV_DLL_" Source="dist/hermitix-twin-0.4.6-win64/iconv.dll" KeyPath="yes" />
+        <Component Id="CICONV_DLL_23" Guid="{16DD2CF5-6383-5C6E-4943-7346296573F5}" Directory="INSTALLFOLDER">
+          <File Id="FICONV_DLL_" Source="dist/hermitix-twin-0.4.7-win64/iconv.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CINTL_DLL_24" Guid="{7FCA4752-019A-7B50-40D0-3AAA6AED71D7}" Directory="INSTALLFOLDER">
-          <File Id="FINTL_DLL_" Source="dist/hermitix-twin-0.4.6-win64/intl.dll" KeyPath="yes" />
+        <Component Id="CINTL_DLL_24" Guid="{24CB432E-0A80-2B43-675E-709E543C5845}" Directory="INSTALLFOLDER">
+          <File Id="FINTL_DLL_" Source="dist/hermitix-twin-0.4.7-win64/intl.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CJPEG62_DLL_25" Guid="{7B85427F-04E5-4368-6266-6202431537BD}" Directory="INSTALLFOLDER">
-          <File Id="FJPEG62_DLL_" Source="dist/hermitix-twin-0.4.6-win64/jpeg62.dll" KeyPath="yes" />
+        <Component Id="CJPEG62_DLL_25" Guid="{3A186577-3463-4961-57C1-3CB33EE03E26}" Directory="INSTALLFOLDER">
+          <File Id="FJPEG62_DLL_" Source="dist/hermitix-twin-0.4.7-win64/jpeg62.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_CACHE_26" Guid="{63B66CFA-29E3-1FA6-7787-79261C5311D5}" Directory="PIXBUF_VER_DIR">
-          <File Id="FLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_CACHE_" Source="dist/hermitix-twin-0.4.6-win64/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" KeyPath="yes" />
+        <Component Id="CLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_CACHE_26" Guid="{771876E0-0785-1BBD-14D4-7C77025D03F5}" Directory="PIXBUF_VER_DIR">
+          <File Id="FLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_CACHE_" Source="dist/hermitix-twin-0.4.7-win64/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" KeyPath="yes" />
         </Component>
-        <Component Id="CLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_PIXBUFLOADER_SVG_DLL_27" Guid="{34FD18B4-5597-282C-4E7D-46C342406038}" Directory="PIXBUF_LOADERS_DIR">
-          <File Id="FLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_PIXBUFLOADER_SVG_DLL_" Source="dist/hermitix-twin-0.4.6-win64/lib/gdk-pixbuf-2.0/2.10.0/loaders/pixbufloader_svg.dll" KeyPath="yes" />
+        <Component Id="CLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_PIXBUFLOADER_SVG_DLL_27" Guid="{6EA90428-6EC8-5D17-27EC-68C932924D74}" Directory="PIXBUF_LOADERS_DIR">
+          <File Id="FLIB_GDK_PIXBUF_2_0_2_10_0_LOADERS_PIXBUFLOADER_SVG_DLL_" Source="dist/hermitix-twin-0.4.7-win64/lib/gdk-pixbuf-2.0/2.10.0/loaders/pixbufloader_svg.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CLIBEXPAT_DLL_28" Guid="{54835D40-4BCB-5D4C-0553-58DA703466AA}" Directory="INSTALLFOLDER">
-          <File Id="FLIBEXPAT_DLL_" Source="dist/hermitix-twin-0.4.6-win64/libexpat.dll" KeyPath="yes" />
+        <Component Id="CLIBEXPAT_DLL_28" Guid="{486F1625-6F17-0CEF-17F6-4687489D38AD}" Directory="INSTALLFOLDER">
+          <File Id="FLIBEXPAT_DLL_" Source="dist/hermitix-twin-0.4.7-win64/libexpat.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CLIBPNG16_DLL_29" Guid="{36D92205-4F68-25EF-294D-7142266B3DD1}" Directory="INSTALLFOLDER">
-          <File Id="FLIBPNG16_DLL_" Source="dist/hermitix-twin-0.4.6-win64/libpng16.dll" KeyPath="yes" />
+        <Component Id="CLIBPNG16_DLL_29" Guid="{51FA77A6-2448-00E0-7835-5CB70380104F}" Directory="INSTALLFOLDER">
+          <File Id="FLIBPNG16_DLL_" Source="dist/hermitix-twin-0.4.7-win64/libpng16.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CPANGO_1_0_0_DLL_30" Guid="{62FA32AF-3E41-054A-4A93-26D065AB60B3}" Directory="INSTALLFOLDER">
-          <File Id="FPANGO_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/pango-1.0-0.dll" KeyPath="yes" />
+        <Component Id="CPANGO_1_0_0_DLL_30" Guid="{49681E46-4510-78D0-649E-318665646692}" Directory="INSTALLFOLDER">
+          <File Id="FPANGO_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/pango-1.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CPANGOCAIRO_1_0_0_DLL_31" Guid="{2AF17B20-2000-0488-414E-60554F7E0FF1}" Directory="INSTALLFOLDER">
-          <File Id="FPANGOCAIRO_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/pangocairo-1.0-0.dll" KeyPath="yes" />
+        <Component Id="CPANGOCAIRO_1_0_0_DLL_31" Guid="{224E2955-58FA-3159-3E68-0DD6039F323D}" Directory="INSTALLFOLDER">
+          <File Id="FPANGOCAIRO_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/pangocairo-1.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CPANGOFT2_1_0_0_DLL_32" Guid="{663724B5-3AB5-39E7-0E29-71992A8C61E9}" Directory="INSTALLFOLDER">
-          <File Id="FPANGOFT2_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/pangoft2-1.0-0.dll" KeyPath="yes" />
+        <Component Id="CPANGOFT2_1_0_0_DLL_32" Guid="{26F72E49-0FF8-3469-0F2C-47673C0A12FC}" Directory="INSTALLFOLDER">
+          <File Id="FPANGOFT2_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/pangoft2-1.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CPANGOWIN32_1_0_0_DLL_33" Guid="{3728021A-4DD8-5FE6-76EA-39BA05A76E40}" Directory="INSTALLFOLDER">
-          <File Id="FPANGOWIN32_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/pangowin32-1.0-0.dll" KeyPath="yes" />
+        <Component Id="CPANGOWIN32_1_0_0_DLL_33" Guid="{220747B2-2D67-230B-76F7-632165142B23}" Directory="INSTALLFOLDER">
+          <File Id="FPANGOWIN32_1_0_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/pangowin32-1.0-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CPCRE2_8_0_DLL_34" Guid="{35A9566A-34D1-4734-7049-62684361672A}" Directory="INSTALLFOLDER">
-          <File Id="FPCRE2_8_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/pcre2-8-0.dll" KeyPath="yes" />
+        <Component Id="CPCRE2_8_0_DLL_34" Guid="{73CF1F12-4FA8-1E3D-635D-5D93657B10AD}" Directory="INSTALLFOLDER">
+          <File Id="FPCRE2_8_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/pcre2-8-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CPIXMAN_1_0_DLL_35" Guid="{237760B0-3052-2344-0DDD-7BA932FC467B}" Directory="INSTALLFOLDER">
-          <File Id="FPIXMAN_1_0_DLL_" Source="dist/hermitix-twin-0.4.6-win64/pixman-1-0.dll" KeyPath="yes" />
+        <Component Id="CPIXMAN_1_0_DLL_35" Guid="{6A597CA1-10DD-0386-75E9-6427351F0082}" Directory="INSTALLFOLDER">
+          <File Id="FPIXMAN_1_0_DLL_" Source="dist/hermitix-twin-0.4.7-win64/pixman-1-0.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CSHARE_GLIB_2_0_SCHEMAS_GSCHEMAS_COMPILED_36" Guid="{04327762-19AA-371A-3328-65AF163C2CB7}" Directory="GLIB_SCHEMAS_DIR">
-          <File Id="FSHARE_GLIB_2_0_SCHEMAS_GSCHEMAS_COMPILED_" Source="dist/hermitix-twin-0.4.6-win64/share/glib-2.0/schemas/gschemas.compiled" KeyPath="yes" />
+        <Component Id="CSHARE_GLIB_2_0_SCHEMAS_GSCHEMAS_COMPILED_36" Guid="{457F2E8D-024D-1879-5932-6A077B210B3F}" Directory="GLIB_SCHEMAS_DIR">
+          <File Id="FSHARE_GLIB_2_0_SCHEMAS_GSCHEMAS_COMPILED_" Source="dist/hermitix-twin-0.4.7-win64/share/glib-2.0/schemas/gschemas.compiled" KeyPath="yes" />
         </Component>
-        <Component Id="CTIFF_DLL_37" Guid="{5BF82CA8-2A85-4FEE-3853-2960496E1A21}" Directory="INSTALLFOLDER">
-          <File Id="FTIFF_DLL_" Source="dist/hermitix-twin-0.4.6-win64/tiff.dll" KeyPath="yes" />
+        <Component Id="CTIFF_DLL_37" Guid="{178F0863-3760-1DF3-7598-2625641D2CAC}" Directory="INSTALLFOLDER">
+          <File Id="FTIFF_DLL_" Source="dist/hermitix-twin-0.4.7-win64/tiff.dll" KeyPath="yes" />
         </Component>
-        <Component Id="CZLIB1_DLL_38" Guid="{58192A82-04D7-2769-02E5-64E935E70A37}" Directory="INSTALLFOLDER">
-          <File Id="FZLIB1_DLL_" Source="dist/hermitix-twin-0.4.6-win64/zlib1.dll" KeyPath="yes" />
+        <Component Id="CZLIB1_DLL_38" Guid="{6B28261A-1993-1389-4B4F-1EB1204B6418}" Directory="INSTALLFOLDER">
+          <File Id="FZLIB1_DLL_" Source="dist/hermitix-twin-0.4.7-win64/zlib1.dll" KeyPath="yes" />
         </Component>
     </ComponentGroup>
 
     <!-- 开始菜单快捷方式 -->
-    <Component Id="StartMenuShortcut" Guid="{33720AA4-7283-0035-00B0-018F53EA71A9}" Directory="ProgramMenuDir">
+    <Component Id="StartMenuShortcut" Guid="{7B164C5E-4DA4-6050-5D4B-1FDB0D3C15D5}" Directory="ProgramMenuDir">
       <Shortcut Id="StartMenuLnk" Name="Hermitix Twin" Description="Desktop streaming Host/Client" Target="[#FHERMITIX_TWIN_EXE_]" WorkingDirectory="INSTALLFOLDER" />
       <RemoveFolder Id="ProgramMenuDir" On="uninstall" />
       <RegistryValue Root="HKCU" Key="Software\Hermitix Twin\Installed" Name="startmenu" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
     <!-- 桌面快捷方式（卸载随组件自动清除）-->
-    <Component Id="DesktopShortcut" Guid="{0AEB5C9C-470B-5225-4C2C-4F2A1D334220}" Directory="DesktopFolder">
+    <Component Id="DesktopShortcut" Guid="{51AF52EE-10AE-338F-682A-02E01B8D4238}" Directory="DesktopFolder">
       <Shortcut Id="DesktopLnk" Name="Hermitix Twin" Description="Desktop streaming Host/Client" Target="[#FHERMITIX_TWIN_EXE_]" WorkingDirectory="INSTALLFOLDER" />
       <RegistryValue Root="HKCU" Key="Software\Hermitix Twin\Installed" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
     </Component>
