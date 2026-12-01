@@ -76,6 +76,13 @@ pub struct Palette {
     pub danger_fg: &'static str,
     /// 语义：信息。
     pub info_fg: &'static str,
+    /// 视频画布底（亮/暗主题一致深色，兜住信箱边缘；无文字，无 WCAG 文本义务）。
+    pub canvas: &'static str,
+    /// 主按钮 hover 底（light 板=btn_bg 加深、dark 板=btn_bg 提亮；
+    /// 前景仍为 btn_fg，AA 配对不变）。
+    pub btn_hover: &'static str,
+    /// 危险按钮 hover/active 底（light 加深、dark 提亮；白/暗字 AA 已校准）。
+    pub danger_hover: &'static str,
 }
 
 const P_SAAS_LIGHT: Palette = Palette {
@@ -99,6 +106,9 @@ const P_SAAS_LIGHT: Palette = Palette {
     warning_fg: "#a05706",
     danger_fg: "#bb3b3f",
     info_fg: "#2b64d6",
+    canvas: "#0a0f22",
+    btn_hover: "#243bb8",
+    danger_hover: "#a12f33",
 };
 const P_MOBILE_LIGHT: Palette = Palette {
     dark: false,
@@ -121,6 +131,9 @@ const P_MOBILE_LIGHT: Palette = Palette {
     warning_fg: "#a05600",
     danger_fg: "#c23f3f",
     info_fg: "#126bcd",
+    canvas: "#08171a",
+    btn_hover: "#006745",
+    danger_hover: "#a83434",
 };
 const P_COMMERCE_LIGHT: Palette = Palette {
     dark: false,
@@ -143,6 +156,9 @@ const P_COMMERCE_LIGHT: Palette = Palette {
     warning_fg: "#a15521",
     danger_fg: "#bb393a",
     info_fg: "#2b64d6",
+    canvas: "#1c1016",
+    btn_hover: "#a31c20",
+    danger_hover: "#a02f31",
 };
 const P_BRAND_LIGHT: Palette = Palette {
     dark: false,
@@ -165,6 +181,9 @@ const P_BRAND_LIGHT: Palette = Palette {
     warning_fg: "#985306",
     danger_fg: "#b2383c",
     info_fg: "#295fcb",
+    canvas: "#0e1220",
+    btn_hover: "#5947cf",
+    danger_hover: "#992e32",
 };
 const P_BRAND_DARK: Palette = Palette {
     dark: true,
@@ -187,6 +206,9 @@ const P_BRAND_DARK: Palette = Palette {
     warning_fg: "#fbbf24",
     danger_fg: "#fb7185",
     info_fg: "#60a5fa",
+    canvas: "#04060c",
+    btn_hover: "#a396f4",
+    danger_hover: "#fc8b9c",
 };
 const P_SAAS_DARK: Palette = Palette {
     dark: true,
@@ -209,6 +231,9 @@ const P_SAAS_DARK: Palette = Palette {
     warning_fg: "#fbbf24",
     danger_fg: "#fb7185",
     info_fg: "#60a5fa",
+    canvas: "#070a16",
+    btn_hover: "#7b8efe",
+    danger_hover: "#fc8b9c",
 };
 const P_MOBILE_DARK: Palette = Palette {
     dark: true,
@@ -231,6 +256,9 @@ const P_MOBILE_DARK: Palette = Palette {
     warning_fg: "#fbbf24",
     danger_fg: "#fb7185",
     info_fg: "#60a5fa",
+    canvas: "#050f10",
+    btn_hover: "#1fc78c",
+    danger_hover: "#fc8b9c",
 };
 const P_COMMERCE_DARK: Palette = Palette {
     dark: true,
@@ -253,6 +281,9 @@ const P_COMMERCE_DARK: Palette = Palette {
     warning_fg: "#fbbf24",
     danger_fg: "#fb7185",
     info_fg: "#60a5fa",
+    canvas: "#150b10",
+    btn_hover: "#ff6f70",
+    danger_hover: "#fc8b9c",
 };
 
 thread_local! {
@@ -312,13 +343,27 @@ fn destructive_fg(p: &Palette) -> &'static str {
 
 /// 物化色板为 CSS 规则集（与 ui.rs `load_css` 的静态版式规则互补：
 /// 静态规则只含字体/间距/圆角/过渡，不含任何色值）。
+///
+/// v0.4.9 原生控件收编（用户实机反馈「界面不应该有灰色」的直接修复）：
+/// v0.4.8 的规则只覆盖了自命名的类（section-card/status-chip/…），GTK
+/// Default 主题对原生 chrome 的灰/蓝默认值全部裸露。**背景图层陷阱**：
+/// Default 按钮填充用 `background-image` 渐变（normal/hover/active 全态），
+/// 而非 `background-color`——只覆盖 color 属性会被渐变图层整片盖回系统色
+/// （.suggested-action 显示 #2d80e3 系统蓝即此因，源码见 GTK
+/// `gtk/theme/Default/_drawing.scss` 的 button() mixin：normal 态只有
+/// background-image，没有 background-color）。因此所有按钮/开关/滑杆/
+/// 滚动条覆盖必须显式 `background-image: none` 方能让色板底色显形。
 fn build_css(p: &Palette) -> String {
     let destructive_fg = destructive_fg(p);
     format!(
         "window {{ background-color: {bg}; color: {text_1}; }} \
          headerbar {{ background-color: {bg_subtle}; color: {text_1}; }} \
-         entry {{ background-color: {surface_2}; color: {text_1}; }} \
-         textview {{ background-color: {surface_2}; color: {text_2}; }} \
+         entry {{ background-color: {surface_2}; color: {text_1}; border-color: {border}; }} \
+         entry:focus-within {{ border-color: {accent}; }} \
+         textview {{ background-color: {surface_2}; color: {text_2}; border-color: {border}; }} \
+         entry selection, entry > text > selection, textview selection {{ \
+           background-color: {brand_50}; color: {text_1}; }} \
+         entry text placeholder, entry > text > placeholder {{ opacity: 0.55; }} \
          .section-card {{ background-color: {surface_2}; border-color: {border}; }} \
          .guide-card {{ background-color: {surface_3}; border-color: {border_strong}; }} \
          .status-chip {{ background-color: {surface_3}; }} \
@@ -327,18 +372,86 @@ fn build_css(p: &Palette) -> String {
          list.nav-sidebar > row:hover {{ background-color: {surface_2}; }} \
          list.nav-sidebar > row:selected {{ background-color: {brand_50}; \
            color: {text_1}; border-left-color: {brand_200}; }} \
+         list.nav-sidebar > row label, list.nav-sidebar > row:selected label {{ \
+           color: {text_1}; }} \
+         list.nav-sidebar > row image, list.nav-sidebar > row:selected image {{ \
+           color: {text_2}; }} \
          .watch-bar {{ background-color: {surface_2}; border-color: {border}; }} \
          .immersive-exit {{ background-color: {surface_3}; border-color: {border_strong}; }} \
          .immersive-exit:hover {{ background-color: {brand_50}; border-color: {accent}; }} \
-         .suggested-action {{ background-color: {btn_bg}; color: {btn_fg}; }} \
-         .suggested-action:hover {{ background-color: {brand_300}; }} \
-         .suggested-action:active {{ background-color: {brand_500}; }} \
-         .destructive-action {{ background-color: {danger_fg}; color: {destructive_fg}; }} \
-         .flat:hover {{ background-color: {surface_2}; }} \
+         .suggested-action {{ background-color: {btn_bg}; color: {btn_fg}; \
+           background-image: none; border-color: transparent; box-shadow: none; }} \
+         .suggested-action:hover {{ background-color: {btn_hover}; background-image: none; }} \
+         .suggested-action:active {{ background-color: {brand_500}; background-image: none; }} \
+         .suggested-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
+           background-image: none; }} \
+         .destructive-action {{ background-color: {danger_fg}; color: {destructive_fg}; \
+           background-image: none; border-color: transparent; box-shadow: none; }} \
+         .destructive-action:hover {{ background-color: {danger_hover}; background-image: none; }} \
+         .destructive-action:active {{ background-color: {danger_hover}; background-image: none; }} \
+         .destructive-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
+           background-image: none; }} \
          .online-text {{ color: {success_fg}; }} \
-         .error-text {{ color: {danger_fg}; font-weight: 600; font-size: 13px; }}",
+         .error-text {{ color: {danger_fg}; font-weight: 600; font-size: 13px; }} \
+         .video-canvas {{ background-color: {canvas}; }} \
+         button {{ background-color: {surface_3}; color: {text_1}; border-color: {border}; \
+           background-image: none; }} \
+         button:hover {{ background-color: {brand_50}; border-color: {brand_200}; \
+           background-image: none; }} \
+         button:active {{ background-color: {brand_200}; background-image: none; }} \
+         button:checked {{ background-color: {brand_50}; background-image: none; }} \
+         button:disabled, button:disabled > label {{ background-color: {surface_2}; \
+           color: {text_dim}; background-image: none; }} \
+         button.flat {{ background-color: transparent; border-color: transparent; \
+           background-image: none; }} \
+         button.flat:hover {{ background-color: {surface_3}; background-image: none; }} \
+         :disabled {{ color: {text_dim}; }} \
+         :focus-visible {{ outline-color: {accent}; }} \
+         combobox {{ color: {text_1}; }} \
+         combobox arrow {{ color: {text_2}; }} \
+         popover.background, popover.background > contents {{ \
+           background-color: {surface_2}; color: {text_1}; border-color: {border}; }} \
+         popover.background modelbutton:hover, \
+         popover.background listview > row.activatable:hover {{ \
+           background-color: {brand_50}; }} \
+         popover.background listview > row.activatable:selected {{ \
+           background-color: {brand_50}; color: {text_1}; }} \
+         switch {{ background-color: {surface_3}; color: {text_2}; \
+           border-color: {border}; background-image: none; }} \
+         switch:checked {{ background-color: {btn_bg}; color: {btn_fg}; \
+           border-color: {btn_bg}; }} \
+         switch:disabled {{ background-color: {surface_2}; color: {text_dim}; }} \
+         switch > slider {{ background-color: {bg}; border-color: {border_strong}; \
+           background-image: none; }} \
+         switch:checked > slider {{ background-color: {btn_fg}; border-color: {btn_bg}; }} \
+         switch:disabled > slider {{ background-color: {surface_2}; background-image: none; }} \
+         check, radio {{ background-color: {surface_2}; color: {btn_fg}; \
+           border-color: {border_strong}; background-image: none; }} \
+         check:checked, radio:checked {{ background-color: {btn_bg}; color: {btn_fg}; \
+           border-color: {btn_bg}; }} \
+         check:disabled, radio:disabled {{ background-color: {surface_2}; \
+           color: {text_dim}; border-color: {border}; }} \
+         scale > trough {{ background-color: {surface_3}; border-color: {border}; \
+           background-image: none; }} \
+         scale > trough > fill, scale > trough > highlight {{ background-color: {btn_bg}; \
+           border-color: {btn_bg}; background-image: none; }} \
+         scale > trough > slider {{ background-color: {surface_2}; \
+           border-color: {border_strong}; background-image: none; }} \
+         scale:disabled > trough {{ background-color: {surface_2}; }} \
+         scrollbar {{ background-color: transparent; }} \
+         scrollbar slider, scrollbar > range > trough > slider {{ \
+           background-color: {brand_300}; border-radius: 999px; background-image: none; }} \
+         scrollbar slider:hover, scrollbar slider:hover:active {{ \
+           background-color: {accent}; }} \
+         separator {{ background-color: {border}; }} \
+         button.win-ctrl {{ background-color: transparent; color: {text_2}; \
+           border-color: transparent; background-image: none; }} \
+         button.win-ctrl:hover {{ background-color: {surface_3}; color: {text_1}; }} \
+         button.win-ctrl-close:hover {{ background-color: {danger_fg}; \
+           color: {destructive_fg}; }}",
         bg = p.bg,
         text_1 = p.text_1,
+        text_dim = p.text_dim,
         bg_subtle = p.bg_subtle,
         surface_2 = p.surface_2,
         surface_3 = p.surface_3,
@@ -351,10 +464,13 @@ fn build_css(p: &Palette) -> String {
         brand_500 = p.brand_500,
         accent = accent(p),
         btn_bg = p.btn_bg,
+        btn_hover = p.btn_hover,
         btn_fg = p.btn_fg,
         danger_fg = p.danger_fg,
+        danger_hover = p.danger_hover,
         destructive_fg = destructive_fg,
         success_fg = p.success_fg,
+        canvas = p.canvas,
     )
 }
 
@@ -388,6 +504,48 @@ pub fn apply_theme(win: &ApplicationWindow, choice: ThemeChoice) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sRGB 通道 → 线性光（WCAG 2.x 相对亮度定义）。
+    fn lin(c: u8) -> f64 {
+        let c = c as f64 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// "#rrggbb" → 相对亮度（0=黑, 1=白）。
+    fn rel_lum(hex: &str) -> f64 {
+        let h = hex.trim_start_matches('#');
+        let r = u8::from_str_radix(&h[0..2], 16).expect("色值非法");
+        let g = u8::from_str_radix(&h[2..4], 16).expect("色值非法");
+        let b = u8::from_str_radix(&h[4..6], 16).expect("色值非法");
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    /// WCAG 对比度（两色无序）。
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (la, lb) = (rel_lum(a), rel_lum(b));
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn all_palettes() -> Vec<(&'static str, &'static Palette)> {
+        [
+            ("saas-light", ThemeChoice::Saas, false),
+            ("saas-dark", ThemeChoice::Saas, true),
+            ("mobile-light", ThemeChoice::Mobile, false),
+            ("mobile-dark", ThemeChoice::Mobile, true),
+            ("commerce-light", ThemeChoice::Commerce, false),
+            ("commerce-dark", ThemeChoice::Commerce, true),
+            ("brand-light", ThemeChoice::Brand, false),
+            ("brand-dark", ThemeChoice::Brand, true),
+        ]
+        .into_iter()
+        .map(|(label, choice, dark)| (label, palette_for(choice, dark)))
+        .collect()
+    }
 
     #[test]
     fn auto_and_brand_share_palette() {
@@ -427,18 +585,103 @@ mod tests {
             ".guide-card",
             ".status-chip",
             "list.nav-sidebar > row:selected",
+            "list.nav-sidebar > row:selected label",
+            "list.nav-sidebar > row:selected image",
             ".watch-bar",
             ".immersive-exit",
             ".suggested-action",
             ".destructive-action",
             ".online-text",
             ".error-text",
+            ".video-canvas",
+            "button",
+            "switch",
+            "check,",
+            "scale > trough",
+            "scrollbar",
+            "separator",
+            "popover.background",
+            "combobox",
+            "button.win-ctrl",
         ] {
             assert!(css.contains(key), "CSS 缺规则 {key}: {css}");
         }
         assert!(css.contains(p.bg) && css.contains(p.brand_50) && css.contains(p.danger_fg));
         // 静态版式规则的颜色值（#d64545 旧错误红）不得回流到主题 CSS。
         assert!(!css.contains("#d64545"));
+        // GTK CSS 不支持 /* */ 注释（v0.4.9 事故教训）：整份 CSS 不得含注释符。
+        assert!(!css.contains("/*") && !css.contains("*/"), "GTK CSS 禁注释");
+        // 背景图层陷阱修复：按钮/开关/滑杆/滚动条覆盖必须显式 image:none，
+        // 否则被 Default 主题的 background-image 渐变盖回系统色。
+        assert!(
+            css.matches("background-image: none").count() >= 6,
+            "image:none 覆盖不足: {css}"
+        );
+    }
+
+    #[test]
+    fn every_palette_field_is_hex_color() {
+        for (label, p) in all_palettes() {
+            let fields = [
+                ("bg", p.bg),
+                ("bg_subtle", p.bg_subtle),
+                ("surface_2", p.surface_2),
+                ("surface_3", p.surface_3),
+                ("border", p.border),
+                ("border_strong", p.border_strong),
+                ("brand_50", p.brand_50),
+                ("brand_200", p.brand_200),
+                ("brand_300", p.brand_300),
+                ("brand_500", p.brand_500),
+                ("btn_bg", p.btn_bg),
+                ("btn_hover", p.btn_hover),
+                ("btn_fg", p.btn_fg),
+                ("text_1", p.text_1),
+                ("text_2", p.text_2),
+                ("text_dim", p.text_dim),
+                ("success_fg", p.success_fg),
+                ("warning_fg", p.warning_fg),
+                ("danger_fg", p.danger_fg),
+                ("danger_hover", p.danger_hover),
+                ("info_fg", p.info_fg),
+                ("canvas", p.canvas),
+            ];
+            for (name, value) in fields {
+                assert!(
+                    value.starts_with('#') && value.len() == 7,
+                    "{label}.{name} 不是 #rrggbb: {value}"
+                );
+                assert!(
+                    u64::from_str_radix(&value[1..], 16).is_ok(),
+                    "{label}.{name} 非十六进制: {value}"
+                );
+            }
+        }
+    }
+
+    /// 新增色对（btn_hover / danger_hover / 原生控件底）WCAG 门禁：
+    /// 按钮前景 AA(4.5) 不变；原生控件与卡片表面文本 AA(4.5)。
+    #[test]
+    fn new_color_pairs_meet_wcag() {
+        for (label, p) in all_palettes() {
+            let dfg = destructive_fg(p);
+            let pairs = [
+                ("btn_fg/btn_bg", p.btn_fg, p.btn_bg),
+                ("btn_fg/btn_hover", p.btn_fg, p.btn_hover),
+                ("destructive/danger_fg", dfg, p.danger_fg),
+                ("destructive/danger_hover", dfg, p.danger_hover),
+                ("text_1/surface_2", p.text_1, p.surface_2),
+                ("text_1/surface_3", p.text_1, p.surface_3),
+                ("text_2/surface_2", p.text_2, p.surface_2),
+            ];
+            for (name, fg, bg) in pairs {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{label} {name} 对比度 {ratio:.2} < 4.5（{fg} on {bg}）"
+                );
+            }
+        }
     }
 
     #[test]

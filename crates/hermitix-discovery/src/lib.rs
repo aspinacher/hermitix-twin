@@ -163,6 +163,18 @@ pub fn local_ip() -> Option<std::net::Ipv4Addr> {
     }
 }
 
+/// 过滤「本机自发现」条目：Host 开启共享后 mDNS 会把本机的广播也解析进
+/// 对端列表（用户反馈：开机共享后「局域网内 1 台主机」列表里是自己）。
+/// 判据 = 条目 id 与本机当前广播 id 相同（Advertiser 注册的 DeviceInfo.id，
+/// 对端（含本机）解析时经 TXT "id" 原样带回，与地址枚举无关、可测）。
+/// `self_id` 为 None（未开启广播）时原样返回。
+pub fn filter_self(devices: Vec<DeviceInfo>, self_id: Option<&str>) -> Vec<DeviceInfo> {
+    let Some(self_id) = self_id else {
+        return devices;
+    };
+    devices.into_iter().filter(|d| d.id != self_id).collect()
+}
+
 /// 等待指定时长（供演示轮询使用）。
 pub fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
@@ -258,5 +270,40 @@ mod tests {
     #[test]
     fn device_timeout_defaults_to_thirty_seconds() {
         assert_eq!(DEVICE_TIMEOUT_MS, 30_000);
+    }
+
+    #[test]
+    fn filter_self_drops_only_own_broadcast() {
+        let devices = vec![
+            DeviceInfo {
+                id: "host-1234".into(),
+                name: "本机".into(),
+                addr: "192.168.1.5".into(),
+                port: 48010,
+                caps: "role=host".into(),
+                last_seen: 0,
+            },
+            DeviceInfo {
+                id: "host-5678".into(),
+                name: "对端主机".into(),
+                addr: "192.168.1.9".into(),
+                port: 48010,
+                caps: "role=host".into(),
+                last_seen: 0,
+            },
+        ];
+        let filtered = filter_self(devices, Some("host-1234"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "对端主机");
+        // 未开启广播：不过滤（None 直通）。
+        let devices = vec![DeviceInfo {
+            id: "host-1234".into(),
+            name: "本机".into(),
+            addr: "192.168.1.5".into(),
+            port: 48010,
+            caps: "role=host".into(),
+            last_seen: 0,
+        }];
+        assert_eq!(filter_self(devices, None).len(), 1);
     }
 }

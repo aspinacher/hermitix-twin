@@ -6,8 +6,9 @@
 #     hermitix-twin.exe           主程序（release，项目名=可执行文件名）
 #     *.dll                       GTK4 运行时闭包 + VC 运行时（app-local）
 #     share/glib-2.0/schemas/     GSettings 编译 schema（libadwaita 设置读取）
+#     share/icons/{Adwaita,...}   Adwaita 图标主题（侧栏 symbolic 图标，app-local）
 #     lib/gdk-pixbuf-2.0/...      pixbuf 加载器（SVG 图标等）
-#     LICENSE.txt / README.txt
+#     LICENSE.txt / THIRD-PARTY.txt / README.txt
 #
 # 用法：scripts/make_windows_bundle.sh
 # 环境变量：GTK4_BIN（gvsbuild bin 目录；默认自动探测 WinGet 包）
@@ -53,8 +54,18 @@ mkdir -p "$OUT/lib/gdk-pixbuf-2.0/2.10.0/loaders"
 cp "$GTK4_BIN/../lib/gdk-pixbuf-2.0/2.10.0/loaders.cache" "$OUT/lib/gdk-pixbuf-2.0/2.10.0/"
 cp "$GTK4_BIN/../lib/gdk-pixbuf-2.0/2.10.0/loaders/"*.dll "$OUT/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
 
+# ---- Adwaita 图标主题（v0.4.9：侧栏 symbolic 图标；app-local 自包含，
+#      不依赖用户机/系统 GTK 包——便携运行时 UI::register_local_icon_theme
+#      会注册 exe 同级 share/icons 为搜索路径）----
+mkdir -p "$OUT/share"
+cp -r "$GTK4_BIN/../share/icons/Adwaita" "$OUT/share/icons/" 2>/dev/null || {
+  echo "警告: 复制 Adwaita 图标主题失败——侧栏图标将不可见" >&2
+}
+cp -r "$GTK4_BIN/../share/icons/hicolor" "$OUT/share/icons/" 2>/dev/null || true
+
 # ---- license / 说明 ----
 cp packaging/windows/LICENSE.txt "$OUT/"
+cp packaging/windows/THIRD-PARTY.txt "$OUT/"
 cp README.md "$OUT/README.txt"
 
 # ---- 汇总 ----
