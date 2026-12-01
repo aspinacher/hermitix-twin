@@ -3365,8 +3365,10 @@ fn refresh_devices(app: &App) {
             Ok(d) => *app.discoverer.borrow_mut() = Some(d),
             Err(e) => {
                 // 发现失败态：状态行给出原因，3s 轮询自动重试（无需用户操作）。
-                app.ra_disc_status
-                    .set_text(&ra_discovery_status(polls, 0, Some(&e.to_string())));
+                let fail_text = ra_discovery_status(polls, 0, Some(&e.to_string()));
+                if app.ra_disc_status.text().as_str() != fail_text.as_str() {
+                    app.ra_disc_status.set_text(&fail_text);
+                }
                 return;
             }
         }
@@ -3393,14 +3395,21 @@ fn refresh_devices(app: &App) {
     }
     *app.devices.borrow_mut() = devices.clone();
     // 远程协助页「远程协助他人」头部计数（与设备页同源）。
-    app.ra_dev_count.set_text(&if devices.is_empty() {
+    // 变更守卫：3s 轮询恒走本函数，文本未变时不 set_text——
+    // 避免每轮无意义重新排队重量排（GtkBox 0×0 预测量告警的来源之一）。
+    let count_text = if devices.is_empty() {
         "局域网内暂未发现主机".to_string()
     } else {
         format!("局域网内发现 {} 台主机", devices.len())
-    });
+    };
+    if app.ra_dev_count.text().as_str() != count_text.as_str() {
+        app.ra_dev_count.set_text(&count_text);
+    }
     // 发现状态行（发现中/无可用主机/已发现 N 台）——与计数互补的细粒度提示。
-    app.ra_disc_status
-        .set_text(&ra_discovery_status(polls, devices.len(), None));
+    let disc_text = ra_discovery_status(polls, devices.len(), None);
+    if app.ra_disc_status.text().as_str() != disc_text.as_str() {
+        app.ra_disc_status.set_text(&disc_text);
+    }
     // v0.4.0：互信设备列表与协助下拉随发现刷新一并重建（各自带签名防抖）。
     rebuild_trusted_list(app, &devices);
     rebuild_ra_device_combo(app, &devices, &app.trusted_snapshots.borrow());
