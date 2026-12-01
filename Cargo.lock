@@ -1336,7 +1336,7 @@ checksum = "d231dfb89cfffdbc30e7fc41579ed6066ad03abda9e567ccafae602b97ec5024"
 
 [[package]]
 name = "hermitix-audio"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-core",
  "tracing",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-bench"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-audio",
  "hermitix-capture",
@@ -1360,14 +1360,14 @@ dependencies = [
 
 [[package]]
 name = "hermitix-bindgen"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "hermitix-bindings"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-core",
  "hermitix-crypto",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-capture"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-core",
  "hermitix-media",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-core"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-crypto"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "aes-gcm",
  "chacha20poly1305",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-discovery"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "flume",
  "hermitix-core",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-input"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "enigo",
  "hermitix-core",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-integration"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-audio",
  "hermitix-capture",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-media"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-core",
  "image",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-session"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-core",
  "hermitix-crypto",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-transport"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "hermitix-core",
  "hermitix-crypto",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "hermitix-twin"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "async-channel",
  "glib",
