@@ -183,6 +183,30 @@ fn is_timeout_message(message: &str) -> bool {
         || lower.contains("10035")
 }
 
+/// accept 阶段的暂态连接重置（Windows WSAECONNRESET 10054 / WSAENETRESET 10053）：
+/// UDP 无连接，此错误来自上一次 send_to 命中对端已关闭端口后内核排入的
+/// ICMP 「端口不可达」回执——**与主机服务能力无关**。旧行为把它当致命错误，
+/// 一次客户端异常断线（ICMP 排队）就令主机线程退出、端口释放、后续所有
+/// 客户端连不上（v0.4.7 实测：单进程 E2E 中重连即刻复现）。改为与超时
+/// 同类：记录一句状态后继续 accept。
+fn is_conn_reset_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("10054")
+        || lower.contains("10053")
+        || lower.contains("connection reset")
+        || lower.contains("强迫关闭")
+        || lower.contains("reset by peer")
+}
+
+/// 连接目标是否本机回环（客户端与主机同机的判据）：同机场景客户端若绑定
+/// 主机同端口，HELLO 会环回给自己——见 `connect_once` 的端口选择注释。
+fn is_loopback_host(host: &str) -> bool {
+    host.starts_with("127.")
+        || host == "::1"
+        || host == "[::1]"
+        || host.eq_ignore_ascii_case("localhost")
+}
+
 /// 主机侧信任门（v0.4.3）：accept 时按客户端长期公钥查信任库——仅 Mutual
 /// 记录放行免 PIN 快速通道。签名随 [`HandshakeResponder::with_trust_gate`] 的
 /// `fn(&[u8; 32]) -> bool`，每次 accept 现场查库（撤销即时生效）。
@@ -567,6 +591,15 @@ impl Runtime {
                                 Err(HermitixError::Network(m)) if is_timeout_message(&m) => {
                                     continue; // 轮询停止标志；不完整握手的超时也由下一客户端重试
                                 }
+                                // 暂态连接重置（对端异常断线后内核排入的 ICMP
+                                // 回执）：与主机服务能力无关，记录后继续 accept——
+                                // 旧行为误判致命，一次 ICMP 回执即令主机停止服务。
+                                Err(HermitixError::Network(m)) if is_conn_reset_message(&m) => {
+                                    tracing::debug!(
+                                        "accept 收到暂态连接重置（ICMP 回执），继续等待客户端: {m}"
+                                    );
+                                    continue;
+                                }
                                 Err(e) => return Err(e),
                             }
                         };
@@ -724,7 +757,17 @@ impl Runtime {
                     // connect_once 内部闭包作用域遮挡。
                     let hs_target = format!("{}:{}", host, bind_port());
                     let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
-                        let socket = bind_preferred("0.0.0.0", bind_port())?;
+                        // 同机回环目标（同机双实例 / 集成测试 / 本机自连）不能用
+                        // bind_preferred 抢主机同端口：抢到后 HELLO 环回给自己，
+                        // 被判「非法握手响应」（v0.4.7 实测复现）。跨机目标保留
+                        // 首选端口（NAT 对称性收益），回环一律临时端口。
+                        let socket = if is_loopback_host(&host) {
+                            UdpSocket::bind("0.0.0.0:0").map_err(|e| {
+                                HermitixError::Network(format!("绑定客户端临时端口失败: {e}"))
+                            })?
+                        } else {
+                            bind_preferred("0.0.0.0", bind_port())?
+                        };
                         tune_udp_buffers(&socket);
                         // v0.4.3 互信机制：本端长期身份（identity.key 落盘，重启不换密钥）。
                         // 仅当本机信任库里有与该主机同名的 Mutual 记录才申请免 PIN
@@ -2490,6 +2533,33 @@ fn run_client_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.4.7：accept 暂态连接重置判定——Windows ICMP 回执（10054/10053）与
+    /// 超时同类容忍，其余网络错误仍致命（主机停止服务的根因修复回归）。
+    #[test]
+    fn accept_tolerates_transient_conn_reset_but_not_other_network_errors() {
+        assert!(is_conn_reset_message("等待 HELLO 失败: 远程主机强迫关闭了一个现有的连接。 (os error 10054)"));
+        assert!(is_conn_reset_message("os error 10053"));
+        assert!(is_conn_reset_message("Connection reset by peer"));
+        // 其他网络错误（拒绝访问/网络不可达等）不赦免——仍应致命退出修环境。
+        assert!(!is_conn_reset_message("os error 10065"));
+        assert!(!is_conn_reset_message("绑定 0.0.0.0:48010 失败"));
+        // 超时归超时通道，不混入重置通道。
+        assert!(!is_conn_reset_message("等待 ACK 失败: ... (os error 10060)"));
+    }
+
+    /// v0.4.7：回环目标判定——客户端同机自连不能抢绑主机同端口（HELLO 环回）。
+    #[test]
+    fn loopback_host_detection_guards_client_port_choice() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.8.9.9"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("LocalHost"));
+        assert!(!is_loopback_host("192.168.1.20"));
+        assert!(!is_loopback_host("hermitix-host.local"));
+        assert!(!is_loopback_host("8.8.8.8"));
+    }
 
     /// v0.4.0.1 清晰度/卡顿默认值回归：原生流宽（不降采样）+ 30fps + 画质 80。
     /// 这三项是被用户实测「糊/卡」逼出来的默认值修正，防止未来被无意改回。
