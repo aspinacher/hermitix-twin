@@ -908,7 +908,7 @@ let header = app.header.clone();
     app.reconfigure_tray();
 
     // ---- 设备发现定时器（客户端页可见即生效；进程内 mdns-sd）----
-    // v0.5 起无手动输入主机兜底：发现是选设备的唯一来源，故不受
+    // v0.4.5 起无手动输入主机兜底：发现是选设备的唯一来源，故不受
     // auto_discover 配置开关约束（设置页开关已移除，恒开）。
     let app_disc = app.clone();
     glib::timeout_add_local(
@@ -3265,7 +3265,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         let online = devices.iter().any(|d| d.name == entry.name);
         let meta_text = match (online, legacy) {
             (true, false) => "在线 · 点击直接连接",
-            (false, false) => "未在线 · 点击后输入 IP 连接",
+            (false, false) => "未在线 · 等对方开启共享后自动出现",
             (true, true) => "在线 · 旧版记录重连需配对码",
             (false, true) => "未在线 · 旧版记录重连需配对码",
         };
