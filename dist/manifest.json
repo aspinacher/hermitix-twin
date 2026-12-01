@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.4.5",
-  "min_supported": "0.4.5",
-  "published_at": "2026-12-01T10:43:26+08:00",
+  "latest": "0.4.6",
+  "min_supported": "0.4.6",
+  "published_at": "2026-12-01T11:09:48+08:00",
   "channel": "stable",
-  "notes": "## v0.4.5 更新说明\n\n界面文案修订 + 选主流程简化（纯自动发现）。两项均为界面层改动，协议与核心 crate 零改动。\n\n### 一、界面文案修订（22 条，按 P0→P4 分级修复）\n- P0 内部代号不再泄漏到界面：`失败[{kind:?}]` 等调试格式串改为自然语言（如「连接失败：…」），授权日志中的 M4-B/M4-C 等任务编号不再展示\n- P1 硬编码脱钩：「3 次 / 30 秒」等上限改为引用 AUTH_MAX_ATTEMPTS / AUTH_LOCK_SECS / PIN_REFRESH_SECS 常量，改配置即同步界面\n- P2 同态两口径统一：空闲态统一为「就绪 — 远程协助」；音频开关统一为「播放主机声音」；设备名显示改用实际标识\n- P3 生硬拗口修正：「即时热生效」→「即时生效」等\n- P4 标点细节统一\n- 行为可见的唯一变化：授权记录 / 观看页标题显示实际输入的信息\n详见《docs/研发实施/交接-UI文案修复-v0.4.4.md》。\n\n### 二、选主流程：移除手动输入主机，改纯自动发现\n- 远程协助页删除「手动输入主机」输入行与回车站点，主机一律经 mDNS 自动发现填充\n- 新增四态发现状态行（纯函数 ra_discovery_status + 单测）：发现中 / 暂未发现主机 / 已发现 N 台主机 / 发现失败（带原因与「正在自动重试」提示）\n- 设备页点击行直接跳转远程协助页并聚焦配对码；互信未在线的设备仅提示「等对方开启共享后将自动出现」\n- 发现 ticker 恒开（不再限于客户端页 + 开关），首轮无条件刷新\n- 取舍记录：跨网段主机不再可达（原手动 IP 为唯一兜底），后续补法建议为设置页高级「静态主机」而非回填表单行\n详见《docs/研发实施/交接-自动发现选主-v0.4.4.md》。\n\n### 质量\n- 测试 209/209 通过，clippy 零警告，release 冒烟通过\n- 单测落盘纪律：跑完测试复扫 trust.json 无残留",
+  "notes": "## v0.4.6 更新说明\n\nv0.4.5 冒烟发现的 Gtk measure 告警微修（界面层，零功能变化）。\n\n### 修复：发现状态行 / 设备计数的 set_text 变更守卫\n- **现象**：v0.4.5 release 冒烟前 1 分钟出现 7 行 Gtk-WARNING（0×0 预测量级联 4 条 + 一对 min/natural 不一致告警），高于 v0.4.4 基线（1 条启动残留）\n- **根因**：`refresh_devices` 每 3s 无条件 `set_text`——文本未变也重新排队重量排；v0.4.4 对照实验证实 0×0 级联告警为既有行为，增量来自新增状态行引发的反复重量排\n- **修复**：`ra_disc_status` / `ra_dev_count` 文本更新加变更守卫（未变则不 set_text），发现失败态状态行同样处理\n- **效果**：同环境冒烟告警 7 行/5 事件 → 2 行/2 事件；剩余 2 条=启动 0×0 级联残留 1 条（v0.4.4 同款既有）与状态行「正在发现…」→「暂未发现主机——…」1→3 行真实文本切换 1 条（必须发生的重量排）；+33s 的 min/natural 不一致告警对消失\n\n### 质量\n- 全 workspace 209/209 测试通过（含修复后复跑）、clippy 零警告、release 冒烟通过（窗口标题 Hermitix Twin、进程零残留）\n- 单测落盘纪律：复扫 trust.json 无新增残留",
   "assets": [
     {
-      "name": "hermitix-twin-v0.4.5-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.4.5/hermitix-twin-v0.4.5-win64-portable.zip",
-      "sha256": "2356931855d4c9507351d0c9762e979c9da171e5866eea4490486bf0bfde295f",
-      "size_bytes": 16132166
+      "name": "hermitix-twin-v0.4.6-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.4.6/hermitix-twin-v0.4.6-win64-portable.zip",
+      "sha256": "08cf42e9f1ce001b61f2a9f72022d624cb109e4cdeb9a01ee0dee1491b837447",
+      "size_bytes": 16134180
     }
   ]
 }
