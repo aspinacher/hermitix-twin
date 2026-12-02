@@ -142,7 +142,17 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.5.3 已上线（Gitee Release id 1396750，当前唯一在线 Release；tag v0.5.3，manifest latest=0.5.3）**：**断开重连看不到设备修复（用户报障）+ 静止桌面新观看端黑屏修复**（详见《交接-v0.5.3发版》）：
+**v0.5.4 已上线（Gitee Release id 1398423，当前唯一在线 Release；tag v0.5.4，manifest latest=0.5.4）**：**四项用户报障修复 + 统计行显隐开关 + bundle 图标主题落位**（详见《交接-v0.5.4发版》）：
+- **互信列表删掉最后一条后 UI 不刷新**：删除路径产生的签名与「空列表」签名撞车（空串重叠）；条目数纳入签名，重构为纯函数 `trusted_list_signature`（含单测）。
+- **设备管理页点击记录被踢回「远程协助」页**：点击改为「选中主机 + 就地反馈」（`dev_select_hint` 显示已选主机/离线与下一步指引），配对码仍由用户自行前往远程协助页输入。
+- **自动更新下载完成后永不自动安装**（实证 `updater.log` 卡在 `auto-apply deferred: session active`）：v0.5.1 起冷启动默认开主机，后台广播也构造 runtime，旧判据 `runtime.is_some()` 误判为会话中；改为真实会话标志 `session_active`（StreamingHost / Connecting·Watching·Reconnecting 置真，HostWaiting / Failed / stop_session 置假）。
+- **设置页滚动滚轮误改配置值**：12 个 ComboBoxText/Scale 统一挂滚轮拦截（吞事件并驱动外层滚动），滚轮只滚页面不改值。
+- **bundle 图标主题落位修复**：`make_windows_bundle.sh` 先建 `share/icons/` 父目录再复制，Adwaita 必落为 `share/icons/Adwaita/` 子目录，产物自检（index.theme + symbolic SVG 非空）失败即硬失败——v0.5.3 用户机 MSI 装后侧栏 symbolic 图标全部缺失占位的根因。
+- **统计行显隐开关**：设置页新增「显示帧率/码率等统计」开关，控制主机页与观看页两处统计 Label 显隐；默认显示，`config.show_stats` 持久化，仅影响展示、不影响统计/推流/解码。
+
+验证：全 workspace **80/80** 测试通过（2 ignored）、clippy 零警告；bundle 860 文件（新增 Adwaita/hicolor 图标主题闭包）；GUI 冒烟通过（窗口标题 Hermitix Twin 单份、图标搜索路径注册、跨 35s 无崩溃、进程零残留）。制品：`dist/hermitix-twin-v0.5.4-win64-portable.zip`（18,725,745 字节，sha256 `027746b8…9d9d`）+ `dist/hermitix-twin-v0.5.4-x64.msi`（14,742,164 字节，sha256 `3945be82…1b7c`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {D319C999-DD10-41EF-9AEC-C6ABE2281E1B} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.5.4。本版经 `scripts/publish.sh` 一键编排发布（首次端到端实跑，途中修复其 bump 段未同步 Cargo.lock 的缺陷）。按「只保留最新版制品」策略，v0.5.3 Release（id 1396750）已移除（tag 保留）。已知限制：启动即占用端口 48010（同机多实例第二实例提示启动失败，不影响使用）。
+
+**v0.5.3 已上线（Gitee Release id 1396750，按策略已被 v0.5.4 取代：tag 保留，制品记录见 dist/releases/v0.5.3.md）**：**断开重连看不到设备修复（用户报障）+ 静止桌面新观看端黑屏修复**（详见《交接-v0.5.3发版》）：
 - **断开连接后设备列表空白 / 无法重连（用户报障）**：根因是 mDNS 监听流语义——mdns-sd 只在「实例出现 / PTR-SRV-TXT 记录变化」时推 `ServiceResolved`，对端主机记录恒定不变，首次解析后监听流即静默，而本机 30s 摘除超时远短于 PTR 记录缓存寿命，在线主机 30 秒后被判死移除。修复：发现保活——客户端页每 15 秒调用 `Discoverer::requery()`（`stop_browse` 连带清服务类型缓存后再 `browse()`，全新网络查询；活对端必然重新应答刷新 `last_seen`，离线对端缓存不能续命正常回收）。全程走 mdns-sd 公开 API。
 - **静止桌面新观看端黑屏无首帧**：DXGI 桌面复制在画面不变时无帧可吐（v0.3.0 待机设计），观看端静止期接入时全链路就绪但视频分片为 0。修复：静止分支借 CPU(GDI) 补发当前桌面一帧；新观看端强制 IDR；2s 周期重同步；trait 新增 `VideoEncoder::request_keyframe`。纯函数 `standby_refresh_due` 单测覆盖节拍。
 
