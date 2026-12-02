@@ -142,7 +142,13 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.5.2 已上线（Gitee Release id 1394267，当前唯一在线 Release；tag v0.5.2，manifest latest=0.5.2）**：**本机发现过滤 + 标题栏机制回归 + 会话提示乱码修复**（详见《交接-v0.5.2发版》）：
+**v0.5.3 已上线（Gitee Release id 1396750，当前唯一在线 Release；tag v0.5.3，manifest latest=0.5.3）**：**断开重连看不到设备修复（用户报障）+ 静止桌面新观看端黑屏修复**（详见《交接-v0.5.3发版》）：
+- **断开连接后设备列表空白 / 无法重连（用户报障）**：根因是 mDNS 监听流语义——mdns-sd 只在「实例出现 / PTR-SRV-TXT 记录变化」时推 `ServiceResolved`，对端主机记录恒定不变，首次解析后监听流即静默，而本机 30s 摘除超时远短于 PTR 记录缓存寿命，在线主机 30 秒后被判死移除。修复：发现保活——客户端页每 15 秒调用 `Discoverer::requery()`（`stop_browse` 连带清服务类型缓存后再 `browse()`，全新网络查询；活对端必然重新应答刷新 `last_seen`，离线对端缓存不能续命正常回收）。全程走 mdns-sd 公开 API。
+- **静止桌面新观看端黑屏无首帧**：DXGI 桌面复制在画面不变时无帧可吐（v0.3.0 待机设计），观看端静止期接入时全链路就绪但视频分片为 0。修复：静止分支借 CPU(GDI) 补发当前桌面一帧；新观看端强制 IDR；2s 周期重同步；trait 新增 `VideoEncoder::request_keyframe`。纯函数 `standby_refresh_due` 单测覆盖节拍。
+
+验证：全 workspace **78/78** 测试通过（2 ignored）、clippy 零警告、release 构建通过、release.sh 测试门禁连跑两轮全绿（`--test-threads=1`，43.19s / 43.09s）。新增跨进程 e2e 两例（`tests/requery_e2e.rs` + `src/bin/peer_advertiser.rs`）：① 活对端重查后 `last_seen` 被刷新；② 猝死对端（无 goodbye 硬杀）不被缓存重放复活。制品：`dist/hermitix-twin-v0.5.3-win64-portable.zip`（18,708,353 字节，sha256 `e202ad51…8a95`）+ `dist/hermitix-twin-v0.5.3-x64.msi`（14,693,004 字节，sha256 `1171bb3a…769a`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {A582AAED-3BB9-4592-B556-E75AE9F1EA97} 存证 packaging/windows/product_code.txt），zip 匿名下载复核 sha 与本地一致；manifest latest=0.5.3。按「只保留最新版制品」策略，v0.5.2 Release（id 1394267）已移除（tag 保留）。已知限制：启动即占用端口 48010（同机多实例第二实例提示启动失败，不影响使用）。
+
+**v0.5.2 已上线（Gitee Release id 1394267，按策略已被 v0.5.3 取代：tag 保留，制品记录见 dist/releases/v0.5.2.md）**：**本机发现过滤 + 标题栏机制回归 + 会话提示乱码修复**（详见《交接-v0.5.2发版》）：
 - **对端列表不再出现本机**：发现服务按「广播 ID + 本机地址集合」双重过滤自身条目，并修掉重启后旧 pid 残留条目匹配不到导致本机重复出现的问题（v0.5.1 实机回归）。
 - **标题栏回归 GTK 默认机制**：应用名 + 版本走 HeaderBar title_widget（居左），移除「空容器占位抑制中央标题」的自造轮子 hack；halign 死代码清理。
 - **Windows 会话提示乱码修复**：tscon 等系统工具输出按系统 ANSI 代码页（MultiByteToWideChar/CP_ACP）解码，替代错误的 UTF-8 lossy 解码——失败提示不再出现 U+FFFD 替换符。
