@@ -399,6 +399,13 @@ const LOG_HEIGHT_MAX: i32 = 640;
 /// sash 位置 = 分隔面板总高 - 面板高度 - 本值；面板可见高度 = 总高 - sash - 本值。
 const LOG_AREA_EXTRA_PX: i32 = 48;
 
+/// v0.5.3：mDNS 发现保活节拍——每 `REQUERY_EVERY_POLLS` 个轮询周期
+/// 重发一次浏览查询（轮询 3s × 5 = 15s）。依据 mdns-sd 0.22 标准语义：
+/// 监听流在首次解析后静默（对端主机记录恒定不变），不重查则活主机
+/// 在 DEVICE_TIMEOUT_MS（30s）后被判死——用户实机「断开连接后看不到
+/// 设备、无法重新连接」的根因。见 Discoverer::requery。
+const REQUERY_EVERY_POLLS: u32 = 5;
+
 /// M4-D 登录认证安全约束：连续失败次数上限（达到后锁定 AUTH_LOCK_SECS 秒）。
 const AUTH_MAX_ATTEMPTS: u32 = 3;
 /// M4-D 登录锁定时长（秒）：冷却期内拒绝再次发送凭证（防在线爆破）。
@@ -3681,6 +3688,15 @@ fn refresh_devices(app: &App) {
                 return;
             }
         }
+    }
+    // v0.5.3：mDNS 发现保活——mdns-sd 监听流在首次解析后静默（对端
+    // 主机记录恒定不变，A 记录缓存刷新不通知监听器），活主机 30s 即被
+    // 摘除判死（v0.5.2 实机：主机在线、网络有应答，但列表空白、无法
+    // 重新连接）。每 REQUERY_EVERY_POLLS 个轮询周期重发浏览查询
+    // （stop_browse 连带清缓存 + browse = 全新网络查询，见
+    // Discoverer::requery docstring）。
+    if polls.is_multiple_of(REQUERY_EVERY_POLLS) {
+        app.discoverer.borrow_mut().as_mut().map(Discoverer::requery);
     }
     let mut devices = app
         .discoverer

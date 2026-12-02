@@ -138,6 +138,34 @@ impl Discoverer {
         self.devices
             .retain(|_, d| now.saturating_sub(d.last_seen) < timeout);
     }
+
+    /// 重发浏览查询（v0.5.3 修复：断开重连时对端列表空白）。
+    ///
+    /// 背景（mdns-sd 0.22 标准语义，用户实机实证）：监听流只在
+    /// 「实例出现/记录变化」时推 `ServiceResolved`——对端主机的
+    /// PTR/SRV/TXT 记录恒定不变，首次解析后监听流即静默（A 记录的
+    /// 80%-TTL 缓存刷新不通知监听器）。而本机 30s 摘除超时远短于
+    /// PTR 记录 75min 的缓存寿命——活主机在首次解析 30 秒后被判死，
+    /// 列表空白（v0.5.2 实机：主机在线、有应答，但列表暂空）。
+    ///
+    /// 做法（全部走 mdns-sd 公开 API，零自造报文）：`stop_browse` 会
+    /// 连带清空该服务类型的本地缓存，再 `browse()` 即是一次**全新的
+    /// 网络查询**（`query_cache_for_service` 无缓存可读）：
+    /// - 活对端应答 → `ServiceResolved` → `last_seen` 刷新，列表常亮；
+    /// - 已离线对端无应答 → 无事件 → 30s 超时窗口内被正常回收
+    ///   （缓存不能替死对端续命，因为缓存已被 stop_browse 清掉）。
+    pub fn requery(&mut self) {
+        let _ = self.daemon.stop_browse(SERVICE_TYPE);
+        // 旧通道已无订阅者消费：排空丢弃（SearchStopped 等残留事件）。
+        while self.rx.try_recv().is_ok() {}
+        match self.daemon.browse(SERVICE_TYPE) {
+            Ok(rx) => self.rx = rx,
+            Err(e) => {
+                // 订阅失败：保留下次轮询再试（requery 幂等，失败安全）。
+                tracing::debug!("重发浏览查询失败（下轮重试）: {e}");
+            }
+        }
+    }
 }
 
 impl Drop for Discoverer {
@@ -372,4 +400,5 @@ mod tests {
         }];
         assert_eq!(filter_self(loopback, Some("host-1234"), &self_addrs).len(), 0);
     }
-}
+
+    }
