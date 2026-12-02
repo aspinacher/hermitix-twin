@@ -242,10 +242,14 @@ struct App {
     // ---- 客户端页控件 ----
     /// mDNS 发现 + 互信设备合并的下拉（远程协助他人：下拉选设备，v0.4.0）。
     ra_device_combo: ComboBoxText,
-    /// 局域网在线主机列表（设备页次级区：mDNS 发现，选中预填并跳远程协助页）。
+    /// 局域网在线主机列表（设备页次级区：mDNS 发现，选中预填——不跳页，
+    /// 由用户自行前往「远程协助」页输入配对码连接，v0.5.4）。
     device_list: ListBox,
-    /// 互信设备列表（设备页主区：TOFU 信任库 + 授权记录，点击直接连接）。
+    /// 互信设备列表（设备页主区：TOFU 信任库 + 授权记录，点击选中不跳页）。
     trusted_list: ListBox,
+    /// 设备页选中反馈行（v0.5.4）：点击记录就地显示「已选主机/离线」与
+    /// 下一步指引，替代旧「点击即跳远程协助页」行为。
+    dev_select_hint: Label,
     /// 互信设备行数据快照（与 trusted_list 行一一对应；row_activated 按 index 取）。
     /// 列表每 3s 随发现刷新重建，行内存 DeviceInfo 会失效，故镜像一份纯数据。
     trusted_snapshots: RefCell<Vec<TrustedEntry>>,
@@ -333,6 +337,13 @@ struct App {
     /// v0.5.0 auto_apply 排队项：下载校验就绪时若会话进行中，推迟到会话结束后
     /// 自动应用（不打断正在进行的共享/观看）。stop_session 出口消费。
     pending_auto_apply: RefCell<bool>,
+    /// v0.5.4：真实「会话进行中」判据（auto_apply 推迟条件）。
+    /// 旧判据 `runtime.is_some()` 把 v0.5.1 起「冷启动默认开主机」的后台广播
+    /// 也误判为会话中——自动更新下载就绪后永远推迟、装不上（实证：updater.log
+    ///  stuck at "auto-apply deferred: session active"）。本标志仅在有真实
+    /// 对端流量时为真：主机 StreamingHost / 客户端 Connecting·Watching·
+    /// Reconnecting 置真，HostWaiting/Failed/stop_session 置假。
+    session_active: Cell<bool>,
 
     // ---- 底部状态栏 + 日志面板（v0.4.9：状态栏恒可见，日志面板可折叠/拖高）----
     /// 状态栏摘要：logsink 最近一行（无日志时占位「状态：就绪」）。
@@ -714,6 +725,7 @@ pub fn build(app: &Application, config: Config) {
         ra_device_combo: ComboBoxText::new(),
         device_list: ListBox::new(),
         trusted_list: ListBox::new(),
+        dev_select_hint: Label::new(None),
         trusted_snapshots: RefCell::new(Vec::new()),
         client_error: Label::new(None),
         ra_pin_entry: Entry::new(),
@@ -759,6 +771,7 @@ pub fn build(app: &Application, config: Config) {
         latest_known: RefCell::new(None),
         staged_dir: RefCell::new(None),
         pending_auto_apply: RefCell::new(false),
+        session_active: Cell::new(false),
 
         log_status: Label::new(None),
         log_toggle: Button::new(),
@@ -1643,6 +1656,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
     /// 停止当前会话并回到主机库（客户端页）：菜单「退出」、两个停止按钮
     /// （主机「停止共享」/观看「断开连接」）与设置页主机开关共用。
     fn stop_session(&self) {
+        // v0.5.4：会话唯一出口，真实会话标志置假（自动更新排队项据此放行）。
+        self.session_active.set(false);
         if let Some(mut rt) = self.runtime.borrow_mut().take() {
             rt.stop();
         }
@@ -2128,6 +2143,8 @@ fn spawn_update_thread(&self) {
     fn handle_message(self: &AppRef, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
+                // v0.5.4：真实对端推流中 = 自动更新的「会话进行中」判据置真。
+                self.session_active.set(true);
                 logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
                 self.header_status
                     .set_text(&format!("主机 · 推流中（{client}）"));
@@ -2137,6 +2154,7 @@ fn spawn_update_thread(&self) {
                 // 本机识别码卡（含配对码/统计）即在远程协助页原地更新。
             }
             UiMessage::Phase(Phase::Watching) => {
+                self.session_active.set(true);
                 logsink::push_ui(LogLevel::Info, "客户端 · 进入观看页");
                 self.header_status.set_text("客户端 · 观看中");
                 self.watch_title.set_text("观看中");
@@ -2147,6 +2165,9 @@ fn spawn_update_thread(&self) {
                 self.apply_immersive_on_connect();
             }
             UiMessage::Phase(Phase::HostWaiting) => {
+                // 客户端断开、主机回到等待态：无真实对端流量，会话标志置假
+                // （v0.5.4——后台广播不得再拖住自动更新的自动安装）。
+                self.session_active.set(false);
                 logsink::push_ui(LogLevel::Warn, "主机 · 客户端断开，等待重连");
                 self.header_status.set_text("主机 · 等待连接");
                 self.ra_host_status
@@ -2155,8 +2176,12 @@ fn spawn_update_thread(&self) {
                 // v0.4.0：客户端断开不强行切页（原主机页已移除）——停留在当前页，
                 // 远程协助页本机卡的状态行已同步。
             }
-            UiMessage::Phase(Phase::Connecting { .. }) => {}
+            UiMessage::Phase(Phase::Connecting { .. }) => {
+                // 握手在途：尚未建立会话，但同样不该被自动重启打断——置真。
+                self.session_active.set(true);
+            }
             UiMessage::Phase(Phase::Reconnecting { target, attempt }) => {
+                self.session_active.set(true);
                 logsink::push_ui(
                     LogLevel::Warn,
                     &format!("客户端 · 自动重连第 {attempt} 次 → {target}"),
@@ -2228,6 +2253,8 @@ fn spawn_update_thread(&self) {
                 }
             }
             UiMessage::Failed(kind, m) => {
+                // v0.5.4：致命失败 = 会话终结（自动更新「会话进行中」判据置假）。
+                self.session_active.set(false);
                 logsink::push_ui(
                     LogLevel::Error,
                     &format!("连接失败：{m}"),
@@ -2300,11 +2327,14 @@ fn spawn_update_thread(&self) {
                 self.update_status.set_text(&phase.describe());
                 // v0.5.0 auto_apply：下载校验通过即自动安装并重启（可配置开关）。
                 // 放在 describe() 之后：apply_update_now 的「正在应用/失败」
-                // 状态不被覆盖；会话（共享/观看）进行中则排队到结束后应用，
-                // 不打断正在进行的连接。
+                // 状态不被覆盖；**真实会话**（有人在看/正在连）进行中则排队到
+                // 结束后应用，不打断正在进行的连接。
+                // v0.5.4：判据从 `runtime.is_some()` 改为 `session_active`——
+                // v0.5.1 起冷启动默认开主机，后台广播也会造出 runtime，旧判据下
+                // 「默认开主机」用户的自动更新永远停在 deferred 装不上。
                 if let UpdatePhase::Staged { latest, .. } = &phase {
                     if self.config.borrow().auto_apply {
-                        if self.runtime.borrow().is_some() {
+                        if self.session_active.get() {
                             *self.pending_auto_apply.borrow_mut() = true;
                             self.update_status.set_text(&format!(
                                 "v{latest} 已就绪，将在当前会话结束后自动应用"
@@ -2879,9 +2909,11 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
 // ---------------------------------------------------------------- P1b 设备页（v0.4.0）
 
 /// 设备页（v0.4.0 重构）：主区 = 已完成认证互信的设备列表
-/// （TOFU 信任库 + 登录授权记录），行点击直接发起连接（预填 + 聚焦配对码，
-/// PIN 每个会话由主机新生成、绝不复用旧码——安全模型不变）；
-/// 次级区 = 局域网在线主机（mDNS 发现），选中预填并跳远程协助页。
+/// （TOFU 信任库 + 登录授权记录）；次级区 = 局域网在线主机（mDNS 发现）。
+/// **v0.5.4：点击记录只选中主机并就地给出反馈，不跳转「远程协助」页**（用户
+/// 报障：设备管理界面点记录被踢回远程协助页）——选中态供远程协助页连接按钮
+/// 消费（selected_host + 下拉联动），用户自行决定何时过去输配对码；
+/// PIN 每个会话由主机新生成、绝不复用旧码——安全模型不变。
 /// 矮窗口（或内容变高）时整页可滚动，避免互信列表/在线主机区溢出窗口外——
 /// 与远程协助页同构（外层 ScrolledWindow，内层列表各自有界）。
 fn build_devices_page(app: &AppRef) -> gtk4::Widget {
@@ -2898,7 +2930,7 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     title.set_xalign(0.0);
     title_col.append(&title);
     let hint = Label::new(Some(
-        "互信设备 = 握手密钥已验证（TOFU）或凭证登录授权过的设备；点击即可发起连接。\n未在线的设备请让对端开启共享，主机将自动出现在列表。",
+        "互信设备 = 握手密钥已验证（TOFU）或凭证登录授权过的设备；点击记录即选中主机（不离开本页）。\n未在线的设备请让对端开启共享，主机将自动出现在列表。",
     ));
     hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
@@ -2936,8 +2968,9 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         let app = app.clone();
         refresh_btn.connect_clicked(move |_| refresh_devices(&app));
     }
-    // 互信设备行点击：直接发起连接——在线设备（发现列表按名匹配到地址）
-    // 选中并跳远程协助页聚焦配对码；未在线仅提示等对方开共享（无手动 IP 输入）。
+    // 互信设备行点击：只选中主机 + 就地反馈，不跳转（v0.5.4 用户报障）——
+    // 在线设备（发现列表按名匹配到地址）选中并点亮远程协助页连接按钮；
+    // 未在线仅提示等对方开共享（无手动 IP 输入）。
     {
         let app = app.clone();
         let list = app.trusted_list.clone();
@@ -2953,8 +2986,10 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     app.connect_btn.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{}（{}）", d.name, d.addr)));
-                    app.switch_nav_page(PAGE_RA);
-                    app.ra_pin_entry.grab_focus();
+                    app.dev_select_hint.set_text(&format!(
+                        "已选主机「{}」（{}）——前往「远程协助」页输入配对码即可连接。",
+                        d.name, d.addr
+                    ));
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
@@ -2963,13 +2998,16 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                         "「{}」当前离线——等对方开启共享后将自动出现在列表。",
                         entry.name
                     )));
-                    app.switch_nav_page(PAGE_RA);
-                    app.ra_pin_entry.grab_focus();
+                    app.dev_select_hint.set_text(&format!(
+                        "「{}」当前离线——等对方开启共享后将自动出现在列表。",
+                        entry.name
+                    ));
                 }
             }
         });
     }
-    // 在线主机列表选中 → 选中该主机并跳回远程协助页（配对码需手工输入，安全检查）。
+    // 在线主机列表选中 → 选中该主机并就地反馈，不跳页（v0.5.4）——
+    // 配对码仍需在「远程协助」页手工输入（安全检查），用户自行前往。
     {
         let app = app.clone();
         let list = app.device_list.clone();
@@ -2990,12 +3028,21 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     app.connect_btn.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
-                    app.ra_pin_entry.grab_focus();
-                    app.switch_nav_page(PAGE_RA);
+                    app.dev_select_hint.set_text(&format!(
+                        "已选主机「{name}」（{addr}）——前往「远程协助」页输入配对码即可连接。"
+                    ));
                 }
             }
         });
     }
+    // 设备页选中反馈行（v0.5.4）：吸底展示，两个列表的点击/选中共用。
+    app.dev_select_hint.set_xalign(0.0);
+    app.dev_select_hint.set_wrap(true);
+    app.dev_select_hint.set_max_width_chars(72);
+    app.dev_select_hint.set_css_classes(&["muted"]);
+    app.dev_select_hint
+        .set_text("点击记录即选中主机（不离开本页）；选定后前往「远程协助」页输入配对码连接。");
+    page.append(&app.dev_select_hint);
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&page));
     scroll.set_vexpand(true);
@@ -3461,6 +3508,37 @@ fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[Trusted
     app.dev_syncing.set(false);
 }
 
+/// 互信设备列表签名（v0.5.4 纯函数，单测覆盖）：**条数** + 每行
+/// name|fingerprint|user|level|online。内容或在线态任一变化签名即变，
+/// `rebuild_trusted_list` 据此跳过整表重建（3s 发现刷新防抖）。
+///
+/// **条数必须进签名**：空列表签名与删除路径清空的 `trusted_sig`("") 及
+/// 初值撞车——v0.5.4 用户实证「剩余最后一条记录的时候删除不掉」：盘上
+/// 互信记录删除已成功落盘，但新签名（条目为空时的 `"\n"`）与旧签名
+/// （删除路径清空的 `""`）字符串相等 → rebuild 提前 return → 最后一条
+/// 已删记录残留 UI（重启后才消失）。空态签名恒为 `"0\n"`，与任何非空态
+/// 及空串互异。
+fn trusted_list_signature(
+    entries: &[TrustedEntry],
+    online: &std::collections::BTreeSet<&str>,
+) -> String {
+    let rows = entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{}|{}|{}|{}|{}",
+                e.name,
+                e.fingerprint,
+                e.user.as_deref().unwrap_or(""),
+                e.level.label(),
+                online.contains(e.name.as_str())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{}\n{}", entries.len(), rows)
+}
+
 /// 重建设备页互信设备列表（v0.4.0）：TOFU 信任库 + 登录授权记录合并，
 /// 按名去重（同一设备既 TOFU 互信又有授权记录时并行列账号）；
 /// 在线态按当前发现列表名匹配标注。行数据镜像到 trusted_snapshots 供点击取用。
@@ -3526,20 +3604,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
     // 行内焦点/选中不丢，也不再闪一下（snapshots 与上轮一致，无需重写）。
     let online: std::collections::BTreeSet<&str> =
         devices.iter().map(|d| d.name.as_str()).collect();
-    let signature = entries
-        .iter()
-        .map(|e| {
-            format!(
-                "{}|{}|{}|{}|{}",
-                e.name,
-                e.fingerprint,
-                e.user.as_deref().unwrap_or(""),
-                e.level.label(),
-                online.contains(e.name.as_str())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let signature = trusted_list_signature(&entries, &online);
     if *app.trusted_sig.borrow() == signature {
         return;
     }
@@ -3580,7 +3645,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         text_col.append(&name);
         let online = devices.iter().any(|d| d.name == entry.name);
         let meta_text = match (online, legacy) {
-            (true, false) => "在线 · 点击直接连接",
+            (true, false) => "在线 · 点击选中（不离开本页）",
             (false, false) => "未在线 · 等对方开启共享后自动出现",
             (true, true) => "在线 · 旧版记录重连需配对码",
             (false, true) => "未在线 · 旧版记录重连需配对码",
@@ -3837,6 +3902,32 @@ fn setting_row(form: &Box, label: &str, widget: &impl IsA<gtk4::Widget>) -> Box 
     row
 }
 
+/// 拦截滚轮对设置项值的误改（v0.5.4 用户报障：「设置页，在翻滚的时候
+/// 不要翻滚配置项的值」）：ComboBoxText/Scale 会捕获滚轮并改选中项/值
+/// ——用户在设置页滚动页面时，指针恰好停在某个下拉框或滑杆上就把配置
+/// 悄悄改了。给这类控件挂 capture 阶段竖直滚轮控制器：
+/// ① consume 掉滚轮事件，控件默认 handler 收不到 → 配置值不动；
+/// ② 同时把滚动量透传给外层 ScrolledWindow 的 vadjustment——页面照常
+///    滚。只 consume 不驱动会让 combo 区域「滚不动」，与用户预期的
+///    「翻滚的是页面不是值」相悖，两步缺一不可。
+/// CheckButton/Entry/TextView 不响应滚轮改值，无需挂。
+fn block_scroll_warp<W: IsA<gtk4::Widget>>(widget: &W, scroll: &ScrolledWindow) {
+    let controller = EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+    controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let vadj = scroll.vadjustment();
+    controller.connect_scroll(move |_, _dx, dy| {
+        // dy 为一次滚轮 tick 的竖直滚动量（鼠标轮 ±1/档，触摸板为像素）。
+        // 步进取 adjustment 步进的实用下限（combo 行高量级），保证一档一滚。
+        let step = vadj.step_increment().max(24.0);
+        // clamp 到可用范围（ upper - page_size 为最大可滚值）。
+        let max = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+        let next = (vadj.value() + dy * step).clamp(vadj.lower(), max);
+        vadj.set_value(next);
+        glib::Propagation::Stop
+    });
+    widget.add_controller(controller);
+}
+
 /// 用系统默认浏览器打开 URL（gio AppInfo；失败仅记日志，不弹错误框打扰）。
 fn open_url(url: &str) {
     if let Err(e) = gtk4::gio::AppInfo::launch_default_for_uri(
@@ -4063,6 +4154,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         }
     }
     setting_row(&update_box, "检查周期", &interval_combo);
+block_scroll_warp(&interval_combo, &scroll);
     let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
     auto_dl_check.set_active(app.config.borrow().auto_download);
     update_box.append(&auto_dl_check);
@@ -4200,6 +4292,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         hermitix_core::CaptureBackend::Gpu => "gpu",
     }));
     setting_row(&video_box, "采集后端", &backend_combo);
+block_scroll_warp(&backend_combo, &scroll);
 
     let monitor_combo = ComboBoxText::new();
     let monitors = monitor_choices();
@@ -4217,6 +4310,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         monitor_combo.set_active(Some(0));
     }
     setting_row(&video_box, "采集显示器（主机画面来源）", &monitor_combo);
+block_scroll_warp(&monitor_combo, &scroll);
 
     let gpu_combo = ComboBoxText::new();
     let adapters = adapter_choices();
@@ -4276,6 +4370,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         gpu_combo.set_active(Some(0));
     }
     setting_row(&video_box, "显卡（GPU 后端）", &gpu_combo);
+block_scroll_warp(&gpu_combo, &scroll);
     gpu_combo.set_sensitive(cfg.capture_backend == hermitix_core::CaptureBackend::Gpu);
     {
         let gpu_combo = gpu_combo.clone();
@@ -4325,6 +4420,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         });
     }
     setting_row(&video_box, "输出分辨率", &resolution_combo);
+block_scroll_warp(&resolution_combo, &scroll);
 
     let fps_combo = ComboBoxText::new();
     for (id, label) in [
@@ -4347,6 +4443,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         _ => "custom",
     }));
     setting_row(&video_box, "目标帧率", &fps_combo);
+block_scroll_warp(&fps_combo, &scroll);
     let fps_entry = Entry::new();
     fps_entry.set_placeholder_text(Some("1–240"));
     fps_entry.set_text(&cfg.fps.to_string());
@@ -4363,6 +4460,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     quality_scale.set_value(cfg.jpeg_quality.clamp(1, 100) as f64);
     quality_scale.set_draw_value(true);
     setting_row(&video_box, "画质（1–100）", &quality_scale);
+block_scroll_warp(&quality_scale, &scroll);
 
     let bitrate_combo = ComboBoxText::new();
     for (id, label) in [
@@ -4384,6 +4482,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         _ => "custom",
     }));
     setting_row(&video_box, "H.264 码率", &bitrate_combo);
+block_scroll_warp(&bitrate_combo, &scroll);
     let bitrate_entry = Entry::new();
     bitrate_entry.set_placeholder_text(Some("500–100000 kbps"));
     bitrate_entry.set_text(&cfg.bitrate_kbps.to_string());
@@ -4419,6 +4518,7 @@ fn build_settings_page(app: &AppRef) -> Box {
          JPEG 回退逐帧独立编码，此项不生效",
     ));
     setting_row(&video_box, "关键帧间隔（GOP）", &keyframe_combo);
+block_scroll_warp(&keyframe_combo, &scroll);
 
     // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
     let audio_check = CheckButton::with_label("播放主机声音");
@@ -4444,6 +4544,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         "连接成功后自动进入的窗口形态；会话中仍可随时用 F11 / ESC 切换",
     ));
     setting_row(&watch_box, "连接后自动进入的窗口形态", &immersive_combo);
+block_scroll_warp(&immersive_combo, &scroll);
     {
         // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
         let app_cfg = app.clone();
@@ -4467,6 +4568,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     jitter_scale.set_draw_value(true);
     jitter_row.append(&jitter_scale);
     setting_row(&watch_box, "音频起播缓冲（ms）", &jitter_row);
+block_scroll_warp(&jitter_row, &scroll);
     let jitter_val = Label::new(None);
     // 主机自动发现：v0.5 起选设备的唯一来源（无手动输入兜底），恒开不再可关——
     // 原「自动发现局域网主机」开关已移除；旧配置的 auto_discover 字段保留兼容但不再读取。
@@ -4546,6 +4648,7 @@ theme_combo.set_tooltip_text(Some(
     "界面配色主题；亮/暗板跟随系统亮度自动切换，切换后即时生效",
 ));
 setting_row(&general_box, "主题", &theme_combo);
+block_scroll_warp(&theme_combo, &scroll);
 {
     // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
     let app_theme = app.clone();
@@ -5423,6 +5526,65 @@ mod tests {
         assert_eq!(
             trusted_row_text(&legacy),
             "🔒 客厅台式机 · abc12345def · 旧版记录"
+        );
+    }
+
+    #[test]
+    fn trusted_list_signature_empty_differs_from_clear_and_nonempty() {
+        // v0.5.4 用户实证守卫：「剩余最后一条记录的时候删除不掉」——
+        // 删除路径把 trusted_sig 清空为 ""，而旧实现空列表签名也恰为 ""，
+        // 相等 → rebuild 提前 return → 最后一条已删记录残留 UI。
+        // 空态签名必须恒为 "0\n"：与 ""、与任何非空态互异。
+        let online: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let empty: Vec<TrustedEntry> = Vec::new();
+        let empty_sig = trusted_list_signature(&empty, &online);
+        assert_eq!(empty_sig, "0\n");
+        assert_ne!(empty_sig, "");
+        let one = TrustedEntry {
+            name: "客厅台式机".into(),
+            fingerprint: "abc12345def".into(),
+            user: None,
+            first_seen: 0,
+            level: TrustLevel::Mutual,
+        };
+        let non_empty = trusted_list_signature(std::slice::from_ref(&one), &online);
+        assert_ne!(non_empty, empty_sig);
+        // 签名带条数：删到空再重建与停留在两条记录时不会撞车。
+        let two = [one.clone(), TrustedEntry {
+            name: "卧室笔记本".into(),
+            fingerprint: "99988877".into(),
+            user: None,
+            first_seen: 1,
+            level: TrustLevel::Mutual,
+        }];
+        let sig_two = trusted_list_signature(&two, &online);
+        assert_ne!(sig_two, non_empty);
+        assert_ne!(sig_two, empty_sig);
+        // 同名不同内容也互异（user/level 变化可检出，防漏刷）。
+        let mut with_user = one.clone();
+        with_user.user = Some("aspinacher".into());
+        assert_ne!(
+            trusted_list_signature(std::slice::from_ref(&with_user), &online),
+            non_empty
+        );
+    }
+
+    #[test]
+    fn trusted_list_signature_tracks_online_state() {
+        // 在线态进签名：主机上线/下线（3s 发现刷新）必须触发行内标注重绘。
+        let one = TrustedEntry {
+            name: "客厅台式机".into(),
+            fingerprint: "abc12345def".into(),
+            user: None,
+            first_seen: 0,
+            level: TrustLevel::Mutual,
+        };
+        let offline: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut online: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        online.insert("客厅台式机");
+        assert_ne!(
+            trusted_list_signature(std::slice::from_ref(&one), &offline),
+            trusted_list_signature(std::slice::from_ref(&one), &online)
         );
     }
 

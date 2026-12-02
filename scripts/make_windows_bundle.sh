@@ -57,11 +57,36 @@ cp "$GTK4_BIN/../lib/gdk-pixbuf-2.0/2.10.0/loaders/"*.dll "$OUT/lib/gdk-pixbuf-2
 # ---- Adwaita 图标主题（v0.4.9：侧栏 symbolic 图标；app-local 自包含，
 #      不依赖用户机/系统 GTK 包——便携运行时 UI::register_local_icon_theme
 #      会注册 exe 同级 share/icons 为搜索路径）----
-mkdir -p "$OUT/share"
-cp -r "$GTK4_BIN/../share/icons/Adwaita" "$OUT/share/icons/" 2>/dev/null || {
-  echo "警告: 复制 Adwaita 图标主题失败——侧栏图标将不可见" >&2
+# v0.5.4 修复「侧栏图标全部异常」：图标主题必须落成
+# $OUT/share/icons/<主题名>/ 子目录——add_search_path(share/icons) 之后
+# GTK 只在搜索路径下按含 index.theme 的子目录识别主题。此前直接
+# cp -r .../Adwaita "$OUT/share/icons/" 且 share/icons 尚不存在时，
+# MSYS2 cp 把 Adwaita 的内容平铺进 share/icons（v0.5.3 实测：bundle 内
+# share/icons/ 只有 16x16/cursors/hicolor/*/index.theme，无 Adwaita 目录，
+# 用户机 MSI 装后 GTK 找不到 Adwaita 主题 → 三个 symbolic 图标全部回退
+# 缺失占位）。先 mkdir -p 父目录使 cp -r 语义确定（必得
+# share/icons/Adwaita/），且复制失败即硬失败——「侧栏图标不可见」是
+# 不可接受的静默降级。
+mkdir -p "$OUT/share/icons"
+[[ -d "$GTK4_BIN/../share/icons/Adwaita" ]] || {
+  echo "GTK 运行时缺少 Adwaita 图标主题: $GTK4_BIN/../share/icons/Adwaita" >&2
+  exit 1
 }
-cp -r "$GTK4_BIN/../share/icons/hicolor" "$OUT/share/icons/" 2>/dev/null || true
+cp -r "$GTK4_BIN/../share/icons/Adwaita" "$OUT/share/icons/"
+# hicolor 是 GtkIconTheme 的 fallback 主题源，可选：缺失不阻断打包。
+if [[ -d "$GTK4_BIN/../share/icons/hicolor" ]]; then
+  cp -r "$GTK4_BIN/../share/icons/hicolor" "$OUT/share/icons/"
+fi
+# 产物自检：Adwaita 必须带 index.theme 且 symbolic 图标非空，否则侧栏图标
+# 在用户机上必现缺失占位（宁可打包期失败，不放行带病产物）。
+[[ -f "$OUT/share/icons/Adwaita/index.theme" ]] || {
+  echo "产物自检失败: $OUT/share/icons/Adwaita/index.theme 不存在" >&2
+  exit 1
+}
+if [[ -z $(find "$OUT/share/icons/Adwaita/symbolic" -name "*.svg" 2>/dev/null | head -1) ]]; then
+  echo "产物自检失败: $OUT/share/icons/Adwaita/symbolic 无 SVG 图标" >&2
+  exit 1
+}
 
 # ---- license / 说明 ----
 cp packaging/windows/LICENSE.txt "$OUT/"
