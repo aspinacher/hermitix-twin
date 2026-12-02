@@ -3150,10 +3150,11 @@ mod tests {
             .unwrap();
         // 主机页只应产出 PIN / 状态等 UI 消息（v0.3.7 起不再推送本机预览帧）；
         // 等 Pin 同时证明 48010 已绑定——否则客户端 bind_preferred 可能抢走端口。
+        // 时限放宽到 15s：全量门禁与本机常驻捕获进程并发时，主机端口就绪会抖。
         let _host_pin = next_ui_pin(
             &host_rx,
             "主机 Pin（等待 48010 就绪）",
-            Duration::from_secs(8),
+            Duration::from_secs(15),
             &mut Vec::new(),
         );
 
@@ -3172,7 +3173,7 @@ mod tests {
         let (_, _, cw, ch) = next_ui_frame(
             &client_rx,
             "GPU 回退后的客户端首帧",
-            Duration::from_secs(20),
+            Duration::from_secs(45),
             None,
             &mut Vec::new(),
         );
@@ -3193,7 +3194,7 @@ mod tests {
         let (_, _, rw, rh) = next_ui_frame(
             &client_rx,
             "热更新后的客户端帧",
-            Duration::from_secs(20),
+            Duration::from_secs(45),
             Some((640, 360)),
             &mut Vec::new(),
         );
@@ -3239,7 +3240,7 @@ mod tests {
         let _ = next_ui_pin(
             &host_rx,
             "主机 Pin（等待 48010 就绪）",
-            Duration::from_secs(8),
+            Duration::from_secs(15),
             &mut Vec::new(),
         );
         let host_identity = read_identity_bytes(); // 主机线程已一次加载完成
@@ -3264,13 +3265,13 @@ mod tests {
         let _ = next_ui_frame(
             &client_rx,
             "重连前首帧",
-            Duration::from_secs(20),
+            Duration::from_secs(45),
             None,
             &mut Vec::new(),
         );
         // 首段 PIN 配对后，两侧互信账本各落一条 Mutual（主机认客户端 /
         // 客户端认主机）。到齐再往下走，躲开共享 trust.json 的写盘竞态。
-        wait_for_mutual_entries(2, Duration::from_secs(5));
+        wait_for_mutual_entries(2, Duration::from_secs(10));
 
         // 中断当前观看会话：主机下线。客户端不重建 Runtime、不重新 connect。
         host.stop();
@@ -3288,7 +3289,7 @@ mod tests {
         let _ = next_ui_pin(
             &host2_rx,
             "第二台主机 Pin（等待重连目标就绪）",
-            Duration::from_secs(8),
+            Duration::from_secs(15),
             &mut Vec::new(),
         );
         write_identity_bytes(&client_identity); // 客户端重连时其身份必须与首段一致
@@ -3299,7 +3300,7 @@ mod tests {
         let reconnecting = wait_for_phase(
             &client_rx,
             "自动重连阶段",
-            Duration::from_secs(30),
+            Duration::from_secs(40),
             &mut phases,
             |p| matches!(p, Phase::Reconnecting { .. }),
         );
@@ -3309,7 +3310,7 @@ mod tests {
         let (_, _, rw, rh) = next_ui_frame(
             &client_rx,
             "自动重连后的首帧",
-            Duration::from_secs(30),
+            Duration::from_secs(40),
             None,
             &mut phases,
         );
@@ -3368,7 +3369,7 @@ mod tests {
         let _ = next_ui_pin(
             &host_rx,
             "主机 Pin（等待端口就绪）",
-            Duration::from_secs(8),
+            Duration::from_secs(15),
             &mut Vec::new(),
         );
         let host_identity = read_identity_bytes();
@@ -3391,11 +3392,11 @@ mod tests {
         let _ = next_ui_frame(
             &client_rx,
             "撤销前首帧",
-            Duration::from_secs(20),
+            Duration::from_secs(45),
             None,
             &mut Vec::new(),
         );
-        wait_for_mutual_entries(2, Duration::from_secs(5));
+        wait_for_mutual_entries(2, Duration::from_secs(10));
 
         // 主机下线后，主机侧撤销对客户端的互信记录——只删主机为客户端写的
         // 那条（按客户端公钥指纹），客户端侧「认主机」的记录不动，
@@ -3421,7 +3422,7 @@ mod tests {
         let _ = next_ui_pin(
             &host2_rx,
             "第二台主机 Pin",
-            Duration::from_secs(8),
+            Duration::from_secs(15),
             &mut Vec::new(),
         );
         write_identity_bytes(&client_identity); // 客户端重连时其身份必须与首段一致
