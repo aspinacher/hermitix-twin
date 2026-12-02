@@ -86,7 +86,7 @@ fi
 if [[ -z $(find "$OUT/share/icons/Adwaita/symbolic" -name "*.svg" 2>/dev/null | head -1) ]]; then
   echo "产物自检失败: $OUT/share/icons/Adwaita/symbolic 无 SVG 图标" >&2
   exit 1
-}
+fi
 
 # ---- license / 说明 ----
 cp packaging/windows/LICENSE.txt "$OUT/"

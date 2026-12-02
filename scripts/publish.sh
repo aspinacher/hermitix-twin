@@ -128,7 +128,10 @@ if [[ $VERSION != "$CUR" ]]; then
   N=$(grep -c '^version[[:space:]]*=' Cargo.toml)
   [[ $N -eq 1 ]] || die "Cargo.toml 有 $N 处顶层 version，拒绝自动 bump"
   sed -i "s/^version[[:space:]]*=.*/version = \"$VERSION\"/" Cargo.toml
-  git add Cargo.toml
+  # 同步 Cargo.lock（cargo 构建前 lock 必须与 Cargo.toml 一致，否则 release.sh
+  # 的「工作区干净」前置检查会因 lock 脏而中断）。
+  cargo check -q >/dev/null 2>&1 || die "cargo check 同步 Cargo.lock 失败"
+  git add Cargo.toml Cargo.lock
   git commit -q -m "release: bump $CUR -> $VERSION"
   log "bump 已提交：$CUR -> $VERSION"
 fi
