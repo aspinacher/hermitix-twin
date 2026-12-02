@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.5.2",
-  "min_supported": "0.5.2",
-  "published_at": "2026-12-02T03:53:06+08:00",
+  "latest": "0.5.3",
+  "min_supported": "0.5.3",
+  "published_at": "2026-12-02T16:23:12+08:00",
   "channel": "stable",
-  "notes": "# v0.5.2 发布说明\n\n## 修复\n- **对端列表不再出现本机**：发现服务按「广播 ID + 本机地址集合」双重过滤自身条目；同时修掉重启后旧 pid 残留条目匹配不到、导致本机重复出现的问题（v0.5.1 实机回归）。\n- **标题栏回归 GTK 默认机制**：应用名 + 版本走 HeaderBar title_widget（居左），移除「空容器占位抑制中央标题」的自造轮子 hack；halign 死代码清理。\n- **Windows 会话提示乱码修复**：tscon 等系统工具输出按系统 ANSI 代码页（MultiByteToWideChar/CP_ACP）解码，替代错误的 UTF-8 lossy 解码——失败提示不再出现 U+FFFD 替换符。\n- **主题细节**：色板与控件样式微调。\n\n## 其他\n- 开发目录名移除零宽字符 U+200C（不影响发布制品与运行时）。\n\n## 质量基线\n- cargo test --workspace 全量通过；clippy 零警告。",
+  "notes": "# v0.5.3 发布说明\n\n## 修复\n- **断开连接后设备列表空白 / 无法重连（用户报障）**：根因是 mDNS 监听流语义——mdns-sd 只在「实例出现 / PTR-SRV-TXT 记录变化」时推 `ServiceResolved`，对端主机记录恒定不变，首次解析后监听流即静默，而本机 30s（`DEVICE_TIMEOUT_MS`）摘除超时远短于 PTR 记录缓存寿命，在线主机 30 秒后被判死移除。修复：发现保活——客户端页每 15 秒（5 个轮询周期）调用 `Discoverer::requery()`：`stop_browse` 连带清空服务类型缓存后再 `browse()`，即一次全新网络查询（查询不再携带已知应答，活对端必然重新应答刷新 `last_seen`；离线对端无应答、缓存不能替它续命，30s 窗口内正常回收）。全程走 mdns-sd 公开 API，零自造报文。\n\n## 测试\n- 新增跨进程端到端验证（`tests/requery_e2e.rs` + `src/bin/peer_advertiser.rs` 辅助进程）：① 活对端重查后 `last_seen` 被刷新；② 猝死对端（无 goodbye 硬杀）不被缓存重放复活。两个用例均通过。\n- cargo test --workspace 全量通过；clippy 零警告。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.5.2-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.5.2/hermitix-twin-v0.5.2-win64-portable.zip",
-      "sha256": "7cb80470c414d930726c2a75a1f74e9762e2fc3c73c9b282cb67af420a806f6a",
-      "size_bytes": 18705570
+      "name": "hermitix-twin-v0.5.3-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.5.3/hermitix-twin-v0.5.3-win64-portable.zip",
+      "sha256": "e202ad51418abb5932eb9f99653ce25e3a4e1b83e7753c71c50bb001eb958a95",
+      "size_bytes": 18708353
     }
   ]
 }
