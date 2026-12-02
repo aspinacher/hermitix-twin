@@ -8,6 +8,7 @@ pub mod dxgi;
 pub mod gpu;
 
 pub mod screen_activity;
+pub mod power;
 
 use hermitix_core::{HermitixError, Result};
 use image::codecs::jpeg::JpegEncoder;

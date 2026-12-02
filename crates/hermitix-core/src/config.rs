@@ -149,6 +149,12 @@ pub struct Config {
     /// 标题行（含统计），不受本字段影响。
     #[serde(default = "default_show_stats")]
     pub show_stats: bool,
+    /// 主机推流会话期间保持被控端屏幕常亮（R5，v0.6）：会话开始申请
+    /// ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED 并由专用线程
+    /// 30s 续期，会话结束恢复原电源策略。默认开——锁屏会令 DXGI 桌面复制
+    /// 失效（黑屏），既是体验问题也是功能事故；关闭则完全尊重本机电源策略。
+    #[serde(default = "default_keep_display_awake")]
+    pub keep_display_awake: bool,
 }
 
 fn default_audio_enabled() -> bool {
@@ -214,6 +220,12 @@ fn default_update_channel() -> String {
 fn default_show_stats() -> bool {
     true
 }
+
+/// 屏幕常亮默认**开启**（R5）：远控会话中被控端熄屏/锁屏直接导致黑屏事故，
+/// 默认保画面可用；介意功耗的用户可在设置页关闭。
+fn default_keep_display_awake() -> bool {
+    true
+}
 fn default_immersive_on_connect() -> String {
     "windowed".into()
 }
@@ -252,6 +264,7 @@ impl Default for Config {
             trusted_auth: Vec::new(),
             theme: ThemeChoice::Auto,
             show_stats: default_show_stats(),
+            keep_display_awake: default_keep_display_awake(),
         }
     }
 }
@@ -388,6 +401,19 @@ mod tests {
         let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
         let decoded: Config = serde_json::from_str(legacy).unwrap();
         assert!(decoded.show_stats);
+    }
+
+    #[test]
+    fn keep_display_awake_roundtrip_and_default_on() {
+        // R5：默认开启（远控会话中锁屏 = DXGI 黑屏事故）；关闭可持久化；
+        // 旧配置 JSON 缺字段 → serde default 补默认开启。
+        assert!(Config::default().keep_display_awake);
+        let cfg = Config { keep_display_awake: false, ..Default::default() };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!decoded.keep_display_awake);
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert!(decoded.keep_display_awake);
     }
 
     #[test]

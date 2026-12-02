@@ -621,6 +621,15 @@ impl Runtime {
                             client: client_name.clone(),
                         }));
 
+                        // R5 屏幕常亮：会话期间保持被控端系统/显示器不休眠
+                        // （配置 keep_display_awake 可关，默认开；API 失败仅记
+                        // 日志不阻断会话）。守卫在本会话块尾 Drop 恢复电源策略。
+                        let _display_awake = if Config::load().keep_display_awake {
+                            Some(hermitix_capture::power::DisplayAwake::start())
+                        } else {
+                            None
+                        };
+
                         // 每会话生命周期：session_stop 只结束本会话线程组；
                         // last_seen 由输入线程随当前对端的认证包刷新（含 keepalive）。
                         let session_stop = Arc::new(AtomicBool::new(false));
