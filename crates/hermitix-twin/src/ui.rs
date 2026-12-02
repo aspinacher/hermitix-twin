@@ -678,6 +678,8 @@ pub fn build(app: &Application, config: Config) {
     // App 构造会移走 config；日志区域初始可见性提前取样（状态栏恒在，
     // 仅日志面板据此决定初始折叠/展开）。
     let log_area_init = config.log_area_visible;
+    // 统计行显隐初值同样提前取样（v0.5.4）：App 构造会移走 config。
+    let show_stats_init = config.show_stats;
     let log_height = clamp_log_height(config.log_panel_height as i32);
     // 沉浸模式（v0.3.5）先建空壳容器：App 需要持有，观看页/HeaderBar 稍后往里装内容
     // （GTK 容器是共享堆对象，先建壳后填子件与后建再填等价）。
@@ -952,6 +954,9 @@ let header = app.header.clone();
     // 面板藏在状态栏内部，收起 = 状态栏只剩一行「摘要 + 显示日志 ▾」。
     app.log_panel.set_visible(log_area_init);
     app.log_panel.set_vexpand(log_area_init);
+    // 统计行初始可见性随 config.show_stats（默认显示）；设置页开关即时改写同一字段。
+    app.host_stats.set_visible(show_stats_init);
+    app.watch_stats.set_visible(show_stats_init);
     app.log_panel.set_min_content_height(180);
     status_bar.append(&app.log_panel);
     {
@@ -4624,6 +4629,27 @@ log_area_check.set_active(app.log_area_visible.get());
     log_area_check.connect_toggled(move |c| app_log.set_log_area_visible(c.is_active()));
 }
 general_box.append(&log_area_check);
+// 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
+// 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
+// 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
+// 标题行（含统计），不受本开关影响。
+let stats_check = CheckButton::with_label("显示帧率/码率等统计（远程协助页与观看页）");
+stats_check.set_active(app.config.borrow().show_stats);
+{
+    let app_stats = app.clone();
+    stats_check.connect_toggled(move |c| {
+        let show = c.is_active();
+        app_stats.host_stats.set_visible(show);
+        app_stats.watch_stats.set_visible(show);
+        if let Ok(mut cfg) = app_stats.config.try_borrow_mut() {
+            cfg.show_stats = show;
+            if cfg.save().is_err() {
+                logsink::push_ui(LogLevel::Warn, "保存统计显示开关失败");
+            }
+        }
+    });
+}
+general_box.append(&stats_check);
 // 主题选择器（v0.4.8 颜色重构）：4 套主题 + 跟随系统。亮/暗两板均由
 // 系统亮度决定（GTK4 CSS 无 prefers-color-scheme，运行时探针窗口前景亮度）；
 // 「跟随系统」即默认品牌紫罗兰相。切换即时物化新色板并持久化。

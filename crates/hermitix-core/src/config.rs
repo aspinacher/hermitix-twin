@@ -142,6 +142,13 @@ pub struct Config {
     /// 显式选定某主题时，亮暗仍跟随系统、仅切换色相。
     #[serde(default)]
     pub theme: ThemeChoice,
+    /// 是否显示帧率/码率等统计行（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
+    /// 主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」两处
+    /// 统计 Label 的显隐总开关。默认显示；关闭后两处统计隐藏，数据仍照常
+    /// 统计（只影响展示，不影响推流/解码行为）。沉浸态本就整体隐藏观看页
+    /// 标题行（含统计），不受本字段影响。
+    #[serde(default = "default_show_stats")]
+    pub show_stats: bool,
 }
 
 fn default_audio_enabled() -> bool {
@@ -200,6 +207,13 @@ pub fn clamp_update_interval_min(v: u32) -> u32 {
 fn default_update_channel() -> String {
     "stable".into()
 }
+
+/// 统计行默认**显示**（v0.5.4）：用户可就 fps/码率/丢帧/音频水位一键隐藏
+/// （设置页常规分区开关），但默认给——远控排查卡顿/糊画面时这两个数字是
+/// 第一现场证据，缺省隐藏会加大报障沟通成本。
+fn default_show_stats() -> bool {
+    true
+}
 fn default_immersive_on_connect() -> String {
     "windowed".into()
 }
@@ -237,6 +251,7 @@ impl Default for Config {
             immersive_on_connect: default_immersive_on_connect(),
             trusted_auth: Vec::new(),
             theme: ThemeChoice::Auto,
+            show_stats: default_show_stats(),
         }
     }
 }
@@ -360,6 +375,19 @@ mod tests {
         let cfg = Config { log_panel_height: 320, ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.log_panel_height, 320);
+    }
+
+    #[test]
+    fn show_stats_roundtrip_and_default_visible() {
+        // v0.5.4：统计行默认显示（远控排查的第一现场证据）；关闭可持久化。
+        assert!(Config::default().show_stats);
+        let cfg = Config { show_stats: false, ..Default::default() };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!decoded.show_stats);
+        // 旧配置 JSON 缺字段 → serde default 补默认显示。
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert!(decoded.show_stats);
     }
 
     #[test]
