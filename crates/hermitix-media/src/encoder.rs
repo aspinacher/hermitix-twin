@@ -17,6 +17,10 @@ pub trait VideoEncoder {
     /// GOP 关键帧间隔（帧）：1 = 每帧 IDR。H.264 生效；JPEG 逐帧独立
     /// 编码无 GOP 概念，忽略此设置。
     fn set_keyframe_interval(&mut self, _frames: u64) {}
+
+    /// 请求下一帧强制关键帧（单次生效）：信道重同步/新观看端接入首帧用。
+    /// H.264 生效（IDR）；JPEG 逐帧独立编码，无需实现。
+    fn request_keyframe(&mut self) {}
 }
 
 /// JPEG 编码（软编回退路径）。

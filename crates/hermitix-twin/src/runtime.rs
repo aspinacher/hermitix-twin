@@ -1716,9 +1716,33 @@ impl HostGpu {
     }
 }
 
+/// GPU 静止桌面「保活帧」重发间隔：活跃观看端在静止期间至少每 2s
+/// 收到一次当前画面（防丢包/解码器漂移；桌面一旦变化即恢复正常推流）。
+#[cfg(windows)]
+const STANDBY_REFRESH: Duration = Duration::from_secs(2);
+
+/// 静止期保活帧触发判定（纯函数，单测覆盖）：对端活跃且满足其一——
+/// ① `peer_newer`：对端活动比上次保活新（新观看端接入，需首帧）；
+/// ② 距上次保活已超过 `STANDBY_REFRESH`（周期性重同步）。
+/// 对端不活跃（无观看端/已 stale）时不补发——没人看就不采。
+#[cfg(windows)]
+fn standby_refresh_due(
+    peer_active: bool,
+    peer_newer: bool,
+    since_refresh: Option<Duration>,
+) -> bool {
+    if !peer_active {
+        return false;
+    }
+    peer_newer || since_refresh.is_none_or(|d| d >= STANDBY_REFRESH)
+}
+
 /// GPU Host 主循环：取 GPU 桌面纹理 → VP 转换 NV12 → MF 编码 → 加密分片发送。
 /// 桌面纹理的 DXGI 生命周期约束：VP Blt 与编码必须在 release_frame 前完成
 /// （resource 纹理仅在两次 ReleaseFrame 之间有效）。
+/// v0.5.3 静止期保活帧：桌面完全静止时 DXGI 桌面复制无帧可吐（Ok(None)），
+/// 观看端恰在此刻接入会黑屏等到画面变化——静止分支借 CPU(GDI) 补发当前
+/// 画面（BitBlt 不依赖画面变化），随后继续 GPU 待机（只补发不常采）。
 #[cfg(windows)]
 // 线程管线参数直传（共享句柄/停止标志/设置表），拆结构体无行为收益，按管线惯例放行。
 #[allow(clippy::too_many_arguments)]
@@ -1762,6 +1786,11 @@ fn host_gpu_loop(
     let mut last_encode_out = Instant::now();
     let mut last_texture_seen = Instant::now();
     let mut idle_hint_sent = false;
+    // v0.5.3 静止期保活帧状态：CPU 捕获器/编码器惰性创建，桌面静止期间复用；
+    // refreshed_seen 记录上次保活时见到的对端活动量（更小值 = 期间有新活动）。
+    let mut standby: Option<(Capturer, Box<dyn VideoEncoder>)> = None;
+    let mut standby_refreshed_seen: u64 = last_seen.load(Ordering::Relaxed);
+    let mut standby_last_refresh: Option<Instant> = None;
     // GPU 路径周期性纯色质检（v0.3.2）：Tier1 零 CPU 设计无法逐帧校验，
     // 每 2s 借一帧 staging 只读采样（frame_is_uniform），连续纯色 ≥2s 告警
     // 一次、画面恢复即复位；借帧失败/超时不影响主管线（桌面静止无帧不算）。
@@ -1904,6 +1933,69 @@ fn host_gpu_loop(
                     let _ = tx.send_blocking(UiMessage::Status(
                         "桌面静止，GPU 管线待机（不触发回退；画面变化即恢复推流）".into(),
                     ));
+                }
+                // v0.5.3 静止期保活帧：DXGI 复制在画面不变时无帧可吐，活跃
+                // 观看端（尤其新接入）会黑屏等到画面变化。借 CPU(GDI BitBlt)
+                // 补发当前桌面一帧，随后继续 GPU 待机——只补发不常采。
+                let seen_now = last_seen.load(Ordering::Relaxed);
+                let peer_active =
+                    now_millis().saturating_sub(seen_now) <= PEER_STALE_MS;
+                let since_refresh = standby_last_refresh.map(|t| t.elapsed());
+                if standby_refresh_due(peer_active, seen_now > standby_refreshed_seen, since_refresh)
+                {
+                    if standby.is_none() {
+                        match Capturer::new_for(settings.quality, settings.monitor_index) {
+                            Ok(cap) => {
+                                let mut enc = auto_encoder_with_settings(
+                                    settings.quality,
+                                    settings.fps,
+                                    settings.bitrate_kbps,
+                                );
+                                enc.set_keyframe_interval(keyframe_interval_frames(
+                                    settings.keyframe_secs,
+                                    settings.fps,
+                                ));
+                                standby = Some((cap, enc));
+                            }
+                            Err(e) => tracing::debug!(
+                                "静止期保活帧：CPU 捕获器不可用（{e}），本周期跳过"
+                            ),
+                        }
+                    }
+                    if let Some((cap, enc)) = standby.as_mut() {
+                        // 新观看端接入（期间有新活动）→ 强制关键帧：H.264
+                        // 解码器无 IDR 不出图，保活帧必须可当首帧用。
+                        if seen_now > standby_refreshed_seen {
+                            enc.request_keyframe();
+                        }
+                        match capture_cpu_frame(cap, &settings) {
+                            Ok((rgba, w, h)) => match enc.encode(&rgba, w, h) {
+                                Ok((kind, media)) if !media.is_empty() => {
+                                    let payload = tag_payload(kind, &media);
+                                    match sender.send_frame(&payload, target) {
+                                        Ok((fid, chunk_n)) => {
+                                            ticker.tick(payload.len(), chunk_n, fid, tx);
+                                            standby_refreshed_seen = seen_now;
+                                            standby_last_refresh = Some(Instant::now());
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send_blocking(UiMessage::Error(format!(
+                                                "静止期保活帧发送失败（目标 {target}）：{e}"
+                                            )));
+                                            return Err(e);
+                                        }
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(e) => tracing::debug!(
+                                    "静止期保活帧编码失败（{e}），下周期重试"
+                                ),
+                            },
+                            Err(e) => tracing::debug!(
+                                "静止期保活帧采集失败（{e}），下周期重试"
+                            ),
+                        }
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
@@ -2757,6 +2849,24 @@ mod tests {
         // 高 fps 下限仍是 90 帧：120fps 下 3×120=360，89 帧不算、360 帧算。
         assert!(!gpu_encode_stuck(359, 120, Duration::from_secs(4)));
         assert!(gpu_encode_stuck(360, 120, Duration::from_secs(4)));
+    }
+
+    /// v0.5.3 静止期保活帧触发判定：无活跃观看端不补发（没人看就不采）；
+    /// 新观看端接入（活动更新）立即补首帧；周期重同步按 2s 间隔。
+    #[test]
+    #[cfg(windows)]
+    fn standby_refresh_due_covers_peer_activity_and_cadence() {
+        // 无活跃对端：一律不补。
+        assert!(!standby_refresh_due(false, true, None));
+        assert!(!standby_refresh_due(false, true, Some(Duration::from_secs(30))));
+        // 活跃 + 从未补过（新会话/新观看端）：立即补。
+        assert!(standby_refresh_due(true, true, None));
+        // 活跃 + 期间有新活动（对端接入/keepalive 晚于上次补发）：立即补。
+        assert!(standby_refresh_due(true, true, Some(Duration::from_millis(50))));
+        // 活跃 + 无新活动：未到 2s 不补；到点才补（周期重同步）。
+        assert!(!standby_refresh_due(true, false, Some(Duration::from_millis(1999))));
+        assert!(standby_refresh_due(true, false, Some(Duration::from_secs(2))));
+        assert!(standby_refresh_due(true, false, Some(Duration::from_secs(10))));
     }
 
     #[test]

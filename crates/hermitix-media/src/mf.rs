@@ -614,6 +614,11 @@ impl VideoEncoder for H264Encoder {
         // 显式走固有方法（trait 方法与固有方法同名，避开递归歧义）。
         H264Encoder::set_keyframe_interval(self, frames);
     }
+
+    fn request_keyframe(&mut self) {
+        // 同上：显式走固有方法避开同名递归歧义。
+        H264Encoder::request_keyframe(self);
+    }
 }
 
 /// 按宏块尺寸与每秒宏块率选择足够承载当前设置的 H.264 Level。
