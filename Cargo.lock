@@ -1428,6 +1428,7 @@ version = "0.5.4"
 dependencies = [
  "enigo",
  "hermitix-core",
+ "tracing",
  "windows 0.58.0",
 ]
 

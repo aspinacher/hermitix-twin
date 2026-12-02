@@ -33,3 +33,21 @@ pub const DISCOVERY_INTERVAL_MS: u64 = 3000;
 pub const DEVICE_TIMEOUT_MS: u64 = 30000;
 /// 单帧重组等待超时（毫秒）。
 pub const FRAME_ASSEMBLY_TIMEOUT_MS: u64 = 1000;
+
+/// 线上协议版本（HXP1 握手协商）：v1 = v0.5.x 既有语义（输入仅
+/// Mouse/Key/Scroll，视频无元数据）。
+pub const PROTOCOL_VERSION_LEGACY: u8 = 1;
+/// 当前线上协议版本（v0.6 起）：新增 Chord/Nack/Touch 输入族与
+/// FrameMeta 帧元数据（位深/色彩空间/display_slot）。
+/// 新增协议结构必须与版本号一起升级：协商结果 = min(本端, 对端)，
+/// 低版本端显式降级（不发送、不解析新结构）。
+pub const PROTOCOL_VERSION: u8 = 2;
+/// 帧元数据尾随段魔数（v0.6）：媒体载荷尾部 `meta JSON | HXFM(4) | json_len(2 BE)`。
+/// 仅协商版本 ≥ 2 的端会附加/解析该段。
+pub const FRAME_META_MAGIC: [u8; 4] = *b"HXFM";
+
+/// 双端版本协商：取较小值。对端声称 0 视为无效，按 LEGACY 处理
+/// （协议版本从 1 起编）；对端声称更高版本时按本端能力降级。
+pub fn negotiate_version(local: u8, peer: u8) -> u8 {
+    local.min(peer).max(PROTOCOL_VERSION_LEGACY)
+}

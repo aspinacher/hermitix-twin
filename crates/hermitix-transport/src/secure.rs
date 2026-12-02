@@ -5,6 +5,7 @@
 //! 凭证回执（M4-C）：HXS1(4) | stream=4(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = LoginReport JSON）
 //! 显示模式包（M4-E）：HXS1(4) | stream=5(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = DisplayMode JSON）
 //! 显示模式回执（M4-E）：HXS1(4) | stream=6(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = DisplayReport JSON）
+//! 输入回执（v0.6）：HXS1(4) | stream=7(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = InputEvent::Nack JSON）
 //! AAD = session_id(4) | epoch(4) | stream(1) | seq(8)，杜绝重放与跨流重放。
 //! 分流：`stream_kind()` 按 magic + stream 字节把同一 UDP 端口上的数据报分为
 //! 握手（HXP1）/ 视频 / 输入 / 音频 / 凭证（M4-C）/ 显示模式（M4-E），
@@ -68,6 +69,8 @@ pub enum StreamKind {
     Display,
     /// 加密显示模式切换回执（M4-E，Host → Client）。
     DisplayResult,
+    /// 加密输入回执 Nack（v0.6，Host → Client）：输入事件不可执行。
+    InputResult,
     /// 无法识别（噪声或异协议包）。
     Unknown,
 }
@@ -94,6 +97,7 @@ pub fn stream_kind(pkt: &[u8]) -> StreamKind {
             STREAM_CRED_RESULT => StreamKind::CredResult,
             STREAM_DISPLAY => StreamKind::Display,
             STREAM_DISPLAY_RESULT => StreamKind::DisplayResult,
+            STREAM_INPUT_RESULT => StreamKind::InputResult,
             _ => StreamKind::Unknown,
         };
     }
@@ -529,6 +533,12 @@ impl SecureInputReceiver {
                 None
             }
         }
+    }
+
+    /// 最近一次成功接收的输入包线序号（v0.6：主机据此对不可执行事件回 Nack）。
+    /// 尚未收到任何合法输入时返回 None。
+    pub fn last_packet_seq(&self) -> Option<u64> {
+        self.last_seq
     }
 
     /// 阻塞接收一个输入事件（需 `bind` 创建；detached 模式下由分发循环驱动）。
@@ -1015,6 +1025,7 @@ mod tests {
             epoch: 1,
             keys: keys.clone(),
             peer_pubkey: [0u8; 32],
+            protocol_version: hermitix_core::PROTOCOL_VERSION,
         };
         (mk(), mk())
     }
@@ -1669,6 +1680,46 @@ mod tests {
             }
         }
     }
+
+    /// v0.6 输入回执流（stream=7）分类与端到端往返：
+    /// 主机对不可执行事件（input 包线序号 42）回 Nack，客户端解出同一序号；
+    /// 重放与跨会话包被拒绝；输入接收器暴露线序号供回执引用。
+    #[test]
+    fn nack_stream_roundtrip_and_replay_rejected() {
+        let (host_ctx, client_ctx) = paired_sessions();
+        let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx_sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
+
+        // 分类：stream=7 的加密包识别为 InputResult。
+        let mut nack_tx = SecureNackSender::bind("127.0.0.1:0", host_ctx.clone()).unwrap();
+        nack_tx.send_nack(42, &target).unwrap();
+        let mut buf = vec![0u8; 1024];
+        let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+        assert_eq!(stream_kind(&buf[..n]), StreamKind::InputResult);
+
+        // 客户端解出同一被拒序号。
+        let mut nack_rx = SecureNackReceiver::detached(client_ctx.clone());
+        assert_eq!(nack_rx.feed_packet(&buf[..n]), Some(42));
+        // 重放拒绝。
+        assert_eq!(nack_rx.feed_packet(&buf[..n]), None);
+        // 异会话密钥拒绝。
+        let (other, _) = paired_sessions();
+        let mut nack_rx_other = SecureNackReceiver::detached(other);
+        assert_eq!(nack_rx_other.feed_packet(&buf[..n]), None);
+
+        // 主机输入接收器暴露被拒包的线序号（Nack 引用源）。
+        let mut input_rx = SecureInputReceiver::detached(host_ctx);
+        assert_eq!(input_rx.last_packet_seq(), None);
+        let client_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut input_tx = SecureInputSender::shared(std::sync::Arc::new(client_sock), client_ctx);
+        input_tx
+            .send(&InputEvent::Key { key: "z".into(), down: true }, &target)
+            .unwrap();
+        let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+        assert!(input_rx.feed_packet(&buf[..n]).is_some());
+        assert_eq!(input_rx.last_packet_seq(), Some(0));
+    }
 }
 
 // ---------------------------------------------------------------- 显示模式（M4-E）
@@ -1897,6 +1948,166 @@ impl SecureDisplayReceiver {
                     return Ok(None);
                 }
                 Err(e) => return Err(HermitixError::Network(format!("接收显示模式消息失败: {e}"))),
+            }
+        };
+        Ok(self.feed_packet(&buf[..n]))
+    }
+}
+
+/// 输入回执流标识（v0.6，Host → Client）：复用输入包格式与 av_key，
+/// 载荷 = `InputEvent::Nack { seq }` JSON——该 seq 的输入事件不可执行
+/// （未知键名/不支持组合）。客户端以此弹非模态提示（按键映射 Q5）。
+pub const STREAM_INPUT_RESULT: u8 = 7;
+
+/// 输入回执发送器（Host → Client）：单发短消息（seq 严格递增，重放由接收器拒绝）。
+pub struct SecureNackSender {
+    socket: Arc<UdpSocket>,
+    cipher: AeadContext,
+    session: SessionContext,
+    seq: u64,
+}
+
+impl SecureNackSender {
+    /// 绑定独立 socket 的发送器（测试 / 单流场景）。
+    pub fn bind(addr: &str, session: SessionContext) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
+            .map_err(|e| HermitixError::Network(format!("绑定输入回执发送端失败: {e}")))?;
+        Ok(Self::shared(Arc::new(socket), session))
+    }
+
+    /// 与分发循环共享同一 socket 的发送器（单端口模式）。
+    pub fn shared(socket: Arc<UdpSocket>, session: SessionContext) -> Self {
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
+        Self { socket, cipher, session, seq: 0 }
+    }
+
+    /// 发送一条 Nack（`input_seq` = 被拒绝输入包的线序号，截断为 u32——
+    /// Nack 仅是尽力而为的 UX 提示，u32 回绕不影响语义）。
+    pub fn send_nack(&mut self, input_seq: u64, target: &str) -> Result<()> {
+        let payload = InputEvent::Nack { seq: input_seq as u32 };
+        let json = serde_json::to_vec(&payload)
+            .map_err(|e| HermitixError::Protocol(format!("Nack 序列化失败: {e}")))?;
+        let seq = self.seq;
+        self.seq = self.seq.wrapping_add(1);
+        let aad = AeadContext::build_aad(
+            self.session.session_id,
+            self.session.epoch,
+            STREAM_INPUT_RESULT,
+            seq,
+        );
+        let (ct, _) = self
+            .cipher
+            .encrypt(&json, &aad)
+            .map_err(|e| HermitixError::Protocol(format!("Nack 加密失败: {e}")))?;
+        let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
+        pkt.extend_from_slice(&SECURE_MAGIC);
+        pkt.push(STREAM_INPUT_RESULT);
+        pkt.extend_from_slice(&self.session.epoch.to_be_bytes());
+        pkt.extend_from_slice(&seq.to_be_bytes());
+        pkt.extend_from_slice(&(ct.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&ct);
+        self.socket
+            .send_to(&pkt, target)
+            .map_err(|e| HermitixError::Network(format!("发送 Nack 失败: {e}")))?;
+        Ok(())
+    }
+}
+
+/// 输入回执接收器（Client 侧）：detached 模式由单端口分发循环喂入；
+/// seq 严格递增（重放防护）。返回被拒绝输入事件的线序号。
+pub struct SecureNackReceiver {
+    socket: Option<UdpSocket>,
+    cipher: AeadContext,
+    session: SessionContext,
+    last_seq: Option<u64>,
+}
+
+impl SecureNackReceiver {
+    /// 绑定独立地址并创建接收器（阻塞接收，内部设读超时）。
+    pub fn bind(addr: &str, session: SessionContext, timeout_ms: u64) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
+            .map_err(|e| HermitixError::Network(format!("绑定输入回执接收端失败: {e}")))?;
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
+        Ok(Self::detached_at(session, Some(socket)))
+    }
+
+    /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
+    pub fn detached(session: SessionContext) -> Self {
+        Self::detached_at(session, None)
+    }
+
+    fn detached_at(session: SessionContext, socket: Option<UdpSocket>) -> Self {
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, session.av_key(), session.session_id);
+        Self { socket, cipher, session, last_seq: None }
+    }
+
+    /// 喂入一个数据报；是合法 Nack 则返回被拒输入的线序号
+    /// （重放/异流/认证失败/载荷非 Nack 均 None）。
+    pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<u32> {
+        if pkt.len() < SECURE_INPUT_HEADER_LEN
+            || pkt[..4] != SECURE_MAGIC
+            || pkt[4] != STREAM_INPUT_RESULT
+        {
+            return None;
+        }
+        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
+        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
+        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
+        if SECURE_INPUT_HEADER_LEN + len > pkt.len()
+            || epoch != self.session.epoch
+            || self.last_seq.map(|last| seq <= last).unwrap_or(false)
+        {
+            return None; // 重放防护：seq 必须严格递增
+        }
+        let aad = AeadContext::build_aad(self.session.session_id, epoch, STREAM_INPUT_RESULT, seq);
+        let json = match self.cipher.decrypt_at(
+            &pkt[SECURE_INPUT_HEADER_LEN..SECURE_INPUT_HEADER_LEN + len],
+            &aad,
+            seq,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(seq, "Nack 密文认证失败: {}", e);
+                return None;
+            }
+        };
+        match serde_json::from_slice::<InputEvent>(&json) {
+            Ok(InputEvent::Nack { seq: nack_seq }) => {
+                self.last_seq = Some(seq);
+                Some(nack_seq)
+            }
+            Ok(_) => None, // 方向约定：本流只承载 Nack
+            Err(e) => {
+                tracing::warn!("Nack 反序列化失败: {e}");
+                None
+            }
+        }
+    }
+
+    /// 阻塞接收一条 Nack（需 `bind` 创建；detached 模式下由分发循环驱动）。
+    /// 读超时返回 Ok(None)。
+    pub fn recv(&mut self) -> Result<Option<u32>> {
+        let mut buf = vec![0u8; 1024];
+        let (n, _) = {
+            let socket = match self.socket.as_ref() {
+                Some(s) => s,
+                None => {
+                    return Err(HermitixError::Protocol(
+                        "detached Nack 接收器无 socket，请用 feed_packet".into(),
+                    ));
+                }
+            };
+            match socket.recv_from(&mut buf) {
+                Ok(v) => v,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(HermitixError::Network(format!("接收 Nack 失败: {e}"))),
             }
         };
         Ok(self.feed_packet(&buf[..n]))

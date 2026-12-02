@@ -2,7 +2,7 @@
 //! 基于 enigo 0.6，Windows 用 SendInput，Linux 用 XTest/Wayland，macOS 用 CGEvent。
 
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
-use hermitix_core::{HermitixError, InputEvent, Result};
+use hermitix_core::{HermitixError, InputEvent, Mods, Phase, Result};
 
 /// 输入注入器（持有系统输入上下文，须在主线程/有权限环境创建）。
 pub struct Injector {
@@ -81,6 +81,26 @@ impl Injector {
                     .key(k, dir)
                     .map_err(|e| HermitixError::Input(format!("按键注入失败: {e}")))?;
             }
+            InputEvent::Chord { mods, key, phase } => {
+                // 组合执行（按键映射 P1）：未知键名在展开操作序列时即失败，
+                // 上层（主机输入环）捕获 InvalidArgument 回 Nack{seq}。
+                let k = match key {
+                    Some(name) => Some(key_from_name(name).ok_or_else(|| {
+                        HermitixError::InvalidArgument(format!("未知键名: {name}"))
+                    })?),
+                    None => None,
+                };
+                let ops = chord_ops(*mods, k, *phase);
+                self.run_chord_ops(&ops)?;
+            }
+            // Nack 是主机→客户端回执，永远不会出现在注入方向；防御性忽略。
+            InputEvent::Nack { seq } => {
+                tracing::debug!(seq, "收到 Nack（注入方向不应出现，忽略）");
+            }
+            // 触摸注入策略表（R3 单指/双指/长按）随触摸屏特性落地；先显式不注入。
+            InputEvent::Touch { id, phase, .. } => {
+                tracing::debug!(id, ?phase, "触摸事件暂未接入注入策略表（R3 待实现），忽略");
+            }
         }
         Ok(())
     }
@@ -90,6 +110,42 @@ impl Injector {
         self.last_mouse
     }
 
+    /// 执行组合操作序列（组合原子原则：任一步失败，对已按下未释放的键
+    /// 逆序尽力释放，不向系统残留持键，然后把首个错误上抛给调用方回 Nack）。
+    fn run_chord_ops(&mut self, ops: &[KeyOp]) -> Result<()> {
+        let mut held: Vec<(Key, Direction)> = Vec::new();
+        let mut first_err: Option<HermitixError> = None;
+        for op in ops {
+            let (k, dir) = match op {
+                KeyOp::Press(k) => (*k, Direction::Press),
+                KeyOp::Release(k) => (*k, Direction::Release),
+            };
+            match self.enigo.key(k, dir) {
+                Ok(()) => {
+                    if dir == Direction::Press {
+                        held.push((k, dir));
+                    } else {
+                        held.retain(|(hk, _)| *hk != k);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(HermitixError::Input(format!("组合注入失败: {e}")));
+                    }
+                    break; // 失败即停
+                }
+            }
+        }
+        // 尽力释放残留持键（含失败前已按下的 key 与修饰）。
+        for (k, _) in held.iter().rev() {
+            let _ = self.enigo.key(*k, Direction::Release);
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     /// 屏幕尺寸（enigo main_display 探测，回退 1920x1080）。
     pub fn screen_size(&self) -> (u32, u32) {
         let size = self.enigo.main_display();
@@ -97,6 +153,58 @@ impl Injector {
             Ok((w, h)) => (w.max(0) as u32, h.max(0) as u32),
             Err(_) => (1920, 1080),
         }
+    }
+}
+
+/// 组合 → 有序注入操作序列（按键映射 P1 纯函数，单测锁定时序）：
+/// 修饰按固定序 CTRL→ALT→SHIFT→WIN 按下（Q1 跨平台稳定），逆序释放。
+/// - Tap：mods 按下 → key 按下+释放 → mods 逆序释放（原子序列）；
+/// - Down：mods 按下 + key 按下（修饰保持，供持钥语义）；
+/// - Up：key 释放 + mods 逆序释放。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyOp {
+    Press(Key),
+    Release(Key),
+}
+
+fn chord_ops(mods: Mods, key: Option<Key>, phase: Phase) -> Vec<KeyOp> {
+    let mut ops = Vec::new();
+    // Up 相位只释放不按下；Down/Tap 按固定序按下修饰。
+    if phase != Phase::Up {
+        for m in mods.press_sequence() {
+            ops.push(KeyOp::Press(mod_key(m)));
+        }
+    }
+    if let Some(k) = key {
+        ops.push(match phase {
+            Phase::Up => KeyOp::Release(k),
+            Phase::Down | Phase::Tap => KeyOp::Press(k),
+        });
+    }
+    if phase == Phase::Tap {
+        if let Some(k) = key {
+            ops.push(KeyOp::Release(k));
+        }
+    }
+    // Down 相位修饰保持按下（持钥语义）；Tap/Up 逆序释放。
+    if phase != Phase::Down {
+        for m in mods.release_sequence() {
+            ops.push(KeyOp::Release(mod_key(m)));
+        }
+    }
+    ops
+}
+
+/// 单个修饰位 → enigo Key（press_sequence 只产出单位掩码）。
+fn mod_key(m: Mods) -> Key {
+    if m.contains(Mods::CTRL) {
+        Key::Control
+    } else if m.contains(Mods::ALT) {
+        Key::Alt
+    } else if m.contains(Mods::SHIFT) {
+        Key::Shift
+    } else {
+        Key::Meta
     }
 }
 
@@ -293,5 +401,73 @@ mod tests {
         for name in ["", "f0", "f13", "kp_10", "page_up", "enter "] {
             assert_eq!(key_from_name(name), None, "键名: {name}");
         }
+    }
+
+    use hermitix_core::Mods as M;
+
+    /// Tap = 原子序列：修饰按下序 → key 按下+释放 → 修饰逆序释放。
+    #[test]
+    fn chord_ops_tap_full_sequence() {
+        let ops = chord_ops(M::CTRL.union(Mods::ALT), Some(Key::F1), Phase::Tap);
+        assert_eq!(
+            ops,
+            vec![
+                KeyOp::Press(Key::Control),
+                KeyOp::Press(Key::Alt),
+                KeyOp::Press(Key::F1),
+                KeyOp::Release(Key::F1),
+                KeyOp::Release(Key::Alt),
+                KeyOp::Release(Key::Control),
+            ]
+        );
+    }
+
+    /// 裸修饰（key=None）Down/Up = 持/放，修饰时序对称。
+    #[test]
+    fn chord_ops_bare_modifier_hold() {
+        let down = chord_ops(Mods::SHIFT, None, Phase::Down);
+        assert_eq!(down, vec![KeyOp::Press(Key::Shift)]);
+        let up = chord_ops(Mods::SHIFT, None, Phase::Up);
+        assert_eq!(up, vec![KeyOp::Release(Key::Shift)]);
+    }
+
+    /// 空 Tap（mods 与 key 均空）= 无操作；空修饰 Down = 仅按键。
+    #[test]
+    fn chord_ops_empty_cases() {
+        assert!(chord_ops(Mods::default(), None, Phase::Tap).is_empty());
+        assert_eq!(
+            chord_ops(Mods::default(), Some(Key::A), Phase::Down),
+            vec![KeyOp::Press(Key::A)]
+        );
+        assert_eq!(
+            chord_ops(Mods::default(), Some(Key::A), Phase::Up),
+            vec![KeyOp::Release(Key::A)]
+        );
+    }
+
+    /// 四修饰全按：按下序 CTRL→ALT→SHIFT→WIN，释放严格逆序。
+    #[test]
+    fn chord_ops_full_mods_reverse_release() {
+        let all = M::CTRL.union(M::ALT).union(M::SHIFT).union(M::WIN);
+        let ops = chord_ops(all, None, Phase::Down);
+        assert_eq!(
+            ops,
+            vec![
+                KeyOp::Press(Key::Control),
+                KeyOp::Press(Key::Alt),
+                KeyOp::Press(Key::Shift),
+                KeyOp::Press(Key::Meta),
+            ]
+        );
+        let ops = chord_ops(all, None, Phase::Up);
+        assert_eq!(
+            ops,
+            vec![
+                KeyOp::Release(Key::Meta),
+                KeyOp::Release(Key::Shift),
+                KeyOp::Release(Key::Alt),
+                KeyOp::Release(Key::Control),
+            ]
+        );
     }
 }

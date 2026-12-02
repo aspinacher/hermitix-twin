@@ -1,5 +1,6 @@
 //! 共享领域模型：角色、设备、输入事件。
 
+use crate::consts::FRAME_META_MAGIC;
 use serde::{Deserialize, Serialize};
 
 /// 运行角色。iOS/鸿蒙强制 Client，桌面/Android 可 Dual。
@@ -42,6 +43,71 @@ pub struct DeviceInfo {
     pub last_seen: u64,
 }
 
+/// 修饰键位掩码（按键映射 D1，协议 v2）：线上为 1 字节位掩码。
+/// 位序与按下顺序一致（CTRL→ALT→SHIFT→WIN），新增位只能追加。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Mods(u8);
+
+impl Mods {
+    pub const CTRL: Mods = Mods(0x01);
+    pub const ALT: Mods = Mods(0x02);
+    pub const SHIFT: Mods = Mods(0x04);
+    pub const WIN: Mods = Mods(0x08);
+
+    /// 全部修饰位（按下顺序 = 位序，执行器按此序按下、逆序释放）。
+    pub const PRESS_ORDER: [Mods; 4] = [Mods::CTRL, Mods::ALT, Mods::SHIFT, Mods::WIN];
+
+    pub const fn bits(self) -> u8 { self.0 }
+    pub const fn is_empty(self) -> bool { self.0 == 0 }
+    pub const fn contains(self, other: Mods) -> bool { self.0 & other.0 == other.0 }
+    pub const fn union(self, other: Mods) -> Mods { Mods(self.0 | other.0) }
+    pub const fn difference(self, other: Mods) -> Mods { Mods(self.0 & !other.0) }
+
+    /// 本掩码内的修饰位，按按下顺序展开（执行器用）。
+    pub fn press_sequence(self) -> impl Iterator<Item = Mods> {
+        Self::PRESS_ORDER.into_iter().filter(move |m| self.contains(*m))
+    }
+
+    /// 释放顺序 = 按下顺序的逆序（Q1 跨平台稳定修饰时序）。
+    pub fn release_sequence(self) -> impl Iterator<Item = Mods> {
+        Self::PRESS_ORDER.into_iter().filter(move |m| self.contains(*m)).rev()
+    }
+
+    /// 中文展示名（UI/日志直出），如 "Ctrl+Alt"；空集返回 "无"。
+    pub fn label(self) -> String {
+        if self.is_empty() {
+            return "无".into();
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        if self.contains(Self::CTRL) { parts.push("Ctrl"); }
+        if self.contains(Self::ALT) { parts.push("Alt"); }
+        if self.contains(Self::SHIFT) { parts.push("Shift"); }
+        if self.contains(Self::WIN) { parts.push("Win"); }
+        parts.join("+")
+    }
+}
+
+/// 组合事件相位（按键映射 D1，协议 v2）：Tap = 主机侧一次完整按键序列
+/// （按下修饰 → 按下并释放键 → 逆序释放修饰，原子执行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Down,
+    Up,
+    Tap,
+}
+
+/// 触摸相位（R3，协议 v2）：单指/双指手势采集的 Down/Move/Up。
+/// 与组合的 [`Phase`] 分开定义——触摸没有 Tap 语义，组合没有 Move 语义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+}
+
 /// 输入事件（Client 采集 → 回传 → Host 注入）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
@@ -52,9 +118,34 @@ pub enum InputEvent {
     /// 鼠标滚轮：dx/dy 为格数。
     Scroll { dx: i32, dy: i32 },
     /// 键盘按键：key 为键名字符串，down=true 按下。
+    /// 协议 v2 起，带修饰的按键优先走 [`InputEvent::Chord`]；本变体保留
+    /// 用于无修饰直通（两形态等价转换见 [`InputEvent::chord_from_key`]）。
     Key { key: String, down: bool },
+    /// 键盘组合（按键映射 D1，协议 v2）：修饰位掩码 + 可选键名 + 相位。
+    /// key=None 表示裸修饰持/放事件（keymap 把修饰键当按住用）。
+    /// 旧端收到本变体反序列化失败按丢包处理（不崩溃）；协商版本 < 2
+    /// 时新端显式降级、不发送。
+    Chord { mods: Mods, key: Option<String>, phase: Phase },
+    /// 主机→客户端回执（Q5，协议 v2）：该 seq 号的输入事件不可执行
+    /// （未知键名/不支持组合），客户端以此弹 3 秒非模态提示。
+    Nack { seq: u32 },
+    /// 触摸事件（R3，协议 v2）：归一化坐标与鼠标同基准，pressure 0.0-1.0。
+    /// id 为触点序号（单指/双指手势由客户端采集层区分）。
+    Touch { id: u32, phase: TouchPhase, nx: f32, ny: f32, pressure: f32 },
     /// 保活心跳（客户端每 2s 发送；注入器忽略，仅用于主机对端存活检测）。
     Keepalive,
+}
+
+impl InputEvent {
+    /// 既有 `Key` 事件的等价 Chord 形态（D1：Key ≡ Chord{空修饰, Some(key), Down/Up}）。
+    /// 序列化互转由协议层单测保证。
+    pub fn chord_from_key(key: &str, down: bool) -> InputEvent {
+        InputEvent::Chord {
+            mods: Mods::default(),
+            key: Some(key.to_string()),
+            phase: if down { Phase::Down } else { Phase::Up },
+        }
+    }
 }
 
 /// 主机凭证（M4-C 凭证登录，Moonlight/Sunshine 式）：
@@ -277,4 +368,208 @@ pub fn unpack_payload(payload: &[u8]) -> Option<(MediaKind, &[u8])> {
     if payload.is_empty() { return None; }
     let kind = MediaKind::from_byte(payload[0])?;
     Some((kind, &payload[1..]))
+}
+
+/// 色彩深度（R1 HDR，协议 v2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorDepth {
+    /// 8bit SDR（现状全链）。
+    #[default]
+    Sdr8,
+    /// 10bit HDR10（PQ 传输函数）。
+    Hdr10,
+}
+
+/// 色彩空间（R1 HDR，协议 v2）：SDR = sRGB，HDR = BT.2020 色域 + PQ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorSpace {
+    #[default]
+    Srgb,
+    Bt2020Pq,
+}
+
+/// 视频帧元数据（R1 HDR / R6 显示槽位，协议 v2 可选尾随段）：
+/// 位深/色彩空间/峰值亮度 + 显示槽位。协商版本 < 2 的端不附加也不解析。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameMeta {
+    /// 色彩深度。
+    pub color_depth: ColorDepth,
+    /// 色彩空间。
+    pub color_space: ColorSpace,
+    /// 显示槽位（R6 扩展多路同推时的屏序；单屏恒 0）。
+    pub display_slot: u8,
+    /// 峰值亮度（尼特，HDR mastering display 上限；SDR None）。
+    pub max_luminance_nits: Option<u32>,
+}
+
+impl Default for FrameMeta {
+    fn default() -> Self {
+        Self {
+            color_depth: ColorDepth::Sdr8,
+            color_space: ColorSpace::Srgb,
+            display_slot: 0,
+            max_luminance_nits: None,
+        }
+    }
+}
+
+impl FrameMeta {
+    /// SDR 默认元数据（单屏 8bit，现行为的显式描述）。
+    pub fn sdr(slot: u8) -> Self {
+        Self { display_slot: slot, ..Self::default() }
+    }
+}
+
+/// 把 FrameMeta 作为尾随段附加到视频载荷（尾注布局，便于从帧尾 O(1) 探测）：
+/// `载荷 | meta JSON | HXFM(4) | json_len(2 BE)`。
+/// 仅协商版本 ≥ 2 的端调用；旧端载荷保持纯 `tag_payload` 形态。
+pub fn append_frame_meta(payload: &[u8], meta: &FrameMeta) -> Vec<u8> {
+    let json = serde_json::to_vec(meta).unwrap_or_default();
+    let mut out = Vec::with_capacity(payload.len() + FRAME_META_MAGIC.len() + 2 + json.len());
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&FRAME_META_MAGIC);
+    out.extend_from_slice(&(json.len() as u16).to_be_bytes());
+    out
+}
+
+/// 从视频载荷拆出尾随 FrameMeta：返回 (剥离后的载荷, meta)。
+/// 无合法尾随段（旧端载荷/魔数不符/JSON 不可解析）返回 None，载荷原样可用。
+pub fn strip_frame_meta(payload: &[u8]) -> Option<(&[u8], FrameMeta)> {
+    const TAIL_MIN: usize = FRAME_META_MAGIC.len() + 2; // 魔数 + len
+    if payload.len() < TAIL_MIN {
+        return None;
+    }
+    let json_len = u16::from_be_bytes([payload[payload.len() - 2], payload[payload.len() - 1]]) as usize;
+    if json_len == 0 || payload.len() < TAIL_MIN + json_len {
+        return None;
+    }
+    // 尾注布局：media | json | MAGIC(4) | len(2) —— 魔数固定在 len-6。
+    let magic_start = payload.len() - TAIL_MIN;
+    if json_len > magic_start || payload[magic_start..magic_start + 4] != FRAME_META_MAGIC {
+        return None;
+    }
+    let json = &payload[magic_start - json_len..magic_start];
+    let media = &payload[..magic_start - json_len];
+    let meta: FrameMeta = serde_json::from_slice(json).ok()?;
+    Some((media, meta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consts::{negotiate_version, PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY};
+
+    /// Chord 序列化往返：修饰位、裸修饰（key=None）、Tap 相位无损。
+    #[test]
+    fn chord_roundtrip() {
+        let ev = InputEvent::Chord {
+            mods: Mods::CTRL.union(Mods::ALT),
+            key: Some("KeyF1".into()),
+            phase: Phase::Tap,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        let back: InputEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ev);
+        // 裸修饰事件（key=None，持/放）
+        let bare = InputEvent::Chord { mods: Mods::SHIFT, key: None, phase: Phase::Down };
+        let back: InputEvent = serde_json::from_str(&serde_json::to_string(&bare).unwrap()).unwrap();
+        assert_eq!(back, bare);
+    }
+
+    /// Key ≡ Chord 等价转换（D1）：既有 Key 事件可无损映射为空修饰 Chord。
+    #[test]
+    fn key_chord_equivalence() {
+        for (key, down) in [("a", true), ("F5", false), ("kp_1", true)] {
+            let k = InputEvent::Key { key: key.into(), down };
+            let c = InputEvent::chord_from_key(key, down);
+            match (&k, &c) {
+                (InputEvent::Key { key: k1, down: d1 }, InputEvent::Chord { mods, key: k2, phase }) => {
+                    assert_eq!(k1, k2.as_deref().unwrap());
+                    assert!(mods.is_empty());
+                    assert_eq!(*d1, *phase == Phase::Down);
+                }
+                _ => panic!("形态不符"),
+            }
+        }
+    }
+
+    /// Touch 事件序列化往返（R3）：指 id、相位、归一化坐标、压感。
+    #[test]
+    fn touch_roundtrip() {
+        let ev = InputEvent::Touch { id: 2, phase: TouchPhase::Move, nx: 0.5, ny: 0.25, pressure: 0.75 };
+        let back: InputEvent = serde_json::from_str(&serde_json::to_string(&ev).unwrap()).unwrap();
+        assert_eq!(back, ev);
+    }
+
+    /// 旧端兼容：反序列化旧 JSON 仍成功（新变体不破坏旧变体）。
+    #[test]
+    fn legacy_variants_still_deserialize() {
+        let ev: InputEvent = serde_json::from_str(r#"{"Key":{"key":"a","down":true}}"#).unwrap();
+        assert_eq!(ev, InputEvent::Key { key: "a".into(), down: true });
+    }
+
+    /// 修饰位掩码：并/差/包含与按下-释放顺序（CTRL→ALT→SHIFT→WIN）。
+    #[test]
+    fn mods_bitops_and_sequence() {
+        let m = Mods::CTRL.union(Mods::WIN).union(Mods::SHIFT);
+        assert!(m.contains(Mods::WIN) && m.contains(Mods::CTRL) && !m.contains(Mods::ALT));
+        let seq: Vec<Mods> = m.press_sequence().collect();
+        assert_eq!(seq, vec![Mods::CTRL, Mods::SHIFT, Mods::WIN]);
+        let rel: Vec<Mods> = m.release_sequence().collect();
+        assert_eq!(rel, vec![Mods::WIN, Mods::SHIFT, Mods::CTRL]);
+        assert_eq!(m.difference(Mods::WIN), Mods::CTRL.union(Mods::SHIFT));
+        assert_eq!(Mods::CTRL.label(), "Ctrl");
+        assert_eq!(Mods::default().label(), "无");
+    }
+
+    /// FrameMeta 尾随段附加/剥离往返，且剥离后 unpack_payload 语义不变。
+    #[test]
+    fn frame_meta_append_strip_roundtrip() {
+        let hdr = [1u8, 2, 3, 4];
+        let payload = tag_payload(MediaKind::H264, &hdr);
+        let meta = FrameMeta {
+            color_depth: ColorDepth::Hdr10,
+            color_space: ColorSpace::Bt2020Pq,
+            display_slot: 1,
+            max_luminance_nits: Some(1000),
+        };
+        let with_meta = append_frame_meta(&payload, &meta);
+        let (stripped, got) = strip_frame_meta(&with_meta).unwrap();
+        assert_eq!(stripped, payload);
+        assert_eq!(got, meta);
+        let (kind, data) = unpack_payload(stripped).unwrap();
+        assert_eq!(kind, MediaKind::H264);
+        assert_eq!(data, hdr);
+    }
+
+    /// 无尾随段/坏尾随段 → strip 返回 None（旧端载荷原样可用）。
+    #[test]
+    fn frame_meta_strip_rejects_invalid() {
+        let payload = tag_payload(MediaKind::Jpeg, b"jpeg");
+        assert!(strip_frame_meta(&payload).is_none());
+        // 坏 JSON（尾注布局：json 在前，魔数 + len 收尾）
+        let mut bad = payload.clone();
+        bad.extend_from_slice(b"{}");
+        bad.extend_from_slice(&FRAME_META_MAGIC);
+        bad.extend_from_slice(&2u16.to_be_bytes());
+        assert!(strip_frame_meta(&bad).is_none());
+        // json_len = 0
+        let mut zero = payload.clone();
+        zero.extend_from_slice(&FRAME_META_MAGIC);
+        zero.extend_from_slice(&0u16.to_be_bytes());
+        assert!(strip_frame_meta(&zero).is_none());
+    }
+
+    /// 版本协商：取小、0 视为无效回落 LEGACY、高版本按本端能力降级。
+    #[test]
+    fn version_negotiation() {
+        assert_eq!(negotiate_version(PROTOCOL_VERSION, PROTOCOL_VERSION), PROTOCOL_VERSION);
+        assert_eq!(negotiate_version(PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY), PROTOCOL_VERSION_LEGACY);
+        assert_eq!(negotiate_version(PROTOCOL_VERSION, 0), PROTOCOL_VERSION_LEGACY);
+        assert_eq!(negotiate_version(PROTOCOL_VERSION, 9), PROTOCOL_VERSION);
+        assert_eq!(negotiate_version(PROTOCOL_VERSION_LEGACY, PROTOCOL_VERSION), PROTOCOL_VERSION_LEGACY);
+    }
 }

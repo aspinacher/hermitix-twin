@@ -37,7 +37,10 @@ pub use trust::{TrustCheck, TrustLevel, TrustStore, TrustedDevice};
 pub(crate) static TEST_DATA_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 use hermitix_crypto::{AeadContext, CipherKind};
-use hermitix_core::{HermitixError, Result, FRAME_MAGIC};
+use hermitix_core::{
+    negotiate_version, HermitixError, Result, FRAME_MAGIC, PROTOCOL_VERSION,
+    PROTOCOL_VERSION_LEGACY,
+};
 use hermitix_crypto::{
     derive_session_keys, derive_session_keys_trusted, random_salt, SessionKeys,
 };
@@ -62,6 +65,8 @@ const ACK_LEN: usize = 4 + 1 + 32 + 4;
 const ACK_STATE_LEN: usize = ACK_LEN + 1;
 /// ACK + v0.4.3 尾部 flags 字节（新 Host 总是发这个长度；旧客户端按 42 字节解析）。
 const ACK_FLAGS_LEN: usize = ACK_STATE_LEN + 1;
+/// ACK + v0.6 尾部协议版本字节（新 Host 总是发这个长度；旧客户端忽略）。
+const ACK_VERSION_LEN: usize = ACK_FLAGS_LEN + 1;
 /// HELLO flags bit0：客户端请求互信免 PIN 快速通道（权威判定在主机查库）。
 const HELLO_FLAG_TRUST_REQ: u8 = 0x01;
 /// ACK flags bit0：主机确认快速通道（信任库命中 Mutual，按 hxp-v1t/* 派生）。
@@ -118,6 +123,9 @@ pub struct SessionContext {
     pub keys: SessionKeys,
     /// 对端公钥（供信任库校验指纹）。
     pub peer_pubkey: [u8; 32],
+    /// 协商后的线上协议版本（v0.6）：min(本端, 对端)，低版本端显式降级。
+    /// 下游据此门控 Chord/Touch/Nack/FrameMeta 等新结构的发送与解析。
+    pub protocol_version: u8,
 }
 
 impl SessionContext {
@@ -199,6 +207,28 @@ fn parse_ack_flags(buf: &[u8], n: usize) -> u8 {
         0
     } else {
         buf[ACK_STATE_LEN]
+    }
+}
+
+/// 从 ACK 帧解析可选尾部协议版本字节（v0.6）。
+/// `n < ACK_VERSION_LEN`（旧主机）= LEGACY；声称 0 视为无效按 LEGACY。
+fn parse_ack_version(buf: &[u8], n: usize) -> u8 {
+    if n < ACK_VERSION_LEN {
+        PROTOCOL_VERSION_LEGACY
+    } else {
+        let claimed = buf[ACK_FLAGS_LEN];
+        if claimed == 0 { PROTOCOL_VERSION_LEGACY } else { claimed }
+    }
+}
+
+/// 从 HELLO 帧解析可选尾部协议版本字节（v0.6）：flags 位次之后的第 2 个尾字节。
+/// `n <= name_end + 1`（旧客户端：无尾字节或仅有 flags）= LEGACY；声称 0 视为无效。
+fn parse_hello_version(buf: &[u8], n: usize, name_end: usize) -> u8 {
+    if n <= name_end + 1 {
+        PROTOCOL_VERSION_LEGACY
+    } else {
+        let claimed = buf[name_end + 1];
+        if claimed == 0 { PROTOCOL_VERSION_LEGACY } else { claimed }
     }
 }
 
@@ -295,10 +325,11 @@ impl HandshakeInitiator {
         hello.extend_from_slice(&self.salt);
         hello.push(name_bytes.len() as u8);
         hello.extend_from_slice(&name_bytes);
-        // v0.4.3：仅请求快速通道时附尾字节 flags——不请求则帧长与旧版一致。
-        if self.trust_fast {
-            hello.push(HELLO_FLAG_TRUST_REQ);
-        }
+        // v0.4.3：尾字节 flags（bit0=快速通道请求）。
+        // v0.6：再加尾字节协议版本——新客户端恒附两尾字节（flags 恒存在，
+        // 便于主机按位次解析版本）；旧主机多收的 1 字节被安全忽略。
+        hello.push(if self.trust_fast { HELLO_FLAG_TRUST_REQ } else { 0 });
+        hello.push(PROTOCOL_VERSION);
         socket.send_to(&hello, host)
             .map_err(|e| HermitixError::Network(format!("发送 HELLO 失败: {e}")))?;
 
@@ -318,6 +349,8 @@ impl HandshakeInitiator {
         let host_session_state = parse_ack_state(&buf, n);
         // v0.4.3：ACK 尾部可选 flags——主机确认快速通道才置位。
         let fast_path = parse_ack_flags(&buf, n) & ACK_FLAG_TRUST_ACK != 0;
+        // v0.6：ACK 尾部可选协议版本——协商 = min(本端, 主机)，旧主机降级 v1。
+        let negotiated = negotiate_version(PROTOCOL_VERSION, parse_ack_version(&buf, n));
 
         let shared = self.identity.diffie_hellman(host_pub);
         // 密钥路径二选一：信任模式用 hxp-v1t/* 标签（不含 PIN）；否则 PIN 路径。
@@ -328,13 +361,13 @@ impl HandshakeInitiator {
             derive_session_keys(&pin_salt(&self.salt, &self.pin), &shared)
         }
         .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
-        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: host_pub };
+        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: host_pub, protocol_version: negotiated };
 
         if fast_path {
             // 信任模式：一次 AEAD 令牌往返确认双方密钥一致（替代 VERIFY 的
             // 快速通道确认）——fail-fast，全程不接触配对码。
             self.trust_round(socket, &ctx, host)?;
-            tracing::info!(session_id = ?session_id, "握手完成（Client，互信快速通道免配对码）");
+            tracing::info!(session_id = ?session_id, protocol = negotiated, "握手完成（Client，互信快速通道免配对码）");
             return Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path });
         }
 
@@ -516,6 +549,9 @@ impl HandshakeResponder {
         // 旧客户端帧长不变 → 无 flags → 走 PIN 路径，后向兼容）。
         let name_end = HELLO_NAMED_MIN + declared_len;
         let hello_flags = if n > name_end { buf[name_end] } else { 0 };
+        // v0.6：flags 之后可选协议版本字节（新客户端恒附 flags+version 两尾字节；
+        // 旧客户端至多 1 尾字节 → LEGACY）。
+        let negotiated = negotiate_version(PROTOCOL_VERSION, parse_hello_version(&buf, n, name_end));
 
         // 快速通道判定：客户端请求 **且** 本机信任库认这个公钥（Mutual）。
         // 伪造标志无意义——密钥路径由主机选定（§6.2-2）。
@@ -543,11 +579,13 @@ impl HandshakeResponder {
         ack.push(state.to_byte());
         // v0.4.3：再附 flags（确认位）。同样被旧客户端安全忽略。
         ack.push(if fast_path { ACK_FLAG_TRUST_ACK } else { 0 });
+        // v0.6：再附协议版本字节（新客户端按位次协商；旧客户端安全忽略）。
+        ack.push(PROTOCOL_VERSION);
         socket.send_to(&ack, from)
             .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
 
         // 校验往返（PIN 路径）或信任令牌往返（快速通道）——同一把 socket 同一 ctx。
-        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: client_pub };
+        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: client_pub, protocol_version: negotiated };
         let outcome = if fast_path {
             self.trust_round(socket, &ctx)
         } else {
@@ -700,6 +738,46 @@ mod tests {
         let (c, h) = do_handshake("123456", "123456", 49212);
         assert_eq!(c.av_key(), h.av_key());
         assert_eq!(c.input_key(), h.input_key());
+    }
+
+    /// v0.6 版本协商（新↔新）：双端各附版本字节，协商 = min = 当前协议版本。
+    #[test]
+    fn handshake_negotiates_current_protocol_version() {
+        let (c, h) = do_handshake("", "", 49213);
+        assert_eq!(c.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(h.protocol_version, PROTOCOL_VERSION);
+    }
+
+    /// v0.6 HELLO 版本解析：旧客户端（无尾字节 / 仅 flags）= LEGACY；
+    /// 新客户端（flags+version）= 所声称版本；声称 0 视为无效。
+    #[test]
+    fn parse_hello_version_compat() {
+        let mut buf = vec![0u8; 60];
+        let name_end = 54usize;
+        // 旧客户端：恰 1 尾字节 flags（n = name_end+1）
+        buf[name_end] = HELLO_FLAG_TRUST_REQ;
+        assert_eq!(parse_hello_version(&buf, name_end + 1, name_end), PROTOCOL_VERSION_LEGACY);
+        // 旧客户端：无尾字节
+        assert_eq!(parse_hello_version(&buf, name_end, name_end), PROTOCOL_VERSION_LEGACY);
+        // 新客户端：两尾字节 flags+version
+        buf[name_end + 1] = PROTOCOL_VERSION;
+        assert_eq!(parse_hello_version(&buf, name_end + 2, name_end), PROTOCOL_VERSION);
+        // 声称 0 = 无效按 LEGACY
+        buf[name_end + 1] = 0;
+        assert_eq!(parse_hello_version(&buf, name_end + 2, name_end), PROTOCOL_VERSION_LEGACY);
+    }
+
+    /// v0.6 ACK 版本解析：旧主机（43 字节）= LEGACY；新主机（44 字节）= 所声称版本。
+    #[test]
+    fn parse_ack_version_compat() {
+        let mut buf = vec![0u8; 48];
+        assert_eq!(parse_ack_version(&buf, ACK_LEN), PROTOCOL_VERSION_LEGACY);
+        assert_eq!(parse_ack_version(&buf, ACK_STATE_LEN), PROTOCOL_VERSION_LEGACY);
+        assert_eq!(parse_ack_version(&buf, ACK_FLAGS_LEN), PROTOCOL_VERSION_LEGACY);
+        buf[ACK_FLAGS_LEN] = PROTOCOL_VERSION;
+        assert_eq!(parse_ack_version(&buf, ACK_VERSION_LEN), PROTOCOL_VERSION);
+        buf[ACK_FLAGS_LEN] = 0;
+        assert_eq!(parse_ack_version(&buf, ACK_VERSION_LEN), PROTOCOL_VERSION_LEGACY);
     }
 
     // 注：原 wrong_pin_derives_different_keys（仅比较密钥不同）已被

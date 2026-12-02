@@ -9,11 +9,14 @@ pub mod paths;
 
 pub use config::{clamp_update_interval_min, CaptureBackend, Config, ThemeChoice};
 pub use consts::{
-    CHUNK_PAYLOAD_MAX, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, DEFAULT_PORT, FRAME_HEADER_LEN,
-    FRAME_MAGIC, SECURE_MAGIC, SERVICE_TYPE,
+    negotiate_version, CHUNK_PAYLOAD_MAX, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, DEFAULT_PORT,
+    FRAME_HEADER_LEN, FRAME_MAGIC, PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY, SECURE_MAGIC,
+    SERVICE_TYPE,
 };
 pub use error::{HermitixError, Result};
 pub use model::{
-    DeviceInfo, DisplayInfo, DisplayMode, DisplayReport, FrameHeader, HostCredential, InputEvent,
-    LoginOutcome, LoginReport, MediaKind, RoleMode, TrustedAuth, tag_payload, unpack_payload,
+    append_frame_meta, strip_frame_meta, ColorDepth, ColorSpace, DeviceInfo, DisplayInfo,
+    DisplayMode, DisplayReport, FrameHeader, FrameMeta, HostCredential, InputEvent, LoginOutcome,
+    LoginReport, MediaKind, Mods, Phase, RoleMode, TouchPhase, TrustedAuth, tag_payload,
+    unpack_payload,
 };
