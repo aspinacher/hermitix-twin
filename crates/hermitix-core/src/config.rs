@@ -20,6 +20,33 @@ pub enum CaptureBackend {
     Gpu,
 }
 
+/// 主机视频编码器选择（R4）：
+/// - `Auto`：能力探测——MF H.264（含硬件）优先，不可用回退 JPEG 软编（现状默认链）。
+/// - `H264Hw`：强制 MF H.264 硬编；不可用时上层提示一次并回落 JPEG。
+/// - `JpegSw`：强制 JPEG 软编（逐帧独立、无 GOP；兼容性最好，码率最高）。
+///   该档位主机侧固定走 CPU(GDI)+JPEG 全软链——GPU 管线（DXGI+VP+MF H.264）不适用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoEncoderChoice {
+    #[default]
+    Auto,
+    H264Hw,
+    JpegSw,
+}
+
+/// 客户端视频解码器选择（R4），作用于收到的 H.264 流（JPEG 载荷恒走软解）：
+/// - `Auto`：MF H.264 硬解优先，不可用走显式报错路径（现状默认）。
+/// - `H264Hw`：强制 MF 硬解；不可用时解码器显式报错并提示改回「自动」。
+/// - `Jpeg`：仅 JPEG 软解；收到 H.264 流时显式报错并提示调整配置或主机编码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoDecoderChoice {
+    #[default]
+    Auto,
+    H264Hw,
+    Jpeg,
+}
+
 /// 界面主题（v0.4.8 颜色重构）：设置页主题选择器的持久化值。
 /// 色板数据与运行时物化见 `hermitix-twin/src/theme.rs`（WCAG AA 校准）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -155,6 +182,14 @@ pub struct Config {
     /// 失效（黑屏），既是体验问题也是功能事故；关闭则完全尊重本机电源策略。
     #[serde(default = "default_keep_display_awake")]
     pub keep_display_awake: bool,
+    /// 主机视频编码器选择（R4，v0.6）：默认 Auto=现探测-回退链。
+    /// 选择语义见 `VideoEncoderChoice`；强制档不可用时的回落与提示由运行时负责。
+    #[serde(default)]
+    pub video_encoder: VideoEncoderChoice,
+    /// 客户端视频解码器选择（R4，v0.6）：默认 Auto=按收到的 MediaKind 自动选。
+    /// 选择语义见 `VideoDecoderChoice`。
+    #[serde(default)]
+    pub video_decoder: VideoDecoderChoice,
 }
 
 fn default_audio_enabled() -> bool {
@@ -265,6 +300,8 @@ impl Default for Config {
             theme: ThemeChoice::Auto,
             show_stats: default_show_stats(),
             keep_display_awake: default_keep_display_awake(),
+            video_encoder: VideoEncoderChoice::Auto,
+            video_decoder: VideoDecoderChoice::Auto,
         }
     }
 }
@@ -414,6 +451,26 @@ mod tests {
         let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
         let decoded: Config = serde_json::from_str(legacy).unwrap();
         assert!(decoded.keep_display_awake);
+    }
+
+    #[test]
+    fn video_encoder_decoder_roundtrip_and_legacy_default_auto() {
+        // R4：默认 Auto（= v0.5.x 及以前的探测-回退行为）；显式档位可持久化；
+        // 旧配置 JSON 缺字段 → serde default 补 Auto。
+        assert_eq!(Config::default().video_encoder, VideoEncoderChoice::Auto);
+        assert_eq!(Config::default().video_decoder, VideoDecoderChoice::Auto);
+        let cfg = Config {
+            video_encoder: VideoEncoderChoice::JpegSw,
+            video_decoder: VideoDecoderChoice::H264Hw,
+            ..Default::default()
+        };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.video_encoder, VideoEncoderChoice::JpegSw);
+        assert_eq!(decoded.video_decoder, VideoDecoderChoice::H264Hw);
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.video_encoder, VideoEncoderChoice::Auto);
+        assert_eq!(decoded.video_decoder, VideoDecoderChoice::Auto);
     }
 
     #[test]

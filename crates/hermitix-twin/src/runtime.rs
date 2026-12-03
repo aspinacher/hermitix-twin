@@ -15,12 +15,13 @@ use hermitix_capture::dxgi::DxgiCapturer;
 use hermitix_capture::gpu::GpuConverter;
 use hermitix_core::{
     CaptureBackend, Config, DeviceInfo, DisplayMode, DisplayReport, HermitixError, HostCredential,
-    InputEvent, LoginReport, MediaKind, Result, consts, tag_payload, unpack_payload,
+    InputEvent, LoginReport, MediaKind, Result, VideoDecoderChoice, VideoEncoderChoice, consts,
+    tag_payload, unpack_payload,
 };
 use hermitix_input::Injector;
 #[cfg(windows)]
 use hermitix_media::mf::H264Encoder;
-use hermitix_media::{VideoDecoder, VideoEncoder, auto_decoder, auto_encoder_with_settings};
+use hermitix_media::{VideoDecoder, VideoEncoder, select_decoder, select_encoder};
 use hermitix_session::{
     DeviceIdentity, HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext,
     TrustCheck, TrustStore,
@@ -281,12 +282,16 @@ pub struct StreamStats {
     pub audio_ms: u32,
     /// Client：音频欠载累计次数。
     pub underruns: u64,
+    /// Host：当前生效编码器名（R4「当前生效编码器」实况上报；Client 恒空）。
+    pub encoder: String,
 }
 
 /// 主机采集/编码设置。整个快照替换，避免分辨率与码率热更新时读到半套参数。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoSettings {
     pub capture_backend: CaptureBackend,
+    /// 主机视频编码器档位（R4）：JpegSw 时主机固定走 CPU 全软链（GPU 管线不适用）。
+    pub video_encoder: VideoEncoderChoice,
     pub gpu_adapter: u32,
     /// 捕获显示器索引（0 = 第一块，通常为主显示器；CPU/DXGI 输出共用语义）。
     pub monitor_index: u32,
@@ -304,6 +309,7 @@ impl Default for VideoSettings {
     fn default() -> Self {
         Self {
             capture_backend: CaptureBackend::Cpu,
+            video_encoder: VideoEncoderChoice::Auto,
             gpu_adapter: 0,
             monitor_index: 0,
             // v0.4.0.1：默认流宽 1280 → 0（原生分辨率）。1080p/2K/4K 显示器
@@ -322,6 +328,7 @@ impl From<&Config> for VideoSettings {
     fn from(cfg: &Config) -> Self {
         Self {
             capture_backend: cfg.capture_backend,
+            video_encoder: cfg.video_encoder,
             gpu_adapter: cfg.gpu_adapter,
             monitor_index: cfg.capture_monitor,
             stream_width: cfg.stream_width,
@@ -994,6 +1001,8 @@ impl Runtime {
                             ctx,
                             &tx_recv,
                             Some((jitter, audio_on_flag)),
+                            // R4：解码器档位随会话启动读取一次（会话内改设置下次连接生效）。
+                            Config::load().video_decoder,
                         );
                         session_done.store(true, Ordering::Relaxed);
                         for at in audio_handles {
@@ -1463,7 +1472,19 @@ fn run_host_capture(
         // GPU 环境性失败时置真：CPU 路径据此开启后台重试探测。
         let mut gpu_retry = false;
         #[cfg(windows)]
-        if settings.capture_backend == CaptureBackend::Gpu {
+        // R4：JpegSw 档 = GDI 采集 + JPEG 软编全软链——GPU 管线（DXGI+VP+MF H.264）
+        // 不适用，即使用户选择了 GPU 后端也改走 CPU，并提示一次（管线重建时重申）。
+        if settings.capture_backend == CaptureBackend::Gpu
+            && settings.video_encoder == VideoEncoderChoice::JpegSw
+        {
+            let _ = tx.send_blocking(UiMessage::Status(
+                "编码器为「强制 JPEG 软编」：GPU 管线（DXGI + H.264 硬编）不适用，本会话走 CPU(GDI) 采集——需要 GPU 管线请把编码器改回「自动」或「强制 H.264 硬编」".into(),
+            ));
+        }
+        #[cfg(windows)]
+        if settings.capture_backend == CaptureBackend::Gpu
+            && settings.video_encoder != VideoEncoderChoice::JpegSw
+        {
             // 远程会话（RDP 等）下 DXGI Desktop Duplication 不可用：现场实测两种形态
             // ——初始化即失败（0x8000FFFF 灾难性故障），或初始化成功但持续输出
             // 纯色帧（远程客户端最小化/冻屏时合成器只给纯色，且**不报错**）。
@@ -1553,8 +1574,21 @@ fn host_cpu_loop(
     gpu_retry: bool,
 ) -> Result<CaptureFlow> {
     let mut capturer = Capturer::new_for(settings.quality, settings.monitor_index)?;
-    let mut encoder =
-        auto_encoder_with_settings(settings.quality, settings.fps, settings.bitrate_kbps);
+    // R4：按档位选择编码器；强制硬编不可用 → 提示一次并回落 JPEG（失败回退矩阵）。
+    let mut encoder = match select_encoder(
+        settings.video_encoder,
+        settings.quality,
+        settings.fps,
+        settings.bitrate_kbps,
+    ) {
+        Ok(enc) => enc,
+        Err(e) => {
+            let _ = tx.send_blocking(UiMessage::Status(format!(
+                "所选编码器不可用（{e}），本会话回落 JPEG 兼容编码"
+            )));
+            Box::new(hermitix_media::encoder::JpegEncoder::new(settings.quality))
+        }
+    };
     encoder.set_keyframe_interval(keyframe_interval_frames(
         settings.keyframe_secs,
         settings.fps,
@@ -1563,7 +1597,7 @@ fn host_cpu_loop(
     let mut encoder_has_output = false;
     let mut sender = SecureFrameSender::shared(socket, ctx);
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
-    let mut ticker = HostTicker::new();
+    let mut ticker = HostTicker::new(encoder.name());
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let _ = tx.send_blocking(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，编码器 {}（能力: {}；会话环境: {}）",
@@ -1770,7 +1804,7 @@ fn host_gpu_loop(
 ) -> Result<CaptureFlow> {
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
     let mut sender = SecureFrameSender::shared(socket, ctx);
-    let mut ticker = HostTicker::new();
+    let mut ticker = HostTicker::new(pipe.encoder.name());
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let path = if pipe.texture {
         "GPU 纹理直送"
@@ -1955,11 +1989,24 @@ fn host_gpu_loop(
                     if standby.is_none() {
                         match Capturer::new_for(settings.quality, settings.monitor_index) {
                             Ok(cap) => {
-                                let mut enc = auto_encoder_with_settings(
+                                // R4：保活帧编码器同样按档位选择；强制硬编不可用
+                                // 时保活帧是尽力而为路径，仅记日志回落 JPEG。
+                                let mut enc = match select_encoder(
+                                    settings.video_encoder,
                                     settings.quality,
                                     settings.fps,
                                     settings.bitrate_kbps,
-                                );
+                                ) {
+                                    Ok(enc) => enc,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "静止期保活帧：所选编码器不可用（{e}），保活帧改用 JPEG"
+                                        );
+                                        Box::new(hermitix_media::encoder::JpegEncoder::new(
+                                            settings.quality,
+                                        ))
+                                    }
+                                };
                                 enc.set_keyframe_interval(keyframe_interval_frames(
                                     settings.keyframe_secs,
                                     settings.fps,
@@ -2134,20 +2181,23 @@ fn capture_cpu_frame(
 
 /// Host 侧每秒统计上报器（GPU/CPU 路径共用）：攒帧数/字节/分片数，每秒一次
 /// Stats + Status 上报（发送失败静默——UI 通道关闭时不应影响管线）。
+/// `encoder` = 当前生效编码器名（R4 设置页「当前生效编码器」实况的数据源）。
 struct HostTicker {
     frames: u64,
     bytes: u64,
     chunks: u64,
     last: Instant,
+    encoder: String,
 }
 
 impl HostTicker {
-    fn new() -> Self {
+    fn new(encoder: String) -> Self {
         Self {
             frames: 0,
             bytes: 0,
             chunks: 0,
             last: Instant::now(),
+            encoder,
         }
     }
 
@@ -2172,6 +2222,7 @@ impl HostTicker {
             fps: self.frames as f64 / secs,
             mbps: self.bytes as f64 * 8.0 / secs / 1e6,
             chunks: self.chunks,
+            encoder: self.encoder.clone(),
             ..Default::default()
         }));
         // 诊断行走 HostTick 而非 Status：UI 只写日志面板，不刷状态行摘要。
@@ -2211,6 +2262,7 @@ fn run_client_frames(
     ctx: SessionContext,
     tx: &async_channel::Sender<UiMessage>,
     jitter: Option<(Arc<Mutex<AudioJitterBuffer>>, Arc<AtomicBool>)>,
+    decoder_choice: VideoDecoderChoice,
 ) -> Result<()> {
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
     let mut audio_rx = jitter.as_ref().map(|_| SecureAudioReceiver::detached(ctx.clone()));
@@ -2343,7 +2395,8 @@ fn run_client_frames(
                 MediaKind::H264 => &mut h264_dec,
             };
             if slot.is_none() {
-                *slot = Some(auto_decoder(kind));
+                // R4：按配置档位选择解码器（JPEG 载荷恒软解；档位只约束 H.264 路径）。
+                *slot = Some(select_decoder(decoder_choice, kind));
             }
             if let Some(dec) = slot.as_mut() {
                 // 首帧时上报解码器（编码器指示，统计面板常驻信息）。
@@ -2384,6 +2437,7 @@ fn run_client_frames(
                                 lost,
                                 audio_ms,
                                 underruns,
+                                encoder: String::new(),
                             }));
                             last_stat = Instant::now();
                             frames = 0;
@@ -3301,6 +3355,7 @@ mod tests {
         // 同一个 Client 不重建、不重新握手；主机热应用精确分辨率/fps/码率。
         host.set_video_settings(VideoSettings {
             capture_backend: CaptureBackend::Cpu,
+            video_encoder: VideoEncoderChoice::Auto,
             gpu_adapter: 0,
             monitor_index: 0,
             stream_width: 640,

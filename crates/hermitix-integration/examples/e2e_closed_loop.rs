@@ -19,7 +19,8 @@
 use hermitix_capture::Capturer;
 use hermitix_core::{tag_payload, unpack_payload, InputEvent, MediaKind};
 use hermitix_core::consts::DEFAULT_PORT;
-use hermitix_media::{auto_decoder, auto_encoder, encoder_capabilities, VideoDecoder};
+use hermitix_core::VideoDecoderChoice;
+use hermitix_media::{auto_encoder, encoder_capabilities, select_decoder, VideoDecoder};
 use hermitix_session::{HandshakeInitiator, HandshakeResponder};
 use hermitix_transport::secure::{
     stream_kind, SecureFrameReceiver, SecureFrameSender, SecureInputReceiver,
@@ -256,7 +257,7 @@ fn main() {
         if let Some((fid, payload)) = video_rx.feed_packet(&buf[..n]) {
             let (kind, data) = unpack_payload(&payload).expect("视频载荷缺 MediaKind 标签");
             if kind_seen != Some(kind) {
-                dec = Some(auto_decoder(kind));
+                dec = Some(select_decoder(VideoDecoderChoice::Auto, kind));
                 kind_seen = Some(kind);
                 println!("[Client] 载荷类型 {:?} → 解码器 {}", kind, dec.as_ref().unwrap().name());
             }

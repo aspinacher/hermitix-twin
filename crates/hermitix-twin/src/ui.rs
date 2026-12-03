@@ -238,6 +238,8 @@ struct App {
     // ---- 远程协助本机区控件（v0.4.0：原「投屏/副屏」主机页已移除，主机模式收敛于此）----
     /// 主机推流统计行（mono；原主机页控件，现挂远程协助页「本机」卡底部）。
     host_stats: Label,
+    /// 设置页「当前生效编码器」实况行（R4：推流中随每秒统计由运行时上报刷新）。
+    effective_encoder: Label,
 
     // ---- 客户端页控件 ----
     /// mDNS 发现 + 互信设备合并的下拉（远程协助他人：下拉选设备，v0.4.0）。
@@ -723,6 +725,7 @@ pub fn build(app: &Application, config: Config) {
 
         header_status: Label::new(None),
         host_stats: Label::new(None),
+        effective_encoder: Label::new(None),
 
         ra_device_combo: ComboBoxText::new(),
         device_list: ListBox::new(),
@@ -1692,6 +1695,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.ra_host_stop.set_sensitive(false);
         self.ra_host_pin.set_text("");
         self.host_stats.set_text("");
+                // R4：编码器实况行回落提示（推流中会随统计重新上报）。
+                self.effective_encoder.set_text("尚未推流（启动共享后显示）");
         self.page.set(PAGE_RA);
         self.stack.set_visible_child_name(PAGE_RA);
         self.sync_nav_selection();
@@ -2178,6 +2183,8 @@ fn spawn_update_thread(&self) {
                 self.ra_host_status
                     .set_text("共享服务仍在运行，等待下一个连接…");
                 self.host_stats.set_text("");
+                // R4：编码器实况行回落提示（推流中会随统计重新上报）。
+                self.effective_encoder.set_text("尚未推流（启动共享后显示）");
                 // v0.4.0：客户端断开不强行切页（原主机页已移除）——停留在当前页，
                 // 远程协助页本机卡的状态行已同步。
             }
@@ -2306,6 +2313,10 @@ fn spawn_update_thread(&self) {
                 };
                 if s.host {
                     self.host_stats.set_text(&text);
+                    // R4：设置页「当前生效编码器」实况（随每秒统计刷新）。
+                    if !s.encoder.is_empty() {
+                        self.effective_encoder.set_text(&s.encoder);
+                    }
                 } else {
                     self.watch_stats.set_text(&text);
                 }
@@ -4299,6 +4310,40 @@ block_scroll_warp(&interval_combo, &scroll);
     setting_row(&video_box, "采集后端", &backend_combo);
 block_scroll_warp(&backend_combo, &scroll);
 
+    // R4（v0.6）：编码器/解码器档位。默认 Auto = v0.5.x 及以前的探测-回退链；
+    // 强制档的回落与提示由运行时负责（编码器不可用提示一次并回落 JPEG，
+    // JpegSw 档主机固定走 CPU 全软链）。
+    let enc_combo = ComboBoxText::new();
+    enc_combo.append(Some("auto"), "自动（H.264 硬编优先，JPEG 兜底）");
+    enc_combo.append(Some("h264hw"), "强制 H.264 硬编（不可用回落 JPEG）");
+    enc_combo.append(Some("jpegsw"), "强制 JPEG 软编（走 CPU 采集）");
+    enc_combo.set_active_id(Some(match cfg.video_encoder {
+        hermitix_core::VideoEncoderChoice::Auto => "auto",
+        hermitix_core::VideoEncoderChoice::H264Hw => "h264hw",
+        hermitix_core::VideoEncoderChoice::JpegSw => "jpegsw",
+    }));
+    setting_row(&video_box, "视频编码器", &enc_combo);
+block_scroll_warp(&enc_combo, &scroll);
+
+    let dec_combo = ComboBoxText::new();
+    dec_combo.append(Some("auto"), "自动（H.264 硬解优先）");
+    dec_combo.append(Some("h264hw"), "强制 H.264 硬解");
+    dec_combo.append(Some("jpeg"), "仅 JPEG 软解（H.264 流将报错）");
+    dec_combo.set_active_id(Some(match cfg.video_decoder {
+        hermitix_core::VideoDecoderChoice::Auto => "auto",
+        hermitix_core::VideoDecoderChoice::H264Hw => "h264hw",
+        hermitix_core::VideoDecoderChoice::Jpeg => "jpeg",
+    }));
+    setting_row(&video_box, "视频解码器", &dec_combo);
+block_scroll_warp(&dec_combo, &scroll);
+
+    // R4：「当前生效编码器」实况——推流中随每秒统计由运行时上报刷新，
+    // 与静态的「编码器能力探测」互补；停止共享后回落提示文案。
+    app.effective_encoder.set_text("尚未推流（启动共享后显示）");
+    app.effective_encoder.set_css_classes(&["muted"]);
+    app.effective_encoder.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    setting_row(&video_box, "当前生效编码器", &app.effective_encoder);
+
     let monitor_combo = ComboBoxText::new();
     let monitors = monitor_choices();
     if monitors.is_empty() {
@@ -4876,6 +4921,16 @@ block_scroll_warp(&theme_combo, &scroll);
                     Some("gpu") => hermitix_core::CaptureBackend::Gpu,
                     _ => hermitix_core::CaptureBackend::Cpu,
                 };
+                let video_encoder = match enc_combo.active_id().as_deref() {
+                    Some("h264hw") => hermitix_core::VideoEncoderChoice::H264Hw,
+                    Some("jpegsw") => hermitix_core::VideoEncoderChoice::JpegSw,
+                    _ => hermitix_core::VideoEncoderChoice::Auto,
+                };
+                let video_decoder = match dec_combo.active_id().as_deref() {
+                    Some("h264hw") => hermitix_core::VideoDecoderChoice::H264Hw,
+                    Some("jpeg") => hermitix_core::VideoDecoderChoice::Jpeg,
+                    _ => hermitix_core::VideoDecoderChoice::Auto,
+                };
                 let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
                 jitter_val.set_text(&format!("{jitter_ms} ms"));
                 // v0.5.0：检查周期为分钟粒度（id 即分钟数；0 = 仅手动）。钳制交给
@@ -4891,6 +4946,8 @@ let update_interval_min = interval_combo
                         cfg.device_name = format!("hermitix-{}", std::process::id());
                     }
                     cfg.capture_backend = capture_backend;
+                    cfg.video_encoder = video_encoder;
+                    cfg.video_decoder = video_decoder;
                     cfg.gpu_adapter = gpu_adapter;
                     cfg.capture_monitor = capture_monitor;
                     cfg.stream_width = stream_width;

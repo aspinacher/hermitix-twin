@@ -7,7 +7,8 @@
 //! `capture_rgba_scaled(1280)` 的实际推流分辨率一致）。
 
 use hermitix_core::MediaKind;
-use hermitix_media::{auto_decoder, auto_encoder, encoder_capabilities};
+use hermitix_core::VideoDecoderChoice;
+use hermitix_media::{auto_encoder, encoder_capabilities, select_decoder};
 
 fn main() {
     let (w, h) = (1280u32, 720u32);
@@ -17,7 +18,7 @@ fn main() {
     let mut enc = auto_encoder(80);
     println!("选中编码器: {}", enc.name());
 
-    let mut dec = auto_decoder(MediaKind::H264);
+    let mut dec = select_decoder(VideoDecoderChoice::Auto, MediaKind::H264);
     println!("选中解码器: {}", dec.name());
 
     let mut decoded_ok = 0;

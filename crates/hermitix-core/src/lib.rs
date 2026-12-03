@@ -7,7 +7,10 @@ pub mod error;
 pub mod model;
 pub mod paths;
 
-pub use config::{clamp_update_interval_min, CaptureBackend, Config, ThemeChoice};
+pub use config::{
+    clamp_update_interval_min, CaptureBackend, Config, ThemeChoice, VideoDecoderChoice,
+    VideoEncoderChoice,
+};
 pub use consts::{
     negotiate_version, CHUNK_PAYLOAD_MAX, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, DEFAULT_PORT,
     FRAME_HEADER_LEN, FRAME_MAGIC, PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY, SECURE_MAGIC,

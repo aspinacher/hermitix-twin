@@ -12,7 +12,8 @@
 
 use hermitix_core::MediaKind;
 use hermitix_media::annexb::{nal_type, split_nals};
-use hermitix_media::{auto_decoder, auto_encoder};
+use hermitix_core::VideoDecoderChoice;
+use hermitix_media::{auto_encoder, select_decoder};
 
 /// 生成一帧动态测试图（移动亮块 + 帧号标记）。
 fn make_frame(w: u32, h: u32, f: u32, rgba: &mut [u8]) {
@@ -56,7 +57,7 @@ fn main() {
 
     let mut enc = auto_encoder(250); // 小图低码率（u8 范围内）
     println!("编码器: {}", enc.name());
-    let mut dec = auto_decoder(MediaKind::H264);
+    let mut dec = select_decoder(VideoDecoderChoice::Auto, MediaKind::H264);
     println!("解码器: {}", dec.name());
 
     // 1) 先编码全部帧并统计 NAL。
@@ -117,7 +118,7 @@ fn main() {
     // 4) 缓解验证：新解码器预喂 D-1 帧（复用首批帧的虚拟流），再喂真实首帧。
     println!("\n4) 缓解验证（预喂虚拟帧预热解码器）：");
     let d = first_output_at.unwrap_or(2).max(1);
-    let mut dec2 = auto_decoder(MediaKind::H264);
+    let mut dec2 = select_decoder(VideoDecoderChoice::Auto, MediaKind::H264);
     let mut warm_outputs = 0usize;
     // 预喂前 d 帧（虚拟内容：复用序列前几帧的编码数据），逐帧排空。
     for f in 0..d {
@@ -146,7 +147,7 @@ fn main() {
 
     // 5) 对比：不预热的新解码器首帧延迟（重复实验 2 的前几帧）。
     println!("\n5) 对照组（无预热的全新解码器）：");
-    let mut dec3 = auto_decoder(MediaKind::H264);
+    let mut dec3 = select_decoder(VideoDecoderChoice::Auto, MediaKind::H264);
     let t2 = std::time::Instant::now();
     let mut got = false;
     for (f, frame) in frames.iter().enumerate().take(total as usize) {
