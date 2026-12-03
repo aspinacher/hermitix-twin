@@ -8,7 +8,7 @@ pub mod model;
 pub mod paths;
 
 pub use config::{
-    clamp_update_interval_min, CaptureBackend, Config, ThemeChoice, VideoDecoderChoice,
+    clamp_update_interval_min, CaptureBackend, Config, ScreenMode, ThemeChoice, VideoDecoderChoice,
     VideoEncoderChoice,
 };
 pub use consts::{

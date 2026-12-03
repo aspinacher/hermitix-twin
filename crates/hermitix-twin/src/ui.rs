@@ -4344,6 +4344,18 @@ block_scroll_warp(&dec_combo, &scroll);
     app.effective_encoder.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     setting_row(&video_box, "当前生效编码器", &app.effective_encoder);
 
+    // R6 P1（v0.6）：显示模式——应用内推流语义（不改被控端系统显示拓扑）。
+    // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏。
+    let mode_combo = ComboBoxText::new();
+    mode_combo.append(Some("primary_only"), "仅电脑屏幕（恒推主显示器）");
+    mode_combo.append(Some("secondary_only"), "仅第二屏（推下方所选显示器）");
+    mode_combo.set_active_id(Some(match cfg.screen_mode {
+        hermitix_core::ScreenMode::PrimaryOnly => "primary_only",
+        hermitix_core::ScreenMode::SecondaryOnly => "secondary_only",
+    }));
+    setting_row(&video_box, "显示模式（推流源）", &mode_combo);
+block_scroll_warp(&mode_combo, &scroll);
+
     let monitor_combo = ComboBoxText::new();
     let monitors = monitor_choices();
     if monitors.is_empty() {
@@ -4361,6 +4373,17 @@ block_scroll_warp(&dec_combo, &scroll);
     }
     setting_row(&video_box, "采集显示器（主机画面来源）", &monitor_combo);
 block_scroll_warp(&monitor_combo, &scroll);
+
+    // R6 P1 联动：仅电脑屏幕 = 恒推主屏，「采集显示器」不生效（禁用防误配）；
+    // 仅第二屏 = 由该下拉指定推流源。
+    {
+        let mode_c = mode_combo.clone();
+        let mon_c = monitor_combo.clone();
+        mode_combo.connect_changed(move |_| {
+            mon_c.set_sensitive(mode_c.active_id().as_deref() == Some("secondary_only"));
+        });
+        monitor_combo.set_sensitive(mode_combo.active_id().as_deref() == Some("secondary_only"));
+    }
 
     let gpu_combo = ComboBoxText::new();
     let adapters = adapter_choices();
@@ -4931,6 +4954,10 @@ block_scroll_warp(&theme_combo, &scroll);
                     Some("jpeg") => hermitix_core::VideoDecoderChoice::Jpeg,
                     _ => hermitix_core::VideoDecoderChoice::Auto,
                 };
+                let screen_mode = match mode_combo.active_id().as_deref() {
+                    Some("secondary_only") => hermitix_core::ScreenMode::SecondaryOnly,
+                    _ => hermitix_core::ScreenMode::PrimaryOnly,
+                };
                 let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
                 jitter_val.set_text(&format!("{jitter_ms} ms"));
                 // v0.5.0：检查周期为分钟粒度（id 即分钟数；0 = 仅手动）。钳制交给
@@ -4948,6 +4975,7 @@ let update_interval_min = interval_combo
                     cfg.capture_backend = capture_backend;
                     cfg.video_encoder = video_encoder;
                     cfg.video_decoder = video_decoder;
+                    cfg.screen_mode = screen_mode;
                     cfg.gpu_adapter = gpu_adapter;
                     cfg.capture_monitor = capture_monitor;
                     cfg.stream_width = stream_width;

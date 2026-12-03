@@ -15,8 +15,8 @@ use hermitix_capture::dxgi::DxgiCapturer;
 use hermitix_capture::gpu::GpuConverter;
 use hermitix_core::{
     CaptureBackend, Config, DeviceInfo, DisplayMode, DisplayReport, HermitixError, HostCredential,
-    InputEvent, LoginReport, MediaKind, Result, VideoDecoderChoice, VideoEncoderChoice, consts,
-    tag_payload, unpack_payload,
+    InputEvent, LoginReport, MediaKind, Result, ScreenMode, VideoDecoderChoice,
+    VideoEncoderChoice, consts, tag_payload, unpack_payload,
 };
 use hermitix_input::Injector;
 #[cfg(windows)]
@@ -292,6 +292,8 @@ pub struct VideoSettings {
     pub capture_backend: CaptureBackend,
     /// 主机视频编码器档位（R4）：JpegSw 时主机固定走 CPU 全软链（GPU 管线不适用）。
     pub video_encoder: VideoEncoderChoice,
+    /// 主机推流显示模式（R6 P1）：PrimaryOnly 恒推主屏；SecondaryOnly 用 monitor_index。
+    pub screen_mode: ScreenMode,
     pub gpu_adapter: u32,
     /// 捕获显示器索引（0 = 第一块，通常为主显示器；CPU/DXGI 输出共用语义）。
     pub monitor_index: u32,
@@ -310,6 +312,7 @@ impl Default for VideoSettings {
         Self {
             capture_backend: CaptureBackend::Cpu,
             video_encoder: VideoEncoderChoice::Auto,
+            screen_mode: ScreenMode::PrimaryOnly,
             gpu_adapter: 0,
             monitor_index: 0,
             // v0.4.0.1：默认流宽 1280 → 0（原生分辨率）。1080p/2K/4K 显示器
@@ -329,6 +332,7 @@ impl From<&Config> for VideoSettings {
         Self {
             capture_backend: cfg.capture_backend,
             video_encoder: cfg.video_encoder,
+            screen_mode: cfg.screen_mode,
             gpu_adapter: cfg.gpu_adapter,
             monitor_index: cfg.capture_monitor,
             stream_width: cfg.stream_width,
@@ -1248,7 +1252,11 @@ fn describe_gpu_failure(e: &HermitixError) -> (String, bool) {
 /// 纯色改选时写入）。全部候选失败返回 Err，由上层 classify_gpu_failure
 /// 分类处置（最终回退 CPU）。
 #[cfg(windows)]
-fn start_gpu_pipe(settings: &VideoSettings, demoted: &[u32]) -> Result<HostGpu> {
+fn start_gpu_pipe(
+    settings: &VideoSettings,
+    demoted: &[u32],
+    effective_monitor: u32,
+) -> Result<HostGpu> {
     let adapters = hermitix_capture::dxgi::enumerate_adapters();
     let plan = hermitix_capture::dxgi::gpu_adapter_plan(&adapters, settings.gpu_adapter);
     if let (Some(from), Some(reason)) = (plan.switched_from, plan.switch_reason.as_deref()) {
@@ -1272,7 +1280,8 @@ fn start_gpu_pipe(settings: &VideoSettings, demoted: &[u32]) -> Result<HostGpu> 
         // 输出索引：仅用户显式所选且未切换时沿用设置里的显示器索引（附 0 兜底）；
         // 自动切换/改试的适配器无法保证该索引语义，用 0（其主输出）。
         let outputs: Vec<u32> = if position == 0 && plan.switched_from.is_none() {
-            let mut v = vec![settings.monitor_index, 0];
+            // R6 P1：用解析后的推流源（effective_monitor，随显示模式解析）。
+            let mut v = vec![effective_monitor, 0];
             v.dedup();
             v
         } else {
@@ -1291,7 +1300,13 @@ fn start_gpu_pipe(settings: &VideoSettings, demoted: &[u32]) -> Result<HostGpu> 
             )
         });
         for output_index in outputs {
-            match try_gpu_pipe(settings, *adapter, output_index, switch_note.clone()) {
+            match try_gpu_pipe(
+                settings,
+                *adapter,
+                output_index,
+                switch_note.clone(),
+                effective_monitor,
+            ) {
                 Ok(pipe) => return Ok(pipe),
                 Err(e) => {
                     tracing::debug!("GPU 管线初始化失败: 适配器 {adapter} 输出 {output_index}: {e}");
@@ -1367,6 +1382,7 @@ fn try_gpu_pipe(
     adapter_index: u32,
     output_index: u32,
     switch_note: Option<String>,
+    effective_monitor: u32,
 ) -> Result<HostGpu> {
     let mut encoder = H264Encoder::new(settings.quality)?;
     encoder.set_fps(settings.fps);
@@ -1381,6 +1397,7 @@ fn try_gpu_pipe(
         adapter_index,
         output_index,
         switch_note,
+        effective_monitor,
     )?;
     // v0.3.3 启动试采验证：全纯色即该适配器无效（虚拟显示驱动/输出未激活的
     // 典型形态），直接判失败让上层改试下一候选——不把无效帧推给客户端。
@@ -1469,6 +1486,29 @@ fn run_host_capture(
     let demoted: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
     loop {
         let settings = video_settings.lock().unwrap().clone();
+        // R6 P1：显示模式决定推流源（应用内语义，不改系统显示拓扑）。
+        // PrimaryOnly 恒主屏（忽略采集显示器选择）；SecondaryOnly 用所选屏
+        //（0 = 未选副屏，回退主屏并提示）。解析结果以独立参数下传，不改写
+        // settings——settings_changed 仍按用户原始配置判定 Reconfigure。
+        let effective_monitor = match settings.screen_mode {
+            ScreenMode::PrimaryOnly => {
+                if settings.monitor_index != 0 {
+                    let _ = tx.send_blocking(UiMessage::Status(format!(
+                        "显示模式为「仅电脑屏幕」：恒推主显示器（忽略采集显示器选择 #{k}）",
+                        k = settings.monitor_index
+                    )));
+                }
+                0
+            }
+            ScreenMode::SecondaryOnly => {
+                if settings.monitor_index == 0 {
+                    let _ = tx.send_blocking(UiMessage::Status(
+                        "显示模式为「仅第二屏」：采集显示器当前为主屏，本会话按主屏推流——推副屏请到设置页选择".into(),
+                    ));
+                }
+                settings.monitor_index
+            }
+        };
         // GPU 环境性失败时置真：CPU 路径据此开启后台重试探测。
         let mut gpu_retry = false;
         #[cfg(windows)]
@@ -1502,7 +1542,7 @@ fn run_host_capture(
                 );
             } else {
                 let demoted_snapshot = demoted.lock().unwrap().clone();
-                match start_gpu_pipe(&settings, &demoted_snapshot) {
+                match start_gpu_pipe(&settings, &demoted_snapshot, effective_monitor) {
                     Ok(pipe) => {
                         match host_gpu_loop(
                             pipe,
@@ -1547,6 +1587,7 @@ fn run_host_capture(
             tx,
             video_settings.clone(),
             gpu_retry,
+            effective_monitor,
         )? {
             CaptureFlow::Reconfigure => continue,
             CaptureFlow::Stop => return Ok(()),
@@ -1572,8 +1613,11 @@ fn host_cpu_loop(
     // GPU 环境性失败后的重试许可：true 时按 2s→30s 指数退避在后台探测 GPU，
     // 探测成功即返回 Reconfigure 切回 GPU 管线（外层 run_host_capture 重建）。
     gpu_retry: bool,
+    // R6 P1：按显示模式解析出的推流源显示器索引（不改写 settings，
+    // settings_changed 仍按用户原始配置判定 Reconfigure）。
+    effective_monitor: u32,
 ) -> Result<CaptureFlow> {
-    let mut capturer = Capturer::new_for(settings.quality, settings.monitor_index)?;
+    let mut capturer = Capturer::new_for(settings.quality, effective_monitor)?;
     // R4：按档位选择编码器；强制硬编不可用 → 提示一次并回落 JPEG（失败回退矩阵）。
     let mut encoder = match select_encoder(
         settings.video_encoder,
@@ -1631,7 +1675,7 @@ fn host_cpu_loop(
         }
         if gpu_retry && Instant::now() >= gpu_probe_due {
             #[cfg(windows)]
-            let gpu_back = start_gpu_pipe(&settings, &[]).is_ok();
+            let gpu_back = start_gpu_pipe(&settings, &[], 0).is_ok();
             #[cfg(not(windows))]
             let gpu_back = false;
             if gpu_back {
@@ -1713,6 +1757,8 @@ struct HostGpu {
     out_size: (u32, u32),
     encoder: H264Encoder,
     texture: bool,
+    /// R6 P1：解析后的推流源显示器索引（CPU 保活帧采集用，与主推流同屏）。
+    monitor_index: u32,
     /// 实际生效的 DXGI 适配器/输出索引（v0.3.2 自动切换后可能与设置不同，
     /// 供状态播报与排查）。
     adapter_index: u32,
@@ -1732,6 +1778,7 @@ impl HostGpu {
         adapter_index: u32,
         output_index: u32,
         switch_note: Option<String>,
+        monitor_index: u32,
     ) -> Result<Self> {
         let mut dx = DxgiCapturer::new_with_adapter_output(adapter_index, output_index)?;
         let in_size = dx.current_size();
@@ -1752,6 +1799,7 @@ impl HostGpu {
             out_size,
             encoder,
             texture,
+            monitor_index,
             adapter_index,
             output_index,
             switch_note,
@@ -1987,7 +2035,7 @@ fn host_gpu_loop(
                 if standby_refresh_due(peer_active, seen_now > standby_refreshed_seen, since_refresh)
                 {
                     if standby.is_none() {
-                        match Capturer::new_for(settings.quality, settings.monitor_index) {
+                        match Capturer::new_for(settings.quality, pipe.monitor_index) {
                             Ok(cap) => {
                                 // R4：保活帧编码器同样按档位选择；强制硬编不可用
                                 // 时保活帧是尽力而为路径，仅记日志回落 JPEG。
@@ -3356,6 +3404,7 @@ mod tests {
         host.set_video_settings(VideoSettings {
             capture_backend: CaptureBackend::Cpu,
             video_encoder: VideoEncoderChoice::Auto,
+            screen_mode: ScreenMode::PrimaryOnly,
             gpu_adapter: 0,
             monitor_index: 0,
             stream_width: 640,

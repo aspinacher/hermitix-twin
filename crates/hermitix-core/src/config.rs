@@ -47,6 +47,21 @@ pub enum VideoDecoderChoice {
     Jpeg,
 }
 
+/// 主机推流显示模式（R6 P1，v0.6）——**应用内推流语义**，不切换被控端
+/// 系统显示拓扑（SetDisplayConfig/ChangeDisplaySettingsEx 路线已否决：
+/// 改用户系统拓扑风险不可逆、需重排桌面图标，超出产品边界）：
+/// - `PrimaryOnly`（仅电脑屏幕）：恒推主显示器；「采集显示器」选择被忽略。
+/// - `SecondaryOnly`（仅第二屏）：推「采集显示器」所选屏（`capture_monitor=k`，
+///   现有单屏采集路径 + 模式显式登记）；k=0 时运行时回退主屏并提示。
+/// 复制/扩展多路同推属 v0.7/v0.8（方案 3.6 分期），届时追加枚举变体。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenMode {
+    #[default]
+    PrimaryOnly,
+    SecondaryOnly,
+}
+
 /// 界面主题（v0.4.8 颜色重构）：设置页主题选择器的持久化值。
 /// 色板数据与运行时物化见 `hermitix-twin/src/theme.rs`（WCAG AA 校准）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -190,6 +205,20 @@ pub struct Config {
     /// 选择语义见 `VideoDecoderChoice`。
     #[serde(default)]
     pub video_decoder: VideoDecoderChoice,
+    /// 主机推流显示模式（R6 P1，v0.6）：应用内推流语义，默认仅电脑屏幕。
+    /// 选择语义见 `ScreenMode`；「仅第二屏」复用 `capture_monitor` 指定目标屏。
+    #[serde(default)]
+    pub screen_mode: ScreenMode,
+}
+
+/// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
+/// screen_mode 字段，但 `capture_monitor>0` 意味着用户当时就在推副屏——
+/// 升级后保持该行为（推断为「仅第二屏」），否则默认 PrimaryOnly 会静默
+/// 改推主屏。显式写过 screen_mode 的配置一律尊重显式值（`legacy` = false）。
+fn migrate_screen_mode(cfg: &mut Config, legacy: bool) {
+    if legacy && cfg.capture_monitor > 0 {
+        cfg.screen_mode = ScreenMode::SecondaryOnly;
+    }
 }
 
 fn default_audio_enabled() -> bool {
@@ -302,6 +331,7 @@ impl Default for Config {
             keep_display_awake: default_keep_display_awake(),
             video_encoder: VideoEncoderChoice::Auto,
             video_decoder: VideoDecoderChoice::Auto,
+            screen_mode: ScreenMode::PrimaryOnly,
         }
     }
 }
@@ -322,7 +352,16 @@ impl Config {
             std::fs::read_to_string(crate::paths::legacy_config_path())
         });
         match text {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Ok(text) => {
+                let mut cfg: Config =
+                    serde_json::from_str(&text).unwrap_or_default();
+                let has_explicit_screen_mode = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("screen_mode").map(|_| ()))
+                    .is_some();
+                migrate_screen_mode(&mut cfg, !has_explicit_screen_mode);
+                cfg
+            }
             Err(_) => Self::default(),
         }
     }
@@ -471,6 +510,32 @@ mod tests {
         let decoded: Config = serde_json::from_str(legacy).unwrap();
         assert_eq!(decoded.video_encoder, VideoEncoderChoice::Auto);
         assert_eq!(decoded.video_decoder, VideoDecoderChoice::Auto);
+    }
+
+    #[test]
+    fn screen_mode_roundtrip_and_legacy_migration() {
+        // R6 P1：默认仅电脑屏幕；显式档位可持久化；旧 JSON 缺字段 → serde 补默认。
+        assert_eq!(Config::default().screen_mode, ScreenMode::PrimaryOnly);
+        let cfg = Config {
+            screen_mode: ScreenMode::SecondaryOnly,
+            capture_monitor: 2,
+            ..Default::default()
+        };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.screen_mode, ScreenMode::SecondaryOnly);
+        assert_eq!(decoded.capture_monitor, 2);
+
+        // 迁移纯函数：旧配置（无字段）+ 推副屏 → 仅第二屏（保行为）；
+        // 旧配置 + 主屏 → 保持默认；显式字段 → 尊重显式值。
+        let mut cfg = Config { capture_monitor: 3, ..Default::default() };
+        migrate_screen_mode(&mut cfg, true);
+        assert_eq!(cfg.screen_mode, ScreenMode::SecondaryOnly);
+        let mut cfg = Config::default();
+        migrate_screen_mode(&mut cfg, true);
+        assert_eq!(cfg.screen_mode, ScreenMode::PrimaryOnly);
+        let mut cfg = Config { capture_monitor: 3, screen_mode: ScreenMode::PrimaryOnly, ..Default::default() };
+        migrate_screen_mode(&mut cfg, false);
+        assert_eq!(cfg.screen_mode, ScreenMode::PrimaryOnly);
     }
 
     #[test]
