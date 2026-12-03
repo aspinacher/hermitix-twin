@@ -829,9 +829,12 @@ if %WAITED% GEQ 90 goto exited
 goto waitloop
 :exited
 
-REM ---- 1) 整目录备份（robocopy /MIR 保留旧版完整快照）----
+REM ---- 1) 整目录备份（robocopy /MIR 保留旧版程序文件快照）----
+REM v0.7.1 修复「备份目录大量嵌套」：backup/logs/tmp 与用户数据文件本就在
+REM INSTALL 内，旧备份不加排除 = 每次更新把上次的备份目录整体吞进新备份
+REM （backup/v新/backup/v旧/backup/... 递归嵌套）。排除后只备份程序文件。
 if exist "%BK%" rmdir /S /Q "%BK%"
-robocopy "%INSTALL%" "%BK%" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+robocopy "%INSTALL%" "%BK%" /MIR /XD __USER_DATA_DIRS__ /XF __USER_DATA_FILES__ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
 if errorlevel 8 goto backup_failed
 echo stage=backup result=ok ver=%VER%>>"%EVENTS%"
 goto replace
@@ -842,12 +845,13 @@ echo stage=replace result=skipped ver=%VER%>>"%EVENTS%"
 goto relaunch
 
 REM ---- 2) 覆盖替换（staging -> install）----
-REM 严禁 /MIR：用户数据（config.json/trust.json/identity.key/logs/backup/tmp）
-REM 与程序同目录，镜像会把 staging 中不存在的用户文件全部删除（v0.5.0 修复）。
-REM /E 复制子树（含空目录）；/XD、/XF 双重排除用户数据，即使未来发布包
-REM 误带同名文件也不会覆盖用户数据。
+REM 严禁无排除的 /MIR：用户数据（config.json/trust.json/identity.key/logs/
+REM backup/tmp）与程序同目录，镜像会把 staging 中不存在的用户文件全部删除
+REM （v0.5.0 修复）。v0.7.1：/E 改回 /MIR + 同排除表——/E 不删除旧版残留
+REM 文件（旧 dll/旧组件留存），与新 exe 混装正是「更新后行为不对/不生效」
+REM 的残留形态；/MIR + 排除 = 程序文件干净替换、用户数据绝不触碰。
 :replace
-robocopy "%STAGING%" "%INSTALL%" /E /XD __USER_DATA_DIRS__ /XF __USER_DATA_FILES__ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+robocopy "%STAGING%" "%INSTALL%" /MIR /XD __USER_DATA_DIRS__ /XF __USER_DATA_FILES__ /R:1 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
 if errorlevel 8 goto replace_failed
 echo stage=replace result=ok ver=%VER%>>"%EVENTS%"
 goto relaunch
@@ -861,7 +865,9 @@ if errorlevel 8 (echo stage=rollback result=failed ver=%VER%>>"%EVENTS%") else (
 
 REM ---- 4) 重启新版本（无论成败：失败时重启回滚后的旧版）----
 :relaunch
-start "" "%INSTALL%\%EXE%"
+REM /D 明确新进程工作目录：helper 的 cwd 继承自应用退出前的任意目录
+REM （终端/快捷方式差异），显式落到安装目录避免旧 cwd 失效/污染路径解析。
+start "" /D "%INSTALL%" "%INSTALL%\%EXE%"
 echo stage=relaunch result=ok ver=%VER%>>"%EVENTS%"
 endlocal
 exit /b 0
@@ -1092,55 +1098,78 @@ mod tests {
                 "helper 缺少事件行: {stage}"
             );
         }
-        // 关键能力：备份镜像、无镜像替换、回滚镜像恢复、等待退出、重启、六参数占位。
+        // 关键能力：备份镜像（带排除）、镜像替换（带排除）、回滚镜像恢复、
+        // 等待退出、重启（显式工作目录）、六参数占位。v0.7.1：替换 /E → /MIR。
         assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%INSTALL%\" \"%BK%\" /MIR"));
-        assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%STAGING%\" \"%INSTALL%\" /E"));
+        assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%STAGING%\" \"%INSTALL%\" /MIR"));
         assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%BK%\" \"%INSTALL%\" /MIR"));
         assert!(UPDATE_BAT_TEMPLATE.contains("tasklist /NH /FI \"IMAGENAME eq %EXE%\""));
-        assert!(UPDATE_BAT_TEMPLATE.contains("start \"\" \"%INSTALL%\\%EXE%\""));
+        assert!(UPDATE_BAT_TEMPLATE.contains("start \"\" /D \"%INSTALL%\" \"%INSTALL%\\%EXE%\""));
         for arg in ["%~1", "%~2", "%~3", "%~4", "%~5", "%~6"] {
             assert!(UPDATE_BAT_TEMPLATE.contains(arg), "helper 缺少参数占位 {arg}");
         }
     }
 
-    /// v0.5.0 头号缺陷守卫：用户数据与程序同目录（config.json/trust.json/
-    /// identity.key/logs/backup/tmp），替换步骤若用 /MIR 镜像会把这些文件
-    /// 一并删除——直接违背「更新过程中保留用户数据和配置」。
-    #[test]
-    fn replace_step_never_mirrors_and_excludes_user_data() {
-        let bat = render_update_bat();
-        let replace_line = bat
-            .lines()
-            .find(|l| l.contains("\"%STAGING%\" \"%INSTALL%\""))
-            .expect("helper 必须含替换行");
+/// v0.5.0 头号缺陷守卫 + v0.7.1 重设计：用户数据与程序同目录
+/// （config.json/trust.json/identity.key/logs/backup/tmp）。v0.5.0 的教训是
+/// 替换步骤无排除的 /MIR 会删除用户数据；v0.7.1 的教训是替换步骤 /E 不删除
+/// 旧版残留（更新不生效）而备份步骤无排除会把 backup 自身吞进新备份形成
+/// 递归嵌套。终态语义：**备份/替换/回滚三行统一 /MIR + 同一排除表**——
+/// 程序文件干净替换，用户数据三步全程不触碰。
+#[test]
+fn replace_step_never_mirrors_and_excludes_user_data() {
+    let bat = render_update_bat();
+    // v0.7.1：替换行改回 /MIR + 排除（/E 残留旧版文件 = 更新不生效根因）。
+    let replace_line = bat
+        .lines()
+        .find(|l| l.contains("\"%STAGING%\" \"%INSTALL%\""))
+        .expect("helper 必须含替换行");
+    assert!(
+        replace_line.contains("/MIR"),
+        "替换行须 /MIR + 排除（/E 不删旧版残留 = 更新不生效）: {replace_line}"
+    );
+    for dir in USER_DATA_DIRS.split_whitespace() {
         assert!(
-            !replace_line.contains("/MIR"),
-            "替换行严禁 /MIR 镜像（会删除用户数据）: {replace_line}"
+            replace_line.contains("/XD") && replace_line.contains(dir),
+            "替换行未排除用户数据目录 {dir}: {replace_line}"
         );
-        assert!(replace_line.contains("/E "), "替换需 /E 含子目录: {replace_line}");
-        for dir in USER_DATA_DIRS.split_whitespace() {
-            assert!(
-                replace_line.contains("/XD") && replace_line.contains(dir),
-                "替换行未排除用户数据目录 {dir}: {replace_line}"
-            );
-        }
-        for file in USER_DATA_FILES.split_whitespace() {
-            assert!(
-                replace_line.contains("/XF") && replace_line.contains(file),
-                "替换行未排除用户数据文件 {file}: {replace_line}"
-            );
-        }
-        // 回滚行：镜像恢复旧版程序文件，但同样排除用户数据（不删除、不用旧快照覆盖）。
-        let rollback_line = bat
-            .lines()
-            .find(|l| l.contains("\"%BK%\" \"%INSTALL%\""))
-            .expect("helper 必须含回滚行");
-        assert!(rollback_line.contains("/MIR"), "回滚需 /MIR 恢复旧版程序文件: {rollback_line}");
-        for dir in USER_DATA_DIRS.split_whitespace() {
-            assert!(rollback_line.contains(dir), "回滚行未排除用户数据目录 {dir}: {rollback_line}");
-        }
-        // 占位符全部注入。
-        assert!(!bat.contains("__USER_DATA"), "渲染后不得残留占位符: {bat}");
+    }
+    for file in USER_DATA_FILES.split_whitespace() {
+        assert!(
+            replace_line.contains("/XF") && replace_line.contains(file),
+            "替换行未排除用户数据文件 {file}: {replace_line}"
+        );
+    }
+    // v0.7.1：备份行同样排除用户数据目录——backup/logs/tmp 就在 INSTALL 内，
+    // 不排除则每次备份把上次的 backup 整体吞进新备份（递归嵌套根因）。
+    let backup_line = bat
+        .lines()
+        .find(|l| l.contains("\"%INSTALL%\" \"%BK%\""))
+        .expect("helper 必须含备份行");
+    assert!(backup_line.contains("/MIR"), "备份需 /MIR 快照: {backup_line}");
+    for dir in USER_DATA_DIRS.split_whitespace() {
+        assert!(backup_line.contains(dir), "备份行未排除用户数据目录 {dir}: {backup_line}");
+    }
+    // 回滚行：镜像恢复旧版程序文件，但同样排除用户数据（不删除、不用旧快照覆盖）。
+    let rollback_line = bat
+        .lines()
+        .find(|l| l.contains("\"%BK%\" \"%INSTALL%\""))
+        .expect("helper 必须含回滚行");
+    assert!(rollback_line.contains("/MIR"), "回滚需 /MIR 恢复旧版程序文件: {rollback_line}");
+    for dir in USER_DATA_DIRS.split_whitespace() {
+        assert!(rollback_line.contains(dir), "回滚行未排除用户数据目录 {dir}: {rollback_line}");
+    }
+    // v0.7.1：重启显式 /D 落安装目录（helper cwd 继承应用退出前任意目录）。
+    let relaunch_line = bat
+        .lines()
+        .find(|l| l.contains("start \"\""))
+        .expect("helper 必须含重启行");
+    assert!(
+        relaunch_line.contains("/D \"%INSTALL%\""),
+        "重启行须 /D 显式工作目录: {relaunch_line}"
+    );
+    // 占位符全部注入。
+    assert!(!bat.contains("__USER_DATA"), "渲染后不得残留占位符: {bat}");
         // CRLF 行尾（cmd.exe 对 LF-only 批处理的 goto/label 会跳飞——
         // 2026-12-01 e2e 实证：备份/替换/事件全部静默丢失）。
         assert!(

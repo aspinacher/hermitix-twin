@@ -85,6 +85,24 @@ fn legacy_home() -> PathBuf {
     PathBuf::from(home).join(".config").join("hermitix-twin")
 }
 
+/// 系统盘判定（用户裁决 2026-12-03：部署后不允许有任何文件输出到 C 盘）。
+/// Windows 按 `%SystemDrive%`（缺省 `C:`）前缀比对；其他平台恒 false——
+/// 该红线是 Windows 部署治理规则，非跨平台语义。
+pub fn on_system_drive(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let drive = std::env::var_os("SystemDrive").unwrap_or_else(|| "C:".into());
+        let prefix = drive.to_string_lossy().to_lowercase().replace('\\', "/");
+        let s = path.to_string_lossy().to_lowercase().replace('\\', "/");
+        s.starts_with(&format!("{prefix}/"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// 一次性迁移（v0.3.2 起）：把散落在 C 盘的旧文件**复制**进应用目录
 /// （`copy` 而非 `move`——旧文件不删，是否清理由用户决定）。
 /// 目标已存在时跳过；返回实际迁移的 (源, 目标) 列表，供启动日志播报。
@@ -150,5 +168,15 @@ mod tests {
         // 迁移专用：旧路径必须在用户目录（证明它们已废弃，不被新代码使用）。
         let cfg = legacy_config_path().to_string_lossy().replace('\\', "/");
         assert!(cfg.contains("/.config/hermitix-twin/"), "{cfg}");
+    }
+
+    /// 系统盘判定（Windows）：C: 前缀为真，其他盘符/相对路径为假。
+    #[cfg(windows)]
+    #[test]
+    fn on_system_drive_flags_windows_system_prefix() {
+        assert!(on_system_drive(std::path::Path::new("C:\\Users\\x")));
+        assert!(on_system_drive(std::path::Path::new("c:/program files/x")));
+        assert!(!on_system_drive(std::path::Path::new("D:\\Hermitix Twin")));
+        assert!(!on_system_drive(std::path::Path::new("relative/dir")));
     }
 }

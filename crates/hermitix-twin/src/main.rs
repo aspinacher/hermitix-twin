@@ -52,6 +52,17 @@ fn main() -> glib::ExitCode {
         tracing::info!("v0.3.2 起所有配置/日志/暂存只写应用目录，不再使用 C 盘用户目录与 %TEMP%");
     }
 
+    // 零 C 盘输出治理（用户裁决 2026-12-03）：数据根 = exe 目录（MSI 默认装到
+    // D:\Hermitix Twin）。若程序被手动装到/复制到系统盘，启动告警播报——
+    // 不改写行为，仅让用户知道当前落盘位置违背治理红线。
+    let data_root = hermitix_core::paths::app_data_dir();
+    if hermitix_core::paths::on_system_drive(&data_root) {
+        tracing::warn!(
+            "数据根 {} 位于系统盘——违背「部署后零 C 盘输出」红线；建议将程序目录整体迁移到其他磁盘",
+            data_root.display()
+        );
+    }
+
     // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。
     let config = Config::load();
     // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。

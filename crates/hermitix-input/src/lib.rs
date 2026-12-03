@@ -11,6 +11,9 @@ pub struct Injector {
     last_mouse: (f32, f32),
     /// 活动触摸触点集（R3）：单指语义 = 主指（唯一活动触点）。
     touch_active: BTreeSet<u32>,
+    /// 采集显示器矩形（虚拟桌面坐标）；Some 时 Windows 走
+    /// SendInput(ABS|VIRTUALDESK) 精确落点，None/非 Windows 退回 enigo。
+    capture_rect: Option<(i32, i32, u32, u32)>,
 }
 
 impl Injector {
@@ -22,7 +25,14 @@ impl Injector {
             enigo,
             last_mouse: (0.0, 0.0),
             touch_active: BTreeSet::new(),
+            capture_rect: None,
         })
+    }
+
+    /// 指定采集显示器矩形（虚拟桌面坐标，由主机侧 enumerate_monitors 提供）。
+    /// None = 未指定：退回 enigo 主显示器注入路径（单主屏场景等价）。
+    pub fn set_capture_rect(&mut self, rect: Option<(i32, i32, u32, u32)>) {
+        self.capture_rect = rect;
     }
 
     /// 注入单个事件。
@@ -109,8 +119,21 @@ impl Injector {
     }
 
     /// 归一化坐标 → 屏幕绝对坐标注入（MouseMove 与触摸移动共用）。
+    ///
+    /// 多显示器修正（v0.7.1 鼠标漂移修复）：enigo 0.6.1 的 `move_mouse(Abs)`
+    /// 按主显示器归一化且未置 MOUSEEVENTF_VIRTUALDESK（源码 TODO 实证），副屏
+    /// 采集时归一化坐标会被错误映射到主屏 → 落点系统性偏移。Windows 上已指定
+    /// 采集矩形时改走 SendInput(ABS|VIRTUALDESK)：先按采集矩形换算为虚拟桌面
+    /// 绝对像素，再按虚拟桌面整体归一化，天然支持副屏/负原点拓扑。
     fn inject_mouse_move(&mut self, nx: f32, ny: f32) -> Result<()> {
         self.last_mouse = (nx, ny);
+        #[cfg(windows)]
+        if let (Some(rect), Some(vdesk)) = (self.capture_rect, win::virtual_desktop_bounds()) {
+            let (dx, dy) = virtual_desktop_coords(nx, ny, rect, vdesk);
+            win::move_mouse_absolute_virtual_desktop(dx, dy)
+                .map_err(|e| HermitixError::Input(format!("鼠标移动失败: {e}")))?;
+            return Ok(());
+        }
         let (w, h) = self.screen_size();
         let x = (nx * w as f32).round() as i32;
         let y = (ny * h as f32).round() as i32;
@@ -192,6 +215,84 @@ impl Injector {
         match size {
             Ok((w, h)) => (w.max(0) as u32, h.max(0) as u32),
             Err(_) => (1920, 1080),
+        }
+    }
+}
+
+/// 采集矩形归一化坐标 → 虚拟桌面绝对归一化坐标（SendInput MOUSEEVENTF_ABSOLUTE
+/// | MOUSEEVENTF_VIRTUALDESK 用，取值 0..=65535 覆盖整个虚拟桌面）。
+///
+/// 公式（MSDN）：`dx = (x - XVirtualScreen) * 65535 / (CxVirtualScreen - 1)`。
+/// 归一化 1.0 对应采集矩形最后一个像素（span-1 步进），左上角对应采集矩形
+/// 原点；负原点（副屏在主屏左/上）与多屏异构分辨率均正确。`v_span <= 1`
+/// （取不到虚拟桌面度量）或 `span == 0` 时落 0，由调用方上层兜底。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn virtual_desktop_coords(
+    nx: f32,
+    ny: f32,
+    rect: (i32, i32, u32, u32),
+    vdesk: (i32, i32, u32, u32),
+) -> (i32, i32) {
+    let axis = |n: f32, origin: i32, span: u32, v_origin: i32, v_span: u32| -> i32 {
+        if v_span <= 1 || span == 0 {
+            return 0;
+        }
+        let p = origin as f64 + n.clamp(0.0, 1.0) as f64 * (span.saturating_sub(1) as f64);
+        let rel = (p - v_origin as f64) * 65535.0 / (v_span as f64 - 1.0);
+        rel.round().clamp(0.0, 65535.0) as i32
+    };
+    (
+        axis(nx, rect.0, rect.2, vdesk.0, vdesk.2),
+        axis(ny, rect.1, rect.3, vdesk.1, vdesk.3),
+    )
+}
+
+/// Windows 输入注入直行通道（SendInput + GetSystemMetrics）。
+#[cfg(windows)]
+mod win {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+
+    /// 虚拟桌面边界 (x, y, width, height)（SM_*VIRTUALSCREEN）；度量异常返回 None。
+    pub fn virtual_desktop_bounds() -> Option<(i32, i32, u32, u32)> {
+        let w = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let h = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        Some((x, y, w as u32, h as u32))
+    }
+
+    /// SendInput 绝对移动（dx/dy 已按虚拟桌面归一化到 0..=65535）。
+    /// 返回 Err 时含 GetLastError 说明；调用方转 HermitixError::Input。
+    pub fn move_mouse_absolute_virtual_desktop(dx: i32, dy: i32) -> Result<(), String> {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        if sent == 1 {
+            Ok(())
+        } else {
+            let err = unsafe { windows::Win32::Foundation::GetLastError() };
+            Err(format!("SendInput 未注入（sent={sent}, GetLastError={:?}）", err.0))
         }
     }
 }
@@ -390,6 +491,44 @@ fn touch_mouse_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.7.1 鼠标漂移修复：归一化坐标 → 虚拟桌面绝对归一化坐标（SendInput
+    /// ABS|VIRTUALDESK）。副屏采集、负原点、退化度量三种场景语义锁定。
+    #[test]
+    fn virtual_desktop_coords_maps_secondary_and_negative_origins() {
+        // 单主屏：采集矩形 = 虚拟桌面，(0,0)/(1,1) 恒映射 0/65535。
+        let (dx, dy) = virtual_desktop_coords(0.0, 0.0, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
+        assert_eq!((dx, dy), (0, 0));
+        let (dx, dy) = virtual_desktop_coords(1.0, 1.0, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
+        assert_eq!((dx, dy), (65535, 65535));
+        // 副屏在右（rect 原点右移）：左上角不再映射 0，而是副屏原点在虚拟桌面的位置。
+        let (dx0, dy0) = virtual_desktop_coords(0.0, 0.0, (1920, 0, 1600, 900), (0, 0, 3520, 1080));
+        assert_eq!(dy0, 0);
+        // (1920 - 0) * 65535 / (3520 - 1) ≈ 35757（像素内插：span-1 步进）。
+        assert!((dx0 - 35757).abs() <= 1, "dx0={dx0}");
+        // 右边缘 = 虚拟桌面最右像素 → 65535；底边缘 = 副屏底部像素 y=899，
+        // 虚拟桌面高 1080 → 899 * 65535/1079 ≈ 54602（异构高度下的正确落点）。
+        let (dx1, dy1) = virtual_desktop_coords(1.0, 1.0, (1920, 0, 1600, 900), (0, 0, 3520, 1080));
+        assert_eq!(dx1, 65535);
+        assert!((dy1 - 54602).abs() <= 1, "dy1={dy1}");
+        // 副屏在左（负原点）：左上角 → 0，右下角 → 副屏末端像素归一化值。
+        let (dxn, _) = virtual_desktop_coords(0.0, 0.0, (-1920, 0, 1920, 1080), (-1920, 0, 3840, 1080));
+        assert_eq!(dxn, 0);
+        // 退化：单轴虚拟桌面度量异常（v_span<=1）时该轴落 0，另一轴仍正常映射；
+        // 双轴均退化（vdesk 1x1）或采集矩形零宽 → 整体 (0,0)（调用方上层兜底）。
+        assert_eq!(
+            virtual_desktop_coords(0.5, 0.5, (0, 0, 1920, 1080), (0, 0, 1, 1080)),
+            (0, 32768)
+        );
+        assert_eq!(
+            virtual_desktop_coords(0.5, 0.5, (0, 0, 1920, 1080), (0, 0, 1, 1)),
+            (0, 0)
+        );
+        assert_eq!(
+            virtual_desktop_coords(0.5, 0.5, (0, 0, 0, 0), (0, 0, 1920, 1080)),
+            (0, 0)
+        );
+    }
 
     const SUPPORTED_KEYS: &[(&str, Key)] = &[
         ("a", Key::A),

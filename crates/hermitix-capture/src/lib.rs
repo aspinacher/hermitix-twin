@@ -15,11 +15,15 @@ use image::codecs::jpeg::JpegEncoder;
 use screenshots::Screen;
 use std::time::Instant;
 
-/// 显示器信息（枚举序 + 逻辑分辨率）。
+/// 显示器信息（枚举序 + 逻辑分辨率 + 虚拟桌面坐标）。
+/// x/y 为虚拟桌面坐标（主屏可能非原点；副屏在左/上时为负）——主机侧输入
+/// 注入把归一化坐标映射回采集显示器矩形时必需（v0.7.1 鼠标漂移修复）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorInfo {
     /// 枚举序索引（设置页 `capture_monitor` 即此值；0 = 第一块，通常为主显示器）。
     pub index: u32,
+    pub x: i32,
+    pub y: i32,
     pub width: u32,
     pub height: u32,
 }
@@ -34,10 +38,27 @@ pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
         .enumerate()
         .map(|(index, screen)| MonitorInfo {
             index: index as u32,
+            x: screen.display_info.x,
+            y: screen.display_info.y,
             width: screen.display_info.width,
             height: screen.display_info.height,
         })
         .collect())
+}
+
+/// 按枚举序索引取显示器在虚拟桌面中的矩形 (x, y, width, height)。
+/// 索引越界（显示器减少/顺序变化）回退第一块——与 `Capturer::new_for`
+/// 的回退语义一致，主机侧输入映射与采集源永远指同一块屏。枚举失败返回 None
+/// （调用方降级：注入器退回主显示器注入路径）。
+pub fn monitor_rect(monitor_index: u32) -> Option<(i32, i32, u32, u32)> {
+    let monitors = enumerate_monitors().ok()?;
+    if monitors.is_empty() {
+        return None;
+    }
+    let m = monitors
+        .get(monitor_index as usize)
+        .or_else(|| monitors.first())?;
+    Some((m.x, m.y, m.width, m.height))
 }
 
 /// 屏幕捕获器。
@@ -171,6 +192,17 @@ mod tests {
             assert_eq!(monitor.index as usize, position);
             assert!(monitor.width > 0 && monitor.height > 0, "无效分辨率 {monitor:?}");
         }
+    }
+
+    #[test]
+    fn monitor_rect_matches_enumeration_and_falls_back() {
+        // v0.7.1 鼠标漂移修复：monitor_rect 与枚举结果一致，越界回退第一块。
+        let monitors = enumerate_monitors().expect("桌面环境应能枚举显示器");
+        let (x, y, w, h) = monitor_rect(0).expect("应可取到首屏矩形");
+        let first = &monitors[0];
+        assert_eq!((x, y, w, h), (first.x, first.y, first.width, first.height));
+        let fallback = monitor_rect(u32::MAX).expect("越界索引应回退第一块");
+        assert_eq!(fallback, (first.x, first.y, first.width, first.height));
     }
 
     #[test]

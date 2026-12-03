@@ -233,6 +233,9 @@ struct App {
     auth_target: RefCell<String>,
     /// M4-D：最近一次提交登录的账号（授权记录与「重试」按钮的匹配依据）。
     auth_last_user: RefCell<String>,
+    /// v0.7.1 远程登录卡死修复：凭证回执等待截止时刻（Some = 有在途登录）。
+    /// 倒计时定时器每秒刷新状态行；回执到达/断开复位即清零（定时器自行退出）。
+    auth_wait_until: RefCell<Option<std::time::Instant>>,
 
     // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
     header_status: Label,
@@ -454,6 +457,10 @@ const REQUERY_EVERY_POLLS: u32 = 5;
 const AUTH_MAX_ATTEMPTS: u32 = 3;
 /// M4-D 登录锁定时长（秒）：冷却期内拒绝再次发送凭证（防在线爆破）。
 const AUTH_LOCK_SECS: u64 = 30;
+/// v0.7.1 远程登录卡死修复：凭证回执等待上限（秒）——主机 LogonUserW +
+/// tscon 可耗时数秒，超过该时长未回执即提示用户可重发（防止引导卡状态行
+/// 永远停在「正在主机本地校验…」，用户无从判断是卡死还是慢）。
+const AUTH_REPORT_TIMEOUT_SECS: u64 = 30;
 
 /// 登录锁定剩余秒数（未锁定返回 None）。纯函数，便于单测。
 fn auth_lock_remaining_secs(
@@ -754,6 +761,7 @@ pub fn build(app: &Application, config: Config) {
         auth_remembered: RefCell::new(None),
         auth_target: RefCell::new(String::new()),
         auth_last_user: RefCell::new(String::new()),
+        auth_wait_until: RefCell::new(None),
 
         header_status: Label::new(None),
         host_stats: Label::new(None),
@@ -1493,7 +1501,10 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
     /// M4-C：引导卡「发送凭证登录」——把主机账号口令经加密通道发往主机校验。
     /// 口令只在 UI 输入与会话发送链路上存在：发送后立即清空输入框，
     /// 不写配置、不进日志（日志只留账号）。
-    fn send_credential_login(&self) {
+    /// v0.7.1 远程登录卡死修复：发送成功即启动回执倒计时——主机校验
+    /// （LogonUserW + tscon）可耗时数秒，超过 AUTH_REPORT_TIMEOUT_SECS
+    /// 未回执时提示可重发，避免状态行永远停在「正在校验…」无从判断。
+    fn send_credential_login(self: &AppRef) {
         // 锁定中：直接拒绝发送（状态行给剩余秒数；倒计时定时器负责恢复）。
         let now = std::time::Instant::now();
         if let Some(left) = auth_lock_remaining_secs(*self.auth_locked_until.borrow(), now) {
@@ -1536,6 +1547,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
                     .set_sensitive(self.auth_remembered.borrow().is_some());
                 // 口令不滞留界面：发完即清（主机侧只在校验调用栈内使用）。
                 self.guide_login_pass.set_text("");
+                // v0.7.1：回执等待倒计时（每秒刷新状态行；回执到达即停）。
+                self.start_auth_report_countdown();
                 self.guide_login_status.set_text(&format!(
                     "凭证已加密发出，正在主机本地校验…（第 {attempts}/{AUTH_MAX_ATTEMPTS} 次尝试）"
                 ));
@@ -1552,7 +1565,39 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         }
     }
 
-    /// M4-D：进入登录锁定（连续失败上限），启动每秒倒计时。
+    /// v0.7.1 远程登录卡死修复：凭证回执等待倒计时（每秒刷新状态行）。
+/// 回执到达（`on_login_report` 清零 `auth_wait_until`）、断开复位
+/// （`reset_auth_flow`）或新的发送都会让本定时器在下一次 tick 自行退出，
+/// 不覆盖回执/错误等后续状态行文案。
+fn start_auth_report_countdown(self: &AppRef) {
+    *self.auth_wait_until.borrow_mut() = Some(
+        std::time::Instant::now() + std::time::Duration::from_secs(AUTH_REPORT_TIMEOUT_SECS),
+    );
+    let app = self.clone();
+    glib::timeout_add_local(Duration::from_secs(1), move || match *app.auth_wait_until.borrow() {
+        Some(until) => {
+            let now = std::time::Instant::now();
+            if until > now {
+                let left = (until - now).as_secs() + 1;
+                app.guide_login_status.set_text(&format!(
+                    "凭证已加密发出，正在主机本地校验…（约 {left} 秒后仍未回执可重发）"
+                ));
+                glib::ControlFlow::Continue
+            } else {
+                *app.auth_wait_until.borrow_mut() = None;
+                app.guide_login_status.set_text(&format!(
+                    "主机 {AUTH_REPORT_TIMEOUT_SECS} 秒未回执——可能主机正忙或回执丢失；\
+                     可点「用上次口令重试」重发（需勾选过记住密码），或「返回主机列表」后重连。"
+                ));
+                app.guide_login_btn.set_sensitive(true);
+                glib::ControlFlow::Break
+            }
+        }
+        None => glib::ControlFlow::Break,
+    });
+}
+
+/// M4-D：进入登录锁定（连续失败上限），启动每秒倒计时。
     fn lock_auth_flow(self: &AppRef) {
         *self.auth_locked_until.borrow_mut() =
             Some(std::time::Instant::now() + std::time::Duration::from_secs(AUTH_LOCK_SECS));
@@ -1583,6 +1628,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
 
     /// M4-D：凭证校验回执落位（重试计数 / 锁定 / 授权记录）。
     fn on_login_report(self: &AppRef, report: &LoginReport) {
+        // v0.7.1：回执到达即停等待倒计时（定时器下次 tick 见 None 自行退出）。
+        *self.auth_wait_until.borrow_mut() = None;
         match report.outcome {
             LoginOutcome::Accepted => {
                 // 验证成功：清零重试状态，记录授权状态（仅设备+账号+时间）。
@@ -1639,6 +1686,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
     fn reset_auth_flow(&self) {
         self.auth_attempts.set(0);
         *self.auth_locked_until.borrow_mut() = None;
+        // v0.7.1：断开即停回执等待倒计时（定时器下次 tick 见 None 自行退出）。
+        *self.auth_wait_until.borrow_mut() = None;
         // 安全约束：断开即丢弃内存中的暂存口令。
         *self.auth_remembered.borrow_mut() = None;
         *self.auth_last_user.borrow_mut() = String::new();
@@ -1947,12 +1996,10 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         );
     }
 
-    /// 发起客户端连接（P3 → P4）。
+    /// 发起客户端连接（P3 → P4）。PIN 输入框留空且本机信任库认该主机为
+    /// Mutual 时走互信免 PIN 快速通道（v0.7.1 设备管理报障修复：协议层
+    /// fast_path 不使用 PIN，权威判定在主机侧按长期公钥查库）。
     fn start_client(&self) {
-        let tx = match self.tx.borrow().as_ref() {
-            Some(t) => t.clone(),
-            None => return,
-        };
         // 主机只来自自动发现下拉（v0.5 起无手动输入字段）：
         // 选中在线主机即就绪；无选中时按发现状态给出针对性提示。
         let (host_addr, host_name) = match self.selected_host.borrow().as_ref() {
@@ -1968,11 +2015,27 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
             }
         };
         let pin = self.ra_pin_entry.text().trim().to_string();
-        if !(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())) {
+        let pin_ok = pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit());
+        let fast = pin.is_empty() && TrustStore::load().has_mutual_named(&host_name);
+        if !pin_ok && !fast {
             self.client_error
                 .set_text("请输入 6 位配对码。");
             return;
         }
+        if fast {
+            self.client_error
+                .set_text(&format!("互信设备「{host_name}」免配对码直连中…"));
+        }
+        self.connect_to_host(&host_addr, &host_name, &pin);
+    }
+
+    /// 连接主机的公共尾部：UI 态置起 → Runtime 启动客户端 → 失败分类。
+    /// `pin` 为空串 = 互信免 PIN 快速通道（v0.7.1 设备管理页直连复用）。
+    fn connect_to_host(&self, host_addr: &str, host_name: &str, pin: &str) {
+        let tx = match self.tx.borrow().as_ref() {
+            Some(t) => t.clone(),
+            None => return,
+        };
         self.client_error.set_text("");
         self.header_status.set_text("客户端 · 连接中…");
         self.connect_btn.set_sensitive(false);
@@ -1984,9 +2047,9 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         let jitter_ms = self.config.borrow().jitter_ms;
         match runtime.start_client(
             tx,
-            &host_addr,
-            &host_name,
-            &pin,
+            host_addr,
+            host_name,
+            pin,
             audio_on,
             &device_name,
             jitter_ms,
@@ -1997,7 +2060,7 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
                     Some(self.runtime.borrow().as_ref().unwrap().input_handle());
                 *self.input_target.borrow_mut() = format!("{}:{}", host_addr, consts::DEFAULT_PORT);
                 // M4-D：记住本次连接的目标设备名（授权记录的 key）。
-                *self.auth_target.borrow_mut() = host_name.clone();
+                *self.auth_target.borrow_mut() = host_name.to_string();
             }
             Err(e) => {
                 let (kind, msg) = classify_failure_public(&e);
@@ -3032,10 +3095,10 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
 
 /// 设备页（v0.4.0 重构）：主区 = 已完成认证互信的设备列表
 /// （TOFU 信任库 + 登录授权记录）；次级区 = 局域网在线主机（mDNS 发现）。
-/// **v0.5.4：点击记录只选中主机并就地给出反馈，不跳转「远程协助」页**（用户
-/// 报障：设备管理界面点记录被踢回远程协助页）——选中态供远程协助页连接按钮
-/// 消费（selected_host + 下拉联动），用户自行决定何时过去输配对码；
-/// PIN 每个会话由主机新生成、绝不复用旧码——安全模型不变。
+/// **v0.7.1：互信（Mutual）设备点行即免配对码直连**（设备管理报障修复：记录
+/// 列表的设备不能远程及登录）——在线 + 本机信任库认该主机为 Mutual 时走协议
+/// 层快速通道（不使用 PIN，主机权威判定按长期公钥查库）；未在线/未互信保持
+/// 只选中 + 就地反馈、不跳转「远程协助」页（v0.5.4 用户报障的行为保留）。
 /// 矮窗口（或内容变高）时整页可滚动，避免互信列表/在线主机区溢出窗口外——
 /// 与远程协助页同构（外层 ScrolledWindow，内层列表各自有界）。
 fn build_devices_page(app: &AppRef) -> gtk4::Widget {
@@ -3109,10 +3172,21 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     app.connect_btn.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{}（{}）", d.name, d.addr)));
-                    app.dev_select_hint.set_text(&format!(
-                        "已选主机「{}」（{}）——前往「远程协助」页输入配对码即可连接。",
-                        d.name, d.addr
-                    ));
+                    // v0.7.1 设备管理报障修复：在线 + 互信（Mutual）设备点行即
+                    // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
+                    // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
+                    if TrustStore::load().has_mutual_named(&d.name) {
+                        app.dev_select_hint.set_text(&format!(
+                            "互信设备「{}」（{}）免配对码直连中…",
+                            d.name, d.addr
+                        ));
+                        app.connect_to_host(&d.addr, &d.name, "");
+                    } else {
+                        app.dev_select_hint.set_text(&format!(
+                            "已选主机「{}」（{}）——前往「远程协助」页输入配对码即可连接。",
+                            d.name, d.addr
+                        ));
+                    }
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
@@ -3151,8 +3225,14 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     app.connect_btn.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
+                    // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
+                    let fast_hint = if TrustStore::load().has_mutual_named(&name) {
+                        "（互信设备：配对码可留空直连）"
+                    } else {
+                        ""
+                    };
                     app.dev_select_hint.set_text(&format!(
-                        "已选主机「{name}」（{addr}）——前往「远程协助」页输入配对码即可连接。"
+                        "已选主机「{name}」（{addr}）——前往「远程协助」页输入配对码即可连接{fast_hint}。"
                     ));
                 }
             }
@@ -3266,7 +3346,11 @@ card.append(&app.guide_steps);
 // 校验通过后主机自动尝试把会话交还控制台——不落客户端盘、不进日志。
 let login_box = Box::new(Orientation::Vertical, 8);
 login_box.set_margin_top(6);
-let login_row = Box::new(Orientation::Horizontal, 8);
+// v0.7.1 登录页布局：账号与口令从「单行并排」改为常见上下堆叠——
+// 第一行主机账号（满宽），第二行口令 + 可见性切换 + 发送按钮。
+// 间距/控件/圆角令牌不变，视觉语言与其余表单一致。
+let login_user_row = Box::new(Orientation::Horizontal, 8);
+let login_pass_row = Box::new(Orientation::Horizontal, 8);
 app.guide_login_user.set_placeholder_text(Some(r"主机账号（.\用户名 或 主机名\用户）"));
 app.guide_login_user.set_hexpand(true);
 app.guide_login_user.set_tooltip_text(Some("主机本地账号；支持 .\\用户 / 主机\\用户 / user@domain"));
@@ -3281,11 +3365,12 @@ app.guide_login_peek
 app.guide_login_btn.set_sensitive(false);
 app.guide_login_btn
     .set_tooltip_text(Some("主机校验口令（LogonUserW）通过后，自动尝试 tscon 回控制台"));
-login_row.append(&app.guide_login_user);
-login_row.append(&app.guide_login_pass);
-login_row.append(&app.guide_login_peek);
-login_row.append(&app.guide_login_btn);
-login_box.append(&login_row);
+login_user_row.append(&app.guide_login_user);
+login_pass_row.append(&app.guide_login_pass);
+login_pass_row.append(&app.guide_login_peek);
+login_pass_row.append(&app.guide_login_btn);
+login_box.append(&login_user_row);
+login_box.append(&login_pass_row);
 let login_opts = Box::new(Orientation::Horizontal, 8);
 app.guide_login_remember.set_tooltip_text(Some(
     "勾选后口令仅保存在本次运行内存中（断开即丢弃，不写入磁盘）；重连后可用「用上次口令重试」一键重发",
@@ -3432,6 +3517,8 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
                             Ok(()) => {
                                 let attempts = app.auth_attempts.get() + 1;
                                 app.auth_attempts.set(attempts);
+                                // v0.7.1：重发同样进入回执等待倒计时。
+                                app.start_auth_report_countdown();
                                 app.guide_login_status.set_text(&format!(
                                     "已用上次口令重发（第 {attempts}/{AUTH_MAX_ATTEMPTS} 次尝试）…"
                                 ));
@@ -4195,6 +4282,56 @@ fn monitor_choices() -> Vec<(u32, String)> {
         .collect()
 }
 
+/// 设置页「输出分辨率」下拉档位 → 宽高（custom 读输入框；native = 0×0）。
+/// 与保存链同一映射（纯函数，单测覆盖各档与非法输入降级）。
+fn resolution_for_combo(active_id: Option<&str>, width_entry: &str, height_entry: &str) -> (u32, u32) {
+    match active_id {
+        Some("720p") => (1280, 720),
+        Some("1080p") => (1920, 1080),
+        Some("1440p") => (2560, 1440),
+        Some("scaled") => (1280, 0),
+        // native / 未选中：0×0 = 原生（不降采样，不提示）。
+        Some("native") | None => (0, 0),
+        // custom / 未知档：按输入框解析，非法降级为 native（0×0，不误报）。
+        _ => (
+            width_entry.trim().parse().unwrap_or(0),
+            height_entry.trim().parse().unwrap_or(0),
+        ),
+    }
+}
+
+/// v0.7.1 远程画面模糊指引：输出分辨率低于本机最大显示器面积时给出可操作
+/// 提示（降采样是「远程画面模糊」的最大单一根因；v0.4.0.1 已把默认改为
+/// 原生分辨率，历史配置/手动低分档仍会踩坑）。native（0×0）或等比缩放
+/// 档宽高未知时按原生比例换算后再比较；不低于原生时无提示。纯函数单测锁定。
+fn resolution_advisory(stream_w: u32, stream_h: u32, monitor_sizes: &[(u32, u32)]) -> Option<String> {
+    let native = monitor_sizes
+        .iter()
+        .copied()
+        .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))?;
+    let (w, h) = if stream_w == 0 {
+        (0, 0) // 原生档：不比较
+    } else if stream_h == 0 {
+        // 等比缩放档（宽固定、高按原生宽高比换算）后再比较。
+        let h = (u64::from(native.1) * u64::from(stream_w)) / u64::from(native.0).max(1);
+        (stream_w, h as u32)
+    } else {
+        (stream_w, stream_h)
+    };
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let native_area = u64::from(native.0) * u64::from(native.1);
+    if u64::from(w) * u64::from(h) < native_area {
+        Some(format!(
+            "当前输出 {w}×{h} 低于显示器原生 {}×{}——画面发糊通常源于降采样；局域网可改回「原生分辨率」，观看时按 F11 全屏/沉浸更佳",
+            native.0, native.1
+        ))
+    } else {
+        None
+    }
+}
+
 /// 设置页（v0.4.0：原「设置弹窗」重构为 Stack 内独立页；☰ 菜单移除后，
 /// 更新/诊断/关于/日志区/沉浸切换/退出全部整合进本页）：
 /// 所有新字段均有旧配置默认值，保存后视频管线热重建。
@@ -4613,8 +4750,49 @@ block_scroll_warp(&gpu_combo, &scroll);
             custom_resolution.set_visible(combo.active_id().as_deref() == Some("custom"));
         });
     }
-    setting_row(&video_box, "输出分辨率", &resolution_combo);
-block_scroll_warp(&resolution_combo, &scroll);
+setting_row(&video_box, "输出分辨率", &resolution_combo);
+    block_scroll_warp(&resolution_combo, &scroll);
+    // v0.7.1 远程画面模糊指引：输出分辨率低于本机显示器原生时提示——
+    // 降采样是「模糊」的最大单一根因（见 resolution_advisory 文档）。
+    let res_hint = Label::new(None);
+    res_hint.set_xalign(0.0);
+    res_hint.set_wrap(true);
+    res_hint.set_max_width_chars(52);
+    res_hint.set_css_classes(&["muted"]);
+    let monitors_native: Vec<(u32, u32)> = hermitix_capture::enumerate_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.width, m.height))
+        .collect();
+    let refresh_res_hint = {
+        let res_hint = res_hint.clone();
+        let width_entry = width_entry.clone();
+        let height_entry = height_entry.clone();
+        let resolution_combo = resolution_combo.clone();
+        let monitors_native = monitors_native.clone();
+        Rc::new(move || {
+            let (w, h) = resolution_for_combo(
+                resolution_combo.active_id().as_deref(),
+                width_entry.text().as_str(),
+                height_entry.text().as_str(),
+            );
+            res_hint.set_text(&resolution_advisory(w, h, &monitors_native).unwrap_or_default());
+        })
+    };
+    refresh_res_hint();
+    {
+        let refresh = refresh_res_hint.clone();
+        resolution_combo.connect_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh_res_hint.clone();
+        width_entry.connect_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh_res_hint;
+        height_entry.connect_changed(move |_| refresh());
+    }
+    video_box.append(&res_hint);
 
     let fps_combo = ComboBoxText::new();
     for (id, label) in [
@@ -5423,14 +5601,41 @@ fn show_about(app: &AppRef) {
     win.present();
 }
 
+/// 把 watch_picture 控件坐标（像素）映射为画面归一化坐标 [0,1]×[0,1]。
+///
+/// 背景：GtkPicture 默认 content_fit = GTK_CONTENT_FIT_CONTAIN（gtkpicture.c
+/// `gtk_picture_init` 实证）——画面等比缩放、在控件内居中留边，渲染矩形≠控件
+/// 分配矩形。旧实现直接以解码帧尺寸为分母缩放控件坐标，窗口尺寸≠帧尺寸时
+/// 产生系统性偏移（用户现场报障「鼠标漂移、操作困难」的直接根因）。
+///
+/// CONTAIN 语义：scale = min(cw/fw, ch/fh)，渲染矩形 rw×rh 在控件内居中；
+/// 控件坐标先减居中偏移再除以渲染尺寸，越界 clamp 到 [0,1]（黑边区域落角点）。
+/// 帧尚未到达（f≤0）或控件未分配（c≤0）时按控件自身尺寸退化，保证除零安全。
+pub(crate) fn map_to_frame(x: f64, y: f64, cw: f64, ch: f64, fw: f64, fh: f64) -> (f32, f32) {
+    if fw <= 0.0 || fh <= 0.0 || cw <= 0.0 || ch <= 0.0 {
+        let nx = if cw > 0.0 { x / cw } else { 0.0 };
+        let ny = if ch > 0.0 { y / ch } else { 0.0 };
+        return (nx.clamp(0.0, 1.0) as f32, ny.clamp(0.0, 1.0) as f32);
+    }
+    let scale = (cw / fw).min(ch / fh);
+    let (rw, rh) = (fw * scale, fh * scale);
+    let (ox, oy) = ((cw - rw) / 2.0, (ch - rh) / 2.0);
+    let nx = (x - ox) / rw;
+    let ny = (y - oy) / rh;
+    (nx.clamp(0.0, 1.0) as f32, ny.clamp(0.0, 1.0) as f32)
+}
+
 /// 键鼠回传采集（观看页生效；与画面同一加密通道回传注入）。
 fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     let normalize = |app: &AppRef, x: f64, y: f64| -> (f32, f32) {
         let (fw, fh) = app.frame_size.get();
-        let (w, h) = (fw as f64, fh as f64);
-        (
-            (x / w).clamp(0.0, 1.0) as f32,
-            (y / h).clamp(0.0, 1.0) as f32,
+        map_to_frame(
+            x,
+            y,
+            app.watch_picture.width() as f64,
+            app.watch_picture.height() as f64,
+            fw as f64,
+            fh as f64,
         )
     };
     let send = |app: &AppRef, ev: hermitix_core::InputEvent| {
@@ -6172,6 +6377,31 @@ mod tests {
         assert!(locked.contains(&format!("{AUTH_LOCK_SECS} 秒")));
     }
 
+    /// 鼠标漂移修复：控件坐标→帧归一化坐标须按 GtkPicture CONTAIN letterbox
+    /// 语义（scale=min(cw/fw,ch/fh) 居中留边），边界 clamp 到 [0,1]。
+    #[test]
+    fn map_to_frame_contain_letterbox() {
+        // 宽控件 + 窄画面（左右留边）：控件中点仍在画面水平/垂直中心。
+        let (nx, ny) = map_to_frame(400.0, 300.0, 800.0, 600.0, 400.0, 600.0);
+        assert!((nx - 0.5).abs() < 1e-6, "nx={nx}");
+        assert!((ny - 0.5).abs() < 1e-6, "ny={ny}");
+        // 宽高比一致（无留边）：左上→(0,0)，右下→(1,1)。
+        let (nx, ny) = map_to_frame(0.0, 0.0, 800.0, 600.0, 800.0, 600.0);
+        assert_eq!((nx, ny), (0.0, 0.0));
+        let (nx, ny) = map_to_frame(800.0, 600.0, 800.0, 600.0, 800.0, 600.0);
+        assert_eq!((nx, ny), (1.0, 1.0));
+        // 留边内点击 clamp 到边界（不穿透到远端）。
+        let (nx, _ny) = map_to_frame(10.0, 300.0, 800.0, 600.0, 400.0, 600.0);
+        assert_eq!(nx, 0.0);
+        // 帧未到达（0）：按控件尺寸退化且除零安全。
+        let (nx, ny) = map_to_frame(100.0, 300.0, 800.0, 600.0, 0.0, 0.0);
+        assert!((nx - 0.125).abs() < 1e-6, "nx={nx}");
+        assert!((ny - 0.5).abs() < 1e-6, "ny={ny}");
+        // 控件未分配（0）：不 panic，落 (0,0)。
+        let (nx, ny) = map_to_frame(10.0, 20.0, 0.0, 0.0, 1920.0, 1080.0);
+        assert_eq!((nx, ny), (0.0, 0.0));
+    }
+
     /// M4-D：未锁定返回 None；未来时刻返回向上取整的剩余秒数；过期返回 None。
     #[test]
     fn auth_lock_remaining_secs_math() {
@@ -6189,6 +6419,44 @@ mod tests {
             auth_lock_remaining_secs(Some(now - std::time::Duration::from_secs(1)), now),
             None
         );
+    }
+
+    /// v0.7.1 输出分辨率下拉 → 宽高：与保存链同一映射（纯函数单测锁死，
+    /// 防止指引行与持久化值对不上）。
+    #[test]
+    fn resolution_for_combo_matches_save_chain_mapping() {
+        assert_eq!(resolution_for_combo(Some("native"), "1600", "900"), (0, 0));
+        assert_eq!(resolution_for_combo(None, "1600", "900"), (0, 0));
+        assert_eq!(resolution_for_combo(Some("720p"), "", ""), (1280, 720));
+        assert_eq!(resolution_for_combo(Some("1080p"), "", ""), (1920, 1080));
+        assert_eq!(resolution_for_combo(Some("1440p"), "", ""), (2560, 1440));
+        assert_eq!(resolution_for_combo(Some("scaled"), "", ""), (1280, 0));
+        assert_eq!(resolution_for_combo(Some("custom"), "1600", "900"), (1600, 900));
+        // 非法输入降级 native（0×0），不误报模糊。
+        assert_eq!(resolution_for_combo(Some("custom"), "x", "y"), (0, 0));
+    }
+
+    /// v0.7.1 远程画面模糊指引：低于原生才提示、原生/不低于无提示。
+    #[test]
+    fn resolution_advisory_flags_downscale_and_silences_native() {
+        let uhd = vec![(3840u32, 2160u32)];
+        let hint = resolution_advisory(1280, 720, &uhd).expect("720p < 4K 应提示");
+        assert!(hint.contains("1280×720"), "hint={hint}");
+        assert!(hint.contains("3840×2160"), "hint={hint}");
+        assert!(hint.contains("原生分辨率"), "hint={hint}");
+        // 等比缩放档（宽 1280、高 0）：按 4K 宽高比换算 ≈ 720 高，同样提示。
+        assert!(resolution_advisory(1280, 0, &uhd).is_some());
+        // 原生档 / 不低于原生：无提示。
+        assert_eq!(resolution_advisory(0, 0, &uhd), None);
+        assert_eq!(resolution_advisory(3840, 2160, &uhd), None);
+        // 多显示器取最大面积比较；无显示器（枚举失败）不提示。
+        assert!(
+            resolution_advisory(1280, 720, &[(1920, 1080), (2560, 1440)])
+                .expect("小于最大屏应提示")
+                .contains("2560×1440")
+        );
+        assert_eq!(resolution_advisory(1920, 1080, &[(1920, 1080)]), None);
+        assert_eq!(resolution_advisory(1280, 720, &[]), None);
     }
 
     /// M4-E 显示模式：四态标签往返 + 状态行文案区分「已切换/未切换」。

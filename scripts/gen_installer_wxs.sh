@@ -90,6 +90,13 @@ emit_dirs() {
     echo "    <SummaryInformation Description=\"Hermitix Twin Desktop streaming (Host/Client, single port 48010)\" />"
     echo "    <MajorUpgrade DowngradeErrorMessage=\"A newer version of Hermitix Twin is installed. Please uninstall it first.\" />"
     echo "    <Property Id=\"WIXUI_INSTALLDIR\" Value=\"INSTALLFOLDER\" />"
+    # 用户裁决（2026-12-03）：部署后不允许有任何文件输出到 C 盘。INSTALLFOLDER
+    # 默认值由同名 Property 指定（MSI 标准机制：属性名与目录 Id 相同即覆盖目录
+    # 默认路径，WIXUI_InstallDir 浏览框同此通道）——默认 D:\Hermitix Twin（本机
+    # 数据盘），安装对话框仍可浏览改选；MSI_DEFAULT_DIR 环境变量可覆盖该默认值。
+    # 运行时数据（config/trust/identity/logs/backup/tmp）由 hermitix_core::paths
+    # 总闸落在 exe 同目录，安装到 D: 即全链零 C 盘输出。
+    echo "    <Property Id=\"INSTALLFOLDER\" Value=\"${MSI_DEFAULT_DIR:-D:\\Hermitix Twin}\" />"
     echo "    <Property Id=\"ARPHELPLINK\" Value=\"https://github.com/hermitix-twin/hermitix-twin\" />"
     echo "    <WixVariable Id=\"WixUILicenseRtf\" Value=\"$RTF\" />"
     echo "    <ui:WixUI Id=\"WixUI_InstallDir\" />"
@@ -102,7 +109,10 @@ emit_dirs() {
     echo "  </Package>"
     echo ""
     echo "  <Fragment>"
-    echo "    <!-- 目录树（per-user 安装：默认 %LOCALAPPDATA%\\Programs\\Hermitix Twin，安装时可浏览改选）-->"
+    # 目录树仍挂 LocalAppDataFolder（Directory 表解析路径），但 INSTALLFOLDER
+    # 的最终路径由 Package 内同名 Property 覆盖（默认 D:\Hermitix Twin）——
+    # 安装时以浏览框所见为准，不再落 C 盘。
+    echo "    <!-- 目录树（默认见上方 INSTALLFOLDER Property：D:\\Hermitix Twin）-->"
     echo "    <StandardDirectory Id=\"LocalAppDataFolder\">"
     echo "      <Directory Id=\"PROGRAMS_DIR\" Name=\"Programs\">"
     echo "        <Directory Id=\"INSTALLFOLDER\" Name=\"Hermitix Twin\">"

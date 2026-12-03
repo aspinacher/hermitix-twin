@@ -9,6 +9,8 @@ hermitix-core.workspace = true
 enigo.workspace = true
 tracing.workspace = true
 
-[target.'cfg(windows)'.dev-dependencies]
-# 仅 examples/injector_smoke.rs（真实光标读回验证）使用；lib 不依赖，故入 dev-dependencies。
-windows = { version = "0.58", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+[target.'cfg(windows)'.dependencies]
+# v0.7.1 鼠标漂移修复：多显示器/副屏采集时直走 SendInput(ABS|VIRTUALDESK)，
+# 修 enigo 0.6.1 绝对坐标只按主显示器归一化的缺陷。examples/injector_smoke.rs
+# （真实光标读回验证）同用此依赖。
+windows = { version = "0.58", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse"] }
