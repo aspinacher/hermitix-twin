@@ -142,7 +142,17 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.7.0 已上线（Gitee Release id 1402935，当前唯一在线 Release；tag v0.7.0，manifest latest=0.7.0）**：**R1 HDR 10bit 链路全链落地**（详见《交接-v0.7.0发版》）：
+**v0.7.1 已上线（Gitee Release id 1403889，当前唯一在线 Release；tag v0.7.1，manifest latest=0.7.1）**：**五项报障修复 + 部署治理收尾**（详见《交接-五项报障修复-v0.7.1》《交接-C盘输出治理》）：
+- **远程登录卡死健壮化（三层修复）**：① 客户端视频看门狗新增 `auth_pending` 登录在途感知，口令发送后 45s 宽限内暂停「流停滞误拆会话」；② 主机口令校验移出输入线程（短命线程 `host-auth` + 共享回执发送器保 seq 递增），修「登录到一半连接被存活判定误杀」；③ UI 回执 30s 倒计时，超时给明确重试/重连指引，不再永远停在「正在校验」。
+- **自动更新嵌套与不生效**：helper 备份/替换/回滚三行统一 `/MIR` + 排除 `backup/logs/tmp` 与用户数据文件（嵌套根因：备份行把上次 backup 整个吞进新备份；不生效根因：`/E` 只加不删，旧版残留共存）；重启行 `start /D` 固定工作目录。
+- **鼠标漂移卡顿缓解**：输入线程提至最高优先级、媒体线程次高（仅 Windows）。
+- **远程桌面模糊指引**：设置页新增分辨率实时提示（native 不误报、低于桌面提示画面缩小、多屏取最大面积），档位映射与保存链路一致化。
+- **登录页布局**：用户名/密码由左右并排改为上下堆叠两行，视觉令牌不变。
+- **部署治理**：`release.sh` 固化 dist 旧制品自动清理（清后 109M，v0.7.1 起只留当前版）；`paths::app_data_dir()` 三级解析 + `on_system_drive()` 软护栏，全新 MSI 默认安装落 D 盘、C 盘零输出（历史残留复核不存在）。
+
+验证：全 workspace **275/275** 测试通过（2 ignored）、clippy 零警告。制品：`dist/hermitix-twin-v0.7.1-win64-portable.zip`（18,821,643 字节，sha256 `ddd44836…8154`）+ `dist/hermitix-twin-v0.7.1-x64.msi`（14,791,320 字节，sha256 `6652c270…3951`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {0CBD3A13-F045-4FE4-AAA6-78BC921CCDB3} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.7.1。按「只保留最新版制品」策略，v0.7.0 Release（id 1402935）已移除（tag 保留）。已知限制：五项修复均需真人双机闭环验收（登录不中断/更新后 backup 无嵌套/鼠标跟手/提示行/堆叠布局）；输入提优仅 Windows；显示模式 P2/P3、触摸 P2、按键映射 P2-P4、多语言 P2/P3 属 v0.7.x/v0.8。
+
+**v0.7.0 已上线（Gitee Release id 1402935，按策略已被 v0.7.1 取代：tag 保留，制品记录见 dist/releases/v0.7.0.md）**：**R1 HDR 10bit 链路全链落地**（详见《交接-v0.7.0发版》）：
 - **HDR 桌面探测与实况（P1）**：DXGI `IDXGIOutput6::GetDesc1` 检测 HDR10（PQ BT.2020）桌面；设置页「HDR 桌面」实况行按 GPU 管线实际生效的输出每秒重探，探测失败保守按 SDR。
 - **主机 HDR 链（P2-B）**：桌面 HDR 时 DuplicateOutput1 协商 R10G10B10A2 采集（失败回落 DuplicateOutput）→ GPU VP BT.2020 PQ → YCbCr G2084 P2020 → MF HEVC Main10 异步编码（5s deadline 保护）；**五条件发送门**（桌面 HDR × 对端 HEVC 能力位 × 协议 v2 × 编码档自动 × 本机 Main10 编码器）缺一即回落 H.264 SDR，建成后试采帧一致性检查防 HDR 开关抖动热循环；HDR 帧附加 `FrameMeta{Hdr10,Bt2020Pq,max_luminance}`。
 - **客户端 HDR 回放（P2-C）**：本机有「HEVC 输入 × P010 输出」同步解码器才在 HELLO 置能力位（无则不上报、主机全链 SDR）；HEVC Main10 同步解码（SPS 自解析定尺寸 + VPS/SPS/PPS 参数前置 + 低延迟）；输出恒 P010 不降级 NV12；P010→BGRA 全管线（有限范围归一 → PQ EOTF → Reinhard 203nit 色调映射 → BT.2020→709 → sRGB）；协议 v2 魔数守卫剥离 FrameMeta（幂等）；首帧 HDR 上报「HDR 10bit 流已接入（PQ 色调映射至 SDR 呈现）」、观看页统计行实时追加「HDR 10bit（PQ→SDR）」；无解码器显式报错并指引关主机 HDR 推送或装组件，不黑屏。
