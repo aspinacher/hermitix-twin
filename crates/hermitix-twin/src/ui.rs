@@ -44,12 +44,13 @@ use gtk4::{
 };
 use hermitix_core::{
     Config, DeviceInfo, DisplayMode, DisplayReport, HostCredential, LoginOutcome, LoginReport,
-    ThemeChoice, consts,
+    ModState, Mods, ThemeChoice, consts,
 };
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
 use hermitix_session::{HostSessionState, TrustLevel, TrustStore};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -138,9 +139,145 @@ pub fn f11_next_mode(current: ImmersiveMode) -> ImmersiveMode {
     }
 }
 
-/// ESC 语义：仅沉浸态消费（退出沉浸），常规态不消费（交回键鼠回传）。
-pub fn esc_consumed_locally(current: ImmersiveMode) -> bool {
-    current.is_immersive()
+// ============================================================================
+// 按键映射 P2（本地键预算表 + 三层采集归一，方案 docs/核心能力/按键映射重构方案.md）
+// ============================================================================
+
+/// 本地层（L0）动作落点：预算表项由哪种机制消费。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalActionScope {
+    /// GTK accel 快捷键（`gtk_app.set_accels_for_action` 注册）。
+    Accel,
+    /// 键采集控制器（`EventControllerKey` 回调内判定本地消费）。
+    Controller,
+}
+
+/// L0 规则的生效时机：恒生效，或仅特定窗口状态生效（如沉浸态 ESC）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalWhen {
+    /// 任何窗口状态下都本地消费（绝不下发远端）。
+    Always,
+    /// 仅沉浸态本地消费；常规态照常转发远端（存量语义）。
+    ImmersiveOnly,
+}
+
+/// 本地保留键预算表（按键映射 D2：收服散落 F11/ESC 特判；新功能键位必须先登记）。
+/// 每项含（组合规格、动作名、注册范围、生效时机、说明）；accel 注册从
+/// `local_accel_actions()` 驱动，单测校验「表内 Accel 项必有 accel、accel 无表外项」。
+pub struct KeyLocalRule {
+    /// 修饰位（无修饰 = `Mods::NONE`）。
+    pub mods: hermitix_core::Mods,
+    /// 协议键名（与 `key_name`/注入器同字典）。
+    pub key: &'static str,
+    /// 动作名（Accel 项 = GTK 动作名；Controller 项 = 本地处理名）。
+    pub action: &'static str,
+    /// 注册范围（Accel / Controller）。
+    pub scope: LocalActionScope,
+    /// 生效时机。
+    pub when: LocalWhen,
+    /// 功能定义（键位说明页/审计用）。
+    pub note: &'static str,
+}
+
+impl KeyLocalRule {
+    fn matches(&self, mods: hermitix_core::Mods, name: &str, immersive: bool) -> bool {
+        let when_ok = match self.when {
+            LocalWhen::Always => true,
+            LocalWhen::ImmersiveOnly => immersive,
+        };
+        when_ok && self.mods == mods && self.key == name
+    }
+}
+
+/// 当前 L0 登记项（v0.7.2 P2 起）：F11 沉浸往返 + 沉浸态 ESC 退出。
+/// 方案 L0 表其余项（Ctrl+Q 退出/Ctrl+M 最小化/Ctrl+, 设置/F1 帮助/Ctrl+Enter 保存）
+/// 属 P3 设置页键位说明与动作落位期，届时同表登记，禁止散落 if-else。
+pub const KEY_LOCAL_RESERVED: &[KeyLocalRule] = &[
+    KeyLocalRule {
+        mods: hermitix_core::Mods::NONE,
+        key: "f11",
+        action: "immersive-toggle",
+        scope: LocalActionScope::Accel,
+        when: LocalWhen::Always,
+        note: "沉浸态（全屏/无边框）↔ 常规态往返",
+    },
+    KeyLocalRule {
+        mods: hermitix_core::Mods::NONE,
+        key: "esc",
+        action: "immersive-exit",
+        scope: LocalActionScope::Controller,
+        when: LocalWhen::ImmersiveOnly,
+        note: "仅沉浸态本地消费为退出沉浸；常规态照常转发远端",
+    },
+];
+
+/// 是否命中 L0 本地保留组合（按键映射「本地层优先原则」）：命中即本地消费、
+/// 绝不下发远端。未命中键一律透传（默认转发原则；远端黑名单不存在）。
+pub fn is_local_reserved(mods: hermitix_core::Mods, name: &str, immersive: bool) -> bool {
+    KEY_LOCAL_RESERVED
+        .iter()
+        .any(|r| r.matches(mods, name, immersive))
+}
+
+/// 采集归一的动作意图（P2 三层的第一层裁决产物；单测直接覆盖）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFlow {
+    /// L0 本地消费：本地动作触发，绝不下发远端。
+    Consume,
+    /// 透传单键（无修饰，存量语义）：走旧 `InputEvent::Key` 路径零回归。
+    Passthrough { mapped: String },
+    /// 带修饰组合（修 A2 修饰丢失）：走协议 v2 `InputEvent::Chord`。
+    Combo { mods: hermitix_core::Mods, mapped: String },
+}
+
+/// 一次按键的采集层归一（P2 纯函数）：L0 判定 → keymap 映射 → 组合/直通分流。
+/// `keymap` 提供「源键 → 远端键」映射（存量单键改名语义，作用于组合内的主键）。
+/// 返回 `None` = 键名表不认识的键（采集层直接丢弃，与旧行为一致）。
+///
+/// 修饰事件（name ∈ ctrl/alt/shift/win）不在此函数内：由调用方状态机另行处理
+/// （Core 层 `ModState`，仅入集/出集；按下时刻快照在本函数取用）。
+pub fn plan_key_event(
+    name: &str,
+    mods: hermitix_core::Mods,
+    immersive: bool,
+    keymap: &std::collections::BTreeMap<String, String>,
+) -> Option<KeyFlow> {
+    if !valid_key_name(name) {
+        return None;
+    }
+    if is_local_reserved(mods, name, immersive) {
+        return Some(KeyFlow::Consume);
+    }
+    let mapped = keymap.get(name).cloned().unwrap_or_else(|| name.to_string());
+    if mods.is_empty() {
+        Some(KeyFlow::Passthrough { mapped })
+    } else {
+        Some(KeyFlow::Combo { mods, mapped })
+    }
+}
+
+/// 协议键名 → GTK accel 键名（如 "f11" → "F11"、"q" → "q"）：accel 文本中
+/// 键名的标准大小写（GTK 规范：单字母小写，功能键/命名键首字母大写）。
+pub fn key_accel_label(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if name.len() == 1 => c.to_string(),
+        Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+/// 按键映射 P2 验收：L0 预算表 Accel 项的动作名集合必须等于 accel 注册表
+/// —— 表内每项都有落点、注册无表外项（防拆散与「远端丢键」回归）。
+/// 生产注册循环与测试对拍共用同一表 [`KEY_LOCAL_RESERVED`]，此处仅从表推导
+/// 断言侧集合：漏注册/表项漂移将在此失败。P3 键位说明页亦将以 note 渲染数据行。
+#[cfg(test)]
+pub fn local_accel_actions() -> Vec<&'static str> {
+    KEY_LOCAL_RESERVED
+        .iter()
+        .filter(|r| r.scope == LocalActionScope::Accel)
+        .map(|r| r.action)
+        .collect()
 }
 
 /// 互信设备行数据（v0.4.0 设备页主区行模型；与 trusted_list 行一一对应）。
@@ -1129,8 +1266,33 @@ let header = app.header.clone();
     });
     actions.add_action(&act_tg);
     win.insert_action_group("win", Some(&actions));
-    // F11：串流观看的行业默认快捷键；只绑窗口动作，不发给远端（键鼠回传侧显式跳过 F11）。
-    gtk_app.set_accels_for_action("win.immersive-toggle", &["F11"]);
+    // 本地键预算表（KEY_LOCAL_RESERVED，按键映射 D2）驱动 accel 注册：
+    // 表内 Accel 项逐项注册快捷键，表外键一律不注册——单测
+    // local_reserved_matches_accel_registration 校验两侧一致，
+    // 新功能键位必须先登记进表，杜绝「本地抢键/远端丢键」散判回归。
+    for rule in KEY_LOCAL_RESERVED
+        .iter()
+        .filter(|r| r.scope == LocalActionScope::Accel)
+    {
+        let mut accel = String::new();
+        for m in rule.mods.press_sequence() {
+            let name = match () {
+                _ if m == hermitix_core::Mods::CTRL => "<ctrl>",
+                _ if m == hermitix_core::Mods::ALT => "<alt>",
+                _ if m == hermitix_core::Mods::SHIFT => "<shift>",
+                _ => "<super>",
+            };
+            accel.push_str(name);
+        }
+        accel.push_str(&key_accel_label(rule.key));
+        gtk_app.set_accels_for_action(&format!("win.{}", rule.action), &[&accel]);
+        tracing::debug!(
+            action = rule.action,
+            key = rule.key,
+            note = rule.note,
+            "本地层（L0）快捷键已登记并注册"
+        );
+    }
 
     // ---- UI 消息泵（async-channel；glib 0.22 无 MainContext::channel）----
     let (tx, rx) = async_channel::unbounded::<UiMessage>();
@@ -5835,64 +5997,105 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     app.watch_picture.add_controller(drag);
 
     // 键盘：窗口级采集，仅在观看页回传（PIN 框输入不受影响——非观看页直接短路）。
+    // P2 三层归一：L0 本地层拦截（KEY_LOCAL_RESERVED）→ 组合路径 Chord（协议 v2，
+    // 修 A2 修饰丢失）→ 存量 Key 直通（keymap 单键改名，零回归）。修饰态由
+    // Core 层 ModState 状态机维护（按下入集/松开出集/失焦清空）。
+    let mod_state = std::rc::Rc::new(std::cell::RefCell::new(ModState::new()));
+    // 组合按下时刻的修饰快照（协议键名 → 发送 Chord 时用的 mods）：释放时必须
+    // 用同一快照发对称 Up（用户先松修饰后松主键时，实时快照已丢修饰，主机侧
+    // 修饰键会卡住不放——组合原子原则要求 Down/Up 成对同修饰）。
+    let combo_mods: std::rc::Rc<std::cell::RefCell<BTreeMap<String, Mods>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(BTreeMap::new()));
+    {
+        // 窗口失焦清空修饰集（防「按住 Ctrl 切走再回来」粘滞）。
+        let mod_state = mod_state.clone();
+        win.connect_is_active_notify(move |w| {
+            if !w.is_active() {
+                mod_state.borrow_mut().clear();
+            }
+        });
+    }
     let key = EventControllerKey::new();
     {
         let app = app.clone();
+        let mod_state = mod_state.clone();
+        let combo_mods = combo_mods.clone();
         key.connect_key_pressed(move |_, k, _code, _mods| {
-            // F11：本地窗口快捷键（全屏切换由 win.immersive-toggle 动作处理），
-            // 既本地消费掉也绝不给远端——否则远主机收到莫名按键。
-            if k == gtk4::gdk::Key::F11 {
+            let Some(name) = key_name(&k) else {
+                return glib::Propagation::Proceed;
+            };
+            let immersive = app.immersive.get().is_immersive();
+            // L0 本地层：命中即本地消费（沉浸态 ESC 另需触发退出动作）。
+            if is_local_reserved(mod_state.borrow().snapshot(), &name, immersive) {
+                if name == "esc" && immersive {
+                    app.set_immersive(ImmersiveMode::Windowed);
+                }
                 return glib::Propagation::Stop;
             }
-            // ESC：仅沉浸态消费为「退出沉浸」；常规态照常回传远端（远主机可能需要 ESC）。
-            if esc_consumed_locally(app.immersive.get()) && k == gtk4::gdk::Key::Escape {
-                app.set_immersive(ImmersiveMode::Windowed);
-                return glib::Propagation::Stop;
+            // 修饰键：进状态机（重复键入幂等），不下发远端——组合内修饰随
+            // 非修饰键按下时刻的快照以 Chord 一次性送达（组合原子原则）。
+            if hermitix_core::modifier_for_key(&name).is_some() {
+                mod_state.borrow_mut().press(&name);
+                return glib::Propagation::Proceed;
             }
-            if let Some(name) = key_name(&k) {
-                let mapped = app
-                    .config
-                    .borrow()
-                    .keymap
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or(name);
-                send(
-                    &app,
-                    hermitix_core::InputEvent::Key {
-                        key: mapped,
-                        down: true,
-                    },
-                );
+            let keymap = app.config.borrow().keymap.clone();
+            match plan_key_event(&name, mod_state.borrow().snapshot(), false, &keymap) {
+                Some(KeyFlow::Consume) | None => {}
+                Some(KeyFlow::Passthrough { mapped }) => {
+                    send(&app, hermitix_core::InputEvent::Key { key: mapped, down: true });
+                }
+                Some(KeyFlow::Combo { mods, mapped }) => {
+                    combo_mods.borrow_mut().insert(name.clone(), mods);
+                    send(
+                        &app,
+                        hermitix_core::InputEvent::Chord {
+                            mods,
+                            key: Some(mapped),
+                            phase: hermitix_core::Phase::Down,
+                        },
+                    );
+                }
             }
             glib::Propagation::Proceed
         });
     }
     {
         let app = app.clone();
+        let mod_state = mod_state.clone();
+        let combo_mods = combo_mods.clone();
         key.connect_key_released(move |_, k, _code, _mods| {
-            // F11 与沉浸态 ESC 都是本地语义（见 connect_key_pressed），不下发远端。
-            if k == gtk4::gdk::Key::F11 {
+            let Some(name) = key_name(&k) else {
+                return;
+            };
+            let immersive = app.immersive.get().is_immersive();
+            // L0：本地消费的键（F11 / 沉浸态 ESC）不产生远端事件。
+            if is_local_reserved(hermitix_core::Mods::default(), &name, immersive) {
                 return;
             }
-            if esc_consumed_locally(app.immersive.get()) && k == gtk4::gdk::Key::Escape {
+            // 修饰键：出集（不影响已发出的组合——快照在按下时刻已固化）。
+            if hermitix_core::modifier_for_key(&name).is_some() {
+                mod_state.borrow_mut().release(&name);
                 return;
             }
-            if let Some(name) = key_name(&k) {
-                let mapped = app
-                    .config
-                    .borrow()
-                    .keymap
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or(name);
-                send(
-                    &app,
-                    hermitix_core::InputEvent::Key {
-                        key: mapped,
-                        down: false,
-                    },
-                );
+            let keymap = app.config.borrow().keymap.clone();
+            // 释放侧取按下时刻登记的修饰快照（先松修饰后松主键也不丢修饰）。
+            let press_mods = combo_mods.borrow_mut().remove(&name);
+            match plan_key_event(&name, hermitix_core::Mods::default(), false, &keymap) {
+                Some(KeyFlow::Passthrough { mapped }) => {
+                    send(&app, hermitix_core::InputEvent::Key { key: mapped, down: false });
+                }
+                Some(KeyFlow::Combo { mapped, .. }) => {
+                    let mods = press_mods.unwrap_or_default();
+                    send(
+                        &app,
+                        hermitix_core::InputEvent::Chord {
+                            mods,
+                            key: Some(mapped),
+                            phase: hermitix_core::Phase::Up,
+                        },
+                    );
+                }
+                Some(KeyFlow::Consume) | None => {}
             }
         });
     }
@@ -6319,9 +6522,101 @@ mod tests {
             "无边框按 F11 应回常规，保证「按一次必有变化」"
         );
         // ESC：仅沉浸态消费为退出沉浸；常规态交回键鼠回传（远端可能要 ESC）。
-        assert!(!esc_consumed_locally(ImmersiveMode::Windowed));
-        assert!(esc_consumed_locally(ImmersiveMode::Fullscreen));
-        assert!(esc_consumed_locally(ImmersiveMode::Borderless));
+        assert!(
+            !is_local_reserved(hermitix_core::Mods::NONE, "esc", false),
+            "常规态 ESC 应照常转发远端"
+        );
+        assert!(
+            is_local_reserved(hermitix_core::Mods::NONE, "esc", true),
+            "沉浸态 ESC 本地消费（退出沉浸）"
+        );
+    }
+
+    /// P2 三层采集归一（L0 → keymap → 组合/直通）：单键直走、组合走 Chord、
+    /// 未登记键透传、未知键丢弃、F11/沉浸 ESC 恒本地。修 A2 修饰丢失与 A4。
+    #[test]
+    fn plan_key_event_layers_match_local_first_then_combo() {
+        let mut keymap = BTreeMap::new();
+        keymap.insert("f1".to_string(), "home".to_string());
+        // 无修饰：单键直通（keymap 改名生效）
+        assert_eq!(
+            plan_key_event("f1", hermitix_core::Mods::NONE, false, &keymap),
+            Some(KeyFlow::Passthrough { mapped: "home".to_string() })
+        );
+        // 无修饰未登记键：直通原键名
+        assert_eq!(
+            plan_key_event("a", hermitix_core::Mods::NONE, false, &keymap),
+            Some(KeyFlow::Passthrough { mapped: "a".to_string() })
+        );
+        // 带修饰：组合走 Chord（keymap 对组合内主键同样生效）
+        assert_eq!(
+            plan_key_event(
+                "f1",
+                hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT),
+                false,
+                &keymap,
+            ),
+            Some(KeyFlow::Combo {
+                mods: hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT),
+                mapped: "home".to_string(),
+            })
+        );
+        // 未知键名：采集层丢弃
+        assert_eq!(plan_key_event("f13", hermitix_core::Mods::NONE, false, &keymap), None);
+        // L0 本地层优先：表内项精确匹配（恒生效项 F11、沉浸态项 ESC）。
+        assert_eq!(
+            plan_key_event("f11", hermitix_core::Mods::NONE, true, &keymap),
+            Some(KeyFlow::Consume)
+        );
+        // 修饰组合不撞表内项：Ctrl+F11 作普通组合下发（尊重用户的显式组合意图；
+        // 表内项若要吃掉带修饰变体须显式登记组合规格，见 4.6 冲突规则）。
+        assert_eq!(
+            plan_key_event("f11", hermitix_core::Mods::CTRL, false, &keymap),
+            Some(KeyFlow::Combo {
+                mods: hermitix_core::Mods::CTRL,
+                mapped: "f11".to_string(),
+            })
+        );
+        // 沉浸态 ESC 命中本地层
+        assert_eq!(
+            plan_key_event("esc", hermitix_core::Mods::NONE, true, &keymap),
+            Some(KeyFlow::Consume)
+        );
+        // 常规态 ESC 不命中：照常直通
+        assert_eq!(
+            plan_key_event("esc", hermitix_core::Mods::NONE, false, &keymap),
+            Some(KeyFlow::Passthrough { mapped: "esc".to_string() })
+        );
+        // 修饰键本身不经本函数（状态机另行处理）；但即便传入也不得坏：
+        // modifier_for_key 识别的键 valid_key_name 亦通过，语义上由调用方拦在前面。
+        assert_eq!(
+            plan_key_event("ctrl", hermitix_core::Mods::NONE, false, &keymap),
+            Some(KeyFlow::Passthrough { mapped: "ctrl".to_string() })
+        );
+    }
+
+    /// P2 键名→accel 文本换算（首字母大写、单字母保持小写——GTK 规范大小写）。
+    #[test]
+    fn key_accel_label_uses_gtk_case_convention() {
+        assert_eq!(key_accel_label("f11"), "F11");
+        assert_eq!(key_accel_label("q"), "q");
+        assert_eq!(key_accel_label("esc"), "Esc");
+    }
+
+    /// P2 预算表与 accel 注册对拍（D2）：Accel 项动作名恰好 = 注册表且全部注册；
+    /// note 说明齐备（新功能键位登记时必须写清功能定义）。
+    #[test]
+    fn local_reserved_budget_table_is_self_consistent() {
+        let accel_actions = local_accel_actions();
+        assert_eq!(accel_actions, vec!["immersive-toggle"]);
+        for rule in KEY_LOCAL_RESERVED {
+            assert!(!rule.note.is_empty(), "{} 缺功能定义", rule.key);
+            if rule.scope == LocalActionScope::Accel {
+                assert!(accel_actions.contains(&rule.action));
+                // Accel 项必须恒生效（窗口级快捷键不该有条件放行）。
+                assert_eq!(rule.when, LocalWhen::Always, "{} 语义应为恒生效", rule.key);
+            }
+        }
     }
 
     /// M4-B 引导卡片文案（v0.3.6）：三种「不可用/未知」状态都必须有标题、

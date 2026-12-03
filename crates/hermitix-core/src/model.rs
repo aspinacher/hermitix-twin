@@ -55,6 +55,9 @@ impl Mods {
     pub const SHIFT: Mods = Mods(0x04);
     pub const WIN: Mods = Mods(0x08);
 
+    /// 空修饰（无修饰组合；const 语境替代 `Mods::default()`——派生 Default 非 const）。
+    pub const NONE: Mods = Mods(0x00);
+
     /// 全部修饰位（按下顺序 = 位序，执行器按此序按下、逆序释放）。
     pub const PRESS_ORDER: [Mods; 4] = [Mods::CTRL, Mods::ALT, Mods::SHIFT, Mods::WIN];
 
@@ -146,6 +149,56 @@ impl InputEvent {
             phase: if down { Phase::Down } else { Phase::Up },
         }
     }
+}
+
+/// 协议键名 → 修饰键位（按键映射 D3）。与客户端采集 `key_name`、主机注入器
+/// `key_from_name` 同一套旧键名字典；D6 键名标准对齐（Web KeyboardEvent.code
+/// 子集）属按键映射 P3 迁移期，本表届时随字典整体切换、语义不变。
+pub fn modifier_for_key(name: &str) -> Option<Mods> {
+    match name {
+        "ctrl" => Some(Mods::CTRL),
+        "alt" => Some(Mods::ALT),
+        "shift" => Some(Mods::SHIFT),
+        "win" => Some(Mods::WIN),
+        _ => None,
+    }
+}
+
+/// 本地修饰键状态机（按键映射 D3）：GTK keyval 会在修饰后变形
+/// （Ctrl+A 变 U+0001），只有自维护状态机才能还原用户在组合里真实按下的修饰。
+/// 规则：非修饰键**按下时刻**读取的快照即组合（不受随后松开时序影响）；
+/// 修饰键重复键入入集去重；窗口失焦（focus-out）清空集合防粘滞。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModState {
+    mods: Mods,
+}
+
+impl ModState {
+    pub fn new() -> Self { Self::default() }
+
+    /// 当前修饰集快照（采集侧在非修饰键按下/松开时刻读取）。
+    pub fn snapshot(self) -> Mods { self.mods }
+
+    /// 修饰键按下：置位该修饰（重复键入幂等）。返回置位后的全集。
+    /// 非修饰键调用无副作用（仍是当前集快照）。
+    pub fn press(&mut self, name: &str) -> Mods {
+        if let Some(m) = modifier_for_key(name) {
+            self.mods = self.mods.union(m);
+        }
+        self.mods
+    }
+
+    /// 修饰键松开：清除该修饰位。返回清除后的全集。
+    /// 非修饰键调用无副作用。
+    pub fn release(&mut self, name: &str) -> Mods {
+        if let Some(m) = modifier_for_key(name) {
+            self.mods = self.mods.difference(m);
+        }
+        self.mods
+    }
+
+    /// 窗口失焦/会话结束：清空（防「按住修饰切走再回来」粘滞）。
+    pub fn clear(&mut self) { self.mods = Mods::default(); }
 }
 
 /// 主机凭证（M4-C 凭证登录，Moonlight/Sunshine 式）：
@@ -466,6 +519,32 @@ pub fn strip_frame_meta(payload: &[u8]) -> Option<(&[u8], FrameMeta)> {
 mod tests {
     use super::*;
     use crate::consts::{negotiate_version, PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY};
+
+    /// 修饰键状态机（D3）：入集、重复幂等、分离清除、失焦清空、快照时序。
+    #[test]
+    fn mod_state_tracks_and_snapshots_modifiers() {
+        let mut st = ModState::new();
+        assert!(st.snapshot().is_empty());
+        // 非修饰键按下不改变集合（快照即空修饰组合）
+        assert_eq!(st.press("a"), Mods::default());
+        // ctrl 后 shift 入集
+        assert_eq!(st.press("ctrl"), Mods::CTRL);
+        assert_eq!(st.press("shift"), Mods::CTRL.union(Mods::SHIFT));
+        // 重复键入幂等
+        assert_eq!(st.press("ctrl"), Mods::CTRL.union(Mods::SHIFT));
+        // 松开单个修饰只清该位
+        assert_eq!(st.release("ctrl"), Mods::SHIFT);
+        // 非修饰键松开无副作用
+        assert_eq!(st.release("a"), Mods::SHIFT);
+        // 非修饰键名不识别为修饰
+        assert_eq!(modifier_for_key("enter"), None);
+        assert_eq!(modifier_for_key("KeyA"), None);
+        assert_eq!(modifier_for_key("win"), Some(Mods::WIN));
+        // 失焦清空防粘滞
+        st.press("ctrl");
+        st.clear();
+        assert!(st.snapshot().is_empty());
+    }
 
     /// Chord 序列化往返：修饰位、裸修饰（key=None）、Tap 相位无损。
     #[test]
