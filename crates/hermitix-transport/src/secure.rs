@@ -425,6 +425,18 @@ impl SecureInputSender {
     }
 
     pub fn send(&mut self, event: &InputEvent, target: &str) -> Result<()> {
+        // 协议 v2 事件门（显式降级，不发送）：Chord/Touch 为协议 v2 新增
+        //（Nack 走主机侧 SecureNackSender，不经本发送器），对协商版本 < 2 的
+        // 旧对端发送会被其反序列化丢弃——与其静默浪费链路，不如在此显式拒绝，
+        // 调用方（UI/输入环）以 debug 级日志忽略。
+        let needs_v2 = matches!(event, InputEvent::Chord { .. } | InputEvent::Touch { .. });
+        if needs_v2 && self.session.protocol_version < hermitix_core::PROTOCOL_VERSION {
+            return Err(HermitixError::Protocol(format!(
+                "对端协议版本 {} 不支持该输入事件（需 v{v2}）",
+                self.session.protocol_version,
+                v2 = hermitix_core::PROTOCOL_VERSION,
+            )));
+        }
         let json = serde_json::to_vec(event)
             .map_err(|e| HermitixError::Protocol(format!("输入序列化失败: {e}")))?;
         let seq = self.seq;

@@ -2,12 +2,15 @@
 //! 基于 enigo 0.6，Windows 用 SendInput，Linux 用 XTest/Wayland，macOS 用 CGEvent。
 
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
-use hermitix_core::{HermitixError, InputEvent, Mods, Phase, Result};
+use hermitix_core::{HermitixError, InputEvent, Mods, Phase, Result, TouchPhase};
+use std::collections::BTreeSet;
 
 /// 输入注入器（持有系统输入上下文，须在主线程/有权限环境创建）。
 pub struct Injector {
     enigo: Enigo,
     last_mouse: (f32, f32),
+    /// 活动触摸触点集（R3）：单指语义 = 主指（唯一活动触点）。
+    touch_active: BTreeSet<u32>,
 }
 
 impl Injector {
@@ -18,6 +21,7 @@ impl Injector {
         Ok(Self {
             enigo,
             last_mouse: (0.0, 0.0),
+            touch_active: BTreeSet::new(),
         })
     }
 
@@ -25,14 +29,7 @@ impl Injector {
     pub fn apply(&mut self, event: &InputEvent) -> Result<()> {
         match event {
             InputEvent::MouseMove { nx, ny } => {
-                self.last_mouse = (*nx, *ny);
-                // 归一化坐标映射到屏幕：由调用方设置映射区域（原型按 1920x1080）。
-                let (w, h) = self.screen_size();
-                let x = (nx * w as f32).round() as i32;
-                let y = (ny * h as f32).round() as i32;
-                self.enigo
-                    .move_mouse(x, y, Coordinate::Abs)
-                    .map_err(|e| HermitixError::Input(format!("鼠标移动失败: {e}")))?;
+                self.inject_mouse_move(*nx, *ny)?;
             }
             InputEvent::MouseButton { button, down } => {
                 let btn = match button {
@@ -97,9 +94,10 @@ impl Injector {
             InputEvent::Nack { seq } => {
                 tracing::debug!(seq, "收到 Nack（注入方向不应出现，忽略）");
             }
-            // 触摸注入策略表（R3 单指/双指/长按）随触摸屏特性落地；先显式不注入。
-            InputEvent::Touch { id, phase, .. } => {
-                tracing::debug!(id, ?phase, "触摸事件暂未接入注入策略表（R3 待实现），忽略");
+            // 触摸→鼠标策略表（R3 P1，v0.6）：单指 Down/Move/Up → 移动+左键按下/
+            // 移动/左键释放。双指捏合/拖动、长按右键属方案分期 P2（v0.7）。
+            InputEvent::Touch { id, phase, nx, ny, .. } => {
+                self.apply_touch(*id, *phase, *nx, *ny)?;
             }
         }
         Ok(())
@@ -108,6 +106,48 @@ impl Injector {
     /// 上次鼠标归一化位置。
     pub fn last_mouse(&self) -> (f32, f32) {
         self.last_mouse
+    }
+
+    /// 归一化坐标 → 屏幕绝对坐标注入（MouseMove 与触摸移动共用）。
+    fn inject_mouse_move(&mut self, nx: f32, ny: f32) -> Result<()> {
+        self.last_mouse = (nx, ny);
+        let (w, h) = self.screen_size();
+        let x = (nx * w as f32).round() as i32;
+        let y = (ny * h as f32).round() as i32;
+        self.enigo
+            .move_mouse(x, y, Coordinate::Abs)
+            .map_err(|e| HermitixError::Input(format!("鼠标移动失败: {e}")))
+    }
+
+    /// 触摸→鼠标注入（R3 P1 单指语义）：先按策略表判定，再执行薄层。
+    /// 活动触点集合状态先行维护（Down 插入 / Up 移除），与注入动作解耦，
+    /// 保证多指交错序列下状态机一致。
+    fn apply_touch(&mut self, id: u32, phase: TouchPhase, nx: f32, ny: f32) -> Result<()> {
+        let plan = touch_mouse_plan(&self.touch_active, id, phase);
+        match phase {
+            TouchPhase::Down => {
+                self.touch_active.insert(id);
+            }
+            TouchPhase::Up => {
+                self.touch_active.remove(&id);
+            }
+            TouchPhase::Move => {}
+        }
+        match plan {
+            TouchPlan::Ignore => Ok(()),
+            TouchPlan::MoveAndPress => {
+                // 与鼠标点击路径同序：先归位再按下（触摸点按 = 鼠标左键点击）。
+                self.inject_mouse_move(nx, ny)?;
+                self.enigo
+                    .button(Button::Left, Direction::Press)
+                    .map_err(|e| HermitixError::Input(format!("触摸按下左键失败: {e}")))
+            }
+            TouchPlan::Move => self.inject_mouse_move(nx, ny),
+            TouchPlan::Release => self
+                .enigo
+                .button(Button::Left, Direction::Release)
+                .map_err(|e| HermitixError::Input(format!("触摸释放左键失败: {e}"))),
+        }
     }
 
     /// 执行组合操作序列（组合原子原则：任一步失败，对已按下未释放的键
@@ -293,6 +333,59 @@ fn key_from_name(name: &str) -> Option<Key> {
     Some(k)
 }
 
+/// 触摸→鼠标注入动作（策略表输出）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TouchPlan {
+    /// 移动到触点 + 左键按下（首指 Down）。
+    MoveAndPress,
+    /// 仅移动（主指 Move）。
+    Move,
+    /// 左键释放（主指 Up）。
+    Release,
+    /// 忽略（重复 Down / 非主指 / 多指期间的次要触点）。
+    Ignore,
+}
+
+/// 触摸→鼠标策略表（R3 P1，纯函数，单测覆盖）：
+/// - 首指 Down → 移动 + 左键按下（触摸点按/拖动 = 鼠标左键语义）；
+/// - 主指 Move → 移动；
+/// - 主指（最后一指）Up → 左键释放；
+/// - 其余（重复 Down、双指起第二指、多指期间次要触点的 Move/Up）→ 忽略。
+/// 多指期间左键保持按下，直至最后一个触点抬起（真实触摸板同款语义）；
+/// 双指捏合/拖动的 Ctrl+滚轮/滚轮映射属方案分期 P2（v0.7）。
+fn touch_mouse_plan(
+    active: &BTreeSet<u32>,
+    id: u32,
+    phase: TouchPhase,
+) -> TouchPlan {
+    let primary = active.len() == 1 && active.contains(&id);
+    match phase {
+        TouchPhase::Down => {
+            if active.contains(&id) {
+                TouchPlan::Ignore // 重复 Down（防客户端重发造成双击）
+            } else if active.is_empty() {
+                TouchPlan::MoveAndPress
+            } else {
+                TouchPlan::Ignore
+            }
+        }
+        TouchPhase::Move => {
+            if primary {
+                TouchPlan::Move
+            } else {
+                TouchPlan::Ignore
+            }
+        }
+        TouchPhase::Up => {
+            if primary {
+                TouchPlan::Release
+            } else {
+                TouchPlan::Ignore
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +562,44 @@ mod tests {
                 KeyOp::Release(Key::Control),
             ]
         );
+    }
+
+    #[test]
+    fn touch_plan_single_finger_maps_to_left_button() {
+        // R3 P1：单指 Down/Move/Up → 移动+左键按下 / 移动 / 左键释放。
+        let mut active = BTreeSet::new();
+        assert_eq!(touch_mouse_plan(&active, 0, TouchPhase::Down), TouchPlan::MoveAndPress);
+        active.insert(0);
+        assert_eq!(touch_mouse_plan(&active, 0, TouchPhase::Move), TouchPlan::Move);
+        assert_eq!(touch_mouse_plan(&active, 0, TouchPhase::Up), TouchPlan::Release);
+        active.remove(&0);
+        // 重复 Down：集合已含该指 → 忽略（防客户端重发造成双击）。
+        active.insert(0);
+        assert_eq!(touch_mouse_plan(&active, 0, TouchPhase::Down), TouchPlan::Ignore);
+        active.remove(&0);
+        // 空闲期 Move/Up（无按下态）忽略。
+        assert_eq!(touch_mouse_plan(&active, 7, TouchPhase::Move), TouchPlan::Ignore);
+        assert_eq!(touch_mouse_plan(&active, 7, TouchPhase::Up), TouchPlan::Ignore);
+    }
+
+    #[test]
+    fn touch_plan_multi_finger_ignores_secondary_until_last_lift() {
+        // R3 P1：双指期间次要触点全忽略、主指 Move 暂停注入、左键保持按下，
+        // 最后一指抬起才释放（触摸板语义）；双指手势映射属 P2（v0.7）。
+        let mut active = BTreeSet::new();
+        active.insert(0);
+        // 第二指按下：忽略，但活动集合登记（状态先行）。
+        assert_eq!(touch_mouse_plan(&active, 1, TouchPhase::Down), TouchPlan::Ignore);
+        active.insert(1);
+        assert_eq!(touch_mouse_plan(&active, 0, TouchPhase::Move), TouchPlan::Ignore);
+        assert_eq!(touch_mouse_plan(&active, 1, TouchPhase::Move), TouchPlan::Ignore);
+        // 主指先抬：忽略（左键保持），集合收缩到副指。
+        assert_eq!(touch_mouse_plan(&active, 0, TouchPhase::Up), TouchPlan::Ignore);
+        active.remove(&0);
+        // 副指成为主指：Move 恢复注入，抬起释放左键。
+        assert_eq!(touch_mouse_plan(&active, 1, TouchPhase::Move), TouchPlan::Move);
+        assert_eq!(touch_mouse_plan(&active, 1, TouchPhase::Up), TouchPlan::Release);
+        active.remove(&1);
+        assert!(active.is_empty());
     }
 }

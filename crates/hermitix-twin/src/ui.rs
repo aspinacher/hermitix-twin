@@ -5263,6 +5263,15 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let press = click.clone();
         let press_state = press.clone();
         press.connect_pressed(move |_, _n, x, y| {
+            // R3 P1：触摸源由 GestureDrag→Touch 通道全权处理，此处只响应
+            // 鼠标（触摸事件再走 Mouse 路径会双发：点按变双击）。
+            if press_state
+                .current_event()
+                .and_then(|e| e.device())
+                .is_some_and(|d| d.source() == gtk4::gdk::InputSource::Touchscreen)
+            {
+                return;
+            }
             let b = match press_state.current_button() {
                 2 => 2u8,
                 3 => 1,
@@ -5284,6 +5293,14 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         let release = click.clone();
         let release_state = release.clone();
         release.connect_released(move |_, _n, x, y| {
+            // R3 P1：同 pressed——触摸源短路，防双发。
+            if release_state
+                .current_event()
+                .and_then(|e| e.device())
+                .is_some_and(|d| d.source() == gtk4::gdk::InputSource::Touchscreen)
+            {
+                return;
+            }
             let b = match release_state.current_button() {
                 2 => 2u8,
                 3 => 1,
@@ -5337,6 +5354,93 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
         });
     }
     app.watch_picture.add_controller(scroll);
+
+    // R3 P1（v0.6）：触摸点按/拖动采集（GestureDrag，仅触摸源）→ Touch 事件
+    // 回传（Down/Move/Up），主机端单指→鼠标移动+左键注入（策略表）。
+    // 触摸不再走 GestureClick（其回调过滤触摸源，防同一操作双发）；鼠标行为
+    // 完全不回归（本控制器对鼠标源事件短路）。双指手势/长按右键属 P2（v0.7）。
+    let drag = GestureDrag::new();
+    // 三闭包共享的拖动态（Rc<Cell>，控制器闭包要求 'static）。
+    let touch_dragging = std::rc::Rc::new(std::cell::Cell::new(false));
+    let touch_begin = std::rc::Rc::new(std::cell::Cell::new((0.0f64, 0.0f64)));
+    {
+        let app = app.clone();
+        let drag_probe = drag.clone();
+        let dragging = touch_dragging.clone();
+        let begin_pos = touch_begin.clone();
+        drag.connect_drag_begin(move |_, x, y| {
+            // 仅触摸源生效；鼠标按下由 GestureClick 处理。
+            let touch = drag_probe
+                .current_event()
+                .and_then(|e| e.device())
+                .is_some_and(|d| d.source() == gtk4::gdk::InputSource::Touchscreen);
+            if !touch || dragging.get() {
+                // 已在拖动中又来新序列（第二指按下）→ 本序列忽略（v0.6 单指语义）。
+                return;
+            }
+            dragging.set(true);
+            begin_pos.set((x, y));
+            let (nx, ny) = normalize(&app, x, y);
+            send(
+                &app,
+                hermitix_core::InputEvent::Touch {
+                    id: 0,
+                    phase: hermitix_core::TouchPhase::Down,
+                    nx,
+                    ny,
+                    pressure: 1.0,
+                },
+            );
+        });
+    }
+    {
+        let app = app.clone();
+        let dragging = touch_dragging.clone();
+        let begin_pos = touch_begin.clone();
+        drag.connect_drag_update(move |_, dx, dy| {
+            if !dragging.get() {
+                return;
+            }
+            let (bx, by) = begin_pos.get();
+            let (x, y) = (bx + dx, by + dy);
+            let (nx, ny) = normalize(&app, x, y);
+            send(
+                &app,
+                hermitix_core::InputEvent::Touch {
+                    id: 0,
+                    phase: hermitix_core::TouchPhase::Move,
+                    nx,
+                    ny,
+                    pressure: 1.0,
+                },
+            );
+        });
+    }
+    {
+        let app = app.clone();
+        let dragging = touch_dragging.clone();
+        let begin_pos = touch_begin.clone();
+        drag.connect_drag_end(move |_, dx, dy| {
+            if !dragging.get() {
+                return;
+            }
+            dragging.set(false);
+            let (bx, by) = begin_pos.get();
+            let (x, y) = (bx + dx, by + dy);
+            let (nx, ny) = normalize(&app, x, y);
+            send(
+                &app,
+                hermitix_core::InputEvent::Touch {
+                    id: 0,
+                    phase: hermitix_core::TouchPhase::Up,
+                    nx,
+                    ny,
+                    pressure: 1.0,
+                },
+            );
+        });
+    }
+    app.watch_picture.add_controller(drag);
 
     // 键盘：窗口级采集，仅在观看页回传（PIN 框输入不受影响——非观看页直接短路）。
     let key = EventControllerKey::new();
