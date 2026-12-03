@@ -387,6 +387,13 @@ fn build_css(p: &Palette) -> String {
          .watch-bar {{ background-color: {surface_2}; border-color: {border}; }} \
          .immersive-exit {{ background-color: {surface_3}; border-color: {border_strong}; }} \
          .immersive-exit:hover {{ background-color: {brand_50}; border-color: {accent}; }} \
+         .combo-bar {{ background-color: {surface_3}; border-color: {border_strong}; \
+           border-radius: 999px; padding: 6px; }} \
+         .combo-buttons > button.combo-btn {{ padding: 4px 10px; min-height: 26px; \
+           border-color: {border}; }} \
+         .combo-buttons > button.combo-btn:hover {{ background-color: {brand_50}; \
+           border-color: {accent}; }} \
+         .combo-status {{ padding: 2px 6px; }} \
          .suggested-action {{ background-color: {btn_bg}; color: {btn_fg}; \
            background-image: none; border-color: transparent; box-shadow: none; }} \
          .suggested-action:hover {{ background-color: {btn_hover}; background-image: none; }} \

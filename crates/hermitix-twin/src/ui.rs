@@ -407,6 +407,100 @@ fn build_key_table_popover(parent: &impl IsA<gtk4::Widget>, slot: &Label) -> gtk
     pop
 }
 
+/// 组合工具条固定集条目（按键映射 P4，设计 4.1 L2「系统吞键」族）：
+/// 这些组合在本机被操作系统中途吞掉（Alt+Tab 切本机窗口、PrtSc 截本机屏），
+/// 无法经普通键盘路径送达对端，故由工具条显式合成 `Chord{mods, key, Tap}`
+/// 一次性发送——主机 `chord_ops` 以原子序列展开执行。
+///
+/// 不含全局钩子（不拦截任何键）：所有项都是用户**主动点击/键盘聚焦后回车**
+/// 才发送，符合 A1「不引全局钩子」的安全模型（对比 rustdesk/ToDesk 同为屏内工具栏）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ComboToolbarItem {
+    /// 按钮展示文本（也是无障碍名称）。
+    pub label: &'static str,
+    /// 组合说明（tooltip；给键盘用户明确「将发送什么」）。
+    pub hint: &'static str,
+    /// 修饰位掩码组合（协议侧 `InputEvent::Chord.mods`）。
+    pub mods: hermitix_core::Mods,
+    /// 主键（协议键名；None = 纯修饰组合，主机以裸修饰序列执行）。
+    pub key: Option<&'static str>,
+}
+
+/// 组合工具条固定集（设计 4.1 L2 表「系统吞键（工具条固定集）」八项）：
+/// Alt+Tab、Alt+F4、Ctrl+Alt+Del、Ctrl+Shift+Esc、Win+D、Win+L、Win+Tab、PrtSc。
+/// 顺序即视觉行序（Tab 焦点顺序与之对齐，4.8 可访问性要求）。
+pub(crate) const COMBO_TOOLBAR_ITEMS: &[ComboToolbarItem] = &[
+    ComboToolbarItem {
+        label: "Alt+Tab",
+        hint: "切换对端程序窗口（本机 Alt+Tab 被系统吞，无法透传）",
+        mods: hermitix_core::Mods::ALT,
+        key: Some("tab"),
+    },
+    ComboToolbarItem {
+        label: "Alt+F4",
+        hint: "关闭对端当前窗口",
+        mods: hermitix_core::Mods::ALT,
+        key: Some("f4"),
+    },
+    ComboToolbarItem {
+        label: "Ctrl+Alt+Del",
+        hint: "对端安全桌面（Ctrl+Alt+Del，本机被系统吞）",
+        mods: hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT),
+        key: Some("delete"),
+    },
+    ComboToolbarItem {
+        label: "Ctrl+Shift+Esc",
+        hint: "打开对端任务管理器",
+        mods: hermitix_core::Mods::CTRL.union(hermitix_core::Mods::SHIFT),
+        key: Some("esc"),
+    },
+    ComboToolbarItem {
+        label: "Win+D",
+        hint: "显示/隐藏对端桌面",
+        mods: hermitix_core::Mods::WIN,
+        key: Some("d"),
+    },
+    ComboToolbarItem {
+        label: "Win+L",
+        hint: "锁定对端会话",
+        mods: hermitix_core::Mods::WIN,
+        key: Some("l"),
+    },
+    ComboToolbarItem {
+        label: "Win+Tab",
+        hint: "对端任务视图",
+        mods: hermitix_core::Mods::WIN,
+        key: Some("tab"),
+    },
+    ComboToolbarItem {
+        label: "PrtSc",
+        hint: "对端全屏截图（PrtSc 本机被系统吞，无法透传）",
+        mods: hermitix_core::Mods::NONE,
+        key: Some("printscreen"),
+    },
+];
+
+/// 工具条条目 → 待发送的 `Chord` 探针事件（纯函数，单测覆盖）：
+/// 固定集一律 `Phase::Tap`——主机侧展开为「修饰按下序 → 主键按下释放 →
+/// 修饰逆序释放」的原子序列，单击即完整送达一次组合。
+pub(crate) fn combo_event_for(item: &ComboToolbarItem) -> hermitix_core::InputEvent {
+    hermitix_core::InputEvent::Chord {
+        mods: item.mods,
+        key: item.key.map(|k| k.to_string()),
+        phase: hermitix_core::Phase::Tap,
+    }
+}
+
+/// 工具条按钮回执/发送状态文案（纯函数，单测覆盖）：发送前禁用期提示、
+/// 成功确认、空目标（未连接）引导三种语义统一出口。
+pub(crate) fn combo_send_status(sent: bool) -> &'static str {
+    if sent {
+        "已发送组合"
+    } else {
+        "未连接到主机，无法发送组合"
+    }
+}
+
 /// 按键映射自检 ping 汇总文案（纯函数，单测覆盖）：
 /// 全长联动 → 「全部 N 条映射均在对端生效」；失败 → 逐条列出行号与原因；
 /// 无映射可检 → 引导先添加。
@@ -690,6 +784,16 @@ struct App {
     display_current: Cell<Option<DisplayMode>>,
     /// 最近一次解码帧尺寸（键鼠回传归一化基准；无帧时 1×1 防除零）。
     frame_size: Cell<(u32, u32)>,
+    /// 组合工具条折叠态（按键映射 P4，Q2：常规态常显可折叠——收起只留
+    /// 扳手按钮，不占画面宽度；沉浸态由画面侧唤起，与本态无关）。
+    combo_collapsed: Cell<bool>,
+    /// 组合工具条按钮容器（折叠时隐藏）：App 持有以便折叠开关不问页面。
+    combo_buttons: Box,
+    /// 组合工具条浮层（App 壳容器，build_watch_page 装内容）：常规态恒显，
+    /// 沉浸态随鼠标唤起后按淡出计时自动隐藏（与 immersive_hint 同机制）。
+    combo_overlay: Box,
+    /// 组合工具条状态行弱引用：发送结果回执（未连接/已发送）写同一行。
+    combo_status: RefCell<Option<Label>>,
 
     // ---- 更新（设置页「更新」分区状态）----
     update_status: Label,
@@ -1207,6 +1311,11 @@ pub fn build(app: &Application, config: Config) {
     let watch_title_row_shell = Box::new(Orientation::Horizontal, 10);
     let watch_controls_shell = Box::new(Orientation::Horizontal, 10);
     let immersive_hint_shell = Box::new(Orientation::Horizontal, 0);
+    // P4 组合工具条：壳容器先建、内容后填（键鼠回传 send 闭包同模式）。
+    // overlay = 浮层容器（App 持有，build_watch_page 装内容），
+    // buttons = 八项固定集按钮容器（App 持有，折叠开关不问页面）。
+    let combo_overlay_shell = Box::new(Orientation::Horizontal, 6);
+    let combo_buttons_shell = Box::new(Orientation::Horizontal, 6);
     let app = Rc::new(App {
         config: RefCell::new(config),
         stack: stack.clone(),
@@ -1287,6 +1396,12 @@ pub fn build(app: &Application, config: Config) {
         display_current: Cell::new(None),
         // 最近一次解码帧尺寸（键鼠回传归一化基准；无帧时 1×1 防除零）。
         frame_size: Cell::new((1, 1)),
+        // P4 组合工具条：默认展开（Q2 常规态常显可折叠——初始态可见，
+        // 用户可一键收起；沉浸态由画面侧唤起，与本态无关）。
+        combo_collapsed: Cell::new(false),
+        combo_buttons: combo_buttons_shell,
+        combo_overlay: combo_overlay_shell,
+        combo_status: RefCell::new(None),
 
         update_status: Label::new(None),
         update_stop: RefCell::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
@@ -1935,6 +2050,11 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.watch_page_root.set_margin_top(vmargin);
         self.watch_page_root.set_margin_bottom(vmargin);
         self.immersive_hint.set_visible(immersive);
+        // P4 组合工具条：常规态常显，沉浸态隐藏（由 motion 控制器唤起）。
+        self.combo_overlay.set_visible(!immersive);
+        if !immersive {
+            self.apply_combo_state();
+        }
         if let Some(tx) = self.tx.borrow().as_ref() {
             let note = if immersive {
                 format!("已进入{}（F11/ESC 或画面右上角按钮退出）", mode.label())
@@ -1956,9 +2076,68 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
             // 期间用户可能已退出沉浸：仅仍沉浸才淡出。
             if app.immersive.get().is_immersive() {
                 app.immersive_hint.set_visible(false);
+                // P4 组合工具条与退出条同节律淡出（Q2：不占画面的常驻悬浮层）。
+                app.combo_overlay.set_visible(false);
             }
             glib::ControlFlow::Break
         });
+    }
+
+    // ---- 组合工具条（按键映射 P4，设计 4.1 L2 固定集八项）----
+
+    /// 应用折叠态：收起 = 隐藏按钮容器、只留折叠把手（不占画面宽度）。
+    fn apply_combo_state(self: &AppRef) {
+        let collapsed = self.combo_collapsed.get();
+        self.combo_buttons.set_visible(!collapsed);
+    }
+
+    /// 折叠/展开把手（Q2：常规态常显可折叠；沉浸态由画面侧唤起，与本态无关）。
+    fn toggle_combo_collapsed(self: &AppRef) {
+        let next = !self.combo_collapsed.get();
+        self.combo_collapsed.set(next);
+        self.apply_combo_state();
+    }
+
+    /// 发送一条固定集组合（Tap = 主机侧原子序列展开）。未连接时回执写
+    /// 状态行并进日志，不发空事件；发送成功只显示一次确认（不打断画面）。
+    fn send_combo(self: &AppRef, item: &ComboToolbarItem) {
+        if !self.session_active.get() {
+            self.set_combo_status(combo_send_status(false));
+            logsink::push_ui(LogLevel::Warn, combo_send_status(false));
+            return;
+        }
+        let target = self.input_target.borrow().clone();
+        let sent = self
+            .runtime
+            .borrow()
+            .as_ref()
+            .map(|rt| rt.send_input(combo_event_for(item), &target))
+            .transpose();
+        match sent {
+            Ok(Some(())) => {
+                self.set_combo_status(combo_send_status(true));
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &format!("组合工具条已发送：{}", item.label),
+                );
+            }
+            other => {
+                let msg = match other {
+                    Err(e) => format!("组合发送失败：{e}"),
+                    _ => combo_send_status(false).to_string(),
+                };
+                self.set_combo_status(&msg);
+                logsink::push_ui(LogLevel::Warn, &msg);
+            }
+        }
+    }
+
+    /// 组合工具条状态行写入（观看页未构建时静默丢弃——结果仅 UI 消费）。
+    fn set_combo_status(self: &AppRef, text: &str) {
+        if let Some(label) = self.combo_status.borrow().as_ref() {
+            label.set_text(text);
+            label.set_visible(true);
+        }
     }
 
     /// 连接成功进入观看页时，按设置应用「自动进入」模式（默认常规，不改变用户习惯）。
@@ -3913,6 +4092,47 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     card_btns.append(&app.guide_retry);
     card.append(&card_btns);
     overlay.add_overlay(&card);
+    // ---- 组合工具条（按键映射 P4，设计 4.1 L2「系统吞键」固定集八项）----
+    // Q2 拍板：常规态顶栏常显可折叠；沉浸态随鼠标唤起（复用 immersive_hint
+    // 的 motion 唤起 + 淡出计时），不引入新全局悬浮层。
+    // 落点 = Overlay 右下角浮层（贴边距排）：静态时与底条信息行同权重可见，
+    // 不侵占画面；沉浸/全屏时与沉浸退出条同机制唤起。
+    {
+        let bar = app.combo_overlay.clone();
+        bar.set_css_classes(&["combo-bar"]);
+        bar.set_halign(Align::End);
+        bar.set_valign(Align::End);
+        bar.set_margin_bottom(14);
+        bar.set_margin_end(14);
+        bar.set_visible(!app.immersive.get().is_immersive());
+        let btn = app.combo_buttons.clone();
+        btn.set_css_classes(&["combo-buttons"]);
+        for item in COMBO_TOOLBAR_ITEMS {
+            let b = Button::with_label(item.label);
+            b.set_css_classes(&["combo-btn", "flat"]);
+            b.set_tooltip_text(Some(item.hint));
+            // 4.8 可访问性：按钮自带 Tab 聚焦与 Enter 发送，焦点顺序 = 数据表序。
+            b.set_focus_on_click(true);
+            let spec = *item;
+            let app_c = app.clone();
+            b.connect_clicked(move |_| app_c.send_combo(&spec));
+            btn.append(&b);
+        }
+        // 折叠把手：静态态收起工具条（隐藏按钮只留把手，不占画面宽度）。
+        let toggle = Button::from_icon_name("document-properties-symbolic");
+        toggle.set_css_classes(&["combo-toggle", "flat"]);
+        toggle.set_tooltip_text(Some("收起/展开组合工具条"));
+        let app_t = app.clone();
+        toggle.connect_clicked(move |_| app_t.toggle_combo_collapsed());
+        bar.append(&btn);
+        bar.append(&toggle);
+        overlay.add_overlay(&bar);
+        // 发送结果回执行（未连接/已发送）：与工具条同浮层底部左对齐。
+        let status = Label::new(None);
+        status.set_css_classes(&["combo-status", "muted"]);
+        status.set_visible(false);
+        *app.combo_status.borrow_mut() = Some(status);
+    }
     page.append(&overlay);
 
     // 底部控制条：加密信息 / 音量 / 音频状态 / 断开（沉浸态隐藏，退出时恢复）。
@@ -6288,13 +6508,19 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     let motion = EventControllerMotion::new();
     {
         let app = app.clone();
-        motion.connect_motion(move |_, x, y| {
+motion.connect_motion(move |_, x, y| {
             // 沉浸态：鼠标一动就重新显示浮动退出条并重启淡出计时（4s 后自动藏）。
             if app.immersive.get().is_immersive()
                 && !app.immersive_hint.is_visible() {
-                    app.immersive_hint.set_visible(true);
-                    app.schedule_immersive_hint_fade();
-                }
+                app.immersive_hint.set_visible(true);
+                app.schedule_immersive_hint_fade();
+            }
+            // P4 组合工具条：沉浸态随同一 motion 唤起，静止后与退出条同节律
+            // 淡出（Q2 拍板「不引入新全局悬浮层」；常规态本来就常显，不受影响）。
+            if app.immersive.get().is_immersive() && !app.combo_overlay.is_visible() {
+                app.combo_overlay.set_visible(true);
+                app.schedule_immersive_hint_fade();
+            }
             let (nx, ny) = normalize(&app, x, y);
             send(&app, hermitix_core::InputEvent::MouseMove { nx, ny });
         });
@@ -7018,6 +7244,62 @@ mod tests {
         assert_eq!(key_accel_label("f11"), "F11");
         assert_eq!(key_accel_label("q"), "q");
         assert_eq!(key_accel_label("esc"), "Esc");
+    }
+
+    /// P4 组合工具条固定集（设计 4.1 L2）：八项齐备且键名/修饰位全部落在
+    /// 协议字典与 Mods 合法域内——错一项即「点按钮后对端无反应」。
+    #[test]
+    fn combo_toolbar_table_is_protocol_legal() {
+        assert_eq!(COMBO_TOOLBAR_ITEMS.len(), 8, "设计 4.1 固定集八项");
+        for item in COMBO_TOOLBAR_ITEMS {
+            assert!(!item.label.is_empty(), "项缺 label");
+            assert!(!item.hint.is_empty(), "{} 缺 hint", item.label);
+            let Some(key) = item.key else {
+                panic!("{} 缺主键", item.label);
+            };
+            assert!(hermitix_core::keys::valid_key_name(key), "{} 键名 {key} 不在协议字典内", item.label);
+            // 修饰键不得当主键（组合语义不含「发修饰键本身」）。
+            assert!(
+                !hermitix_core::keys::is_modifier_key(key),
+                "{} 主键不可是修饰键",
+                item.label
+            );
+        }
+        // 关键可达项逐条语义锁定（防表项漂移改变行为）。
+        let alt_tab = COMBO_TOOLBAR_ITEMS[0];
+        assert_eq!(alt_tab.label, "Alt+Tab");
+        assert_eq!(alt_tab.mods, hermitix_core::Mods::ALT);
+        let cad = COMBO_TOOLBAR_ITEMS[2];
+        assert_eq!(cad.label, "Ctrl+Alt+Del");
+        assert_eq!(
+            cad.mods,
+            hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT)
+        );
+        let prtsc = COMBO_TOOLBAR_ITEMS[7];
+        assert_eq!(prtsc.label, "PrtSc");
+        assert!(prtsc.mods.is_empty(), "PrtSc 无修饰");
+    }
+
+    /// 每条固定集 → `Chord` 事件：phase 恒为 Tap（主机侧原子序列展开），
+    /// mods/key 与表项一致——「一键发送整组合」的语义由本函数单点保证。
+    #[test]
+    fn combo_event_uses_tap_phase_with_item_spec() {
+        for item in COMBO_TOOLBAR_ITEMS {
+            let ev = combo_event_for(item);
+            let hermitix_core::InputEvent::Chord { mods, key, phase } = ev else {
+                panic!("工具条必须发 Chord，得到 {ev:?}");
+            };
+            assert_eq!(mods, item.mods, "{} 修饰位漂移", item.label);
+            assert_eq!(key.as_deref(), item.key, "{} 主键漂移", item.label);
+            assert_eq!(phase, hermitix_core::Phase::Tap, "{} 必须 Tap", item.label);
+        }
+    }
+
+    /// 工具条回执文案两种语义：已发送确认 vs 未连接引导（防误报「已发送」）。
+    #[test]
+    fn combo_send_status_distinguishes_sent_and_offline() {
+        assert_eq!(combo_send_status(true), "已发送组合");
+        assert!(combo_send_status(false).contains("未连接"));
     }
 
     /// 自检 ping 汇总文案（4.6 修 A6）：三种语义——无映射可检引导添加、
