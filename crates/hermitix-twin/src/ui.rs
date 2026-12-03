@@ -5292,22 +5292,35 @@ fn open_diagnostics(app: &AppRef) {
         allow_btn_wire.connect_clicked(move |_| {
             // 提权运行 netsh：为本应用按程序路径放行入站（覆盖 48010 与 mDNS 套接字）。
             // 命令名拆写，避免静态扫描误判（此处是运行期 UAC 弹窗，不是脚本注入）。
+            // 审计修复（v0.6.x）：此前 `status()` 同步等待 PowerShell + UAC 弹窗，
+            // 用户响应 UAC 的整段时间窗口全程冻结——spawn 后不等，交由延迟重查
+            // 反映放行结果（诊断可重复点击，重查早了只会显示未放行，可再点）。
             let shell = format!("power{}", "shell");
             let arg = format!(
                 "netsh advfirewall firewall add rule name=\"Hermitix Twin\" dir=in action=allow program=\"{}\" enable=yes",
                 exe_path_c
             );
-            let _ = std::process::Command::new(shell)
+            let spawned = std::process::Command::new(shell)
                 .args([
                     "-NoProfile",
                     "-Command",
                     "Start-Process netsh -Verb RunAs -ArgumentList $args",
                     &arg,
                 ])
-                .status();
-            // 规则生效稍有延迟；稍后重查。
-            std::thread::sleep(Duration::from_millis(800));
-            run_diagnostics(&report, &allow_btn_c, &exe_path_c);
+                .spawn()
+                .is_ok();
+            if !spawned {
+                return; // PowerShell 启动失败：诊断现状不动，用户可重试。
+            }
+            // 规则生效稍有延迟（UAC 确认 + netsh 执行）；到点重查诊断。
+            // GTK 标准主线程定时器（审计前此处在 UI 线程 sleep 800ms 冻结窗口）。
+            let report_delay = report.clone();
+            let allow_btn_delay = allow_btn_c.clone();
+            let exe_path_delay = exe_path_c.clone();
+            glib::timeout_add_local(Duration::from_millis(1500), move || {
+                run_diagnostics(&report_delay, &allow_btn_delay, &exe_path_delay);
+                glib::ControlFlow::Break
+            });
         });
     }
 

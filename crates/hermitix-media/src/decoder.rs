@@ -70,6 +70,7 @@ impl VideoDecoder for UnsupportedDecoder {
 /// - `Auto`：能力探测——H.264 优先 MF 硬解（Windows），不可用走报错路径（现状默认）。
 /// - `H264Hw`：强制 MF 硬解；不可用时解码器显式报错并提示改回「自动」。
 /// - `Jpeg`：仅 JPEG 软解——收到 H.264 流显式报错并提示调整配置或主机编码。
+///
 /// JPEG 载荷恒走软解（解码器档位只约束 H.264 路径）。
 pub fn select_decoder(choice: VideoDecoderChoice, kind: MediaKind) -> Box<dyn VideoDecoder> {
     match kind {

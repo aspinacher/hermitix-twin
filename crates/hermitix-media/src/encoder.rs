@@ -67,6 +67,7 @@ pub fn auto_encoder(quality: u8) -> Box<dyn VideoEncoder> {
 /// - `Auto`：现探测-回退链（MF H.264 可用则硬编，否则 JPEG 软编）；恒返回 Ok。
 /// - `H264Hw`：强制 MF H.264；初始化失败返回 Err（上层提示一次并回落 JPEG）。
 /// - `JpegSw`：强制 JPEG 软编（fps/码率对 JPEG 无意义，仅 quality 生效）。
+///
 /// bitrate_kbps 为 0 时沿用 MF H.264 的自动码率估算。
 pub fn select_encoder(
     choice: VideoEncoderChoice,

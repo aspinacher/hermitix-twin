@@ -53,6 +53,7 @@ pub enum VideoDecoderChoice {
 /// - `PrimaryOnly`（仅电脑屏幕）：恒推主显示器；「采集显示器」选择被忽略。
 /// - `SecondaryOnly`（仅第二屏）：推「采集显示器」所选屏（`capture_monitor=k`，
 ///   现有单屏采集路径 + 模式显式登记）；k=0 时运行时回退主屏并提示。
+///
 /// 复制/扩展多路同推属 v0.7/v0.8（方案 3.6 分期），届时追加枚举变体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

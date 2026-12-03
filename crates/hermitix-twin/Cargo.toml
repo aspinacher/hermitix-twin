@@ -30,9 +30,9 @@ serde.workspace = true
 serde_json.workspace = true
 # 自动更新：HTTPS 清单/制品下载（native-tls/schannel，无额外运行时依赖）。
 ureq = "2"
-# 制品 SHA-256 校验。
-sha2 = "0.10"
-# 暂存解压（发布 zip 为 deflate，用标准库解压）。
+# 制品 SHA-256 校验（版本与 hermitix-crypto/session 统一，0.11 兼容同款 Digest API）。
+sha2 = "0.11"
+# 暂存解压（发布 zip 为 deflate；zip crate 是 Rust 生态标准解压件，std 无内建 zip 支持）。
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
