@@ -67,6 +67,9 @@ const ACK_STATE_LEN: usize = ACK_LEN + 1;
 const ACK_FLAGS_LEN: usize = ACK_STATE_LEN + 1;
 /// ACK + v0.6 尾部协议版本字节（新 Host 总是发这个长度；旧客户端忽略）。
 const ACK_VERSION_LEN: usize = ACK_FLAGS_LEN + 1;
+/// ACK + v0.8 尾部主机输入能力字节（组合工具条预提示；见
+/// [`ACK_INPUT_CAP_FLAG_NO_WIN`]）。旧客户端按 44 字节解析，本字节被忽略。
+const ACK_INPUT_LEN: usize = ACK_VERSION_LEN + 1;
 /// HELLO flags bit0：客户端请求互信免 PIN 快速通道（权威判定在主机查库）。
 const HELLO_FLAG_TRUST_REQ: u8 = 0x01;
 /// ACK flags bit0：主机确认快速通道（信任库命中 Mutual，按 hxp-v1t/* 派生）。
@@ -74,6 +77,12 @@ const ACK_FLAG_TRUST_ACK: u8 = 0x01;
 /// HELLO 客户端能力位 bit0（v0.7，R1 HDR）：客户端支持 HEVC Main10 解码 +
 /// HDR 呈现链。旧客户端无该尾字节 = 0（主机按 8bit SDR 链推流——发送门）。
 pub const HELLO_CAP_FLAG_HEVC: u8 = 0x01;
+/// ACK 尾部主机输入能力位（v0.8 按键映射 P4 收尾）：bit0 = 主机侧**一定不可
+/// 注入 WIN 修饰**（协议字典缺位/平台无 Super 键）。主机据此让客户端组合
+/// 工具条预置灰化 Win 系按钮（Win+D / Win+L / Win+Tab），用户不再逐个发送
+/// 去撞 Nack。缺失该尾字节 = 0（无预置不支持，全部可发；OS 级吞键仍由
+/// Nack 运行期兜底，与设计 4.7 一致）。
+pub const ACK_INPUT_CAP_FLAG_NO_WIN: u8 = 0x01;
 const HANDSHAKE_TIMEOUT_MS: u64 = 3000;
 /// 配对校验往返：单次等待与重试次数（UDP 丢包容忍）。
 const VERIFY_TIMEOUT_MS: u64 = 1000;
@@ -232,6 +241,16 @@ fn parse_ack_version(buf: &[u8], n: usize) -> u8 {
     }
 }
 
+/// 从 ACK 帧解析可选尾部主机输入能力字节（v0.8 按键映射 P4 收尾）。
+/// `n < ACK_INPUT_LEN`（旧主机）= 0（无预置不支持，全部可发）。
+fn parse_ack_input_caps(buf: &[u8], n: usize) -> u8 {
+    if n < ACK_INPUT_LEN {
+        0
+    } else {
+        buf[ACK_VERSION_LEN]
+    }
+}
+
 /// 从 HELLO 帧解析可选尾部协议版本字节（v0.6）：flags 位次之后的第 2 个尾字节。
 /// `n <= name_end + 1`（旧客户端：无尾字节或仅有 flags）= LEGACY；声称 0 视为无效。
 fn parse_hello_version(buf: &[u8], n: usize, name_end: usize) -> u8 {
@@ -261,6 +280,10 @@ pub struct HandshakeOutcome {
     pub host_state: HostSessionState,
     /// true = 信任模式快速通道（全程未接触配对码）。
     pub fast_path: bool,
+    /// 主机回报的输入能力位（v0.8，组合工具条预提示）：bit0 =
+    /// [`ACK_INPUT_CAP_FLAG_NO_WIN`] = 主机侧 WIN 修饰一定不可注入。
+    /// 旧主机缺失该尾字节 = 0（无预置不支持）。
+    pub host_input_caps: u8,
 }
 
 /// 握手发起方（Client）。
@@ -386,6 +409,8 @@ impl HandshakeInitiator {
         let fast_path = parse_ack_flags(&buf, n) & ACK_FLAG_TRUST_ACK != 0;
         // v0.6：ACK 尾部可选协议版本——协商 = min(本端, 主机)，旧主机降级 v1。
         let negotiated = negotiate_version(PROTOCOL_VERSION, parse_ack_version(&buf, n));
+        // v0.8：ACK 尾部可选主机输入能力（组合工具条预提示；旧主机 = 0）。
+        let host_input_caps = parse_ack_input_caps(&buf, n);
 
         let shared = self.identity.diffie_hellman(host_pub);
         // 密钥路径二选一：信任模式用 hxp-v1t/* 标签（不含 PIN）；否则 PIN 路径。
@@ -403,7 +428,7 @@ impl HandshakeInitiator {
             // 快速通道确认）——fail-fast，全程不接触配对码。
             self.trust_round(socket, &ctx, host)?;
             tracing::info!(session_id = ?session_id, protocol = negotiated, "握手完成（Client，互信快速通道免配对码）");
-            return Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path });
+            return Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path, host_input_caps });
         }
 
         // PIN 路径：配对校验往返——用派生的 input_key 封校验密文，等响应方
@@ -428,7 +453,7 @@ impl HandshakeInitiator {
                         return match okctx.decrypt_at(&buf[5..n], VERIFY_OK_AAD, seq) {
                             Ok(p) if p == VERIFY_OK_PLAINTEXT => {
                                 tracing::info!(session_id = ?session_id, pin = !self.pin.is_empty(), "握手完成（Client，配对校验通过）");
-                                Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path: false })
+                                Ok(HandshakeOutcome { ctx, host_state: host_session_state, fast_path: false, host_input_caps })
                             }
                             _ => Err(HermitixError::PinMismatch),
                         };
@@ -510,6 +535,10 @@ pub struct HandshakeResponder {
     /// Mutual 才走免 PIN 快速通道。None = 不启用快速通道（一律 PIN 路径，
     /// 旧主机语义）。用 `fn` 指针：responder 跨线程共享，无需生命周期参数。
     trust_gate: Option<fn(&[u8; 32]) -> bool>,
+    /// v0.8 输入能力探针（按键映射 P4 收尾）：accept 时取一次附进 ACK
+    /// 尾部（bit0 = [`ACK_INPUT_CAP_FLAG_NO_WIN`]）。None = 未配置
+    /// （bench/e2e）：按 0 回报（无预置不支持，全部可发）。
+    input_caps_probe: Option<fn() -> u8>,
 }
 
 impl HandshakeResponder {
@@ -532,6 +561,7 @@ impl HandshakeResponder {
             pin: pin.to_string(),
             state_probe: None,
             trust_gate: None,
+            input_caps_probe: None,
         })
     }
 
@@ -547,6 +577,15 @@ impl HandshakeResponder {
     /// 生产实现=「信任库 fp 命中 Mutual 且 level==Mutual」。
     pub fn with_trust_gate(mut self, gate: fn(&[u8; 32]) -> bool) -> Self {
         self.trust_gate = Some(gate);
+        self
+    }
+
+    /// 配置输入能力探针（v0.8 按键映射 P4 收尾）：accept 时取一次附进 ACK
+    /// 尾字节——主机侧一定不可注入的修饰位（bit0 = WIN）。客户端组合工具条
+    /// 据此预置灰化按钮，不必逐个发送去撞 Nack。语义边界见
+    /// [`ACK_INPUT_CAP_FLAG_NO_WIN`]：OS 级吞键不在此列（Nack 兜底）。
+    pub fn with_input_caps_probe(mut self, probe: fn() -> u8) -> Self {
+        self.input_caps_probe = Some(probe);
         self
     }
 
@@ -606,7 +645,7 @@ impl HandshakeResponder {
         let mut session_id = [0u8; 4];
         session_id.copy_from_slice(&salt[0..4]);
 
-        let mut ack = Vec::with_capacity(ACK_FLAGS_LEN);
+        let mut ack = Vec::with_capacity(ACK_INPUT_LEN);
         ack.extend_from_slice(&FRAME_MAGIC);
         ack.push(ACK_TAG);
         ack.extend_from_slice(&self.identity.public_bytes());
@@ -619,6 +658,9 @@ impl HandshakeResponder {
         ack.push(if fast_path { ACK_FLAG_TRUST_ACK } else { 0 });
         // v0.6：再附协议版本字节（新客户端按位次协商；旧客户端安全忽略）。
         ack.push(PROTOCOL_VERSION);
+        // v0.8：再附主机输入能力位（组合工具条预提示；旧客户端安全忽略）。
+        let input_caps = self.input_caps_probe.map_or(0, |p| p());
+        ack.push(input_caps);
         socket.send_to(&ack, from)
             .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
 
@@ -987,6 +1029,74 @@ mod tests {
             .handshake_with_state(&client2, "127.0.0.1:49218", "无探针客户端")
             .unwrap();
         assert_eq!(state2, HostSessionState::Available);
+        handle2.join().unwrap().unwrap();
+    }
+
+    /// v0.8 输入能力位 ACK 解析（组合工具条预提示）：41/42/43/44 字节
+    /// （旧主机/无 caps）= 0（无预置不支持，全部可发）；45 字节才读尾位。
+    #[test]
+    fn ack_input_caps_parsing_prefers_legacy_compat() {
+        // 旧格式 ACK：magic + tag + host_pub + session，正好 ACK_LEN。
+        let mut legacy = vec![0u8; ACK_LEN];
+        legacy[..4].copy_from_slice(&FRAME_MAGIC);
+        legacy[4] = ACK_TAG;
+        // 41/42/43/44 字节（state/flags/version 各补一位后仍无 input caps）：
+        // 一律 0——旧主机对组合工具条没有预置不支持，客户端全部可发。
+        for n in [
+            ACK_LEN,
+            ACK_STATE_LEN,
+            ACK_FLAGS_LEN,
+            ACK_VERSION_LEN,
+        ] {
+            assert_eq!(parse_ack_input_caps(&legacy, n), 0, "长度 {n} 不应读出能力位");
+        }
+        // 45 字节完整新格式：state/flags/version 补齐后附能力位。
+        let mut extended = legacy.clone();
+        extended.push(HostSessionState::Available.to_byte());
+        extended.push(0);
+        extended.push(PROTOCOL_VERSION);
+        extended.push(ACK_INPUT_CAP_FLAG_NO_WIN);
+        assert_eq!(
+            parse_ack_input_caps(&extended, extended.len()),
+            ACK_INPUT_CAP_FLAG_NO_WIN,
+            "45 字节应读出主机输入能力位"
+        );
+        // 45 字节但尾部位 0 = 无预置不支持。
+        extended[ACK_VERSION_LEN] = 0;
+        assert_eq!(parse_ack_input_caps(&extended, extended.len()), 0);
+    }
+
+    /// v0.8 输入能力位端到端：主机探针回报 NO_WIN → 客户端
+    /// `HandshakeOutcome.host_input_caps` 如实收到；未配置探针 = 0
+    /// （bench/e2e 宿主无预置禁用，组合工具条按钮全部可点）。
+    #[test]
+    fn host_input_caps_reach_client_via_ack_tail() {
+        let responder = HandshakeResponder::new()
+            .unwrap()
+            .with_input_caps_probe(|| ACK_INPUT_CAP_FLAG_NO_WIN);
+        let host_socket = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:49239").unwrap());
+        let sock = host_socket.clone();
+        let handle = thread::spawn(move || responder.accept(&sock));
+        thread::sleep(Duration::from_millis(30));
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::new().unwrap();
+        let outcome = initiator
+            .handshake_full(&client_socket, "127.0.0.1:49239", "能力位客户端")
+            .unwrap();
+        assert_eq!(
+            outcome.host_input_caps, ACK_INPUT_CAP_FLAG_NO_WIN,
+            "客户端应收到主机回报的输入能力位（Win 不可注入）"
+        );
+        handle.join().unwrap().unwrap();
+
+        // 未配置探针：客户端收到 0（无预置禁用）。
+        let (handle2, _) = spawn_host("", 49240);
+        let client2 = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let init2 = HandshakeInitiator::new().unwrap();
+        let outcome2 = init2
+            .handshake_full(&client2, "127.0.0.1:49240", "无探针客户端")
+            .unwrap();
+        assert_eq!(outcome2.host_input_caps, 0);
         handle2.join().unwrap().unwrap();
     }
 

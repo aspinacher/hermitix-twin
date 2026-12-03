@@ -29,7 +29,7 @@ use hermitix_media::mf::{H264Encoder, HevcMain10Encoder};
 use hermitix_media::{VideoDecoder, VideoEncoder, select_decoder, select_encoder};
 use hermitix_session::{
     DeviceIdentity, HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext,
-    TrustCheck, TrustStore, HELLO_CAP_FLAG_HEVC,
+    TrustCheck, TrustStore, ACK_INPUT_CAP_FLAG_NO_WIN, HELLO_CAP_FLAG_HEVC,
 };
 use hermitix_transport::secure::{
     CredFlow, CredPacket, DisplayFlow, DisplayPacket, SecureAudioReceiver, SecureAudioSender,
@@ -50,6 +50,21 @@ const PEER_STALE_MS: u64 = 8000;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 /// 已有画面后长时间无新帧，判定视频流中断并允许重连。
 const FRAME_GAP_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// 主机输入能力位（ACK 尾字节）：本进程作为主机能发送的能力位。
+///
+/// 语义边界（诚实设计，与 hermitix-input `probe_host_unsupported_mods` 一致）：
+/// OS 级吞键（如锁屏安全桌面吞修饰组合、Linux 会话环境吞 Win 修饰）无法
+/// 无副作用地实测，一律不在此预判——权威反馈保留在 Nack 通道（设计 4.7）。
+/// 此处只装填协议层可保证的事实的位；当前事实集为空（返回 0）。
+pub(crate) fn host_input_caps_bits() -> u8 {
+    let unsupported = hermitix_input::probe_host_unsupported_mods();
+    let mut bits = 0u8;
+    if unsupported.contains(hermitix_core::Mods::WIN) {
+        bits |= ACK_INPUT_CAP_FLAG_NO_WIN;
+    }
+    bits
+}
 
 /// v0.7.1 鼠标/画面卡顿修复：线程优先级档位（跨平台语义；非 Windows 空操作）。
 #[derive(Debug, Clone, Copy)]
@@ -136,6 +151,11 @@ pub enum UiMessage {
     /// （RDP 占用/锁屏安全桌面/未知）时弹出 M4-B 登录引导卡片，
     /// 而不是静默推纯色画面让用户以为应用坏了。
     HostState(HostSessionState),
+    /// 主机输入能力位（ACK 尾字节，按键映射 P4）：bit0 =
+    /// [`ACK_INPUT_CAP_FLAG_NO_WIN`] 表示主机侧 WIN 修饰一定不可注入。
+    /// UI 依此把组合工具条中依赖 WIN 的按钮置灰预提示（不静默丢失点击）；
+    /// 旧主机（44/43/42/41 字节 ACK）恒 0，行为与接线前一致。
+    HostInputCaps(u8),
     /// M4-C 凭证登录结果（Host 校验后回传 / 主机侧自身留痕）：
     /// 客户端据此更新引导卡片状态行与下一步动作。
     LoginReport(LoginReport),
@@ -667,6 +687,10 @@ impl Runtime {
                             &pin_now,
                         )?
                         .with_state_probe(crate::winsession::host_session_state)
+                        // 按键映射 P4 组合工具条预提示：ACK 尾字节回报主机输入
+                        // 能力位，客户端据此在按钮发出前置灰不支持组合（Nack
+                        // 保留为运行期兜底）。
+                        .with_input_caps_probe(host_input_caps_bits)
                         .with_trust_gate(host_peer_is_mutual);
 
                         // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
@@ -899,7 +923,7 @@ let input_handle = self.input_handle.clone();
                     // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
                     // connect_once 内部闭包作用域遮挡。
                     let hs_target = format!("{}:{}", host, bind_port());
-                    let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState)> {
+                    let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState, u8)> {
                         // 同机回环目标（同机双实例 / 集成测试 / 本机自连）不能用
                         // bind_preferred 抢主机同端口：抢到后 HELLO 环回给自己，
                         // 被判「非法握手响应」（v0.4.7 实测复现）。跨机目标保留
@@ -949,9 +973,13 @@ let input_handle = self.input_handle.clone();
                             Err(e) => return Err(e),
                         };
                         let (ctx, host_state) = (outcome.ctx, outcome.host_state);
+                        let host_input_caps = outcome.host_input_caps;
                         // 主机桌面不可见（RDP 占用/锁屏安全桌面/未知）时立即上报，
                         // UI 弹 M4-B 引导卡片——先于任何纯色帧判定（首帧要等数秒）。
                         let _ = tx.send_blocking(UiMessage::HostState(host_state));
+                        // 按键映射 P4：主机输入能力位（ACK 尾字节）同步上报，
+                        // UI 据此预置组合工具条（Win 系组合置灰 + 入口拒绝）。
+                        let _ = tx.send_blocking(UiMessage::HostInputCaps(host_input_caps));
 
                         // 互信账本（v0.4.3，替代旧 TOFU trust()）：
                         // New 首配 → mark_mutual；Trusted+快速通道 → touch_verified；
@@ -979,7 +1007,7 @@ let input_handle = self.input_handle.clone();
                                 )));
                             }
                         }
-                        Ok((socket, ctx, host_state))
+                        Ok((socket, ctx, host_state, host_input_caps))
                     };
 
                     let mut attempt = 0u32;
@@ -1008,10 +1036,10 @@ let input_handle = self.input_handle.clone();
                     // `ever_watched` 在 Phase::Watching 后置 true，用于区分
                     // 「黑屏中失败」与「已观看后断线」的重连语义。
                     let run_session =
-                        |established: Result<(UdpSocket, SessionContext, HostSessionState)>,
+                        |established: Result<(UdpSocket, SessionContext, HostSessionState, u8)>,
                          ever_watched: &mut bool|
                          -> Result<()> {
-                            let (socket, ctx, host_state) = established?;
+                            let (socket, ctx, host_state, _host_input_caps) = established?;
                         // v0.7.1 远程登录卡死修复：主机桌面不可见（RDP 占用/
                         // 锁屏/未知）时，用户需在引导卡内完成凭证登录后画面才恢复
                         // ——首帧宽限放宽（有界），避免登录完成前会话就被拆掉。
@@ -4396,5 +4424,19 @@ mod tests {
         eprintln!("Runtime 撤销互信闭环：{kind:?} / {message}");
         client.stop();
         host2.stop();
+    }
+
+    /// 主机输入能力位接线（按键映射 P4 组合工具条预提示）：
+    /// 与 hermitix-input 探测函数的位序对齐一致（WIN 位 -> ACK bit0）。
+    /// 当前探测事实集为空，两端恒 0——本测试防「位映射面悄悄漂移」。
+    #[test]
+    fn host_input_caps_bits_mirror_probe_win_bit() {
+        let unsupported = hermitix_input::probe_host_unsupported_mods();
+        let expected_no_win = unsupported.contains(hermitix_core::Mods::WIN);
+        assert_eq!(
+            super::host_input_caps_bits() & ACK_INPUT_CAP_FLAG_NO_WIN != 0,
+            expected_no_win,
+            "探测事实变化时接线必须同步（本测试防止位映射面悄悄漂移）"
+        );
     }
 }

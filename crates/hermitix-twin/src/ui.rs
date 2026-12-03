@@ -48,7 +48,7 @@ use hermitix_core::{
 };
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
-use hermitix_session::{HostSessionState, TrustLevel, TrustStore};
+use hermitix_session::{HostSessionState, TrustLevel, TrustStore, ACK_INPUT_CAP_FLAG_NO_WIN};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -501,6 +501,27 @@ pub(crate) fn combo_send_status(sent: bool) -> &'static str {
     }
 }
 
+/// 某条固定集是否被主机能力位预判不可用（纯函数，单测覆盖；按键映射 P4
+/// 组合工具条预提示）：主机 ACK 尾字节声明 WIN 修饰一定不可注入
+/// （[`ACK_INPUT_CAP_FLAG_NO_WIN`]）时，依赖 WIN 修饰的固定集项置灰——
+/// 用户点不到注定被 Nack 拒的组合。其余 OS 级吞键不在此预判（无副作用
+/// 实测不可行，权威反馈保留在 Nack 通道，设计 4.7 边界表）。
+pub(crate) fn combo_item_blocked_by_host(caps: u8, item: &ComboToolbarItem) -> bool {
+    caps & ACK_INPUT_CAP_FLAG_NO_WIN != 0 && item.mods.contains(Mods::WIN)
+}
+
+/// 置灰项被点击时的回执文案（纯函数，单测覆盖）：入口拒绝且如实告知
+/// 「主机不支持」，不静默丢弃也不装作发送成功。
+pub(crate) fn combo_blocked_status(label: &str) -> String {
+    format!("{label}：主机不支持该组合（Win 修饰无法注入），未发送")
+}
+
+/// 置灰项的 tooltip（纯函数，单测覆盖）：保留原始组合说明，追加预判原因——
+/// 键盘/tooltip 用户同样能读到「为什么点不了」。
+pub(crate) fn combo_blocked_tooltip(hint: &str) -> String {
+    format!("{hint}（主机不支持该组合：Win 修饰无法注入，已置灰）")
+}
+
 /// 组合 Nack toast 文案（设计 4.7，纯函数，单测覆盖)：主机拒绝某条固定集
 /// 组合（未知目标键/不支持该组合）时，3 秒非模态提示指向具体按钮 + 原因。
 /// 原因缺失（旧端载荷 reason 为空串）时退回分类文案——不出现空壳提示。
@@ -814,6 +835,13 @@ struct App {
     combo_toast_serial: Cell<u64>,
     /// 组合 toast 标签弱引用（与 combo_status 同一浮层、位于其上）。
     combo_toast: RefCell<Option<Label>>,
+    /// 组合工具条按钮（与 `COMBO_TOOLBAR_ITEMS` 同序）：App 持有以便按主机
+    /// 输入能力位（ACK 尾字节）整体置灰/复位，并让 `send_combo` 入口拒绝
+    /// 被预判不支持的组合（按键映射 P4 组合工具条预提示）。
+    combo_btn_widgets: RefCell<Vec<Button>>,
+    /// 最近一次握手回报的主机输入能力位（ACK 尾字节；0 = 旧主机或无预判）：
+    /// 驱动组合工具条置灰/复位。断开即清 0，下一主机会话重新回报。
+    combo_host_caps: Cell<u8>,
 
     // ---- 更新（设置页「更新」分区状态）----
     update_status: Label,
@@ -1437,6 +1465,8 @@ pub fn build(app: &Application, config: Config) {
         combo_sent: RefCell::new(Vec::new()),
         combo_toast: RefCell::new(None),
         combo_toast_serial: Cell::new(0),
+        combo_btn_widgets: RefCell::new(Vec::new()),
+        combo_host_caps: Cell::new(0),
 
         update_status: Label::new(None),
         update_stop: RefCell::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
@@ -2133,12 +2163,47 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.apply_combo_state();
     }
 
+    /// 按主机输入能力位（ACK 尾字节）预置组合工具条（按键映射 P4 组合
+    /// 工具条预提示）
+    ///
+    /// bit0 表示 WIN 修饰不可注入：此时依赖 WIN 的固定集项置灰 +
+    /// tooltip 追加原因；其余项复位原 hint。caps=0（旧主机/新会话前）
+    /// 表示整体复位。按钮 dossier 与 `COMBO_TOOLBAR_ITEMS` 同序逐项对回。
+    fn apply_combo_host_caps(self: &AppRef, caps: u8) {
+        self.combo_host_caps.set(caps);
+        let buttons = self.combo_btn_widgets.borrow();
+        for (i, b) in buttons.iter().enumerate() {
+            let Some(item) = COMBO_TOOLBAR_ITEMS.get(i) else {
+                continue;
+            };
+            if combo_item_blocked_by_host(caps, item) {
+                b.set_sensitive(false);
+                b.set_tooltip_text(Some(&combo_blocked_tooltip(item.hint)));
+            } else {
+                b.set_sensitive(true);
+                b.set_tooltip_text(Some(item.hint));
+            }
+        }
+    }
+
     /// 发送一条固定集组合（Tap = 主机侧原子序列展开）。未连接时回执写
     /// 状态行并进日志，不发空事件；发送成功只显示一次确认（不打断画面）。
+    ///
+    /// P4 组合工具条预提示：被主机能力位置灰的项（Win 修饰不可注入）入口
+    /// 拒绝——按钮已置灰时正常路径点不到；键盘加速器/编程触发等旁路仍
+    /// 先经本判定，不静默丢弃也不装作发送。
     fn send_combo(self: &AppRef, item: &ComboToolbarItem) {
         if !self.session_active.get() {
             self.set_combo_status(combo_send_status(false));
             logsink::push_ui(LogLevel::Warn, combo_send_status(false));
+            return;
+        }
+        if combo_item_blocked_by_host(self.combo_host_caps.get(), item) {
+            // 主机能力位预判不可注入（Win 修饰）：入口拒绝并如实告知，
+            // 不静默丢弃、不装作发送成功。
+            let msg = combo_blocked_status(item.label);
+            self.set_combo_status(&msg);
+            logsink::push_ui(LogLevel::Warn, &msg);
             return;
         }
         let target = self.input_target.borrow().clone();
@@ -2545,6 +2610,17 @@ fn start_auth_report_countdown(self: &AppRef) {
     fn stop_session(&self) {
         // v0.5.4：会话唯一出口，真实会话标志置假（自动更新排队项据此放行）。
         self.session_active.set(false);
+        // 按键映射 P4 组合工具条预提示：断开后复位主机能力位——下一主机
+        // 可能支持全部组合，不复用上一会话的置灰（工具条按钮全恢复可点、
+        // tooltip 回落原始说明）。
+        self.combo_host_caps.set(0);
+        let buttons = self.combo_btn_widgets.borrow();
+        for (i, b) in buttons.iter().enumerate() {
+            b.set_sensitive(true);
+            if let Some(item) = COMBO_TOOLBAR_ITEMS.get(i) {
+                b.set_tooltip_text(Some(item.hint));
+            }
+        }
         if let Some(mut rt) = self.runtime.borrow_mut().take() {
             rt.stop();
         }
@@ -3115,6 +3191,21 @@ fn spawn_update_thread(&self) {
                     &format!("主机会话状态回报：{}", state.reason()),
                 );
                 self.show_guide_card(state);
+            }
+            UiMessage::HostInputCaps(caps) => {
+                // 按键映射 P4 组合工具条预提示：主机 ACK 尾字节回报输入能力位
+                // （bit0 = WIN 修饰不可注入）。据此把 Win 系组合置灰——
+                // 用户点不到注定被拒的组合，而不是发了再收 Nack toast。
+                // OS 级吞键不在此预判（无副作用实测不可行），Nack 兜底不变。
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &format!("主机输入能力回报：Win 修饰{}", if caps & ACK_INPUT_CAP_FLAG_NO_WIN != 0 {
+                        "不可注入（Win 系组合已置灰）"
+                    } else {
+                        "可注入"
+                    }),
+                );
+                self.apply_combo_host_caps(caps);
             }
             UiMessage::DisplayReport(report) => {
                 // M4-E：显示模式回执（主机执行结论 / 会话建立时的拓扑快照）。
@@ -4194,6 +4285,9 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
             let app_c = app.clone();
             b.connect_clicked(move |_| app_c.send_combo(&spec));
             btn.append(&b);
+            // 与 COMBO_TOOLBAR_ITEMS 同序登记：主机能力位变化时按 index 对回
+            // 具体按钮置灰/复位（P4 组合工具条预提示）。
+            app.combo_btn_widgets.borrow_mut().push(b.clone());
         }
         // 折叠把手：静态态收起工具条（隐藏按钮只留把手，不占画面宽度）。
         let toggle = Button::from_icon_name("document-properties-symbolic");
@@ -7388,6 +7482,53 @@ mod tests {
     fn combo_send_status_distinguishes_sent_and_offline() {
         assert_eq!(combo_send_status(true), "已发送组合");
         assert!(combo_send_status(false).contains("未连接"));
+    }
+
+    /// 组合工具条预提示（按键映射 P4）：主机 ACK 尾字节声明 WIN 修饰不可
+    /// 注入（bit0）时，仅依赖 WIN 修饰的固定集项被预判不可用；caps=0
+    /// （旧主机/无能力回报）时一律可点——向后兼容行为不回归。
+    #[test]
+    fn combo_host_caps_block_only_win_items_when_declared() {
+        // caps=0：八项全部可点（旧主机 44/43/42/41 字节 ACK 恒 0）。
+        for item in COMBO_TOOLBAR_ITEMS {
+            assert!(
+                !combo_item_blocked_by_host(0, item),
+                "{}：caps=0 不得置灰",
+                item.label
+            );
+        }
+        // 声明 WIN 不可注入：Win 系三项置灰，其余五项可点。
+        let no_win = ACK_INPUT_CAP_FLAG_NO_WIN;
+        for item in COMBO_TOOLBAR_ITEMS {
+            let has_win = item.mods.contains(Mods::WIN);
+            assert_eq!(
+                combo_item_blocked_by_host(no_win, item),
+                has_win,
+                "{}：置灰判定应与含 WIN 修饰一致",
+                item.label
+            );
+        }
+        // 固定集内 Win 依赖项确为设计 4.1 的三项（Win+D / Win+L / Win+Tab）——
+        // 表项漂移时本断言立即暴露。
+        let win_labels: Vec<&str> = COMBO_TOOLBAR_ITEMS
+            .iter()
+            .filter(|i| combo_item_blocked_by_host(no_win, i))
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(win_labels, vec!["Win+D", "Win+L", "Win+Tab"]);
+    }
+
+    /// 置灰项的拒绝回执与原 tooltip：必须点名具体组合 + 原因（不出现
+    /// 空壳/泛化提示），且保留原始 hint 内容可读。
+    #[test]
+    fn combo_blocked_status_and_tooltip_name_item_and_reason() {
+        let status = combo_blocked_status("Win+L");
+        assert!(status.contains("Win+L"), "{status}");
+        assert!(status.contains("主机不支持"), "{status}");
+        assert!(status.contains("未发送"), "{status}");
+        let tip = combo_blocked_tooltip("锁定对端会话");
+        assert!(tip.contains("锁定对端会话"), "{tip}");
+        assert!(tip.contains("Win 修饰无法注入"), "{tip}");
     }
 
     /// Nack toast 文案（设计 4.7）：带原因时指向具体组合 + 分类原因；

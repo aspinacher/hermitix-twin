@@ -336,6 +336,37 @@ fn chord_ops(mods: Mods, key: Option<Key>, phase: Phase) -> Vec<KeyOp> {
     ops
 }
 
+/// 主机注入能力探测（按键映射 P4 收尾，设计 4.5「本地不支持集」）：
+/// 返回**本机一定不可注入的修饰位**（组合工具条据此预置按钮不可用，
+/// 用户不再逐个发送去撞 Nack）。
+///
+/// 语义与不做什么（诚实边界）：
+/// - OS 级吞键（如 Linux 图形环境从不注册 Super/Win 修饰、某些 Wayland
+///   合成器直接丢弃）无法无副作用实测——真按一下会当场触发系统行为。
+///   此类组合**一律不预判**，权威反馈保留在 Nack 通道（设计 4.7）。
+/// - 本函数只探测**协议层可保证的事实**：协议字典里根本不存在的修饰键名，
+///   主机在展开 Chord 序列时必然失败（Enigo/平台键盘布局无对应物理键）。
+/// - 未知键名属于导入期纯函数校验（`key_from_name` 双侧对拍单测已锁死），
+///   不进运行时探测集——这里返回空集 = 无预置不支持。
+///
+/// 返回掩码与协议 `Mods` 位序一致（bit0 CTRL / bit1 ALT / bit2 SHIFT / bit3 WIN）。
+pub fn probe_host_unsupported_mods() -> Mods {
+    Mods::NONE.union(probe_platform_unsupported_mods())
+}
+
+/// 平台分支：Windows 下 enigo 走 SendInput 全键盘注入，四修饰均可合成
+/// （无「字典缺失」类不支持）；非 Windows 平台若无对应物理键布局，
+/// 由各平台模块在此追加。当前均返回 NONE——真实不支持集靠 Nack 兜底。
+#[cfg(windows)]
+fn probe_platform_unsupported_mods() -> Mods {
+    Mods::NONE
+}
+
+#[cfg(not(windows))]
+fn probe_platform_unsupported_mods() -> Mods {
+    Mods::NONE
+}
+
 /// 单个修饰位 → enigo Key（press_sequence 只产出单位掩码）。
 fn mod_key(m: Mods) -> Key {
     if m.contains(Mods::CTRL) {
@@ -506,6 +537,33 @@ mod tests {
             missing.is_empty(),
             "字典内键名在主机侧不可注入（新增键名须同时补 key_from_name）：{missing:?}"
         );
+    }
+
+    /// 主机不支持集探测（P4 收尾）：当前各平台无「字典缺失」类不支持修饰，
+    /// 因此探测结果恒为 NONE——语义是「有据可依的预判」，不是「永不失败」。
+    /// 若未来某平台补齐静态事实探测（如平台键盘布局缺 Super），此断言
+    /// 必须先改成包含该位，防止探测函数悄悄失效变成永远返回空。
+    #[test]
+    fn probe_host_unsupported_mods_reports_injectable_host_truthfully() {
+        let unsupported = super::probe_platform_unsupported_mods();
+        assert_eq!(
+            unsupported,
+            Mods::NONE,
+            "平台事实变化时必须同步修改探测实现（本测试防止探测函数悄悄失效）"
+        );
+        // 探测出口包装后位序不变（协议 Mods 位掩码 = 0/1/2/3）。
+        assert_eq!(super::probe_host_unsupported_mods().bits(), unsupported.bits());
+    }
+
+    /// 协议 Mods 位序对拍（ACK 能力字节消费方依赖此位序）：CTRL=bit0 …
+    /// WIN=bit3。若误改位序，主机不支持集经 ACK 传到客户端后会标错按钮。
+    #[test]
+    fn mods_bit_order_matches_protocol_cap_byte() {
+        use hermitix_core::Mods as M;
+        assert_eq!(M::CTRL.bits(), 0b0001);
+        assert_eq!(M::ALT.bits(), 0b0010);
+        assert_eq!(M::SHIFT.bits(), 0b0100);
+        assert_eq!(M::WIN.bits(), 0b1000);
     }
 
     /// v0.7.1 鼠标漂移修复：归一化坐标 → 虚拟桌面绝对归一化坐标（SendInput
