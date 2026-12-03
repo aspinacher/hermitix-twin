@@ -242,6 +242,8 @@ struct App {
     host_stats: Label,
     /// 设置页「当前生效编码器」实况行（R4：推流中随每秒统计由运行时上报刷新）。
     effective_encoder: Label,
+    /// 设置页「HDR 桌面」实况行（R1 P1：推流中随每秒统计由运行时上报刷新）。
+    hdr_state: Label,
 
     // ---- 客户端页控件 ----
     /// mDNS 发现 + 互信设备合并的下拉（远程协助他人：下拉选设备，v0.4.0）。
@@ -756,6 +758,7 @@ pub fn build(app: &Application, config: Config) {
         header_status: Label::new(None),
         host_stats: Label::new(None),
         effective_encoder: Label::new(None),
+        hdr_state: Label::new(None),
 
         ra_device_combo: ComboBoxText::new(),
         device_list: ListBox::new(),
@@ -1763,6 +1766,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.host_stats.set_text("");
                 // R4：编码器实况行回落提示（推流中会随统计重新上报）。
                 self.effective_encoder.set_text("尚未推流（启动共享后显示）");
+                // R1 P1：HDR 桌面实况行回落提示（推流中会随统计重新上报）。
+                self.hdr_state.set_text("尚未推流（启动共享后显示）");
         self.page.set(PAGE_RA);
         self.stack.set_visible_child_name(PAGE_RA);
         self.sync_nav_selection();
@@ -2251,6 +2256,8 @@ fn spawn_update_thread(&self) {
                 self.host_stats.set_text("");
                 // R4：编码器实况行回落提示（推流中会随统计重新上报）。
                 self.effective_encoder.set_text("尚未推流（启动共享后显示）");
+                // R1 P1：HDR 桌面实况行回落提示（推流中会随统计重新上报）。
+                self.hdr_state.set_text("尚未推流（启动共享后显示）");
                 // v0.4.0：客户端断开不强行切页（原主机页已移除）——停留在当前页，
                 // 远程协助页本机卡的状态行已同步。
             }
@@ -2382,6 +2389,10 @@ fn spawn_update_thread(&self) {
                     // R4：设置页「当前生效编码器」实况（随每秒统计刷新）。
                     if !s.encoder.is_empty() {
                         self.effective_encoder.set_text(&s.encoder);
+                    }
+                    // R1 P1：设置页「HDR 桌面」实况（随每秒统计刷新）。
+                    if !s.hdr.is_empty() {
+                        self.hdr_state.set_text(&s.hdr);
                     }
                 } else {
                     self.watch_stats.set_text(&text);
@@ -4438,6 +4449,13 @@ block_scroll_warp(&dec_combo, &scroll);
     app.effective_encoder.set_css_classes(&["muted"]);
     app.effective_encoder.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     setting_row(&video_box, "当前生效编码器", &app.effective_encoder);
+
+    // R1 P1（v0.7）：「HDR 桌面」实况——推流中随每秒统计由运行时每秒重探
+    // 上报刷新（探测含编码链现状注记）；停止共享后回落提示文案。
+    app.hdr_state.set_text("尚未推流（启动共享后显示）");
+    app.hdr_state.set_css_classes(&["muted"]);
+    app.hdr_state.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    setting_row(&video_box, "HDR 桌面", &app.hdr_state);
 
     // R6 P1（v0.6）：显示模式——应用内推流语义（不改被控端系统显示拓扑）。
     // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏。

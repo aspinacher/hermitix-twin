@@ -19,12 +19,14 @@ use windows::{
         D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
         ID3D11DeviceContext, ID3D11Texture2D,
     },
-    Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+    Win32::Graphics::Dxgi::Common::{
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    },
     Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST,
         DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
-        IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication,
-        IDXGIResource,
+        IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput6,
+        IDXGIOutputDuplication, IDXGIResource,
     },
     core::Interface,
 };
@@ -222,6 +224,93 @@ pub fn gpu_adapter_plan(adapters: &[GpuAdapterInfo], requested: u32) -> GpuAdapt
         candidates,
         switched_from,
         switch_reason,
+    }
+}
+
+/// 判定 DXGI 色域值是否为 HDR10 桌面（纯函数，单测覆盖）：仅
+/// `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`（RGB 全范围 + SMPTE ST.2084
+/// PQ 传递函数 + BT.2020 原色，枚举值 12）代表 Windows「HDR 显示」处于开启。
+pub fn is_hdr10_color_space(value: i32) -> bool {
+    value == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0
+}
+
+/// 单输出 HDR 判定：cast IDXGIOutput6 → GetDesc1().ColorSpace。
+/// cast 或描述获取任一失败一律 false——保守按 SDR 处理，绝不中断推流。
+fn output_hdr(output: &IDXGIOutput) -> bool {
+    unsafe {
+        let Ok(output6) = output.cast::<IDXGIOutput6>() else {
+            return false;
+        };
+        match output6.GetDesc1() {
+            Ok(desc1) => is_hdr10_color_space(desc1.ColorSpace.0),
+            Err(_) => false,
+        }
+    }
+}
+
+/// 探测指定 DXGI（适配器，输出）的桌面是否处于 HDR 模式（R1 P1）。
+/// GPU 管线用：运行时持有实际生效的 adapter/output 索引（自动切换后可能
+/// 与设置不同），按实值探测。任何失败一律 false。
+pub fn output_hdr_active(adapter_index: u32, output_index: u32) -> bool {
+    unsafe {
+        let factory: IDXGIFactory1 = match CreateDXGIFactory1() {
+            Ok(f) => f,
+            Err(_) => return false,
+        };
+        let Ok(adapter) = factory.EnumAdapters1(adapter_index) else {
+            return false;
+        };
+        let Ok(output) = adapter.EnumOutputs(output_index) else {
+            return false;
+        };
+        output_hdr(&output)
+    }
+}
+
+/// 按显示器索引探测桌面 HDR（R1 P1；索引语义与 `enumerate_monitors` 一致：
+/// 跨适配器收集已附加桌面的输出按序对应，越界回退最后一块——与
+/// `Capturer::new_for` 的回退语义相同）。CPU 路径用：无精确 DXGI 映射时
+/// 仍能给出显式状态。任何失败一律 false（保守 SDR）。
+pub fn monitor_hdr_active(monitor_index: u32) -> bool {
+    unsafe {
+        let factory: IDXGIFactory1 = match CreateDXGIFactory1() {
+            Ok(f) => f,
+            Err(_) => return false,
+        };
+        let mut attached: Vec<IDXGIOutput> = Vec::new();
+        for a in 0..u32::MAX {
+            let adapter = match factory.EnumAdapters1(a) {
+                Ok(adapter) => adapter,
+                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(_) => continue,
+            };
+            let desc = match adapter.GetDesc1() {
+                Ok(desc) => desc,
+                Err(_) => continue,
+            };
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            for o in 0..u32::MAX {
+                match adapter.EnumOutputs(o) {
+                    Ok(output) => {
+                        let Ok(odesc) = output.GetDesc() else {
+                            continue;
+                        };
+                        if odesc.AttachedToDesktop.as_bool() {
+                            attached.push(output);
+                        }
+                    }
+                    Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                    Err(_) => continue,
+                }
+            }
+        }
+        if attached.is_empty() {
+            return false;
+        }
+        let index = (monitor_index as usize).min(attached.len() - 1);
+        output_hdr(&attached[index])
     }
 }
 
@@ -634,5 +723,17 @@ mod tests {
         assert!(!looks_like_virtual_display_driver("NVIDIA GeForce RTX 4060"));
         assert!(!looks_like_virtual_display_driver("AMD Radeon Graphics"));
         assert!(!looks_like_virtual_display_driver("Intel UHD Graphics"));
+    }
+
+    #[test]
+    fn hdr_color_space_detection_matches_only_hdr10_desktop() {
+        // HDR10 桌面：RGB_FULL_G2084_NONE_P2020（枚举值 12，PQ + BT.2020）。
+        assert!(is_hdr10_color_space(12));
+        // SDR 桌面：RGB_FULL_G22_NONE_P709（枚举值 0）。
+        assert!(!is_hdr10_color_space(0));
+        // 其它色域（如 22 = RGB_FULL_G22_NONE_P2020，非 PQ）与非法值不误报。
+        assert!(!is_hdr10_color_space(22));
+        assert!(!is_hdr10_color_space(-1));
+        assert!(!is_hdr10_color_space(999));
     }
 }

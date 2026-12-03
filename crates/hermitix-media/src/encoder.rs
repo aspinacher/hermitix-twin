@@ -111,6 +111,16 @@ pub fn encoder_capabilities() -> Vec<String> {
         if caps.is_empty() {
             caps.push("未发现 H.264 编码器（Media Foundation）".into());
         }
+        // R1 P1（v0.7）：HEVC Main10 编码链可用性（HDR 10bit 的编码侧前提，
+        // 异步 MFT 也计入；采集/协议/解码侧接入属 P2）。
+        caps.push(format!(
+            "HEVC Main10（HDR）: {}",
+            if crate::mf::hevc_main10_available() {
+                "可用"
+            } else {
+                "不可用"
+            }
+        ));
     }
     #[cfg(not(windows))]
     let _ = &mut caps;

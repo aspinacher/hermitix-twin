@@ -40,8 +40,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC,
+    MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -116,13 +116,34 @@ fn friendly_name(activate: &IMFActivate) -> Option<String> {
 
 /// 枚举 H.264 编码器（友好名列表）。
 pub fn list_h264_encoders() -> Vec<String> {
+    list_encoders_by_type(MFVideoFormat_NV12, MFVideoFormat_H264)
+}
+
+/// 枚举支持 P010（10bit 4:2:0）输入的 HEVC 编码器（友好名列表）。
+/// P010 输入 = Main10 能力探测；异步 MFT 也计入候选——能力枚举只看存在性，
+/// 异步驱动实现属 R1 P2b。
+pub fn list_hevc_main10_encoders() -> Vec<String> {
+    list_encoders_by_type(MFVideoFormat_P010, MFVideoFormat_HEVC)
+}
+
+/// HEVC Main10（HDR 10bit 编码链）是否可用（R1 P1 能力枚举）。
+pub fn hevc_main10_available() -> bool {
+    !list_hevc_main10_encoders().is_empty()
+}
+
+/// 按（输入子类型，输出子类型）枚举编码器友好名（硬件优先；两轮 flags 筛选，
+/// 首轮命中即止）。返回空 = 该类型编码链在本机不可用。
+fn list_encoders_by_type(
+    in_sub: windows::core::GUID,
+    out_sub: windows::core::GUID,
+) -> Vec<String> {
     let mut names = Vec::new();
     let _guard = match MfPlatformGuard::init() {
         Ok(g) => g,
         Err(_) => return names,
     };
-    let in_type = reg_type(MFMediaType_Video, MFVideoFormat_NV12);
-    let out_type = reg_type(MFMediaType_Video, MFVideoFormat_H264);
+    let in_type = reg_type(MFMediaType_Video, in_sub);
+    let out_type = reg_type(MFMediaType_Video, out_sub);
     for flags in [
         MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT,
         MFT_ENUM_FLAG_ALL | MFT_ENUM_FLAG_SYNCMFT,

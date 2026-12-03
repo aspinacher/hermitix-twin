@@ -284,6 +284,9 @@ pub struct StreamStats {
     pub underruns: u64,
     /// Host：当前生效编码器名（R4「当前生效编码器」实况上报；Client 恒空）。
     pub encoder: String,
+    /// Host：采集显示器 HDR 桌面实况（R1 P1「HDR 桌面」设置页实况行，
+    /// 每秒重探；Client 恒空）。
+    pub hdr: String,
 }
 
 /// 主机采集/编码设置。整个快照替换，避免分辨率与码率热更新时读到半套参数。
@@ -1641,7 +1644,16 @@ fn host_cpu_loop(
     let mut encoder_has_output = false;
     let mut sender = SecureFrameSender::shared(socket, ctx);
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
-    let mut ticker = HostTicker::new(encoder.name());
+    // R1 P1：HDR 桌面实况按显示器索引每秒重探（与 Capturer::new_for 同一
+    // 索引语义；探测失败保守按 SDR，不影响推流）。
+    #[cfg(windows)]
+    let hdr_detect: Box<dyn Fn() -> String + Send> = {
+        let monitor = effective_monitor;
+        Box::new(move || hdr_line(hermitix_capture::dxgi::monitor_hdr_active(monitor)))
+    };
+    #[cfg(not(windows))]
+    let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
+    let mut ticker = HostTicker::new(encoder.name(), hdr_detect);
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let _ = tx.send_blocking(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，编码器 {}（能力: {}；会话环境: {}）",
@@ -1852,7 +1864,17 @@ fn host_gpu_loop(
 ) -> Result<CaptureFlow> {
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
     let mut sender = SecureFrameSender::shared(socket, ctx);
-    let mut ticker = HostTicker::new(pipe.encoder.name());
+    // R1 P1：HDR 桌面实况按 GPU 管线实际生效的 DXGI（适配器，输出）每秒
+    // 重探——自动切换后与设置值可能不同（探测失败保守按 SDR）。
+    #[cfg(windows)]
+    let hdr_detect: Box<dyn Fn() -> String + Send> = {
+        let adapter = pipe.adapter_index;
+        let output = pipe.output_index;
+        Box::new(move || hdr_line(hermitix_capture::dxgi::output_hdr_active(adapter, output)))
+    };
+    #[cfg(not(windows))]
+    let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
+    let mut ticker = HostTicker::new(pipe.encoder.name(), hdr_detect);
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let path = if pipe.texture {
         "GPU 纹理直送"
@@ -2227,25 +2249,40 @@ fn capture_cpu_frame(
     Ok((resized.into_raw(), target.0, target.1))
 }
 
+/// R1 P1：HDR 桌面实况文案（探测结果 → 设置页「HDR 桌面」行）。
+/// 编码链当前恒为 SDR 8bit（10bit 全链属 P2），探测开启时如实注明。
+#[cfg(windows)]
+fn hdr_line(active: bool) -> String {
+    if active {
+        "HDR 桌面：开启（编码链 SDR 8bit）".into()
+    } else {
+        "HDR 桌面：关闭".into()
+    }
+}
+
 /// Host 侧每秒统计上报器（GPU/CPU 路径共用）：攒帧数/字节/分片数，每秒一次
 /// Stats + Status 上报（发送失败静默——UI 通道关闭时不应影响管线）。
 /// `encoder` = 当前生效编码器名（R4 设置页「当前生效编码器」实况的数据源）。
+/// `hdr_detect` = R1 P1 HDR 桌面探测闭包（每秒重查一次；CPU 路径按显示器
+/// 索引、GPU 路径按实际生效的 DXGI（适配器，输出）注入）。
 struct HostTicker {
     frames: u64,
     bytes: u64,
     chunks: u64,
     last: Instant,
     encoder: String,
+    hdr_detect: Box<dyn Fn() -> String + Send>,
 }
 
 impl HostTicker {
-    fn new(encoder: String) -> Self {
+    fn new(encoder: String, hdr_detect: Box<dyn Fn() -> String + Send>) -> Self {
         Self {
             frames: 0,
             bytes: 0,
             chunks: 0,
             last: Instant::now(),
             encoder,
+            hdr_detect,
         }
     }
 
@@ -2271,6 +2308,7 @@ impl HostTicker {
             mbps: self.bytes as f64 * 8.0 / secs / 1e6,
             chunks: self.chunks,
             encoder: self.encoder.clone(),
+            hdr: (self.hdr_detect)(),
             ..Default::default()
         }));
         // 诊断行走 HostTick 而非 Status：UI 只写日志面板，不刷状态行摘要。
@@ -2486,6 +2524,7 @@ fn run_client_frames(
                                 audio_ms,
                                 underruns,
                                 encoder: String::new(),
+                                hdr: String::new(),
                             }));
                             last_stat = Instant::now();
                             frames = 0;
@@ -2736,6 +2775,14 @@ fn run_client_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R1 P1：HDR 桌面实况文案——开启时如实注明编码链仍是 SDR 8bit（P2 前
+    /// 探测只显式化状态，不改变编码行为），关闭时简洁陈述。
+    #[test]
+    fn hdr_line_states_encoding_chain_remains_sdr() {
+        assert_eq!(hdr_line(true), "HDR 桌面：开启（编码链 SDR 8bit）");
+        assert_eq!(hdr_line(false), "HDR 桌面：关闭");
+    }
 
     /// v0.4.7：accept 暂态连接重置判定——Windows ICMP 回执（10054/10053）与
     /// 超时同类容忍，其余网络错误仍致命（主机停止服务的根因修复回归）。
