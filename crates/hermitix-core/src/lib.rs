@@ -4,6 +4,8 @@
 pub mod config;
 pub mod consts;
 pub mod error;
+pub mod keys;
+pub mod keybinding;
 pub mod model;
 pub mod paths;
 
@@ -17,6 +19,11 @@ pub use consts::{
     SERVICE_TYPE,
 };
 pub use error::{HermitixError, Result};
+pub use keys::{is_modifier_key, key_display_name, key_name_table, valid_key_name};
+pub use keybinding::{
+    migrate_legacy_keymap, parse_binding_text, render_bindings_text, resolve_binding,
+    validate_binding, validate_binding_table, ComboValidationError, KeyBinding, KeyCombo, ModName,
+};
 pub use model::{
     append_frame_meta, strip_frame_meta, ColorDepth, ColorSpace, DeviceInfo, DisplayInfo,
     DisplayMode, DisplayReport, FrameHeader, FrameMeta, HostCredential, InputEvent, LoginOutcome,

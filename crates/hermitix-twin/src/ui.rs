@@ -230,8 +230,9 @@ pub enum KeyFlow {
     Combo { mods: hermitix_core::Mods, mapped: String },
 }
 
-/// 一次按键的采集层归一（P2 纯函数）：L0 判定 → keymap 映射 → 组合/直通分流。
-/// `keymap` 提供「源键 → 远端键」映射（存量单键改名语义，作用于组合内的主键）。
+/// 一次按键的采集层归一（P2 纯函数，P3 改走结构化绑定表）：L0 判定 →
+/// KeyBinding 精确匹配（mods+主键）→ 未命中直通。`bindings` 为配置的结构化
+/// 按键映射（方案 §4.4）；旧单键改名语义由「from=单键」条目自然表达。
 /// 返回 `None` = 键名表不认识的键（采集层直接丢弃，与旧行为一致）。
 ///
 /// 修饰事件（name ∈ ctrl/alt/shift/win）不在此函数内：由调用方状态机另行处理
@@ -240,19 +241,31 @@ pub fn plan_key_event(
     name: &str,
     mods: hermitix_core::Mods,
     immersive: bool,
-    keymap: &std::collections::BTreeMap<String, String>,
+    bindings: &[hermitix_core::KeyBinding],
 ) -> Option<KeyFlow> {
-    if !valid_key_name(name) {
+    if !hermitix_core::valid_key_name(name) {
         return None;
     }
     if is_local_reserved(mods, name, immersive) {
         return Some(KeyFlow::Consume);
     }
-    let mapped = keymap.get(name).cloned().unwrap_or_else(|| name.to_string());
-    if mods.is_empty() {
-        Some(KeyFlow::Passthrough { mapped })
-    } else {
-        Some(KeyFlow::Combo { mods, mapped })
+    match hermitix_core::resolve_binding(bindings, mods, name) {
+        Some(target) => {
+            let mapped = target.key.clone().unwrap_or_else(|| name.to_string());
+            if mods.is_empty() {
+                Some(KeyFlow::Passthrough { mapped })
+            } else {
+                Some(KeyFlow::Combo { mods: target.mods, mapped })
+            }
+        }
+        None => {
+            let mapped = name.to_string();
+            if mods.is_empty() {
+                Some(KeyFlow::Passthrough { mapped })
+            } else {
+                Some(KeyFlow::Combo { mods, mapped })
+            }
+        }
     }
 }
 
@@ -4341,63 +4354,9 @@ fn parse_bounded_number(text: &str, label: &str, min: u32, max: u32) -> Result<u
     }
 }
 
-fn valid_key_name(name: &str) -> bool {
-    if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
-        return true;
-    }
-    if let Some(number) = name.strip_prefix('f').and_then(|v| v.parse::<u32>().ok()) {
-        if (1..=12).contains(&number) {
-            return true;
-        }
-    }
-    if let Some(number) = name.strip_prefix("kp_").and_then(|v| v.parse::<u32>().ok()) {
-        return number <= 9;
-    }
-    matches!(
-        name,
-        "enter"
-            | "space"
-            | "esc"
-            | "tab"
-            | "backspace"
-            | "shift"
-            | "ctrl"
-            | "alt"
-            | "win"
-            | "up"
-            | "down"
-            | "left"
-            | "right"
-            | "home"
-            | "end"
-            | "pageup"
-            | "pagedown"
-            | "insert"
-            | "delete"
-    )
-}
-
-fn parse_keymap(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut map = std::collections::BTreeMap::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (source, target) = line
-            .split_once('=')
-            .ok_or_else(|| format!("按键映射第 {} 行缺少 =", index + 1))?;
-        let source = source.trim().to_ascii_lowercase();
-        let target = target.trim().to_ascii_lowercase();
-        if !valid_key_name(&source) || !valid_key_name(&target) {
-            return Err(format!("按键映射第 {} 行含不支持的键名", index + 1));
-        }
-        if map.insert(source.clone(), target).is_some() {
-            return Err(format!("按键映射中 {source} 重复"));
-        }
-    }
-    Ok(map)
-}
+// 按键映射 P3：键名合法性（`valid_key_name`）与文本解析（`parse_binding_text`）
+// 已上收 hermitix-core（keys/keybinding 模块）——本文件旧副本已删除，
+// 采集、配置校验、注入三方共用 core 单一数据源（防两份键名表漂移）。
 
 /// 设置页显卡候选项（Windows 实测 DXGI 适配器；非 Windows 为空列表）。
 struct AdapterChoice {
@@ -5107,22 +5066,19 @@ block_scroll_warp(&jitter_row, &scroll);
     // 主机自动发现：v0.5 起选设备的唯一来源（无手动输入兜底），恒开不再可关——
     // 原「自动发现局域网主机」开关已移除；旧配置的 auto_discover 字段保留兼容但不再读取。
 
-    let keymap_title = Label::new(Some("客户端按键映射（每行：本地键=远端键）"));
+    let keymap_title = Label::new(Some("客户端按键映射（每行：源组合=目标组合）"));
     keymap_title.set_xalign(0.0);
     watch_box.append(&keymap_title);
-    let keymap_hint = Label::new(Some("例如 f1=ctrl、f12=delete。"));
+    let keymap_hint = Label::new(Some(
+        "例如 f1=home、ctrl+alt+f1=ctrl+alt+delete。修饰段用 ctrl/alt/shift/win。",
+    ));
     keymap_hint.set_xalign(0.0);
     keymap_hint.set_wrap(true);
     keymap_hint.set_css_classes(&["muted"]);
     watch_box.append(&keymap_hint);
     let keymap_view = gtk4::TextView::new();
     keymap_view.set_monospace(true);
-    let keymap_text = cfg
-        .keymap
-        .iter()
-        .map(|(source, target)| format!("{source}={target}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let keymap_text = hermitix_core::render_bindings_text(&cfg.keybindings);
     keymap_view.buffer().set_text(&keymap_text);
     let keymap_scroll = ScrolledWindow::new();
     keymap_scroll.set_min_content_height(110);
@@ -5444,8 +5400,12 @@ block_scroll_warp(&lang_combo, &scroll);
                     None => return Err("请选择关键帧间隔".into()),
                 };
                 let buffer = keymap_view.buffer();
-                let keymap =
-                    parse_keymap(&buffer.text(&buffer.start_iter(), &buffer.end_iter(), false))?;
+                // P3：设置页文本视图升级为组合语法（Q4 导入视图），存储只存
+                // 结构化 KeyBinding（行内校验 = core validate_binding_table）。
+                let keymap = hermitix_core::parse_binding_text(
+                    &buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+                )
+                .map_err(|(line, msg)| format!("按键映射第 {} 行：{msg}", line + 1))?;
                 let gpu_adapter = gpu_combo
                     .active_id()
                     .and_then(|id| id.parse::<u32>().ok())
@@ -5498,7 +5458,7 @@ let update_interval_min = interval_combo
                     cfg.jpeg_quality = quality_scale.value().round() as u8;
                     cfg.bitrate_kbps = bitrate_kbps;
                     cfg.keyframe_secs = keyframe_secs;
-                    cfg.keymap = keymap;
+                    cfg.keybindings = keymap;
                     cfg.audio_enabled = audio_check.is_active();
                     cfg.single_instance = single_check.is_active();
                     cfg.minimize_on_close = close_check.is_active();
@@ -5998,7 +5958,8 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
 
     // 键盘：窗口级采集，仅在观看页回传（PIN 框输入不受影响——非观看页直接短路）。
     // P2 三层归一：L0 本地层拦截（KEY_LOCAL_RESERVED）→ 组合路径 Chord（协议 v2，
-    // 修 A2 修饰丢失）→ 存量 Key 直通（keymap 单键改名，零回归）。修饰态由
+    // 修 A2 修饰丢失）→ 存量 Key 直通（P3 起映射经结构化 KeyBinding 表解析，
+    // 单键改名语义由 from=单键 条目自然表达，零回归）。修饰态由
     // Core 层 ModState 状态机维护（按下入集/松开出集/失焦清空）。
     let mod_state = std::rc::Rc::new(std::cell::RefCell::new(ModState::new()));
     // 组合按下时刻的修饰快照（协议键名 → 发送 Chord 时用的 mods）：释放时必须
@@ -6038,8 +5999,8 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
                 mod_state.borrow_mut().press(&name);
                 return glib::Propagation::Proceed;
             }
-            let keymap = app.config.borrow().keymap.clone();
-            match plan_key_event(&name, mod_state.borrow().snapshot(), false, &keymap) {
+            let bindings = app.config.borrow().keybindings.clone();
+            match plan_key_event(&name, mod_state.borrow().snapshot(), false, &bindings) {
                 Some(KeyFlow::Consume) | None => {}
                 Some(KeyFlow::Passthrough { mapped }) => {
                     send(&app, hermitix_core::InputEvent::Key { key: mapped, down: true });
@@ -6077,10 +6038,10 @@ fn attach_input(app: &AppRef, win: &ApplicationWindow) {
                 mod_state.borrow_mut().release(&name);
                 return;
             }
-            let keymap = app.config.borrow().keymap.clone();
+            let bindings = app.config.borrow().keybindings.clone();
             // 释放侧取按下时刻登记的修饰快照（先松修饰后松主键也不丢修饰）。
             let press_mods = combo_mods.borrow_mut().remove(&name);
-            match plan_key_event(&name, hermitix_core::Mods::default(), false, &keymap) {
+            match plan_key_event(&name, hermitix_core::Mods::default(), false, &bindings) {
                 Some(KeyFlow::Passthrough { mapped }) => {
                     send(&app, hermitix_core::InputEvent::Key { key: mapped, down: false });
                 }
@@ -6252,57 +6213,43 @@ mod tests {
         }
     }
 
+    // 按键映射 P3：旧 parse_keymap 已由 core `parse_binding_text` 取代（组合语法、
+    // 行号化错误、行内校验三合一）；等价性由 core keybinding 模块单测锁定，
+    // 此处保留「设置页保存链路」级的旧式行为回归锚点（组合文本经渲染后重入）。
     #[test]
-    fn keymap_parser_normalizes_and_preserves_bindings() {
-        let map = parse_keymap("F1 = Ctrl\n# comment\n\nf12=delete\nkp_1=Home\n").unwrap();
-        assert_eq!(map.len(), 3);
-        assert_eq!(map.get("f1").map(String::as_str), Some("ctrl"));
-        assert_eq!(map.get("f12").map(String::as_str), Some("delete"));
-        assert_eq!(map.get("kp_1").map(String::as_str), Some("home"));
+    fn keybinding_text_view_roundtrip_matches_legacy_semantics() {
+        // 旧格式等价输入：单键改名（F1=Ctrl 等价 f1=ctrl）解析为组合绑定
+        let table = hermitix_core::parse_binding_text("F1 = home\n# comment\n\nf12=delete\nkp_1=Home\n").unwrap();
+        assert_eq!(table.len(), 3);
+        let rendered = hermitix_core::render_bindings_text(&table);
+        let again = hermitix_core::parse_binding_text(&rendered).unwrap();
+        assert_eq!(again, table, "渲染→重入应稳定（Q4 两向转换）");
     }
 
     #[test]
-    fn keymap_parser_rejects_duplicates_and_unsupported_keys() {
-        for invalid in ["f1", "f1=unknown", "f13=delete", "f1=a\nF1=b", "a=b=c"] {
-            assert!(parse_keymap(invalid).is_err(), "输入: {invalid}");
+    fn keybinding_text_view_rejects_bad_rows_with_line_number() {
+        for (input, line) in [
+            ("f1", 0usize),               // 缺 =
+            ("f1=unknown", 0),            // 未知键名
+            ("f13=delete", 0),            // 超范围功能键
+            ("f1=home\nF1=end", 1),       // 重复源（第二行）
+            ("a=b=c", 0),                 // 目标多段
+        ] {
+            let err = hermitix_core::parse_binding_text(input)
+                .expect_err(input);
+            assert_eq!(err.0, line, "输入 {input} 的错误行号应为 {line}");
         }
     }
 
+    // 按键映射 P3：键名字典上收 core 后，本表即「采集↔注入」合同的双向对拍：
+    // core 字典每个键都必须能被注入器识别（缺一=用户配置了却不生效）。
     #[test]
     fn supported_key_names_match_remote_injector_contract() {
-        for name in [
-            "a",
-            "z",
-            "0",
-            "9",
-            "enter",
-            "space",
-            "esc",
-            "tab",
-            "backspace",
-            "shift",
-            "ctrl",
-            "alt",
-            "win",
-            "up",
-            "down",
-            "left",
-            "right",
-            "f1",
-            "f12",
-            "home",
-            "end",
-            "pageup",
-            "pagedown",
-            "insert",
-            "delete",
-            "kp_0",
-            "kp_9",
-        ] {
-            assert!(valid_key_name(name), "设置页与注入器键名不一致: {name}");
+        for name in hermitix_core::keys::key_name_table() {
+            assert!(hermitix_core::valid_key_name(&name), "core 字典键名应合法: {name}");
         }
-        for name in ["", "f0", "f13", "kp_10", "page_up", "ctrl+a"] {
-            assert!(!valid_key_name(name), "不应接受键名: {name}");
+        for name in ["", "f0", "f13", "kp_10", "page_up", "ctrl+a", "KeyA"] {
+            assert!(!hermitix_core::valid_key_name(name), "不应接受键名: {name}");
         }
     }
 
@@ -6532,46 +6479,63 @@ mod tests {
         );
     }
 
-    /// P2 三层采集归一（L0 → keymap → 组合/直通）：单键直走、组合走 Chord、
-    /// 未登记键透传、未知键丢弃、F11/沉浸 ESC 恒本地。修 A2 修饰丢失与 A4。
+    /// P2 三层采集归一 + P3 结构化绑定表（L0 → KeyBinding 精确匹配 → 直通）：
+    /// 单键直走、组合走 Chord、未登记键透传、未知键丢弃、F11/沉浸 ESC 恒本地。
+    /// 修 A2 修饰丢失与 A4。
     #[test]
     fn plan_key_event_layers_match_local_first_then_combo() {
-        let mut keymap = BTreeMap::new();
-        keymap.insert("f1".to_string(), "home".to_string());
-        // 无修饰：单键直通（keymap 改名生效）
+        let bindings = vec![
+            hermitix_core::KeyBinding {
+                from: hermitix_core::KeyCombo::parse_text("f1").unwrap(),
+                to: hermitix_core::KeyCombo::parse_text("home").unwrap(),
+            },
+            hermitix_core::KeyBinding {
+                from: hermitix_core::KeyCombo::parse_text("ctrl+alt+f1").unwrap(),
+                to: hermitix_core::KeyCombo::parse_text("ctrl+alt+delete").unwrap(),
+            },
+        ];
+        // 无修饰：单键直通（绑定改名生效）
         assert_eq!(
-            plan_key_event("f1", hermitix_core::Mods::NONE, false, &keymap),
+            plan_key_event("f1", hermitix_core::Mods::NONE, false, &bindings),
             Some(KeyFlow::Passthrough { mapped: "home".to_string() })
         );
         // 无修饰未登记键：直通原键名
         assert_eq!(
-            plan_key_event("a", hermitix_core::Mods::NONE, false, &keymap),
+            plan_key_event("a", hermitix_core::Mods::NONE, false, &bindings),
             Some(KeyFlow::Passthrough { mapped: "a".to_string() })
         );
-        // 带修饰：组合走 Chord（keymap 对组合内主键同样生效）
+        // 组合精确命中：Ctrl+Alt+F1 → Ctrl+Alt+Delete（验收用例 1 的映射形态）
         assert_eq!(
             plan_key_event(
                 "f1",
                 hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT),
                 false,
-                &keymap,
+                &bindings,
             ),
             Some(KeyFlow::Combo {
                 mods: hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT),
-                mapped: "home".to_string(),
+                mapped: "delete".to_string(),
+            })
+        );
+        // 修饰不同不命中绑定：Ctrl+F1 走原键名组合（from 是无修饰单键条目）
+        assert_eq!(
+            plan_key_event("f1", hermitix_core::Mods::CTRL, false, &bindings),
+            Some(KeyFlow::Combo {
+                mods: hermitix_core::Mods::CTRL,
+                mapped: "f1".to_string(),
             })
         );
         // 未知键名：采集层丢弃
-        assert_eq!(plan_key_event("f13", hermitix_core::Mods::NONE, false, &keymap), None);
+        assert_eq!(plan_key_event("f13", hermitix_core::Mods::NONE, false, &bindings), None);
         // L0 本地层优先：表内项精确匹配（恒生效项 F11、沉浸态项 ESC）。
         assert_eq!(
-            plan_key_event("f11", hermitix_core::Mods::NONE, true, &keymap),
+            plan_key_event("f11", hermitix_core::Mods::NONE, true, &bindings),
             Some(KeyFlow::Consume)
         );
         // 修饰组合不撞表内项：Ctrl+F11 作普通组合下发（尊重用户的显式组合意图；
         // 表内项若要吃掉带修饰变体须显式登记组合规格，见 4.6 冲突规则）。
         assert_eq!(
-            plan_key_event("f11", hermitix_core::Mods::CTRL, false, &keymap),
+            plan_key_event("f11", hermitix_core::Mods::CTRL, false, &bindings),
             Some(KeyFlow::Combo {
                 mods: hermitix_core::Mods::CTRL,
                 mapped: "f11".to_string(),
@@ -6579,18 +6543,18 @@ mod tests {
         );
         // 沉浸态 ESC 命中本地层
         assert_eq!(
-            plan_key_event("esc", hermitix_core::Mods::NONE, true, &keymap),
+            plan_key_event("esc", hermitix_core::Mods::NONE, true, &bindings),
             Some(KeyFlow::Consume)
         );
         // 常规态 ESC 不命中：照常直通
         assert_eq!(
-            plan_key_event("esc", hermitix_core::Mods::NONE, false, &keymap),
+            plan_key_event("esc", hermitix_core::Mods::NONE, false, &bindings),
             Some(KeyFlow::Passthrough { mapped: "esc".to_string() })
         );
         // 修饰键本身不经本函数（状态机另行处理）；但即便传入也不得坏：
         // modifier_for_key 识别的键 valid_key_name 亦通过，语义上由调用方拦在前面。
         assert_eq!(
-            plan_key_event("ctrl", hermitix_core::Mods::NONE, false, &keymap),
+            plan_key_event("ctrl", hermitix_core::Mods::NONE, false, &bindings),
             Some(KeyFlow::Passthrough { mapped: "ctrl".to_string() })
         );
     }

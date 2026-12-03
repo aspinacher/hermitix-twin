@@ -1,5 +1,6 @@
 //! 本地配置：设备名、端口、角色、画质偏好。
 
+use crate::keybinding::{migrate_legacy_keymap, KeyBinding};
 use crate::{Result, RoleMode};
 use crate::model::TrustedAuth;
 use serde::{Deserialize, Serialize};
@@ -149,9 +150,15 @@ pub struct Config {
     /// 与 v0.3.0 及以前「折叠成一条状态栏」的形态不同：关闭态不留任何底部残条。
     #[serde(default = "default_log_area_visible")]
     pub log_area_visible: bool,
-    /// 客户端按键映射：本地规范键名 → 远端规范键名。
-    /// Ctrl/Alt/Shift/Win 仍作为独立事件回传，因此可与映射键组成快捷键。
+    /// 客户端按键映射（按键映射 P3，方案 §4.4 结构化模型）：
+    /// 组合 → 组合绑定表（含裸修饰特例）。旧 `keymap`（BTreeMap 单键改名）
+    /// 读取时自动升级进本表（`migrate_legacy_keymap`，坏行跳过并计数）。
+    /// 存储只存结构化（Q4）；「高级文本」仅导入导出视图。
     #[serde(default)]
+    pub keybindings: Vec<KeyBinding>,
+    /// 【已废弃·仅迁移】旧版单键改名映射。新保存链路不再写入；读取时经
+    /// `migrate_legacy_keymap` 升级进 `keybindings` 后清空。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keymap: BTreeMap<String, String>,
     /// 自动更新检查周期（**分钟**，v0.5.0 起替代原小时粒度字段）；0 = 仅手动检查。
     /// 合法范围 0 或 1..=525600（1 分钟 ~ 1 年），其余值由 `clamp_update_interval_min`
@@ -225,6 +232,19 @@ fn migrate_screen_mode(cfg: &mut Config, legacy: bool) {
     if legacy && cfg.capture_monitor > 0 {
         cfg.screen_mode = ScreenMode::SecondaryOnly;
     }
+}
+
+/// 旧 `keymap` → 结构化 `keybindings` 升级（D5，load 时自动执行）：
+/// 迁移成功的条目并入新表、坏行计入跳过数；迁移后旧字段清空（下次 save
+/// 不再回写）。跳过数>0 时返回计数（调用方/上层按需写日志；core 不持日志依赖）。
+fn migrate_legacy_keybindings(cfg: &mut Config) -> usize {
+    if cfg.keymap.is_empty() {
+        return 0;
+    }
+    let (migrated, skipped) = migrate_legacy_keymap(&cfg.keymap);
+    cfg.keybindings.extend(migrated);
+    cfg.keymap.clear();
+    skipped
 }
 
 fn default_audio_enabled() -> bool {
@@ -330,6 +350,7 @@ impl Default for Config {
             minimize_to_tray: default_minimize_to_tray(),
             log_panel_height: default_log_panel_height(),
             log_area_visible: default_log_area_visible(),
+            keybindings: Vec::new(),
             keymap: BTreeMap::new(),
             update_interval_min: default_update_interval_min(),
             auto_download: false,
@@ -373,6 +394,7 @@ impl Config {
                     .and_then(|v| v.get("screen_mode").map(|_| ()))
                     .is_some();
                 migrate_screen_mode(&mut cfg, !has_explicit_screen_mode);
+                let _skipped = migrate_legacy_keybindings(&mut cfg);
                 cfg
             }
             Err(_) => Self::default(),
@@ -464,12 +486,47 @@ mod tests {
     }
 
     #[test]
-    fn keymap_roundtrip_preserves_bindings() {
+    fn keybindings_structured_roundtrip_and_legacy_keymap_upgrade() {
+        // 新结构：组合 → 组合 roundtrip（P3 KeyBinding）
         let mut cfg = Config::default();
-        cfg.keymap.insert("f1".into(), "ctrl".into());
-        cfg.keymap.insert("f12".into(), "delete".into());
+        cfg.keybindings.push(crate::keybinding::KeyBinding {
+            from: crate::keybinding::KeyCombo::parse_text("f1").unwrap(),
+            to: crate::keybinding::KeyCombo::parse_text("home").unwrap(),
+        });
+        cfg.keybindings.push(crate::keybinding::KeyBinding {
+            from: crate::keybinding::KeyCombo::parse_text("ctrl+alt+f1").unwrap(),
+            to: crate::keybinding::KeyCombo::parse_text("ctrl+alt+delete").unwrap(),
+        });
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.keymap.get("f12"), Some(&"delete".to_string()));
+        assert_eq!(decoded.keybindings.len(), 2);
+        assert_eq!(decoded.keybindings[1].to.key.as_deref(), Some("delete"));
+
+        // 旧格式 config.json：keymap 单键表读取时自动升级进 keybindings（D5）。
+        // serde 反序列化不含迁移逻辑（迁移在 load() 内执行）；此处对反序列化
+        // 产物调用与 load() 相同的迁移函数（不写盘，符合单测落盘纪律）。
+        let legacy = r#"{
+            "device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,
+            "keymap": {"f12":"delete","f1":"home","bad":"enter"}
+        }"#;
+        let mut up: Config = serde_json::from_str(legacy).unwrap();
+        let skipped = migrate_legacy_keybindings(&mut up);
+        assert_eq!(skipped, 1, "坏行 bad=enter 应跳过 1 条");
+        assert_eq!(up.keybindings.len(), 2);
+        assert!(
+            up.keymap.is_empty(),
+            "迁移后旧字段清空（下次 save 不回写）"
+        );
+        let f12 = up
+            .keybindings
+            .iter()
+            .find(|b| b.from.key.as_deref() == Some("f12"))
+            .expect("f12=delete 应升级成功");
+        assert_eq!(f12.to.key.as_deref(), Some("delete"));
+        // 升级结果 roundtrip：结构化表稳定持久化
+        let json = serde_json::to_string(&up).unwrap();
+        let again: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(again.keybindings, up.keybindings);
+        assert!(again.keymap.is_empty());
     }
 
     #[test]
