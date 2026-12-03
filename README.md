@@ -142,7 +142,15 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.6.0 已上线（Gitee Release id 1400256，当前唯一在线 Release；tag v0.6.0，manifest latest=0.6.0）**：**v0.6 特性矩阵第一期五项 + 协议层 v2**（详见《交接-v0.6.0发版》）：
+**v0.7.0 已上线（Gitee Release id 1402935，当前唯一在线 Release；tag v0.7.0，manifest latest=0.7.0）**：**R1 HDR 10bit 链路全链落地**（详见《交接-v0.7.0发版》）：
+- **HDR 桌面探测与实况（P1）**：DXGI `IDXGIOutput6::GetDesc1` 检测 HDR10（PQ BT.2020）桌面；设置页「HDR 桌面」实况行按 GPU 管线实际生效的输出每秒重探，探测失败保守按 SDR。
+- **主机 HDR 链（P2-B）**：桌面 HDR 时 DuplicateOutput1 协商 R10G10B10A2 采集（失败回落 DuplicateOutput）→ GPU VP BT.2020 PQ → YCbCr G2084 P2020 → MF HEVC Main10 异步编码（5s deadline 保护）；**五条件发送门**（桌面 HDR × 对端 HEVC 能力位 × 协议 v2 × 编码档自动 × 本机 Main10 编码器）缺一即回落 H.264 SDR，建成后试采帧一致性检查防 HDR 开关抖动热循环；HDR 帧附加 `FrameMeta{Hdr10,Bt2020Pq,max_luminance}`。
+- **客户端 HDR 回放（P2-C）**：本机有「HEVC 输入 × P010 输出」同步解码器才在 HELLO 置能力位（无则不上报、主机全链 SDR）；HEVC Main10 同步解码（SPS 自解析定尺寸 + VPS/SPS/PPS 参数前置 + 低延迟）；输出恒 P010 不降级 NV12；P010→BGRA 全管线（有限范围归一 → PQ EOTF → Reinhard 203nit 色调映射 → BT.2020→709 → sRGB）；协议 v2 魔数守卫剥离 FrameMeta（幂等）；首帧 HDR 上报「HDR 10bit 流已接入（PQ 色调映射至 SDR 呈现）」、观看页统计行实时追加「HDR 10bit（PQ→SDR）」；无解码器显式报错并指引关主机 HDR 推送或装组件，不黑屏。
+- **兼容性**：v0.6.x 对端不上报能力位 → 全链 H.264 SDR 行为不变；协议按 v1 协商不附加 FrameMeta；两端 v0.7+ 桌面退出 HDR 即自动回落 SDR 不中断会话。
+
+验证：全 workspace **287/287** 测试通过（2 ignored）、clippy 零警告；GUI 冒烟通过（窗口标题 Hermitix Twin 单份、图标搜索路径注册、跨 3 分 30 秒无崩溃、进程零残留）。制品：`dist/hermitix-twin-v0.7.0-win64-portable.zip`（18,804,822 字节，sha256 `3c91e4f6…ce37`）+ `dist/hermitix-twin-v0.7.0-x64.msi`（14,791,316 字节，sha256 `978f9881…14e0`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {9D922920-6B1D-4F35-B408-6CB9D63B7A86} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.7.0。本版经 `scripts/publish.sh` 一键编排发布（全链无人工干预一次通过）。按「只保留最新版制品」策略，v0.6.0 Release（id 1400256）已移除（tag 保留）。已知限制：启动即占用端口 48010（同机多实例第二实例提示启动失败，不影响使用）；HDR 为「呈现侧 PQ→SDR 色调映射」，不追求双端 HDR 直显；HDR 链五条验收项待真人双机闭环（见 UI验收清单）；MSI 代码签名待证书（RK-05）；显示模式 P2/P3、触摸 P2、多语言 P2/P3、按键映射 P2-P4 属 v0.7.x/v0.8。
+
+**v0.6.0 已上线（Gitee Release id 1400256，按策略已被 v0.7.0 取代：tag 保留，制品记录见 dist/releases/v0.6.0.md）**：**v0.6 特性矩阵第一期五项 + 协议层 v2**（详见《交接-v0.6.0发版》）：
 - **被控端保持屏幕开启（R5）**：主机推流会话期间申请 ES_DISPLAY_REQUIRED 电源状态并每 30s 续期，会话结束恢复原策略；防锁屏导致 DXGI 黑屏。默认开，`config.keep_display_awake` 可关。
 - **视频编码器/解码器选择（R4）**：设置页三档选择（默认「自动」= 原探测-回退链）；强制档不可用时明确提示并回落 JPEG；新增「当前生效编码器」实况行（推流中随每秒统计上报）。
 - **显示模式：仅电脑屏幕/仅第二屏（R6 P1）**：应用内推流语义，不改系统显示拓扑；旧配置 `capture_monitor>0` 一次性迁移保推副屏行为（纯函数迁移含单测）。
