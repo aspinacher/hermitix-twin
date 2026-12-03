@@ -67,11 +67,12 @@ impl VideoDecoder for UnsupportedDecoder {
 }
 
 /// 按 MediaKind 与配置档位选择解码器（R4）：
-/// - `Auto`：能力探测——H.264 优先 MF 硬解（Windows），不可用走报错路径（现状默认）。
+/// - `Auto`：能力探测——H.264 优先 MF 硬解（Windows），不可用走报错路径（现状默认）；
+///   HEVC（HDR 10bit）优先 MF Main10 解码（P010 输出），不可用显式报错指引。
 /// - `H264Hw`：强制 MF 硬解；不可用时解码器显式报错并提示改回「自动」。
-/// - `Jpeg`：仅 JPEG 软解——收到 H.264 流显式报错并提示调整配置或主机编码。
+/// - `Jpeg`：仅 JPEG 软解——收到 H.264/HEVC 流显式报错并提示调整配置或主机编码。
 ///
-/// JPEG 载荷恒走软解（解码器档位只约束 H.264 路径）。
+/// JPEG 载荷恒走软解（解码器档位只约束 H.264/HEVC 路径）。
 pub fn select_decoder(choice: VideoDecoderChoice, kind: MediaKind) -> Box<dyn VideoDecoder> {
     match kind {
         MediaKind::Jpeg => Box::new(JpegDecoder),
@@ -95,12 +96,29 @@ pub fn select_decoder(choice: VideoDecoderChoice, kind: MediaKind) -> Box<dyn Vi
             }
             Box::new(UnsupportedDecoder::default())
         }
-        // R1 HDR（v0.7）：HEVC 流解码器属客户端回放切片；本切片先行落
-        // 显式不支持路径——发送门未开时主机不会发 H265 帧，此分支仅为
-        // 异常场景兜底（显式报错，不静默黑屏）。
-        MediaKind::H265 => Box::new(UnsupportedDecoder::new(
-            "收到 HEVC 流但当前版本未启用 HEVC 解码——请更新两端至相同版本",
-        )),
+        // R1 HDR（v0.7 P2-C）：HEVC（HDR 10bit）主链解码——输入 HEVC、输出 P010，
+        // 经 p010 管线做 PQ→SDR 色调映射后进呈现。主机仅在五条件发送门全开时
+        // 推 H265 帧；本分支对能力缺失显式报错（不静默黑屏）。
+        MediaKind::H265 => {
+            if choice == VideoDecoderChoice::Jpeg {
+                return Box::new(UnsupportedDecoder::new(
+                    "解码器配置为「仅 JPEG 软解」，无法解码 HEVC（HDR 10bit）流——请在设置页把解码器改回「自动」，或让主机在设置页关闭 HDR 推送",
+                ));
+            }
+            #[cfg(windows)]
+            {
+                match crate::mf::HevcDecoder::new() {
+                    Ok(d) => Box::new(d),
+                    Err(e) => Box::new(UnsupportedDecoder::new(format!(
+                        "HEVC（HDR 10bit）解码不可用（{e}）——请让主机在设置页关闭 HDR 推送，或为系统安装 HEVC 解码组件"
+                    ))),
+                }
+            }
+            #[cfg(not(windows))]
+            Box::new(UnsupportedDecoder::new(
+                "收到 HEVC（HDR 10bit）流但当前平台未启用 HEVC 解码——请让主机在设置页关闭 HDR 推送，或更新至支持 HEVC 解码的版本",
+            ))
+        }
     }
 }
 
@@ -129,5 +147,38 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("JPEG"), "报错应说明当前档位: {msg}");
         assert!(msg.contains("改回"), "报错应给出修复指引: {msg}");
+    }
+
+    #[test]
+    fn select_decoder_jpeg_choice_rejects_h265_with_actionable_hint() {
+        // R1 HDR（v0.7 P2-C）：仅 JPEG 软解档收到 HEVC 流 → 显式报错，
+        // 指引含「关主机 HDR 推送」这一 HDR 特有出路。
+        let mut dec = select_decoder(VideoDecoderChoice::Jpeg, MediaKind::H265);
+        let err = dec.decode(b"not-hevc").expect_err("JPEG 软解档不应解码 HEVC");
+        let msg = format!("{err}");
+        assert!(msg.contains("HEVC"), "报错应说明类型: {msg}");
+        assert!(msg.contains("关闭 HDR 推送"), "报错应给出 HDR 特有指引: {msg}");
+    }
+
+    #[test]
+    fn select_decoder_h265_auto_either_decodes_or_says_why() {
+        // Auto 档 HEVC 二态（均合法，按本机能力分流）：
+        // Windows 有 HEVC Main10(P010) 同步解码器 → 真解码器；
+        // 否则显式不支持并给出可操作指引。不允许静默成功空转。
+        let mut dec = select_decoder(VideoDecoderChoice::Auto, MediaKind::H265);
+        let name = dec.name();
+        assert!(
+            name.contains("HEVC") || name == "不支持",
+            "Auto 档 HEVC 应落到真解码器或显式报错路径: {name}"
+        );
+        if name == "不支持" {
+            let err = dec.decode(b"not-hevc").expect_err("不支持解码器必须报错");
+            let msg = format!("{err}");
+            assert!(msg.contains("HEVC"), "报错应说明类型: {msg}");
+            assert!(
+                msg.contains("关闭 HDR 推送") || msg.contains("HEVC 解码组件"),
+                "报错应给出修复指引: {msg}"
+            );
+        }
     }
 }

@@ -13,10 +13,27 @@ pub mod annexb;
 pub mod decoder;
 pub mod encoder;
 pub mod nv12;
+pub mod p010;
 pub mod sps;
+pub mod sps_hevc;
 
 #[cfg(windows)]
 pub mod mf;
 
 pub use decoder::{UnsupportedDecoder, VideoDecoder, select_decoder};
 pub use encoder::{VideoEncoder, auto_encoder, encoder_capabilities, select_encoder};
+
+/// HEVC Main10（HDR 10bit）回放链是否可用（R1 v0.7 P2-C：客户端 HELLO 能力位依据）。
+/// Windows = MF 枚举到「输入 HEVC × 输出 P010」的同步解码器；其他平台恒 false
+/// （跨平台软解属 M2-T03+ 范围，届时改为真实能力探测）。探测零副作用
+/// （只枚举不激活），每连接一次成本可忽略。
+pub fn hevc_decode_available() -> bool {
+    #[cfg(windows)]
+    {
+        mf::hevc_decoder_available()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}

@@ -21,7 +21,7 @@ use hermitix_core::{
     CaptureBackend, ColorDepth, ColorSpace, Config, DeviceInfo, DisplayMode, DisplayReport,
     FrameMeta, HermitixError, HostCredential, InputEvent, LoginReport, MediaKind, Result,
     ScreenMode, VideoDecoderChoice, VideoEncoderChoice, append_frame_meta, consts, tag_payload,
-    unpack_payload,
+    strip_frame_meta, unpack_payload,
 };
 use hermitix_input::Injector;
 #[cfg(windows)]
@@ -29,7 +29,7 @@ use hermitix_media::mf::{H264Encoder, HevcMain10Encoder};
 use hermitix_media::{VideoDecoder, VideoEncoder, select_decoder, select_encoder};
 use hermitix_session::{
     DeviceIdentity, HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext,
-    TrustCheck, TrustStore,
+    TrustCheck, TrustStore, HELLO_CAP_FLAG_HEVC,
 };
 use hermitix_transport::secure::{
     CredFlow, CredPacket, DisplayFlow, DisplayPacket, SecureAudioReceiver, SecureAudioSender,
@@ -805,7 +805,16 @@ impl Runtime {
                             DeviceIdentity::load_or_create()?,
                             &pin,
                         )?
-                        .with_trust_fast(want_fast);
+                        .with_trust_fast(want_fast)
+                        // R1 HDR（v0.7 P2-C）：本机具备 HEVC Main10 同步解码
+                        // （P010 输出 + PQ→SDR 呈现链）才上报能力位——主机五条件
+                        // 发送门据此开 HDR 链；无解码器不上报，主机维持全 H.264
+                        // SDR 链，行为与 v0.6 一致。旧主机忽略该尾字节。
+                        .with_client_caps(if hermitix_media::hevc_decode_available() {
+                            HELLO_CAP_FLAG_HEVC
+                        } else {
+                            0
+                        });
                         let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
                             target: hs_target.clone(),
                         }));
@@ -2644,6 +2653,8 @@ fn run_client_frames(
     let mut prev_fid: Option<u64> = None;
     let mut audio_frames = 0u64;
     let mut decoder_named = false;
+    // R1 HDR（v0.7 P2-C）：首帧 HDR 状态行只报一次（后续由观看页统计行实况呈现）。
+    let mut hdr_reported = false;
     let started = Instant::now();
     let mut last_decoded: Option<Instant> = None;
     let mut last_diag = Instant::now();
@@ -2732,6 +2743,23 @@ fn run_client_frames(
                     continue;
                 }
             };
+            // R1 HDR（v0.7 P2-C）：协议 v2 下剥离尾随 FrameMeta（幂等安全——
+            // 无合法尾随段（旧端/帧类型不符）时 strip 返回 None，载荷原样可用；
+            // 主机仅对 pipe.hdr 帧附加，SDR 帧不挂载）。位深/色彩空间决定
+            // HDR 实况：HDR 帧走 HEVC Main10 同步解码 + P010→BGRA
+            // PQ→SDR Reinhard(203nit) 色调映射（media 层 p010 管线）。
+            let (data, hdr_now) = if ctx.protocol_version >= consts::PROTOCOL_VERSION {
+                match strip_frame_meta(data) {
+                    Some((stripped, meta)) => (
+                        stripped,
+                        matches!(meta.color_depth, ColorDepth::Hdr10)
+                            || matches!(meta.color_space, ColorSpace::Bt2020Pq),
+                    ),
+                    None => (data, false),
+                }
+            } else {
+                (data, false)
+            };
             if kind == MediaKind::H264 {
                 let annexb = hermitix_media::annexb::lp_to_annexb(data);
                 if let Some(size) = hermitix_media::sps::frame_size(&annexb) {
@@ -2769,6 +2797,14 @@ fn run_client_frames(
                 match dec.decode(data) {
                     Ok(Some((w, h, bgra))) => {
                         last_decoded = Some(Instant::now());
+                        // R1 HDR（v0.7 P2-C）：首帧 HDR 解码成功才报「已接入」
+                        // ——能力位与帧元数据只是声明，画面真到呈现端才算数。
+                        if hdr_now && !hdr_reported {
+                            hdr_reported = true;
+                            let _ = tx.send_blocking(UiMessage::Status(
+                                "HDR 10bit 流已接入（PQ 色调映射至 SDR 呈现）".into(),
+                            ));
+                        }
                         // frame_id 跳变 = 丢帧（分片丢失/解密失败/超时清除）。
                         if let Some(p) = prev_fid {
                             if fid > p + 1 {
@@ -2796,7 +2832,13 @@ fn run_client_frames(
                                 audio_ms,
                                 underruns,
                                 encoder: String::new(),
-                                hdr: String::new(),
+                                // R1 HDR（v0.7 P2-C）：HDR 帧在链实时标注（观看页
+                                // 统计行尾追加；SDR 帧留空——「空」即 SDR 现状）。
+                                hdr: if hdr_now {
+                                    "HDR 10bit（PQ→SDR）".into()
+                                } else {
+                                    String::new()
+                                },
                             }));
                             last_stat = Instant::now();
                             frames = 0;

@@ -30,12 +30,32 @@ pub fn starts_with_start_code(data: &[u8]) -> bool {
 
 /// NAL 类型（7=SPS, 8=PPS, 5=IDR, 1=非 IDR）。跳过起始码后解析首字节。
 pub fn nal_type(nal: &[u8]) -> Option<u8> {
+    let i = skip_start_code(nal)?;
+    Some(nal[i] & 0x1F)
+}
+
+/// HEVC NAL 类型（掩码与 H.264 不同，不可混用）：nal 头第一字节
+/// forbidden_zero(1) + nal_unit_type(6) + ...，类型取 bit1..6。
+/// 常用值：32=VPS、33=SPS、34=PPS、19=IDR_W_RADL、1=TRAIL_R。
+pub fn hevc_nal_type(nal: &[u8]) -> Option<u8> {
+    let i = skip_start_code(nal)?;
+    Some((nal[i] >> 1) & 0x3F)
+}
+
+/// 跳过 Annex-B 起始码（3/4 字节），返回 payload 首字节下标。
+fn skip_start_code(nal: &[u8]) -> Option<usize> {
     let mut i = 0;
-    while i + 3 <= nal.len() && nal[i] == 0 && nal[i + 1] == 0 && (nal[i + 2] == 1 || (i + 4 <= nal.len() && nal[i + 2] == 0 && nal[i + 3] == 1)) {
+    while i + 3 <= nal.len()
+        && nal[i] == 0
+        && nal[i + 1] == 0
+        && (nal[i + 2] == 1 || (i + 4 <= nal.len() && nal[i + 2] == 0 && nal[i + 3] == 1))
+    {
         i += if nal[i + 2] == 1 { 3 } else { 4 };
     }
-    let b = *nal.get(i)?;
-    Some(b & 0x1F)
+    if i >= nal.len() {
+        return None;
+    }
+    Some(i)
 }
 
 /// 抽取 SPS(7)/PPS(8) NAL（含各自起始码），按出现顺序拼接。
@@ -47,6 +67,20 @@ pub fn extract_parameter_sets(annexb: &[u8]) -> Vec<u8> {
         let nal = &annexb[start..end];
         match nal_type(nal) {
             Some(7) | Some(8) => out.extend_from_slice(nal),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 抽取 HEVC VPS(32)/SPS(33)/PPS(34) NAL（含各自起始码），按出现顺序拼接。
+/// HEVC 的 MF 解码器同样要求参数集常在；与 H.264 版按类型分流（掩码不同）。
+pub fn extract_parameter_sets_hevc(annexb: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (start, end) in split_nals(annexb) {
+        let nal = &annexb[start..end];
+        match hevc_nal_type(nal) {
+            Some(32) | Some(33) | Some(34) => out.extend_from_slice(nal),
             _ => {}
         }
     }
@@ -125,5 +159,37 @@ mod tests {
         assert_eq!(ranges.len(), 2);
         assert_eq!(nal_type(&ps[ranges[0].0..ranges[0].1]), Some(7));
         assert_eq!(nal_type(&ps[ranges[1].0..ranges[1].1]), Some(8));
+    }
+
+    /// HEVC NAL 类型掩码：32=VPS、33=SPS、34=PPS；与 H.264 的 0x1F 掩码不可混用。
+    #[test]
+    fn hevc_nal_type_masks_six_bits() {
+        // 0x42 >> 1 = 0x21 = 33（SPS）；若误用 0x1F 掩码会得 2。
+        let sps = vec![0, 0, 0, 1, 0x42, 0x01, 0xAA];
+        assert_eq!(hevc_nal_type(&sps), Some(33));
+        assert_ne!(nal_type(&sps), Some(33), "H.264 掩码不得用于 HEVC NAL");
+        let vps = vec![0, 0, 0, 1, 0x40, 0x01, 0xAA]; // 0x40 >> 1 = 32
+        assert_eq!(hevc_nal_type(&vps), Some(32));
+        let pps = vec![0, 0, 1, 0x44, 0x01, 0xAA]; // 0x44 >> 1 = 34
+        assert_eq!(hevc_nal_type(&pps), Some(34));
+        let idr = vec![0, 0, 0, 1, 0x26, 0x01, 0xAA]; // 0x26 >> 1 = 19
+        assert_eq!(hevc_nal_type(&idr), Some(19));
+    }
+
+    /// HEVC 参数集抽取：只保留类型 32/33/34 的 NAL，IDR/TRAIL 被剔除。
+    #[test]
+    fn extracts_hevc_parameter_sets() {
+        let stream: Vec<u8> = vec![0, 0, 0, 1, 0x40, 0x01, 0x11] // VPS
+            .into_iter()
+            .chain(vec![0, 0, 0, 1, 0x42, 0x01, 0x22]) // SPS
+            .chain(vec![0, 0, 0, 1, 0x44, 0x01, 0x33]) // PPS
+            .chain(vec![0, 0, 0, 1, 0x26, 0x01, 0x44]) // IDR_W_RADL
+            .collect();
+        let ps = extract_parameter_sets_hevc(&stream);
+        let ranges = split_nals(&ps);
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(hevc_nal_type(&ps[ranges[0].0..ranges[0].1]), Some(32));
+        assert_eq!(hevc_nal_type(&ps[ranges[1].0..ranges[1].1]), Some(33));
+        assert_eq!(hevc_nal_type(&ps[ranges[2].0..ranges[2].1]), Some(34));
     }
 }

@@ -2379,9 +2379,17 @@ fn spawn_update_thread(&self) {
                     } else {
                         String::new()
                     };
+                    // R1 HDR（v0.7 P2-C）：HDR 流实时标注（host=false 分支；
+                    // 空 = SDR 现状，不追加）。与设置页「HDR 桌面」实况分立：
+                    // 那是主机采集侧，这里是观看侧收到的实际流转。
+                    let hdr_live = if s.hdr.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", s.hdr)
+                    };
                     format!(
-                        "↓ {:.0} fps · {:.1} Mbps · 丢 {}{}",
-                        s.fps, s.mbps, s.lost, audio
+                        "↓ {:.0} fps · {:.1} Mbps · 丢 {}{}{}",
+                        s.fps, s.mbps, s.lost, audio, hdr_live
                     )
                 };
                 if s.host {
