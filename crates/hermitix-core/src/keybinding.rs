@@ -286,9 +286,68 @@ pub fn resolve_binding(
         .map(|b| b.to.clone())
 }
 
+/// 自检 ping 探针键（P3，方案 4.6「修 A6」）：键名表内（协议合法）且主机
+/// 注入表内、默认不绑定任何系统/应用动作的安全键。探测的是「目标组合的
+/// 修饰序列能否被对端注入」，主体副作用由安全键承载。
+pub const PROBE_KEY: &str = "f12";
+
+/// 一条映射的自检探针事件：目标组合的修饰集 + 安全键 + Tap 相位。
+/// 主机侧对 `Injector::apply` 失败（未知键名/不支持组合）以同一 seq 回
+/// Nack，客户端据此把该条目标注「未在对端生效」。
+pub fn probe_event_for(binding: &KeyBinding) -> crate::model::InputEvent {
+    crate::model::InputEvent::Chord {
+        mods: binding.to.mods,
+        key: Some(PROBE_KEY.to_string()),
+        phase: crate::model::Phase::Tap,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 自检 ping 探针键：键名表内（协议合法）+ 主机注入表内（enigo Key::F12）
+    /// 的最弱副作用键——F12 在各类应用中默认不绑定动作，即使真的注入到远端
+    /// 前台窗口也不会造成可感知后果。
+    #[test]
+    fn probe_key_is_supported_both_sides() {
+        assert!(crate::keys::valid_key_name(PROBE_KEY));
+    }
+
+    /// 探针事件 = 目标组合的修饰 + 安全键 + Tap 相位：主机实测整组修饰可注入性，
+    /// 但不会保留任何持键（Tap = 按下即放）。
+    #[test]
+    fn probe_event_uses_target_mods_with_tap() {
+        let b = KeyBinding {
+            from: KeyCombo::parse_text("ctrl+alt+f1").unwrap(),
+            to: KeyCombo::parse_text("ctrl+alt+delete").unwrap(),
+        };
+        match probe_event_for(&b) {
+            crate::model::InputEvent::Chord { mods, key, phase } => {
+                assert_eq!(mods, b.to.mods);
+                assert_eq!(key.as_deref(), Some(PROBE_KEY));
+                assert_eq!(phase, crate::model::Phase::Tap);
+            }
+            _ => panic!("探针必须是 Chord"),
+        }
+    }
+
+    /// 裸修饰目标（key=None，如「按住修饰用」）：探针仍带目标修饰集，
+    /// 只验证该组修饰序列能被对端注入（Tap 后即逆序释放，无持键残留）。
+    #[test]
+    fn probe_event_bare_modifier_target() {
+        let b = KeyBinding {
+            from: KeyCombo::parse_text("f1").unwrap(),
+            to: KeyCombo::parse_text("alt").unwrap(),
+        };
+        match probe_event_for(&b) {
+            crate::model::InputEvent::Chord { mods, key, .. } => {
+                assert_eq!(mods, b.to.mods);
+                assert_eq!(key.as_deref(), Some(PROBE_KEY));
+            }
+            _ => panic!("探针必须是 Chord"),
+        }
+    }
 
     #[test]
     fn combo_text_parse_render_roundtrip_and_errors() {

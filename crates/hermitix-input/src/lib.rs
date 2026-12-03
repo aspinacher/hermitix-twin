@@ -101,7 +101,7 @@ impl Injector {
                 self.run_chord_ops(&ops)?;
             }
             // Nack 是主机→客户端回执，永远不会出现在注入方向；防御性忽略。
-            InputEvent::Nack { seq } => {
+            InputEvent::Nack { seq, .. } => {
                 tracing::debug!(seq, "收到 Nack（注入方向不应出现，忽略）");
             }
             // 触摸→鼠标策略表（R3 P1，v0.6）：单指 Down/Move/Up → 移动+左键按下/

@@ -269,6 +269,188 @@ pub fn plan_key_event(
     }
 }
 
+/// 组合录制器（P3，方案 4.6）：点击按钮进入录制态（按钮文案切换），
+/// 随后在应用窗口内按下的下一次真实组合由本控制器一次性捕获。修饰态取
+/// gdk 事件自带的修饰位（修饰键按下再按主键时正确置位），经 core
+/// `KeyCombo` 规范渲染（`ctrl+alt+f1` 组序）后写入 `slot` 标签；捕获完成
+/// 即退出录制态（控制器按下路径返回 propagation::Stop 并移除自身）。
+/// 不引全局钩子：只在应用窗口聚焦时生效（方案 A1 边界）。
+fn install_combo_recorder(app: &AppRef, button: &Button, slot: &Label, idle_label: &str) {
+    // armed = 录制中（Rc<Cell> 三闭包共享：按钮点击开/关、按键捕获读、捕获后关）。
+    let armed = Rc::new(Cell::new(false));
+    let ctrl = EventControllerKey::new();
+    {
+        let armed = armed.clone();
+        let slot = slot.clone();
+        let button = button.clone();
+        let idle = idle_label.to_string();
+        ctrl.connect_key_pressed(move |_, key, _code, state| {
+            if !armed.get() {
+                return glib::Propagation::Proceed;
+            }
+            // 修饰键按下时不作组合目标（继续等待主键——gdk 的 state 已含修饰位）。
+            if key_name(&key)
+                .as_deref()
+                .is_some_and(hermitix_core::is_modifier_key)
+            {
+                return glib::Propagation::Proceed;
+            }
+            let Some(name) = key_name(&key) else {
+                return glib::Propagation::Proceed;
+            };
+            let mut mods = hermitix_core::Mods::NONE;
+            if state.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+                mods = mods.union(hermitix_core::Mods::CTRL);
+            }
+            if state.contains(gtk4::gdk::ModifierType::ALT_MASK) {
+                mods = mods.union(hermitix_core::Mods::ALT);
+            }
+            if state.contains(gtk4::gdk::ModifierType::SHIFT_MASK) {
+                mods = mods.union(hermitix_core::Mods::SHIFT);
+            }
+            if state.contains(gtk4::gdk::ModifierType::META_MASK)
+                || state.contains(gtk4::gdk::ModifierType::SUPER_MASK)
+            {
+                mods = mods.union(hermitix_core::Mods::WIN);
+            }
+            let combo = hermitix_core::KeyCombo { mods, key: Some(name) };
+            slot.set_text(&combo.render());
+            slot.set_css_classes(&[]);
+            armed.set(false);
+            button.set_label(&idle);
+            glib::Propagation::Stop
+        });
+    }
+    // 控制器必须挂在**顶层窗口**（键事件只分发到焦点控件与其祖先控制器链），
+    // 而设置页建于窗口 root 可用之前——按 GTK 标准延迟挂载模式等 root 就绪
+    // （项目既有同款用法：idle 延迟重查，见诊断/更新链的延迟重查）。
+    let app_ref = app.clone();
+    let ctrl_for_window = ctrl.clone();
+    let mut tries = 0;
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        if let Some(win) = app_ref
+            .stack
+            .root()
+            .and_then(|o| o.downcast::<ApplicationWindow>().ok())
+        {
+            win.add_controller(ctrl_for_window.clone());
+            return glib::ControlFlow::Break;
+        }
+        tries += 1;
+        if tries >= 40 {
+            // 约 2s 仍未就绪：设置页键录制不可用（其他输入路径不受影响）。
+            tracing::debug!("组合录制控制器未能挂载（窗口 root 未就绪）");
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    {
+        let armed = armed.clone();
+        let idle = idle_label.to_string();
+        let slot = slot.clone();
+        button.connect_clicked(move |button| {
+            if armed.get() {
+                armed.set(false);
+                button.set_label(&idle);
+                slot.set_text("（已取消录制）");
+                slot.set_css_classes(&["muted"]);
+                return;
+            }
+            armed.set(true);
+            button.set_label("按下组合…");
+            slot.set_text("（请在键盘上按下组合）");
+            slot.set_css_classes(&["muted"]);
+        });
+    }
+}
+
+/// 生效键表 Popover（P3，方案 4.6）：core `key_name_table` 全表 → 双列
+/// ListBox（协议键名 + 中文展示名），行点击把键名写入 `slot` 标签。
+fn build_key_table_popover(parent: &impl IsA<gtk4::Widget>, slot: &Label) -> gtk4::Popover {
+    let pop = gtk4::Popover::new();
+    pop.set_parent(parent);
+    let scroll = ScrolledWindow::new();
+    scroll.set_min_content_height(340);
+    scroll.set_min_content_width(280);
+    scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    let list = ListBox::new();
+    list.set_selection_mode(SelectionMode::None);
+    list.set_css_classes(&["navigation-sidebar"]);
+    for name in hermitix_core::keys::key_name_table() {
+        let row = ListBoxRow::new();
+        let line = Box::new(Orientation::Horizontal, 8);
+        let key_col = Label::new(Some(&name));
+        key_col.set_xalign(0.0);
+        key_col.set_width_chars(10);
+        let display = hermitix_core::key_display_name(&name);
+        let name_col = Label::new(Some(if display.is_empty() { "—" } else { display }));
+        name_col.set_xalign(0.0);
+        name_col.set_css_classes(&["muted"]);
+        line.append(&key_col);
+        line.append(&name_col);
+        row.set_child(Some(&line));
+        {
+            let pop_ref = pop.clone();
+            let slot_ref = slot.clone();
+            let click = GestureClick::new();
+            click.connect_released(move |_, _n, _x, _y| {
+                slot_ref.set_text(&name);
+                slot_ref.set_css_classes(&[]);
+                pop_ref.popdown();
+            });
+            row.add_controller(click);
+        }
+        list.append(&row);
+    }
+    scroll.set_child(Some(&list));
+    pop.set_child(Some(&scroll));
+    pop
+}
+
+/// 按键映射自检 ping 汇总文案（纯函数，单测覆盖）：
+/// 全长联动 → 「全部 N 条映射均在对端生效」；失败 → 逐条列出行号与原因；
+/// 无映射可检 → 引导先添加。
+pub fn probe_result_text(total: usize, failed_rows: &[usize], reason: Option<&str>) -> String {
+    if total == 0 {
+        return "当前没有可自检的按键映射——请先在上方添加映射后保存。".into();
+    }
+    if failed_rows.is_empty() {
+        return format!("自检完成：全部 {total} 条映射均在对端生效。");
+    }
+    let rows: Vec<String> = failed_rows.iter().map(|r| format!("第 {r} 行")).collect();
+    match reason {
+        Some(r) => format!("自检完成：{}未在对端生效（{}）", rows.join("、"), r),
+        None => format!("自检完成：{}未在对端生效", rows.join("、")),
+    }
+}
+
+/// 自检 ping 汇总采集（纯函数，单测覆盖）：输入 = 主机 Nack 已命中的
+/// (seq, 行号) 对 + 仍未回执的 pending 序列；输出 = 失败行号（排序去重，
+/// 已 +1 为面向用户行号）+ 汇总文案。`None` = 无在途探针可报。
+pub fn summarize_probe_run(
+    nacked: &[(u32, usize)],
+    pending: &[ProbePending],
+    total: usize,
+) -> Option<(Vec<usize>, String)> {
+    if nacked.is_empty() && pending.is_empty() {
+        return None;
+    }
+    let mut rows: Vec<usize> = nacked.iter().map(|(_, row)| row + 1).collect();
+    for p in pending {
+        if let Some(row) = p.row {
+            rows.push(row + 1);
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    if rows.is_empty() {
+        // 全部为配置级在途（row = None，如未连接的占位）：无行号可报。
+        return None;
+    }
+    let summary = probe_result_text(total, &rows, None);
+    Some((rows, summary))
+}
+
 /// 协议键名 → GTK accel 键名（如 "f11" → "F11"、"q" → "q"）：accel 文本中
 /// 键名的标准大小写（GTK 规范：单字母小写，功能键/命名键首字母大写）。
 pub fn key_accel_label(name: &str) -> String {
@@ -292,6 +474,34 @@ pub fn local_accel_actions() -> Vec<&'static str> {
         .map(|r| r.action)
         .collect()
 }
+
+/// 自检 ping 关联条目（v0.6，按键映射 4.6「修 A6」）：一次按键映射自检中
+/// 某条探针的去向——seq 关联主机 Nack 回执，`row` 定位设置页文本视图行号
+/// （0 = 配置级/未在本次自检范围内的 Nack，仅走日志不进红字）。
+#[derive(Debug, Clone)]
+pub(crate) struct ProbePending {
+    seq: u32,
+    /// 视图行号（0-based；1 = 第 2 行）。None = 不归属任何具体条目。
+    row: Option<usize>,
+}
+
+/// 自检 ping 运行时状态：在途探针序列 + 超时判定的截止时刻。
+#[derive(Debug, Clone)]
+struct ProbeRun {
+    /// 全部在途探针（seq → 视图行号）。主机 Nack/客户端超时后逐条出队。
+    pending: Vec<ProbePending>,
+    /// 已收到明确 Nack 的探针（seq → 视图行号）：供收口时汇总全部失败行，
+    /// 避免「最后一条 Nack 覆盖前几条」导致列表只显示一行。
+    nacked: Vec<(u32, usize)>,
+    /// 全部探针发完的时刻；超过 PROBE_TIMEOUT 仍无回执的条目记「未生效」。
+    started: std::time::Instant,
+    /// 本次自检的映射总条数（汇总文案用：N 条中 M 条未生效）。
+    total: usize,
+}
+
+/// 自检 ping 超时（ms）：主机回执走 UDP 尽力而为通道，局域网往返远低于此；
+/// 取 2s 兼顾慢主机（LogonUserW/tscon 之类的桌面切换）/丢包容忍度。
+const PROBE_TIMEOUT_MS: u64 = 2000;
 
 /// 互信设备行数据（v0.4.0 设备页主区行模型；与 trusted_list 行一一对应）。
 #[derive(Debug, Clone)]
@@ -504,6 +714,12 @@ struct App {
     /// Reconnecting 置真，HostWaiting/Failed/stop_session 置假。
     session_active: Cell<bool>,
 
+    // ---- 按键映射自检 ping（v0.6，方案 4.6「修 A6」）----
+    /// 在途探针（seq → 视图行号）；主机 Nack 到达或超时后逐条出队。
+    probe_run: RefCell<Option<ProbeRun>>,
+    /// 设置页按键映射区状态行弱引用（自检结果汇总；None = 设置页未构建）。
+    probe_status: RefCell<Option<Label>>,
+
     // ---- 底部状态栏 + 日志面板（v0.4.9：状态栏恒可见，日志面板可折叠/拖高）----
     /// 状态栏摘要：logsink 最近一行（无日志时占位「状态：就绪」）。
     log_status: Label,
@@ -583,6 +799,118 @@ impl App {
         let fns = self.i18n_refresh.borrow();
         for f in fns.iter() {
             f();
+        }
+    }
+
+    /// v0.6 按键映射自检 ping（修 A6）：从当前保存的配置发出全部探针。
+    /// 与设置页「自检 ping」按钮同一入口；结果文案落 probe_status，
+    /// 主机 Nack 由 handle_message 的 UiMessage::InputNack 分支消费。
+    fn start_probe_from_ui(&self) {
+        let cfg = self.config.borrow().clone();
+        let mut pending = Vec::new();
+        let mut sent = 0usize;
+        for (row, b) in cfg.keybindings.iter().enumerate() {
+            let target = self.input_target.borrow().clone();
+            let sent_ok = self
+                .runtime
+                .borrow()
+                .as_ref()
+                .map(|rt| {
+                    if target.is_empty() {
+                        Err("未连接主机".to_string())
+                    } else {
+                        rt.send_input_tracked(hermitix_core::probe_event_for(b), &target)
+                            .map(|seq| seq as u32)
+                            .map_err(|e| e.to_string())
+                    }
+                })
+                .transpose()
+                .unwrap_or_default();
+            match sent_ok {
+                Some(seq) => {
+                    pending.push(ProbePending { seq, row: Some(row) });
+                    sent += 1;
+                }
+                None => {
+                    // 未连接 / 发送失败：该条以哨兵 seq 入表，由超时路径记「未生效」。
+                    tracing::debug!("自检探针未送出（第 {} 行）", row + 1);
+                    pending.push(ProbePending { seq: u32::MAX, row: Some(row) });
+                }
+            }
+        }
+        *self.probe_run.borrow_mut() = Some(ProbeRun {
+            pending,
+            nacked: Vec::new(),
+            started: std::time::Instant::now(),
+            total: cfg.keybindings.len(),
+        });
+        self.set_probe_status(&format!(
+            "自检中…已发送 {sent}/{} 条探针",
+            cfg.keybindings.len()
+        ));
+        logsink::push_ui(
+            LogLevel::Info,
+            &format!("按键映射自检：发送 {sent}/{} 条探针", cfg.keybindings.len()),
+        );
+    }
+
+    /// 自检状态行写入（设置页未构建时静默丢弃——结果仅 UI 消费）。
+    fn set_probe_status(&self, text: &str) {
+        if let Some(label) = self.probe_status.borrow().as_ref() {
+            label.set_text(text);
+        }
+    }
+
+    /// 自检 ping 超时收口：在途探针超过 PROBE_TIMEOUT_MS 无回执的条目
+    /// 记「未在对端生效」。与 Nack 到达分支共用同一汇总出口。
+    fn finish_probe(&self) {
+        let Some(run) = self.probe_run.borrow().as_ref().cloned() else {
+            return;
+        };
+        let Some((rows, summary)) = summarize_probe_run(&run.nacked, &run.pending, run.total)
+        else {
+            // 全部条目均已收到明确回执且无在途——无失败可报。
+            *self.probe_run.borrow_mut() = None;
+            return;
+        };
+        self.set_probe_status(&summary);
+        *self.probe_run.borrow_mut() = None;
+        if !rows.is_empty() {
+            logsink::push_ui(LogLevel::Warn, &format!("按键映射自检未生效：{summary}"));
+        }
+    }
+
+    /// 主机 Nack 回执消费（修 A6 的另一半）：seq 命中在途探针 → 该条明确
+    /// 「未在对端生效」并给出主机分类原因；未命中（普通按键注入失败）只进
+    /// 日志与状态行提示，不打扰按键映射自检结果。
+    fn on_input_nack(&self, seq: u32, reason: &str) {
+        let hit = self.probe_run.borrow_mut().as_mut().and_then(|run| {
+            let pos = run.pending.iter().position(|p| p.seq == seq)?;
+            let p = run.pending.remove(pos);
+            let row = p.row;
+            if let Some(r) = row {
+                run.nacked.push((p.seq, r));
+            }
+            Some(row)
+        });
+        let Some(row0) = hit.flatten() else {
+            logsink::push_ui(
+                LogLevel::Warn,
+                &format!("主机拒绝输入事件（seq {seq}）：{reason}"),
+            );
+            return;
+        };
+        // 命中探针：记入 nacked（收口汇总会列出全部失败行），其余在途继续等回执。
+        let remaining = self.probe_run.borrow().as_ref().map(|r| r.pending.len()).unwrap_or(0);
+        let total = self.probe_run.borrow().as_ref().map(|r| r.total).unwrap_or(0);
+        let summary = probe_result_text(total, &[row0 + 1], Some(reason));
+        self.set_probe_status(&summary);
+        logsink::push_ui(
+            LogLevel::Warn,
+            &format!("按键映射第 {} 行：{summary}", row0 + 1),
+        );
+        if remaining == 0 {
+            *self.probe_run.borrow_mut() = None;
         }
     }
 }
@@ -968,6 +1296,8 @@ pub fn build(app: &Application, config: Config) {
         staged_dir: RefCell::new(None),
         pending_auto_apply: RefCell::new(false),
         session_active: Cell::new(false),
+        probe_run: RefCell::new(None),
+        probe_status: RefCell::new(None),
 
         log_status: Label::new(None),
         log_toggle: Button::new(),
@@ -2703,6 +3033,12 @@ fn spawn_update_thread(&self) {
                 } else if self.host_mode.get() {
                     self.ra_host_status.set_text(&format!("⚠ {e}"));
                 }
+            }
+UiMessage::InputNack(nack) => {
+                // v0.6 按键映射（修 A6）：主机输入回执。seq 命中自检在途探针 →
+                // 该条目标注「未在对端生效」并给出原因；未命中（普通按键注入
+                // 失败）只进日志（观看页状态行不打扰，按键映射 4.7 边界表）。
+                self.on_input_nack(nack.seq, &nack.reason);
             }
             UiMessage::TrayShow => {
                 // 托盘图标恢复：窗口不可见时 set_visible + present 才有前台效果；
@@ -5070,20 +5406,137 @@ block_scroll_warp(&jitter_row, &scroll);
     keymap_title.set_xalign(0.0);
     watch_box.append(&keymap_title);
     let keymap_hint = Label::new(Some(
-        "例如 f1=home、ctrl+alt+f1=ctrl+alt+delete。修饰段用 ctrl/alt/shift/win。",
+        "例如 f1=home、ctrl+alt+f1=ctrl+alt+delete。修饰段用 ctrl/alt/shift/win。\
+         可用下方「录制」按钮直接按下组合，或从「生效键表」选取键名。",
     ));
     keymap_hint.set_xalign(0.0);
     keymap_hint.set_wrap(true);
     keymap_hint.set_css_classes(&["muted"]);
     watch_box.append(&keymap_hint);
+
+    // ---- P3 录入区：组合录制 + 生效键表 + 行内红字（方案 4.6；修 A5/A6）----
+    // 行内校验：TextView 内容变更即校验（`#` 注释/空行跳过），错误以
+    // 「第 N 行：原因」红字显示在下方；保存链路复用同一 parse 入口。
+    let keymap_inline = Label::new(None);
+    keymap_inline.set_xalign(0.0);
+    keymap_inline.set_wrap(true);
+    keymap_inline.set_css_classes(&["error-text"]);
+    watch_box.append(&keymap_inline);
+
+    // 组合录制：按钮进入录制态后，下一次真实按键组合（含修饰，用 gdk 事件
+    // 自带的修饰状态）即被捕获，经 core KeyCombo 规范渲染后填入对应槽位；
+    // 捕获完成自动退出录制态，不再手打黑话。
+    let record_src_btn = Button::with_label("录制源组合");
+    let record_dst_btn = Button::with_label("录制目标组合");
+    let src_slot = Label::new(Some("（源组合未录制）"));
+    let dst_slot = Label::new(Some("（目标组合未录制）"));
+    src_slot.set_css_classes(&["muted"]);
+    dst_slot.set_css_classes(&["muted"]);
+    install_combo_recorder(app, &record_src_btn, &src_slot, "录制源组合");
+    install_combo_recorder(app, &record_dst_btn, &dst_slot, "录制目标组合");
+    // 生效键表：列出全部可映射键（协议键名 + 中文展示名双列），点击插入目标。
+    let keylist_btn = Button::with_label("生效键表");
+    {
+        let popover = build_key_table_popover(&keylist_btn, &dst_slot);
+        keylist_btn.connect_clicked(move |_| popover.popup());
+    }
+    let add_binding_btn = Button::with_label("添加映射");
+    let record_row = Box::new(Orientation::Horizontal, 8);
+    record_row.append(&record_src_btn);
+    record_row.append(&src_slot);
+    record_row.append(&record_dst_btn);
+    record_row.append(&dst_slot);
+    record_row.append(&keylist_btn);
+    record_row.append(&add_binding_btn);
+    watch_box.append(&record_row);
+
+    // 自检 ping（v0.6，方案 4.6）：对当前每一条合法映射发一次探针组合
+    // （目标修饰 + 安全键 + Tap），主机注入失败以同一 seq 回 Nack，
+    // 超时无回执的条目标「未在对端生效」——修 A6「配错映射无反馈」。
+    let probe_row = Box::new(Orientation::Horizontal, 8);
+    let probe_btn = Button::with_label("自检ping");
+    probe_btn.set_tooltip_text(Some(
+        "对每条已保存的按键映射发一次探针组合；2 秒内无主机回执的目标组合会标为「未在对端生效」。",
+    ));
+    let probe_status = Label::new(None);
+    probe_status.set_xalign(0.0);
+    probe_status.set_wrap(true);
+    probe_status.set_css_classes(&["muted"]);
+    probe_status.set_hexpand(true);
+    probe_row.append(&probe_btn);
+    probe_row.append(&probe_status);
+    watch_box.append(&probe_row);
+
     let keymap_view = gtk4::TextView::new();
     keymap_view.set_monospace(true);
     let keymap_text = hermitix_core::render_bindings_text(&cfg.keybindings);
     keymap_view.buffer().set_text(&keymap_text);
+    {
+        // changed → 行内校验（初次加载合法内容，红字为空）。
+        let inline_ref = keymap_inline.clone();
+        keymap_view.buffer().connect_changed(move |buffer| {
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            inline_ref.set_text(&match hermitix_core::parse_binding_text(&text) {
+                Ok(_) => String::new(),
+                Err((line, msg)) => format!("第 {} 行：{msg}", line + 1),
+            });
+        });
+    }
+    {
+        // 「添加映射」：两个槽位各解析为一个组合，追加到文本视图末尾；
+        // 追加后行内校验立即反馈（重复源/空组合等即红字，不会静默入库）。
+        let view_ref = keymap_view.clone();
+        let src_ref = src_slot.clone();
+        let dst_ref = dst_slot.clone();
+        add_binding_btn.connect_clicked(move |_| {
+            let src_text = src_ref.text().to_string();
+            let dst_text = dst_ref.text().to_string();
+            let Ok(from) = hermitix_core::keybinding::KeyCombo::parse_text(&src_text) else {
+                src_ref.set_text("源组合无法解析");
+                return;
+            };
+            let Ok(to) = hermitix_core::keybinding::KeyCombo::parse_text(&dst_text) else {
+                dst_ref.set_text("目标组合无法解析");
+                return;
+            };
+            let buffer = view_ref.buffer();
+            let mut text = buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                .to_string();
+            text.push('\n');
+            text.push_str(&format!("{}={}", from.render(), to.render()));
+            buffer.set_text(&text);
+        });
+    }
     let keymap_scroll = ScrolledWindow::new();
     keymap_scroll.set_min_content_height(110);
     keymap_scroll.set_child(Some(&keymap_view));
     watch_box.append(&keymap_scroll);
+
+    // 自检 ping 接线（v0.6，修 A6）：按钮触发从当前已保存配置发探针；
+    // 状态行弱引用交 App 保存（Rc<App> 不可字段赋值），handle_message 的
+    // UiMessage::InputNack 分支据 seq 消费结果并写同一行。
+    *app.probe_status.borrow_mut() = Some(probe_status.clone());
+    {
+        // 超时轮询：在途探针超过 PROBE_TIMEOUT_MS 无回执 → 记「未在对端生效」。
+        let app_tick = app.clone();
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let mut run = app_tick.probe_run.borrow_mut();
+            let Some(run) = run.as_mut() else {
+                return glib::ControlFlow::Break;
+            };
+            if run.started.elapsed() < Duration::from_millis(PROBE_TIMEOUT_MS) {
+                return glib::ControlFlow::Continue;
+            }
+            let _ = run;
+            app_tick.finish_probe();
+            glib::ControlFlow::Break
+        });
+    }
+    {
+        let app_probe = app.clone();
+        probe_btn.connect_clicked(move |_| app_probe.start_probe_from_ui());
+    }
     form.append(&watch_card);
 
         // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
@@ -6565,6 +7018,63 @@ mod tests {
         assert_eq!(key_accel_label("f11"), "F11");
         assert_eq!(key_accel_label("q"), "q");
         assert_eq!(key_accel_label("esc"), "Esc");
+    }
+
+    /// 自检 ping 汇总文案（4.6 修 A6）：三种语义——无映射可检引导添加、
+    /// 全部生效正回报、失败逐条列行号（有原因时附主机原因）。
+    #[test]
+    fn probe_result_text_covers_three_semantics() {
+        let empty = probe_result_text(0, &[], None);
+        assert!(empty.contains("没有可自检"), "{empty}");
+        assert!(empty.contains("请先"), "{empty}");
+
+        let all_ok = probe_result_text(3, &[], None);
+        assert_eq!(all_ok, "自检完成：全部 3 条映射均在对端生效。");
+
+        let failed = probe_result_text(3, &[2, 4], Some("未知键名: f13"));
+        assert!(failed.contains("第 2 行"), "{failed}");
+        assert!(failed.contains("第 4 行"), "{failed}");
+        assert!(failed.contains("未知键名: f13"), "{failed}");
+
+        let failed_no_reason = probe_result_text(2, &[1], None);
+        assert_eq!(failed_no_reason, "自检完成：第 1 行未在对端生效");
+    }
+
+    /// 自检收口汇总：主机 Nack 已命中行 + 仍在途（超时）行取并集，
+    /// 排序去重且为面向用户行号；无在途可报时 None。
+    #[test]
+    fn summarize_probe_run_merges_nacked_and_pending() {
+        let pending = [
+            ProbePending { seq: 30, row: Some(2) },
+            ProbePending { seq: 31, row: Some(3) },
+        ];
+        let nacked = [(10_u32, 0_usize), (20_u32, 2_usize)];
+        let (rows, summary) = summarize_probe_run(&nacked, &pending, 4).expect("有失败可报");
+        assert_eq!(rows, vec![1, 3, 4], "Nack 行 0/2 与在途 2/3 取并集 +1 排序");
+        assert!(summary.contains("第 3 行"), "{summary}");
+        assert!(summary.contains("第 4 行"), "{summary}");
+
+        // 仅有 Nack 无在途：失败行仍要在超时收口时列出（不丢历史）。
+        let (rows2, _) = summarize_probe_run(&nacked, &[], 4).expect("有 Nack 失败可报");
+        assert_eq!(rows2, vec![1, 3], "仅 Nack 的两行 +1 排序");
+        // 无 Nack 也无在途 → None。
+        assert!(summarize_probe_run(&[], &[], 4).is_none());
+    }
+
+    /// 配置级在途探针（row = None，如未连接时的占位）不入红字行号，
+    /// 只由有行号的条目决定失败列表——避免出现「第 ? 行」幽灵行号。
+    #[test]
+    fn summarize_probe_run_skips_config_level_entries() {
+        let pending = [
+            ProbePending { seq: u32::MAX, row: None },
+            ProbePending { seq: 5, row: Some(1) },
+        ];
+        let (rows, _) = summarize_probe_run(&[], &pending, 2).expect("有失败可报");
+        assert_eq!(rows, vec![2], "仅第 1 行（0-based）计入；配置级项无行号");
+
+        // 全部为配置级（row = None）→ 无行号可报，返回 None。
+        let all_cfg = [ProbePending { seq: u32::MAX, row: None }];
+        assert!(summarize_probe_run(&[], &all_cfg, 1).is_none());
     }
 
     /// P2 预算表与 accel 注册对拍（D2）：Accel 项动作名恰好 = 注册表且全部注册；

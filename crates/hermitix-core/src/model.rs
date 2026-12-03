@@ -131,7 +131,13 @@ pub enum InputEvent {
     Chord { mods: Mods, key: Option<String>, phase: Phase },
     /// 主机→客户端回执（Q5，协议 v2）：该 seq 号的输入事件不可执行
     /// （未知键名/不支持组合），客户端以此弹 3 秒非模态提示。
-    Nack { seq: u32 },
+    /// `reason` = 主机侧分类文案（对端不支持该键/该组合/其他注入失败），
+    /// 旧端载荷缺该字段时反序列化为空串（`#[serde(default)]` 兼容）。
+    Nack {
+        seq: u32,
+        #[serde(default)]
+        reason: String,
+    },
     /// 触摸事件（R3，协议 v2）：归一化坐标与鼠标同基准，pressure 0.0-1.0。
     /// id 为触点序号（单指/双指手势由客户端采集层区分）。
     Touch { id: u32, phase: TouchPhase, nx: f32, ny: f32, pressure: f32 },

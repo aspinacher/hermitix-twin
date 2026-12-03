@@ -21,8 +21,9 @@ pub use consts::{
 pub use error::{HermitixError, Result};
 pub use keys::{is_modifier_key, key_display_name, key_name_table, valid_key_name};
 pub use keybinding::{
-    migrate_legacy_keymap, parse_binding_text, render_bindings_text, resolve_binding,
-    validate_binding, validate_binding_table, ComboValidationError, KeyBinding, KeyCombo, ModName,
+    migrate_legacy_keymap, parse_binding_text, probe_event_for, render_bindings_text,
+    resolve_binding, validate_binding, validate_binding_table, ComboValidationError, KeyBinding,
+    KeyCombo, ModName, PROBE_KEY,
 };
 pub use model::{
     append_frame_meta, strip_frame_meta, ColorDepth, ColorSpace, DeviceInfo, DisplayInfo,

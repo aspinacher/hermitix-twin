@@ -463,6 +463,14 @@ impl SecureInputSender {
             .map_err(|e| HermitixError::Network(format!("发送加密输入失败: {e}")))?;
         Ok(())
     }
+
+    /// 发送并回传本次输入包的线序号（v0.6 自检 ping 的回执关联用）：
+    /// 主机以同一 seq 回 Nack 时，客户端才能把「哪条映射未生效」对上号。
+    /// 与 [`SecureInputSender::send`] 同一发送路径，仅把 seq 交给调用方。
+    pub fn send_tracked(&mut self, event: &InputEvent, target: &str) -> Result<u64> {
+        self.send(event, target)?;
+        Ok(self.seq.wrapping_sub(1))
+    }
 }
 
 /// 加密输入事件接收器（Host 侧）。
@@ -1706,14 +1714,23 @@ mod tests {
 
         // 分类：stream=7 的加密包识别为 InputResult。
         let mut nack_tx = SecureNackSender::bind("127.0.0.1:0", host_ctx.clone()).unwrap();
-        nack_tx.send_nack(42, &target).unwrap();
+        nack_tx
+            .send_nack(42, "未知键名: f13", &target)
+            .unwrap();
         let mut buf = vec![0u8; 1024];
         let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
         assert_eq!(stream_kind(&buf[..n]), StreamKind::InputResult);
 
-        // 客户端解出同一被拒序号。
+        // 客户端解出同一被拒序号与原因。
         let mut nack_rx = SecureNackReceiver::detached(client_ctx.clone());
-        assert_eq!(nack_rx.feed_packet(&buf[..n]), Some(42));
+        let got = nack_rx.feed_packet(&buf[..n]).expect("合法 Nack 必须解出");
+        assert_eq!(
+            got,
+            InputNack {
+                seq: 42,
+                reason: "未知键名: f13".into()
+            }
+        );
         // 重放拒绝。
         assert_eq!(nack_rx.feed_packet(&buf[..n]), None);
         // 异会话密钥拒绝。
@@ -1972,6 +1989,17 @@ impl SecureDisplayReceiver {
 /// （未知键名/不支持组合）。客户端以此弹非模态提示（按键映射 Q5）。
 pub const STREAM_INPUT_RESULT: u8 = 7;
 
+/// 主机→客户端的输入回执（v0.6，按键映射修 A6）：被拒输入包的线序号 +
+/// 主机侧分类原因（未知键名/不支持组合/其他注入失败）。客户端据 seq 关联
+/// 是哪一次按键/哪条配置未生效，据 reason 出 toast 文案。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputNack {
+    /// 被拒输入事件的线序号（截断为 u32——仅作尽力而为的 UX 关联）。
+    pub seq: u32,
+    /// 主机侧分类文案（空 = 旧端兼容，客户端按默认文案展示）。
+    pub reason: String,
+}
+
 /// 输入回执发送器（Host → Client）：单发短消息（seq 严格递增，重放由接收器拒绝）。
 pub struct SecureNackSender {
     socket: Arc<UdpSocket>,
@@ -1995,9 +2023,14 @@ impl SecureNackSender {
     }
 
     /// 发送一条 Nack（`input_seq` = 被拒绝输入包的线序号，截断为 u32——
-    /// Nack 仅是尽力而为的 UX 提示，u32 回绕不影响语义）。
-    pub fn send_nack(&mut self, input_seq: u64, target: &str) -> Result<()> {
-        let payload = InputEvent::Nack { seq: input_seq as u32 };
+    /// Nack 仅是尽力而为的 UX 提示，u32 回绕不影响语义；`reason` = 主机侧
+    /// 注入失败的分类文案，客户端 toast 直出）。
+    pub fn send_nack(&mut self, input_seq: u64, reason: &str, target: &str) -> Result<()> {
+        // u32 截断：Nack 仅是尽力而为的 UX 提示，u32 回绕不影响语义。
+        let payload = InputEvent::Nack {
+            seq: input_seq as u32,
+            reason: reason.to_string(),
+        };
         let json = serde_json::to_vec(&payload)
             .map_err(|e| HermitixError::Protocol(format!("Nack 序列化失败: {e}")))?;
         let seq = self.seq;
@@ -2027,7 +2060,7 @@ impl SecureNackSender {
 }
 
 /// 输入回执接收器（Client 侧）：detached 模式由单端口分发循环喂入；
-/// seq 严格递增（重放防护）。返回被拒绝输入事件的线序号。
+/// seq 严格递增（重放防护）。返回被拒输入事件的线序号 + 主机分类原因。
 pub struct SecureNackReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
@@ -2056,9 +2089,9 @@ impl SecureNackReceiver {
         Self { socket, cipher, session, last_seq: None }
     }
 
-    /// 喂入一个数据报；是合法 Nack 则返回被拒输入的线序号
+    /// 喂入一个数据报；是合法 Nack 则返回被拒输入事件的线序号与原因
     /// （重放/异流/认证失败/载荷非 Nack 均 None）。
-    pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<u32> {
+    pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<InputNack> {
         if pkt.len() < SECURE_INPUT_HEADER_LEN
             || pkt[..4] != SECURE_MAGIC
             || pkt[4] != STREAM_INPUT_RESULT
@@ -2087,9 +2120,9 @@ impl SecureNackReceiver {
             }
         };
         match serde_json::from_slice::<InputEvent>(&json) {
-            Ok(InputEvent::Nack { seq: nack_seq }) => {
+            Ok(InputEvent::Nack { seq: nack_seq, reason }) => {
                 self.last_seq = Some(seq);
-                Some(nack_seq)
+                Some(InputNack { seq: nack_seq, reason })
             }
             Ok(_) => None, // 方向约定：本流只承载 Nack
             Err(e) => {
@@ -2101,7 +2134,7 @@ impl SecureNackReceiver {
 
     /// 阻塞接收一条 Nack（需 `bind` 创建；detached 模式下由分发循环驱动）。
     /// 读超时返回 Ok(None)。
-    pub fn recv(&mut self) -> Result<Option<u32>> {
+    pub fn recv(&mut self) -> Result<Option<InputNack>> {
         let mut buf = vec![0u8; 1024];
         let (n, _) = {
             let socket = match self.socket.as_ref() {

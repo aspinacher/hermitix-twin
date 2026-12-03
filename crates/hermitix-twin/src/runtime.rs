@@ -34,8 +34,8 @@ use hermitix_session::{
 use hermitix_transport::secure::{
     CredFlow, CredPacket, DisplayFlow, DisplayPacket, SecureAudioReceiver, SecureAudioSender,
     SecureCredentialReceiver, SecureCredentialSender, SecureDisplayReceiver, SecureDisplaySender,
-    SecureFrameReceiver, SecureFrameSender, SecureInputReceiver, SecureInputSender, StreamKind,
-    stream_kind,
+    SecureFrameReceiver, SecureFrameSender, SecureInputReceiver, SecureInputSender, SecureNackReceiver,
+    SecureNackSender, StreamKind, stream_kind,
 };
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -146,6 +146,11 @@ pub enum UiMessage {
     Failed(FailKind, String),
     /// 运行期非致命错误（注入失败/解码失败等，仅状态栏提示）。
     Error(String),
+    /// 输入回执（v0.6，Host → Client）：主机注入失败（未知键名/不支持组合），
+    /// 携带被拒输入包线序号与分类原因。客户端据 seq 关联自检 ping 的映射
+    /// 条目（超时未收到通路时标「未在对端生效」），其余情况按 3s 非模态
+    /// toast 提示（按键映射 4.7 边界表）。
+    InputNack(hermitix_transport::secure::InputNack),
     /// 托盘图标交互：恢复主窗口（左键/双击/菜单「显示主窗口」）。
     TrayShow,
     /// 托盘菜单「退出」：与 win.quit 动作等价（同步落盘 → 停会话 → 退出）。
@@ -527,6 +532,19 @@ impl Runtime {
             .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
         match guard.as_mut() {
             Some(sender) => sender.send(&event, target),
+            None => Err(HermitixError::Protocol("尚未握手，输入通道不可用".into())),
+        }
+    }
+
+    /// v0.6 按键映射自检 ping：发送输入事件并回传其线序号（seq）。
+    /// 主机注入失败以同一 seq 回 Nack，调用方据此把「哪条映射未生效」对上号。
+    pub fn send_input_tracked(&self, event: InputEvent, target: &str) -> Result<u64> {
+        let mut guard = self
+            .input_handle
+            .lock()
+            .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
+        match guard.as_mut() {
+            Some(sender) => sender.send_tracked(&event, target),
             None => Err(HermitixError::Protocol("尚未握手，输入通道不可用".into())),
         }
     }
@@ -2763,6 +2781,8 @@ fn run_client_frames(
     let mut cred_result_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Result);
     // M4-E：显示模式回执接收（Host → Client，av_key 域）。
     let mut display_result_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Result);
+    // v0.6 按键映射（修 A6）：输入回执 Nack 接收（Host → Client，av_key 域）。
+    let mut nack_rx = SecureNackReceiver::detached(ctx.clone());
     let mut jpeg_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_dec: Option<Box<dyn VideoDecoder>> = None;
     // R1 HDR（v0.7）：HEVC 解码槽（客户端回放切片接入真解码器；此前
@@ -2865,6 +2885,15 @@ fn run_client_frames(
                 display_result_rx.feed_packet(&buf[..n])
             {
                 let _ = tx.send_blocking(UiMessage::DisplayReport(report));
+            }
+            continue;
+        }
+        // v0.6 按键映射（修 A6）：输入回执 Nack 分流——主机注入失败
+        // （未知键名/不支持组合）→ UI 非模态提示；seq 不匹配自检 ping
+        // 的映射条目时仅进日志，不打扰用户。
+        if packet_kind == StreamKind::InputResult {
+            if let Some(nack) = nack_rx.feed_packet(&buf[..n]) {
+                let _ = tx.send_blocking(UiMessage::InputNack(nack));
             }
             continue;
         }
@@ -3192,7 +3221,16 @@ fn run_host_input(
         if let Some(event) = receiver.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
             if let Err(e) = injector.apply(&event) {
+                // v0.6 按键映射（修 A6）：注入失败（未知键名/不支持组合）经
+                // Nack 回执告知客户端——用户配错映射不再静默「按键没反应」。
+                // seq 取本包线序号（feed_packet 成功后 last_seq 即指向它）。
                 let _ = tx.send_blocking(UiMessage::Error(format!("注入失败: {e}")));
+                if let Some(seq) = receiver.last_packet_seq() {
+                    let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
+                    if let Err(ne) = sender.send_nack(seq, &e.to_string(), peer) {
+                        let _ = tx.send_blocking(UiMessage::Error(format!("输入回执发送失败: {ne}")));
+                    }
+                }
             }
         }
     }
