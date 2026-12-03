@@ -501,6 +501,17 @@ pub(crate) fn combo_send_status(sent: bool) -> &'static str {
     }
 }
 
+/// 组合 Nack toast 文案（设计 4.7，纯函数，单测覆盖)：主机拒绝某条固定集
+/// 组合（未知目标键/不支持该组合）时，3 秒非模态提示指向具体按钮 + 原因。
+/// 原因缺失（旧端载荷 reason 为空串）时退回分类文案——不出现空壳提示。
+pub(crate) fn combo_toast_text(label: &str, reason: &str) -> String {
+    if reason.trim().is_empty() {
+        format!("{label}：该组合对端暂不支持")
+    } else {
+        format!("{label}：{reason}")
+    }
+}
+
 /// 按键映射自检 ping 汇总文案（纯函数，单测覆盖）：
 /// 全长联动 → 「全部 N 条映射均在对端生效」；失败 → 逐条列出行号与原因；
 /// 无映射可检 → 引导先添加。
@@ -794,6 +805,15 @@ struct App {
     combo_overlay: Box,
     /// 组合工具条状态行弱引用：发送结果回执（未连接/已发送）写同一行。
     combo_status: RefCell<Option<Label>>,
+    /// 组合工具条在途发送记录（seq, 组合名, 发送时刻）：主机 Nack 按 seq
+    /// 对回具体按钮，驱动设计 4.7 要求的「3 秒非模态 toast」——用户点
+    /// Win+Tab 打到不支持的主机时，明确知道是哪一个组合被拒。
+    combo_sent: RefCell<Vec<(u32, String, std::time::Instant)>>,
+    /// toast 定时器世代号：连续多次提示时只有最新一个的计时器生效，
+    /// 防止旧计时器把新 toast 提前隐藏。
+    combo_toast_serial: Cell<u64>,
+    /// 组合 toast 标签弱引用（与 combo_status 同一浮层、位于其上）。
+    combo_toast: RefCell<Option<Label>>,
 
     // ---- 更新（设置页「更新」分区状态）----
     update_status: Label,
@@ -987,7 +1007,19 @@ impl App {
     /// 主机 Nack 回执消费（修 A6 的另一半）：seq 命中在途探针 → 该条明确
     /// 「未在对端生效」并给出主机分类原因；未命中（普通按键注入失败）只进
     /// 日志与状态行提示，不打扰按键映射自检结果。
-    fn on_input_nack(&self, seq: u32, reason: &str) {
+    fn on_input_nack(self: &AppRef, seq: u32, reason: &str) {
+        // 组合工具条优先（P4）：seq 命中在途组合 → 3 秒 toast + 状态行
+        // （设计 4.7「该组合对端暂不支持」）；未命中再走自检探针与日志。
+        if let Some(item_label) = self.take_combo_sent(seq) {
+            let text = combo_toast_text(&item_label, reason);
+            self.set_combo_status(&text);
+            self.show_combo_toast(&text);
+            logsink::push_ui(
+                LogLevel::Warn,
+                &format!("组合工具条拒绝：{text}"),
+            );
+            return;
+        }
         let hit = self.probe_run.borrow_mut().as_mut().and_then(|run| {
             let pos = run.pending.iter().position(|p| p.seq == seq)?;
             let p = run.pending.remove(pos);
@@ -1402,6 +1434,9 @@ pub fn build(app: &Application, config: Config) {
         combo_buttons: combo_buttons_shell,
         combo_overlay: combo_overlay_shell,
         combo_status: RefCell::new(None),
+        combo_sent: RefCell::new(Vec::new()),
+        combo_toast: RefCell::new(None),
+        combo_toast_serial: Cell::new(0),
 
         update_status: Label::new(None),
         update_stop: RefCell::new(Arc::new(std::sync::atomic::AtomicBool::new(true))),
@@ -2107,15 +2142,25 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
             return;
         }
         let target = self.input_target.borrow().clone();
+        // tracked 发送：回传线序号，主机以同一 seq 回 Nack 时才能把
+        // 「是哪一个组合被拒」对回具体按钮（设计 4.7 toast 的前提）。
         let sent = self
             .runtime
             .borrow()
             .as_ref()
-            .map(|rt| rt.send_input(combo_event_for(item), &target))
+            .map(|rt| {
+                rt.send_input_tracked(combo_event_for(item), &target)
+                    .map(|seq| seq as u32)
+            })
             .transpose();
         match sent {
-            Ok(Some(())) => {
+            Ok(Some(seq)) => {
                 self.set_combo_status(combo_send_status(true));
+                self.combo_sent.borrow_mut().push((
+                    seq,
+                    item.label.to_string(),
+                    std::time::Instant::now(),
+                ));
                 logsink::push_ui(
                     LogLevel::Info,
                     &format!("组合工具条已发送：{}", item.label),
@@ -2138,6 +2183,38 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
             label.set_text(text);
             label.set_visible(true);
         }
+    }
+
+    /// 命中并摘除一条在途组合记录（seq → 组合名）。未命中返回 None，
+    /// 由调用方继续走自检/日志分支（组合与探针共用一个 Nack 通道）。
+    fn take_combo_sent(self: &AppRef, seq: u32) -> Option<String> {
+        let pos = self.combo_sent.borrow().iter().position(|(s, _, _)| *s == seq)?;
+        let (_, label, _) = self.combo_sent.borrow_mut().remove(pos);
+        Some(label)
+    }
+
+    /// 组合 Nack 的 3 秒非模态 toast（设计 4.7）：与状态行同一浮层上位，
+    /// 世代号守卫——连续多次提示只有最新计时器能隐藏，旧的提前失效，
+    /// 防「新 toast 被旧计时器 1.5 秒就收掉」。
+    fn show_combo_toast(self: &AppRef, text: &str) {
+        if let Some(label) = self.combo_toast.borrow().as_ref() {
+            label.set_text(text);
+            label.set_visible(true);
+        }
+        // 世代号 +1：旧计时器到期时世代已不匹配，不再隐藏。
+        let serial = self.combo_toast_serial.get().wrapping_add(1);
+        self.combo_toast_serial.set(serial);
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_secs(3), move || {
+            // 期间又有新 toast 或页面已销毁：本计时器作废。
+            if app.combo_toast_serial.get() != serial {
+                return glib::ControlFlow::Break;
+            }
+            if let Some(label) = app.combo_toast.borrow().as_ref() {
+                label.set_visible(false);
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// 连接成功进入观看页时，按设置应用「自动进入」模式（默认常规，不改变用户习惯）。
@@ -4127,6 +4204,17 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
         bar.append(&btn);
         bar.append(&toggle);
         overlay.add_overlay(&bar);
+        // Nack toast（设计 4.7）：固定集组合被主机拒绝时 3 秒非模态提示指向
+        // 具体按钮 + 原因；独立标签挂在 overlay 上（不与按钮容器耦合）。
+        let toast = Label::new(None);
+        toast.set_css_classes(&["combo-toast", "error-text"]);
+        toast.set_halign(Align::End);
+        toast.set_valign(Align::End);
+        toast.set_margin_end(14);
+        toast.set_margin_bottom(88);
+        toast.set_visible(false);
+        overlay.add_overlay(&toast);
+        *app.combo_toast.borrow_mut() = Some(toast.clone());
         // 发送结果回执行（未连接/已发送）：与工具条同浮层底部左对齐。
         let status = Label::new(None);
         status.set_css_classes(&["combo-status", "muted"]);
@@ -7300,6 +7388,25 @@ mod tests {
     fn combo_send_status_distinguishes_sent_and_offline() {
         assert_eq!(combo_send_status(true), "已发送组合");
         assert!(combo_send_status(false).contains("未连接"));
+    }
+
+    /// Nack toast 文案（设计 4.7）：带原因时指向具体组合 + 分类原因；
+    /// 旧端载荷 reason 为空串时退回「该组合对端暂不支持」——不出现空壳。
+    #[test]
+    fn combo_toast_text_covers_reason_and_empty_fallback() {
+        assert_eq!(
+            combo_toast_text("Win+Tab", "对端不支持 win 修饰"),
+            "Win+Tab：对端不支持 win 修饰"
+        );
+        assert_eq!(
+            combo_toast_text("Ctrl+Alt+Del", ""),
+            "Ctrl+Alt+Del：该组合对端暂不支持"
+        );
+        // 空白串等同缺失（旧端序列化空串的兜底路径）。
+        assert_eq!(
+            combo_toast_text("PrtSc", "   "),
+            "PrtSc：该组合对端暂不支持"
+        );
     }
 
     /// 自检 ping 汇总文案（4.6 修 A6）：三种语义——无映射可检引导添加、

@@ -394,6 +394,7 @@ fn build_css(p: &Palette) -> String {
          .combo-buttons > button.combo-btn:hover {{ background-color: {brand_50}; \
            border-color: {accent}; }} \
          .combo-status {{ padding: 2px 6px; }} \
+         .combo-toast {{ padding: 6px 10px; border-radius: 999px; }} \
          .suggested-action {{ background-color: {btn_bg}; color: {btn_fg}; \
            background-image: none; border-color: transparent; box-shadow: none; }} \
          .suggested-action:hover {{ background-color: {btn_hover}; background-image: none; }} \
@@ -657,6 +658,8 @@ mod tests {
             ".combo-bar",
             ".combo-btn",
             ".combo-status",
+            ".combo-toast",
+            ".error-text",
             ".immersive-exit",
             ".suggested-action",
             ".destructive-action",
