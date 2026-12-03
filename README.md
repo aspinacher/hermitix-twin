@@ -142,7 +142,17 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.5.4 已上线（Gitee Release id 1398423，当前唯一在线 Release；tag v0.5.4，manifest latest=0.5.4）**：**四项用户报障修复 + 统计行显隐开关 + bundle 图标主题落位**（详见《交接-v0.5.4发版》）：
+**v0.6.0 已上线（Gitee Release id 1400256，当前唯一在线 Release；tag v0.6.0，manifest latest=0.6.0）**：**v0.6 特性矩阵第一期五项 + 协议层 v2**（详见《交接-v0.6.0发版》）：
+- **被控端保持屏幕开启（R5）**：主机推流会话期间申请 ES_DISPLAY_REQUIRED 电源状态并每 30s 续期，会话结束恢复原策略；防锁屏导致 DXGI 黑屏。默认开，`config.keep_display_awake` 可关。
+- **视频编码器/解码器选择（R4）**：设置页三档选择（默认「自动」= 原探测-回退链）；强制档不可用时明确提示并回落 JPEG；新增「当前生效编码器」实况行（推流中随每秒统计上报）。
+- **显示模式：仅电脑屏幕/仅第二屏（R6 P1）**：应用内推流语义，不改系统显示拓扑；旧配置 `capture_monitor>0` 一次性迁移保推副屏行为（纯函数迁移含单测）。
+- **远程桌面触摸屏操作（R3 P1）**：观看窗单指点击/拖动=鼠标移动+左键（触摸板语义，多指次要触点忽略）；协议新增 Touch 事件，旧对端显式拒绝不静默。
+- **界面多语言（R2 P1）**：设置页「界面语言」简体中文/English，切换即时重设静态文案（导航/页头/分区/按钮）；动态消息文案 P2 抽取后热切换（重启完全生效，界面有提示）。内嵌双词条表 + 应用目录 `locales/{code}.json` 按键覆盖（社区翻译入口）。
+- **协议层 v2**：PROTOCOL_VERSION 升 2 + HXP1 版本协商；新增 Chord/Nack/Touch/FrameMeta 事件族（为 v0.7/v0.8 按键映射与 HDR 铺路，本版仅 Touch 接入实际链路）。
+
+验证：全 workspace **263/263** 测试通过（2 ignored）、clippy 零警告；GUI 冒烟通过（窗口标题 Hermitix Twin 单份、图标搜索路径注册、跨 35s 无崩溃、进程零残留）。制品：`dist/hermitix-twin-v0.6.0-win64-portable.zip`（18,782,887 字节，sha256 `87780eab…06e9`）+ `dist/hermitix-twin-v0.6.0-x64.msi`（14,774,932 字节，sha256 `cbd6bf47…9159`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {8FCD9CFF-D389-4D3D-8D17-73D89DD7C583} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.6.0。本版经 `scripts/publish.sh` 一键编排发布（第二次端到端实跑，全链无人工干预一次通过）。按「只保留最新版制品」策略，v0.5.4 Release（id 1398423）已移除（tag 保留）。已知限制：启动即占用端口 48010（同机多实例第二实例提示启动失败，不影响使用）；多语言动态文案与双指/长按触摸手势属 P2；R1 HDR、复制/扩展双路同推、按键映射 P2-P4 属 v0.7/v0.8。
+
+**v0.5.4 已上线（Gitee Release id 1398423，按策略已被 v0.6.0 取代：tag 保留，制品记录见 dist/releases/v0.5.4.md）**：**四项用户报障修复 + 统计行显隐开关 + bundle 图标主题落位**（详见《交接-v0.5.4发版》）：
 - **互信列表删掉最后一条后 UI 不刷新**：删除路径产生的签名与「空列表」签名撞车（空串重叠）；条目数纳入签名，重构为纯函数 `trusted_list_signature`（含单测）。
 - **设备管理页点击记录被踢回「远程协助」页**：点击改为「选中主机 + 就地反馈」（`dev_select_hint` 显示已选主机/离线与下一步指引），配对码仍由用户自行前往远程协助页输入。
 - **自动更新下载完成后永不自动安装**（实证 `updater.log` 卡在 `auto-apply deferred: session active`）：v0.5.1 起冷启动默认开主机，后台广播也构造 runtime，旧判据 `runtime.is_some()` 误判为会话中；改为真实会话标志 `session_active`（StreamingHost / Connecting·Watching·Reconnecting 置真，HostWaiting / Failed / stop_session 置假）。
