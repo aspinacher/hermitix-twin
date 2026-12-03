@@ -48,6 +48,10 @@ fn is_named_key(name: &str) -> bool {
             | "pagedown"
             | "insert"
             | "delete"
+            // P4 组合工具条：PrtSc 属「本机被 OS 吞键」一族，只能由工具条
+            // 显式合成发送，故须在协议字典内（否则 valid_key_name 拒绝，
+            // 工具条构造 Chord 时配置校验先失败）。
+            | "printscreen"
     )
 }
 
@@ -78,6 +82,7 @@ pub fn key_display_name(name: &str) -> &'static str {
         "pagedown" => "下翻页",
         "insert" => "插入",
         "delete" => "删除",
+        "printscreen" => "截屏",
         _ => "",
     }
 }
@@ -102,6 +107,7 @@ pub fn key_name_table() -> Vec<String> {
         [
             "enter", "space", "esc", "tab", "backspace", "shift", "ctrl", "alt", "win", "up",
             "down", "left", "right", "home", "end", "pageup", "pagedown", "insert", "delete",
+            "printscreen",
         ]
         .iter()
         .map(|s| s.to_string()),
@@ -142,5 +148,17 @@ mod tests {
         assert!(is_modifier_key("ctrl"));
         assert!(!is_modifier_key("ctrl_lock"));
         assert!(!is_modifier_key("enter"));
+    }
+
+    /// P4 组合工具条：PrtSc 属「本机被 OS 吞键」一族（全屏截图只能由工具条
+    /// 显式发送），故必须在协议字典、展示名与键名表三处齐备——缺一处即
+    /// 导致配置校验拒绝或生效键表不可见。
+    #[test]
+    fn printscreen_is_a_first_class_key_for_combo_toolbar() {
+        assert!(valid_key_name("printscreen"));
+        assert_eq!(key_display_name("printscreen"), "截屏");
+        assert!(key_name_table().contains(&"printscreen".to_string()));
+        // 不是修饰键：组合录制里不可当作修饰源。
+        assert!(!is_modifier_key("printscreen"));
     }
 }

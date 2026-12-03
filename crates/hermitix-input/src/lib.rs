@@ -419,6 +419,7 @@ fn key_from_name(name: &str) -> Option<Key> {
         "pagedown" => Key::PageDown,
         "insert" => Key::Insert,
         "delete" => Key::Delete,
+        "printscreen" => Key::PrintScr,
         "kp_0" => Key::Numpad0,
         "kp_1" => Key::Numpad1,
         "kp_2" => Key::Numpad2,
@@ -491,6 +492,21 @@ fn touch_mouse_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 协议字典 ↔ 主机注入映射对拍（keys.rs 模块文档警示的「两份键名表漂移」
+    /// 回归护栏）：字典内每个键名都必须能在主机侧解析为 enigo 物理键——
+    /// 否则客户端校验通过、主机静默丢键，用户侧表现为「按键没反应」。
+    #[test]
+    fn dictionary_and_host_injection_mapping_stay_in_sync() {
+        let missing: Vec<String> = hermitix_core::keys::key_name_table()
+            .into_iter()
+            .filter(|name| key_from_name(name).is_none())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "字典内键名在主机侧不可注入（新增键名须同时补 key_from_name）：{missing:?}"
+        );
+    }
 
     /// v0.7.1 鼠标漂移修复：归一化坐标 → 虚拟桌面绝对归一化坐标（SendInput
     /// ABS|VIRTUALDESK）。副屏采集、负原点、退化度量三种场景语义锁定。
@@ -598,6 +614,8 @@ mod tests {
         ("pagedown", Key::PageDown),
         ("insert", Key::Insert),
         ("delete", Key::Delete),
+        // P4 组合工具条：PrtSc 本机被 OS 吞，靠工具条显式合成发送。
+        ("printscreen", Key::PrintScr),
         ("kp_0", Key::Numpad0),
         ("kp_1", Key::Numpad1),
         ("kp_2", Key::Numpad2),
