@@ -71,6 +71,9 @@ const ACK_VERSION_LEN: usize = ACK_FLAGS_LEN + 1;
 const HELLO_FLAG_TRUST_REQ: u8 = 0x01;
 /// ACK flags bit0：主机确认快速通道（信任库命中 Mutual，按 hxp-v1t/* 派生）。
 const ACK_FLAG_TRUST_ACK: u8 = 0x01;
+/// HELLO 客户端能力位 bit0（v0.7，R1 HDR）：客户端支持 HEVC Main10 解码 +
+/// HDR 呈现链。旧客户端无该尾字节 = 0（主机按 8bit SDR 链推流——发送门）。
+pub const HELLO_CAP_FLAG_HEVC: u8 = 0x01;
 const HANDSHAKE_TIMEOUT_MS: u64 = 3000;
 /// 配对校验往返：单次等待与重试次数（UDP 丢包容忍）。
 const VERIFY_TIMEOUT_MS: u64 = 1000;
@@ -126,11 +129,19 @@ pub struct SessionContext {
     /// 协商后的线上协议版本（v0.6）：min(本端, 对端)，低版本端显式降级。
     /// 下游据此门控 Chord/Touch/Nack/FrameMeta 等新结构的发送与解析。
     pub protocol_version: u8,
+    /// 对端能力位（v0.7，R1 HDR）：bit0 = HEVC Main10 解码能力
+    /// （[`HELLO_CAP_FLAG_HEVC`]）。主机侧 = HELLO 尾部能力字节（缺失 = 0，
+    /// 旧客户端按 8bit SDR 推流）；客户端侧恒 0（主机不消费该语义）。
+    pub peer_caps: u8,
 }
 
 impl SessionContext {
     pub fn av_key(&self) -> [u8; 32] { self.keys.av }
     pub fn input_key(&self) -> [u8; 32] { self.keys.input }
+    /// 对端是否支持 HEVC Main10 解码（R1 HDR 发送门的必要条件之一）。
+    pub fn peer_supports_hevc(&self) -> bool {
+        self.peer_caps & HELLO_CAP_FLAG_HEVC != 0
+    }
 }
 
 /// 主机会话状态（M4-A 远程登录，v0.3.5）：ACK 尾部 1 字节回传给客户端，
@@ -232,6 +243,17 @@ fn parse_hello_version(buf: &[u8], n: usize, name_end: usize) -> u8 {
     }
 }
 
+/// 从 HELLO 帧解析可选尾部客户端能力字节（v0.7，R1 HDR）：flags/version
+/// 位次之后的第 3 个尾字节。`n <= name_end + 2`（旧客户端 / 未上报能力）= 0
+/// ——主机按 8bit SDR 链推流（发送门，向旧客户端透明）。
+fn parse_hello_caps(buf: &[u8], n: usize, name_end: usize) -> u8 {
+    if n <= name_end + 2 {
+        0
+    } else {
+        buf[name_end + 2]
+    }
+}
+
 /// 握手完整结果（v0.4.3）：会话上下文 + 主机回报的会话状态 + 是否走了免 PIN
 /// 快速通道（客户端据此刷新互信账本的 `last_verified`）。
 pub struct HandshakeOutcome {
@@ -249,6 +271,9 @@ pub struct HandshakeInitiator {
     /// 是否在 HELLO 请求快速通道（v0.4.3）。仅「本机信任库有该主机 Mutual
     /// 记录」时置位；权威判定在主机侧查库，伪造标志无意义（§6.2-2）。
     trust_fast: bool,
+    /// HELLO 尾部客户端能力位（v0.7，R1 HDR）。v0.7 提交 C（客户端 HDR 回放）
+    /// 起置 [`HELLO_CAP_FLAG_HEVC`]；此前恒 0——对旧主机透明。
+    client_caps: u8,
 }
 
 impl HandshakeInitiator {
@@ -273,6 +298,7 @@ impl HandshakeInitiator {
                 .map_err(|e| HermitixError::Protocol(format!("生成会话盐失败: {e}")))?,
             pin: pin.to_string(),
             trust_fast: false,
+            client_caps: 0,
         })
     }
 
@@ -280,6 +306,13 @@ impl HandshakeInitiator {
     /// 未确认自动回落 PIN + VERIFY（对旧主机/未互信主机透明）。
     pub fn with_trust_fast(mut self, on: bool) -> Self {
         self.trust_fast = on;
+        self
+    }
+
+    /// 上报客户端能力位（v0.7，R1 HDR）：按位或叠加（当前仅
+    /// [`HELLO_CAP_FLAG_HEVC`]）。旧主机多收的尾字节被安全忽略。
+    pub fn with_client_caps(mut self, caps: u8) -> Self {
+        self.client_caps |= caps;
         self
     }
 
@@ -328,8 +361,10 @@ impl HandshakeInitiator {
         // v0.4.3：尾字节 flags（bit0=快速通道请求）。
         // v0.6：再加尾字节协议版本——新客户端恒附两尾字节（flags 恒存在，
         // 便于主机按位次解析版本）；旧主机多收的 1 字节被安全忽略。
+        // v0.7：再加尾字节客户端能力位（R1 HDR）——旧主机/旧客户端均透明。
         hello.push(if self.trust_fast { HELLO_FLAG_TRUST_REQ } else { 0 });
         hello.push(PROTOCOL_VERSION);
+        hello.push(self.client_caps);
         socket.send_to(&hello, host)
             .map_err(|e| HermitixError::Network(format!("发送 HELLO 失败: {e}")))?;
 
@@ -361,7 +396,7 @@ impl HandshakeInitiator {
             derive_session_keys(&pin_salt(&self.salt, &self.pin), &shared)
         }
         .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
-        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: host_pub, protocol_version: negotiated };
+        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: host_pub, protocol_version: negotiated, peer_caps: 0 };
 
         if fast_path {
             // 信任模式：一次 AEAD 令牌往返确认双方密钥一致（替代 VERIFY 的
@@ -552,6 +587,9 @@ impl HandshakeResponder {
         // v0.6：flags 之后可选协议版本字节（新客户端恒附 flags+version 两尾字节；
         // 旧客户端至多 1 尾字节 → LEGACY）。
         let negotiated = negotiate_version(PROTOCOL_VERSION, parse_hello_version(&buf, n, name_end));
+        // v0.7：version 之后可选客户端能力字节（R1 HDR 发送门的客户端侧依据；
+        // 缺失 = 旧客户端 = 0 = 按 8bit SDR 推流）。
+        let client_caps = parse_hello_caps(&buf, n, name_end);
 
         // 快速通道判定：客户端请求 **且** 本机信任库认这个公钥（Mutual）。
         // 伪造标志无意义——密钥路径由主机选定（§6.2-2）。
@@ -585,7 +623,7 @@ impl HandshakeResponder {
             .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
 
         // 校验往返（PIN 路径）或信任令牌往返（快速通道）——同一把 socket 同一 ctx。
-        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: client_pub, protocol_version: negotiated };
+        let ctx = SessionContext { session_id, epoch: 1, keys, peer_pubkey: client_pub, protocol_version: negotiated, peer_caps: client_caps };
         let outcome = if fast_path {
             self.trust_round(socket, &ctx)
         } else {
@@ -778,6 +816,57 @@ mod tests {
         assert_eq!(parse_ack_version(&buf, ACK_VERSION_LEN), PROTOCOL_VERSION);
         buf[ACK_FLAGS_LEN] = 0;
         assert_eq!(parse_ack_version(&buf, ACK_VERSION_LEN), PROTOCOL_VERSION_LEGACY);
+    }
+
+    /// v0.7 HELLO 能力字节解析：旧客户端（无尾字节 / 仅 flags / flags+version）
+    /// = 0（按 8bit SDR 推流）；新客户端（flags+version+caps）= 所上报位集。
+    #[test]
+    fn parse_hello_caps_compat() {
+        let mut buf = vec![0u8; 60];
+        let name_end = 54usize;
+        buf[name_end] = 0; // flags
+        buf[name_end + 1] = PROTOCOL_VERSION; // version
+        // 旧客户端：至多两尾字节（无 caps）。
+        assert_eq!(parse_hello_caps(&buf, name_end + 1, name_end), 0);
+        assert_eq!(parse_hello_caps(&buf, name_end + 2, name_end), 0);
+        assert_eq!(parse_hello_caps(&buf, name_end, name_end), 0);
+        // 新客户端：三尾字节 flags+version+caps。
+        buf[name_end + 2] = HELLO_CAP_FLAG_HEVC;
+        assert_eq!(parse_hello_caps(&buf, name_end + 3, name_end), HELLO_CAP_FLAG_HEVC);
+        // 未置位的 caps 字节 = 0（显式声明无 HEVC 能力）。
+        buf[name_end + 2] = 0;
+        assert_eq!(parse_hello_caps(&buf, name_end + 3, name_end), 0);
+    }
+
+    /// v0.7 握手 e2e：客户端上报 HEVC 能力位，主机侧 ctx 完整收到；
+    /// 未上报（默认 0）时主机侧为 0（发送门按 8bit SDR）。
+    #[test]
+    fn handshake_carries_client_caps_to_host() {
+        let port = 49231;
+        let (handle, _) = spawn_host("", port);
+        let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let initiator = HandshakeInitiator::with_pin("")
+            .unwrap()
+            .with_client_caps(HELLO_CAP_FLAG_HEVC);
+        let ctx = initiator
+            .handshake(&client_socket, &format!("127.0.0.1:{port}"), "HDR 客户端")
+            .expect("握手应成功");
+        // 客户端视角：对端是主机，主机不上报能力位（恒 0）。
+        assert!(!ctx.peer_supports_hevc(), "客户端 ctx 的对端（主机）无能力位");
+        let (host_ctx, _, _) = handle.join().unwrap().expect("主机侧握手应成功");
+        assert!(host_ctx.peer_supports_hevc(), "主机 ctx 应带客户端 HEVC 能力位");
+
+        // 不上报能力（v0.6 语义兼容）：主机侧 ctx 为 0。
+        let port2 = 49232;
+        let (handle2, _) = spawn_host("", port2);
+        let socket2 = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let plain = HandshakeInitiator::with_pin("").unwrap();
+        let ctx2 = plain
+            .handshake(&socket2, &format!("127.0.0.1:{port2}"), "SDR 客户端")
+            .expect("握手应成功");
+        assert!(!ctx2.peer_supports_hevc());
+        let (host_ctx2, _, _) = handle2.join().unwrap().expect("主机侧握手应成功");
+        assert!(!host_ctx2.peer_supports_hevc(), "未上报能力时主机侧必须为 0");
     }
 
     // 注：原 wrong_pin_derives_different_keys（仅比较密钥不同）已被

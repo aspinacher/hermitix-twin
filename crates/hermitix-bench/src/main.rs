@@ -188,6 +188,7 @@ fn main() {
             keys: keys.clone(),
             peer_pubkey: [0u8; 32],
             protocol_version: hermitix_core::PROTOCOL_VERSION,
+            peer_caps: 0,
         };
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -239,6 +240,7 @@ fn main() {
             keys: keys.clone(),
             peer_pubkey: [0u8; 32],
             protocol_version: hermitix_core::PROTOCOL_VERSION,
+            peer_caps: 0,
         };
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();

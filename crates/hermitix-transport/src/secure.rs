@@ -1038,6 +1038,7 @@ mod tests {
             keys: keys.clone(),
             peer_pubkey: [0u8; 32],
             protocol_version: hermitix_core::PROTOCOL_VERSION,
+            peer_caps: 0,
         };
         (mk(), mk())
     }

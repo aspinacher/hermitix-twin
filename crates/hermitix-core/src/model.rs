@@ -330,6 +330,9 @@ pub enum MediaKind {
     Jpeg = 0,
     /// H.264 Annex-B（Media Foundation / 平台硬件编解码优先路径）。
     H264 = 1,
+    /// HEVC Main10 Annex-B（R1 HDR v0.7：10bit PQ 编码；仅在对端握手上报
+    /// HEVC 能力位后由主机发送——发送门见 session `peer_supports_hevc`）。
+    H265 = 2,
 }
 
 impl MediaKind {
@@ -338,6 +341,7 @@ impl MediaKind {
         match b {
             0 => Some(MediaKind::Jpeg),
             1 => Some(MediaKind::H264),
+            2 => Some(MediaKind::H265),
             _ => None,
         }
     }
@@ -350,6 +354,7 @@ impl MediaKind {
         match self {
             MediaKind::Jpeg => "JPEG",
             MediaKind::H264 => "H.264",
+            MediaKind::H265 => "H.265",
         }
     }
 }
@@ -561,6 +566,21 @@ mod tests {
         zero.extend_from_slice(&FRAME_META_MAGIC);
         zero.extend_from_slice(&0u16.to_be_bytes());
         assert!(strip_frame_meta(&zero).is_none());
+    }
+
+    /// R1 HDR（v0.7）：H265 kind 字节编号 2（只追加不改既有编号），线格式
+    /// 往返一致；未知编号（3+）仍返回 None（旧客户端收 H265 帧时跳过不崩）。
+    #[test]
+    fn media_kind_h265_line_format() {
+        assert_eq!(MediaKind::H265.to_byte(), 2);
+        assert_eq!(MediaKind::from_byte(2), Some(MediaKind::H265));
+        assert_eq!(MediaKind::from_byte(2).unwrap().label(), "H.265");
+        let payload = tag_payload(MediaKind::H265, b"hevc-stream");
+        assert_eq!(payload[0], 2);
+        let (kind, data) = unpack_payload(&payload).unwrap();
+        assert_eq!(kind, MediaKind::H265);
+        assert_eq!(data, b"hevc-stream");
+        assert_eq!(MediaKind::from_byte(3), None);
     }
 
     /// 版本协商：取小、0 视为无效回落 LEGACY、高版本按本端能力降级。

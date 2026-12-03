@@ -2358,6 +2358,9 @@ fn run_client_frames(
     let mut display_result_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Result);
     let mut jpeg_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_dec: Option<Box<dyn VideoDecoder>> = None;
+    // R1 HDR（v0.7）：HEVC 解码槽（客户端回放切片接入真解码器；此前
+    // media 层 select_decoder 对 H265 返回显式「不支持」，异常场景报错）。
+    let mut hevc_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_size: Option<(u32, u32)> = None;
     socket
         .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
@@ -2479,6 +2482,7 @@ fn run_client_frames(
             let slot = match kind {
                 MediaKind::Jpeg => &mut jpeg_dec,
                 MediaKind::H264 => &mut h264_dec,
+                MediaKind::H265 => &mut hevc_dec,
             };
             if slot.is_none() {
                 // R4：按配置档位选择解码器（JPEG 载荷恒软解；档位只约束 H.264 路径）。

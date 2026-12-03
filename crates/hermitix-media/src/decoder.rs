@@ -95,6 +95,12 @@ pub fn select_decoder(choice: VideoDecoderChoice, kind: MediaKind) -> Box<dyn Vi
             }
             Box::new(UnsupportedDecoder::default())
         }
+        // R1 HDR（v0.7）：HEVC 流解码器属客户端回放切片；本切片先行落
+        // 显式不支持路径——发送门未开时主机不会发 H265 帧，此分支仅为
+        // 异常场景兜底（显式报错，不静默黑屏）。
+        MediaKind::H265 => Box::new(UnsupportedDecoder::new(
+            "收到 HEVC 流但当前版本未启用 HEVC 解码——请更新两端至相同版本",
+        )),
     }
 }
 

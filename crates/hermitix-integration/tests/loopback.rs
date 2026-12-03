@@ -40,6 +40,7 @@ fn paired_sessions() -> (SessionContext, SessionContext) {
         keys,
         peer_pubkey: [0u8; 32],
         protocol_version: hermitix_core::PROTOCOL_VERSION,
+        peer_caps: 0,
     };
     (mk(ka), mk(kb))
 }
@@ -336,8 +337,8 @@ fn it07_foreign_session_key_rejected() {
     let bob = IdentityKeypair::generate().unwrap();
     let keys_a = derive_session_keys(b"salt-A----------", &alice.diffie_hellman(bob.public_bytes())).unwrap();
     let keys_b = derive_session_keys(b"salt-B----------", &alice.diffie_hellman(bob.public_bytes())).unwrap();
-    let ctx_a = SessionContext { session_id: [1; 4], epoch: 1, keys: keys_a, peer_pubkey: [0u8; 32], protocol_version: hermitix_core::PROTOCOL_VERSION };
-    let ctx_b = SessionContext { session_id: [2; 4], epoch: 1, keys: keys_b, peer_pubkey: [0u8; 32], protocol_version: hermitix_core::PROTOCOL_VERSION };
+    let ctx_a = SessionContext { session_id: [1; 4], epoch: 1, keys: keys_a, peer_pubkey: [0u8; 32], protocol_version: hermitix_core::PROTOCOL_VERSION, peer_caps: 0 };
+    let ctx_b = SessionContext { session_id: [2; 4], epoch: 1, keys: keys_b, peer_pubkey: [0u8; 32], protocol_version: hermitix_core::PROTOCOL_VERSION, peer_caps: 0 };
     assert_ne!(ctx_a.av_key(), ctx_b.av_key(), "不同 salt → 不同 av_key");
     let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
