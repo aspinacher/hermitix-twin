@@ -320,7 +320,7 @@
 - SHA-256：`d0b8138755c56fdabdbfaef5e773d3754e72722b52f07b3a9434316b69299dda`。
 - MSI：`dist/hermitix-twin-v0.8.0-x64.msi`（14,836,376 字节；scripts/build_msi.sh 构建；per-user、可选安装位置；未签名，RK-05 待证书；ProductCode {00A15C8C-159E-4796-A03D-B76449CEC5CF} 存证 packaging/windows/product_code.txt（旧 {0CBD3A13-F045-4FE4-AAA6-78BC921CCDB3} 降入历史），UpgradeCode 未变；SHA-256 `df14cd1dcab4f2b6cee7df27e59c07b51a20baac7fc321ef9a058ebea31615fc`）。
 - 状态：tag v0.8.0 与 main 已推 gitee（8995f8b manifest 与发布记录 / f69387f 上传与匿名复核记录 / 71d6955 MSI 构建、ProductCode 存证与双附件复核记录；本提交同步五处记录）；manifest latest=0.8.0；**Gitee Release 已上线（id 1404090，zip + MSI 双附件，匿名复核 sha 均与本地一致）**；按「只留最新版」策略 v0.7.1 Release（id 1403889）已删除（tag 保留）。本版经 scripts/publish.sh 一键编排发布（全链无人工干预一次通过）。
-- 本版特有验证：全 workspace **320/320**（2 ignored：live 网络项）；clippy 零告警；zip 首条目断言、双附件匿名复核 sha 均一致；GUI 冒烟通过（HERMITIX_DATA_DIR 隔离数据目录，窗口标题「Hermitix Twin」单份、图标搜索路径注册、Host 广播 48010、跨 1 分 40 秒无崩溃、退出后进程零残留——注：本机 48010 TCP 监听被第三方 sunshine 实例占用，与冒烟进程无关）；P2/P3/P4 各批单测与交接文档齐备（交接-按键映射P3-Nack与自检ping / 交接-按键映射P4组合工具条）。
+- 本版特有验证：全 workspace **320/320**（2 ignored：live 网络项）；clippy 零告警；zip 首条目断言、双附件匿名复核 sha 均一致；GUI 冒烟通过（HERMITIX_DATA_DIR 隔离数据目录，窗口标题「Hermitix Twin」单份、图标搜索路径注册、Host 广播 48010、跨 1 分 40 秒无崩溃、退出后进程零残留；冒烟后台任务退出码 127 系外部 Stop-Process 强制终止所致（stdout/stderr 均空，非应用崩溃）。注：本机 48010 TCP 监听被第三方 sunshine 实例占用，与冒烟进程无关）；P2/P3/P4 各批单测与交接文档齐备（交接-按键映射P3-Nack与自检ping / 交接-按键映射P4组合工具条）。
 - 未覆盖（自动测试不可替代）：顶部「v0.8.0 待真人验收项」五条（组合修饰不丢 / 旧配置迁移 / 设置页 UI / Nack 与自检 / 组合工具条，尤其工具条用例 5）+ v0.7.1 七条、v0.7.0 HDR 五条、v0.6.0 五条沿承；MSI 安装/卸载链真机；MSI 代码签名（RK-05 待证书）。GUI 冒烟建议：解压 zip 启动核对窗口标题「Hermitix Twin」单份、跨 30s+ 无崩溃、进程零残留。
 
 ## 本轮制品记录（v0.7.1，2026-12-04）
