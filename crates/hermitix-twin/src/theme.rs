@@ -653,6 +653,10 @@ mod tests {
             "list.nav-sidebar > row:selected label",
             "list.nav-sidebar > row:selected image",
             ".watch-bar",
+            // P4 组合工具条：浮层 + 按钮 + 回执行（缺规则则按钮裸奔无样式）。
+            ".combo-bar",
+            ".combo-btn",
+            ".combo-status",
             ".immersive-exit",
             ".suggested-action",
             ".destructive-action",
