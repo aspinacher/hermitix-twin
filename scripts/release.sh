@@ -266,4 +266,43 @@ rm -f "$VERIFY_TMP"
 git add -f "dist/releases/$TAG.md"
 git commit -q -m "release: $TAG 上传与匿名复核记录"
 git push "$REMOTE" "$BRANCH"
+
+# ---- 10. 旧制品清理（保留策略：dist 只留最新版制品；用户 2026-11-30/12-02 两次裁决）----
+# v0.7.1 治理 #21：发版链自身清理旧 bundle / 旧 zip / 旧 MSI / wixpdb，dist 不再
+# 无限回涨（历史上 17 版制品 + 一处更新链备份嵌套现场令 dist 达 50G）。
+# 三条安全边界：
+#   1) manifest.json 与 releases/ 是自动更新与发布记录事实源（git 跟踪），绝不清；
+#   2) 只删「版本号 != 当前 TAG」的制品——当前版与上一轮遗留一律保留；
+#   3) 远端 Gitee Release 已上传并通过匿名复核，本地旧 zip/MSI 可再生可再下载。
+prune_dist_artifacts() {
+  local removed=0 dir f
+  # bundle：只保留当前版本（旧 bundle 内容已由旧 zip 承载，zip 可再生）。
+  for dir in dist/hermitix-twin-*-win64; do
+    [[ -d $dir ]] || continue
+    if [[ $dir != "dist/hermitix-twin-$VERSION-win64" ]]; then
+      rm -rf "$dir"; removed=$((removed+1))
+    fi
+  done
+  # 根一级的 zip/MSI/wixpdb：只清非当前版本（manifest/releases/ 由上一循环与
+  # git 保护，archive/ 属刻意历史存档，均不在本 glob 范围）。
+  for f in dist/hermitix-twin-v*-win64-portable.zip \
+           dist/hermitix-twin-v*-x64.msi \
+           dist/hermitix-twin-v*-x64.wixpdb; do
+    [[ -f $f ]] || continue
+    case "$(basename "$f")" in
+      *"-v$VERSION-"*) continue ;;  # 当前版本制品保留
+    esac
+    rm -f "$f"; removed=$((removed+1))
+  done
+  if (( removed > 0 )); then
+    log "旧制品清理：删除 $removed 项（保留 $TAG 与 manifest/releases/archive/）"
+  else
+    log "旧制品清理：无旧制品可清（dist 已是最新版保留态）"
+  fi
+  local total
+  total=$(du -sh dist 2>/dev/null | cut -f1)
+  log "dist 当前占用：$total"
+}
+prune_dist_artifacts
+
 log "发布完成：$TAG —— 客户端将在下一个检查周期收到更新"
