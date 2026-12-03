@@ -209,6 +209,11 @@ pub struct Config {
     /// 选择语义见 `ScreenMode`；「仅第二屏」复用 `capture_monitor` 指定目标屏。
     #[serde(default)]
     pub screen_mode: ScreenMode,
+    /// 界面语言（R2 P1，v0.6）：语言代码（"zh-CN"/"en"）。
+    /// 词条加载链见 hermitix-twin i18n 模块——内嵌 zh-CN 权威表为缺省，
+    /// 应用目录 `locales/{code}.json` 存在时按键覆盖（社区翻译入口）。
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 /// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
@@ -294,6 +299,12 @@ fn default_immersive_on_connect() -> String {
     "windowed".into()
 }
 
+/// 界面语言默认 zh-CN（R2 P1）：产品主要面向中文用户，英文为显式选择项；
+/// 旧配置 JSON 缺字段经 serde default 自动获得，无需迁移。
+fn default_language() -> String {
+    "zh-CN".into()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -332,6 +343,7 @@ impl Default for Config {
             video_encoder: VideoEncoderChoice::Auto,
             video_decoder: VideoDecoderChoice::Auto,
             screen_mode: ScreenMode::PrimaryOnly,
+            language: default_language(),
         }
     }
 }
@@ -632,5 +644,18 @@ mod tests {
         let cfg = Config { update_interval_min: 15, ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.update_interval_min, 15);
+    }
+
+    #[test]
+    fn language_roundtrip_and_legacy_default() {
+        // R2 P1：默认 zh-CN；旧配置 JSON 无 language 字段 → serde 缺省 zh-CN。
+        assert_eq!(Config::default().language, "zh-CN");
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.language, "zh-CN");
+        // 显式选英文后 roundtrip 保持（设置页语言下拉的数据源）。
+        let cfg = Config { language: "en".into(), ..Default::default() };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.language, "en");
     }
 }

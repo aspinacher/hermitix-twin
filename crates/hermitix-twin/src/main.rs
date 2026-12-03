@@ -13,6 +13,7 @@
 
 mod logsink;
 mod display;
+mod i18n;
 mod runtime;
 mod single_instance;
 mod theme;
@@ -53,6 +54,9 @@ fn main() -> glib::ExitCode {
 
     // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。
     let config = Config::load();
+    // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。
+    // 必须先于 UI 构建——构建期 tr! 即按当前语言设初值。
+    i18n::init(&config.language);
     let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");
     if config.single_instance && !allow_multi && single_instance::another_instance_running() {
         tracing::info!("单实例：检测到已在运行的实例，本进程退出（HT_ALLOW_MULTI=1 或设置页可关闭此行为）");

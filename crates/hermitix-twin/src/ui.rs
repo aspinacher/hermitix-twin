@@ -26,9 +26,11 @@
 //! 集成性说明：局域网发现使用 mdns-sd（纯 Rust 进程内实现，线程型 daemon），
 //! 不是外部进程；本文件只是其 UI 接线。
 
+use crate::i18n::{self, Lang};
 use crate::logsink::{self, LogLevel};
 use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
 use crate::theme;
+use crate::tr;
 use crate::tray::TrayHandle;
 use crate::updater::{self, UpdatePhase};
 use gtk4::prelude::*;
@@ -399,9 +401,36 @@ struct App {
     win: ApplicationWindow,
     /// 系统托盘句柄（None = 未启用或启动失败；关闭按钮退化为任务栏最小化）。
     tray: RefCell<Option<TrayHandle>>,
+
+    // ---- 界面语言（R2 P1，v0.6）----
+    /// 可热切换静态文案登记表：每个元素是把词条设到具体控件的闭包。
+    /// 构建期经 `tr_text` 登记即设值（构建即本地化）；语言切换时
+    /// `apply_language` 全量重设。仅登记静态 chrome（导航/页头/分区标题/
+    /// 按钮）；动态消息文案（format! 状态行/错误消息）不登记——P1 重启
+    /// 生效，P2 全量抽取后再入表（见 v0.6 方案 3.2 分期）。
+    i18n_refresh: RefCell<Vec<std::boxed::Box<dyn Fn()>>>,
 }
 
 type AppRef = Rc<App>;
+
+impl App {
+    /// 登记可热切换文本（R2 P1）：登记时立即设值一次（构建即本地化），
+    /// 语言切换时随 `apply_language` 重设。闭包只捕获具体控件克隆，
+    /// 不捕获 App（无引用环；登记表随 App 同生命周期）。
+    fn tr_text<F: Fn() + 'static>(&self, set: F) {
+        set();
+        self.i18n_refresh.borrow_mut().push(std::boxed::Box::new(set));
+    }
+
+    /// 语言切换：全量重设已登记静态文案。动态消息文案（状态行/错误消息
+    /// 等 format! 产物）不在登记表内——P1 重启生效，P2 抽取后入表。
+    fn apply_language(&self) {
+        let fns = self.i18n_refresh.borrow();
+        for f in fns.iter() {
+            f();
+        }
+    }
+}
 
 /// 日志面板高度下限（像素）：与 ScrolledWindow 的 min_content_height 一致，
 /// 分隔条无法把日志面板拖得比这更小。
@@ -467,12 +496,13 @@ fn display_status_text(report: &DisplayReport) -> String {
     format!("{prefix}{}（对方 {} 台显示器）", report.detail, report.displays.len())
 }
 
-/// 日志区域切换按钮文案（纯函数，单测覆盖两种状态）。
-fn log_toggle_label(visible: bool) -> &'static str {
+/// 日志区域切换按钮文案（R2 P1 起经词条表：语言切换后新状态文案随语言；
+/// 纯函数保留——状态→键的映射仍可单测，两个键都进词条表）。
+fn log_toggle_label(visible: bool) -> String {
     if visible {
-        "收起日志 ▴"
+        tr!("btn.log_hide")
     } else {
-        "显示日志 ▾"
+        tr!("btn.log_show")
     }
 }
 
@@ -802,8 +832,44 @@ pub fn build(app: &Application, config: Config) {
         tray: RefCell::new(None),
         // 自引用：供行内闭包（设备页删除按钮等）持有 AppRef（v0.4.2）。
         self_ref: RefCell::new(None),
+        i18n_refresh: RefCell::new(Vec::new()),
     });
     *app.self_ref.borrow_mut() = Some(app.clone());
+
+    // ---- i18n 静态文案登记（R2 P1，v0.6）----
+    // 按钮在 App 构造期以中文字面量创建（with_label），此处统一交词条表接管：
+    // 登记即设值（构建即本地化），语言切换即时重设。动态文案（状态行/错误
+    // 消息等 format! 产物）不登记——P1 重启生效，P2 全量抽取后入表
+    // （v0.6 方案 3.2 分期）。
+    {
+        let b = app.connect_btn.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.connect")));
+        let b = app.ra_host_copy_pin.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.copy_pin")));
+        let b = app.ra_host_copy_ip.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.copy_addr")));
+        let b = app.ra_host_refresh_pin.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.refresh_pin")));
+        let b = app.ra_host_stop.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.stop_share")));
+        let b = app.guide_retry.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.back_hosts")));
+        let b = app.guide_dismiss.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.got_it")));
+        let b = app.guide_login_btn.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.send_login")));
+        // peek 按钮：初始「显示」，点击后由回调在 显示/隐藏 间切换
+        // （回调内同样走词条表——语言切换后新点击的标签跟随当前语言）。
+        let b = app.guide_login_peek.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.show")));
+        let b = app.guide_login_resend.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.retry_last")));
+        let c = app.guide_login_remember.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.remember"))));
+        let c = app.client_audio.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.play_audio"))));
+    }
+
     app.client_audio.set_active(app.config.borrow().audio_enabled);
     app.client_audio
         .set_tooltip_text(Some("是否播放对方主机的系统声音（与设置页「播放主机声音」同一开关）"));
@@ -918,7 +984,7 @@ let header = app.header.clone();
     app.log_status.set_xalign(0.0);
     app.log_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     app.log_status.set_text(&logsink::latest_status());
-    app.log_toggle.set_label(log_toggle_label(log_area_init));
+    app.log_toggle.set_label(&log_toggle_label(log_area_init));
     app.log_toggle.set_tooltip_text(Some(
         "展开/收起日志面板；展开后也可拖动上方分隔条手工调整高度",
     ));
@@ -1264,7 +1330,7 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.log_panel.set_vexpand(visible);
         // 折叠按钮标签与实际状态同步（v0.5.2 实测：切态后标签停在初始
         // 「显示日志 ▾」，展开态下按钮文字与面板状态自相矛盾）。
-        self.log_toggle.set_label(log_toggle_label(visible));
+        self.log_toggle.set_label(&log_toggle_label(visible));
         if visible {
             self.snap_log_sash_to_log_height();
             self.refresh_log_panel();
@@ -2546,17 +2612,26 @@ fn copy_to_clipboard(text: &str) {
 /// 侧边栏导航行：图标 + 文案。
 /// 页头（v0.4.4 布局重设计统一）：页面大标题 + 副标题说明，供各内容页
 /// 顶部贯穿排放（远程协助/设备/设置共用同一层级语言）。
-fn page_header(title: &str, subtitle: &str) -> Box {
+/// 页头：标题 + 副标题。文案经 i18n 登记（R2 P1：语言切换即时重设）。
+fn page_header(app: &AppRef, title_key: &'static str, subtitle_key: &'static str) -> Box {
     let col = Box::new(Orientation::Vertical, 2);
-    let t = Label::new(Some(title));
+    let t = Label::new(None);
     t.set_css_classes(&["page-title"]);
     t.set_xalign(0.0);
+    app.tr_text({
+        let t = t.clone();
+        move || t.set_text(&tr!(title_key))
+    });
     col.append(&t);
-    let s = Label::new(Some(subtitle));
+    let s = Label::new(None);
     s.set_css_classes(&["page-subtitle"]);
     s.set_xalign(0.0);
     s.set_wrap(true);
     s.set_max_width_chars(76);
+    app.tr_text({
+        let s = s.clone();
+        move || s.set_text(&tr!(subtitle_key))
+    });
     col.append(&s);
     col
 }
@@ -2565,14 +2640,19 @@ fn page_header(title: &str, subtitle: &str) -> Box {
 /// `Frame::new(Some(title))` 分区样式。返回 `(card, head, content)`：
 /// head 已含分区标题（左）且右侧留白可挂 trailing 控件（开关/按钮），
 /// content 接分区内容；卡片间距由外层页面 Box spacing 统一控制。
-fn section_card(title: &str) -> (Box, Box, Box) {
+/// 标题文案经 i18n 登记（R2 P1：语言切换即时重设）。
+fn section_card(app: &AppRef, title_key: &'static str) -> (Box, Box, Box) {
     let card = Box::new(Orientation::Vertical, 10);
     card.set_css_classes(&["section-card"]);
     let head = Box::new(Orientation::Horizontal, 8);
-    let t = Label::new(Some(title));
+    let t = Label::new(None);
     t.set_css_classes(&["section-title"]);
     t.set_xalign(0.0);
     t.set_hexpand(true);
+    app.tr_text({
+        let t = t.clone();
+        move || t.set_text(&tr!(title_key))
+    });
     head.append(&t);
     card.append(&head);
     let content = Box::new(Orientation::Vertical, 10);
@@ -2580,7 +2660,8 @@ fn section_card(title: &str) -> (Box, Box, Box) {
     (card, head, content)
 }
 
-fn nav_row(icon: &str, label: &str) -> ListBoxRow {
+/// 侧边栏导航行：图标 + 文案。文案经 i18n 登记（R2 P1：语言切换即时重设）。
+fn nav_row(app: &AppRef, icon: &str, label_key: &'static str) -> ListBoxRow {
     let row = ListBoxRow::new();
     let row_box = Box::new(Orientation::Horizontal, 8);
     row_box.set_margin_start(10);
@@ -2591,8 +2672,12 @@ fn nav_row(icon: &str, label: &str) -> ListBoxRow {
     img.set_pixel_size(16);
     img.set_css_classes(&["nav-icon"]);
     row_box.append(&img);
-    let text = Label::new(Some(label));
+    let text = Label::new(None);
     text.set_xalign(0.0);
+    app.tr_text({
+        let text = text.clone();
+        move || text.set_text(&tr!(label_key))
+    });
     row_box.append(&text);
     row.set_child(Some(&row_box));
     row
@@ -2610,9 +2695,9 @@ fn build_sidebar(app: &AppRef) -> Box {
     nav.set_selection_mode(SelectionMode::Single);
     // v0.5.0：导航项统一四字中文（用户反馈「菜单取名最好都是四字中文」）——
     // 远程协助/设备管理/系统设置，整齐不别扭。
-    nav.append(&nav_row("network-transmit-receive-symbolic", "远程协助"));
-    nav.append(&nav_row("computer-symbolic", "设备管理"));
-    nav.append(&nav_row("emblem-system-symbolic", "系统设置"));
+    nav.append(&nav_row(app, "network-transmit-receive-symbolic", "nav.assist"));
+    nav.append(&nav_row(app, "computer-symbolic", "nav.devices"));
+    nav.append(&nav_row(app, "emblem-system-symbolic", "nav.settings"));
     {
         let app = app.clone();
         nav.connect_row_selected(move |_, row| {
@@ -2672,15 +2757,17 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_top(20);
     page.set_margin_bottom(18);
     page.append(&page_header(
-        "远程协助",
-        "作为主机把本机屏幕分享给对方，或作为客户端连接对方——同一局域网通道，握手与画面全程加密；客户端自动发现主机，无需手动输入。",
+        app,
+        "ra.title",
+        "ra.subtitle",
     ));
 
     // ---- 区一：远程协助本机（v0.4.4：Frame → section_card，开关移卡片头右侧）----
-    let (my_card, my_head, my_box) = section_card("远程协助本机");
+    let (my_card, my_head, my_box) = section_card(app, "sec.my");
     // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，
     // 配对码区在开关开启后才显现（与旧版行为完全一致）。
-    let sw_cap = Label::new(Some("共享本机屏幕"));
+    let sw_cap = Label::new(None);
+    app.tr_text({ let l = sw_cap.clone(); move || l.set_text(&tr!("lbl.share_screen")) });
     sw_cap.set_css_classes(&["muted"]);
     sw_cap.set_valign(Align::Center);
     my_head.append(&sw_cap);
@@ -2751,7 +2838,7 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     // ---- 区二：远程协助他人（v0.4.4：Frame → section_card；设备计数与
     //      v0.4.9：原「查看设备」按钮按用户裁决移除（与侧边栏「设备」行重复，
 //      且误触造成「开共享像跳设备页」的困惑），头右侧只留设备计数。----
-    let (peer_card, peer_head, peer_box) = section_card("远程协助他人");
+    let (peer_card, peer_head, peer_box) = section_card(app, "sec.peer");
     // v0.4.9：设备计数右侧原「查看设备」按钮按用户裁决移除（设备页与远程协助页
     // 同源，侧边栏「设备」行即入口；按钮误触还造成「开共享像跳页」的困惑）。
     peer_head.append(&app.ra_dev_count);
@@ -2941,13 +3028,13 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
 
     let head = Box::new(Orientation::Horizontal, 10);
     let title_col = Box::new(Orientation::Vertical, 2);
-    let title = Label::new(Some("设备管理"));
+    let title = Label::new(None);
+    app.tr_text({ let t = title.clone(); move || t.set_text(&tr!("dev.title")) });
     title.set_css_classes(&["page-title"]);
     title.set_xalign(0.0);
     title_col.append(&title);
-    let hint = Label::new(Some(
-        "互信设备 = 握手密钥已验证（TOFU）或凭证登录授权过的设备；点击记录即选中主机（不离开本页）。\n未在线的设备请让对端开启共享，主机将自动出现在列表。",
-    ));
+    let hint = Label::new(None);
+    app.tr_text({ let h = hint.clone(); move || h.set_text(&tr!("dev.subtitle")) });
     hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
     title_col.append(&hint);
@@ -2955,14 +3042,15 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     let spacer = Box::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     head.append(&spacer);
-    let refresh_btn = Button::with_label("刷新");
+    let refresh_btn = Button::new();
+    app.tr_text({ let b = refresh_btn.clone(); move || b.set_label(&tr!("btn.refresh")) });
     refresh_btn.set_css_classes(&["flat"]);
     refresh_btn.set_valign(Align::Center);
     head.append(&refresh_btn);
     page.append(&head);
 
     // ---- 主区：互信设备（TOFU 信任库 + 授权记录）（v0.4.4：Frame → section_card）----
-    let (trusted_card, _trusted_head, trusted_box) = section_card("认证互信的设备");
+    let (trusted_card, _trusted_head, trusted_box) = section_card(app, "sec.trusted");
     let trusted_scroll = ScrolledWindow::new();
     trusted_scroll.set_child(Some(&app.trusted_list));
     trusted_scroll.set_min_content_height(200);
@@ -2972,7 +3060,7 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     trusted_card.set_vexpand(true);
 
     // ---- 次级区：局域网在线主机（mDNS 发现）（v0.4.4：Frame → section_card）----
-    let (dev_card, _dev_head, dev_box) = section_card("局域网在线的主机");
+    let (dev_card, _dev_head, dev_box) = section_card(app, "sec.online");
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&app.device_list));
     scroll.set_min_content_height(180);
@@ -3239,7 +3327,8 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     bar.append(&app.volume_scale);
     app.watch_audio_info.set_css_classes(&["muted"]);
     bar.append(&app.watch_audio_info);
-    let disconnect = Button::with_label("断开连接");
+    let disconnect = Button::new();
+    app.tr_text({ let b = disconnect.clone(); move || b.set_label(&tr!("btn.disconnect")) });
     disconnect.set_css_classes(&["destructive-action"]);
     bar.append(&disconnect);
     page.append(&bar);
@@ -3296,7 +3385,8 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
         peek.connect_clicked(move |b| {
             let show = !gtk4::prelude::WidgetExt::is_visible(&pass);
             pass.set_visibility(show);
-            b.set_label(if show { "隐藏" } else { "显示" });
+            let peek_label = if show { tr!("btn.hide") } else { tr!("btn.show") };
+            b.set_label(&peek_label);
         });
     }
     // M4-D：「用上次口令重发」——仅进程内存暂存（勾选过记住密码）；
@@ -4099,13 +4189,13 @@ fn build_settings_page(app: &AppRef) -> Box {
     // ---- 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）----
     let head = Box::new(Orientation::Horizontal, 10);
     let head_col = Box::new(Orientation::Vertical, 2);
-    let title = Label::new(Some("系统设置"));
+    let title = Label::new(None);
+    app.tr_text({ let t = title.clone(); move || t.set_text(&tr!("set.title")) });
     title.set_css_classes(&["page-title"]);
     title.set_xalign(0.0);
     head_col.append(&title);
-    let hint = Label::new(Some(
-        "修改后点「保存并应用」；活动会话内的视频/音频/缓冲类设置即时生效。",
-    ));
+    let hint = Label::new(None);
+    app.tr_text({ let h = hint.clone(); move || h.set_text(&tr!("set.subtitle")) });
     hint.set_css_classes(&["page-subtitle"]);
     hint.set_xalign(0.0);
     head_col.append(&hint);
@@ -4113,7 +4203,8 @@ fn build_settings_page(app: &AppRef) -> Box {
     let head_spacer = Box::new(Orientation::Horizontal, 0);
     head_spacer.set_hexpand(true);
     head.append(&head_spacer);
-    let save = Button::with_label("保存并应用");
+    let save = Button::new();
+    app.tr_text({ let b = save.clone(); move || b.set_label(&tr!("btn.save_apply")) });
     save.set_css_classes(&["suggested-action"]);
     save.set_valign(Align::Center);
     head.append(&save);
@@ -4136,7 +4227,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     // 用户常找不到更新入口（此前埋在设置最底部，默认 760px 窗口一屏放不下）。
     // 置顶后打开设置即可见「立即检查更新」与全部更新配置项。
     // v0.4.4：分区标题并入 section_card 头部，行内容进卡内 content。
-    let (update_card, _update_head, update_box) = section_card("自动更新");
+    let (update_card, _update_head, update_box) = section_card(app, "sec.update");
     let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
     setting_row(&update_box, "当前版本", &current_label);
     let latest_label = Label::new(Some("未检查"));
@@ -4181,14 +4272,18 @@ block_scroll_warp(&interval_combo, &scroll);
     auto_apply_check.set_active(app.config.borrow().auto_apply);
     update_box.append(&auto_apply_check);
     let update_btn_row = Box::new(Orientation::Horizontal, 8);
-    let check_btn = Button::with_label("立即检查更新");
-    let download_btn = Button::with_label("下载并更新");
+    let check_btn = Button::new();
+    app.tr_text({ let b = check_btn.clone(); move || b.set_label(&tr!("btn.check_now")) });
+    let download_btn = Button::new();
+    app.tr_text({ let b = download_btn.clone(); move || b.set_label(&tr!("btn.download")) });
     download_btn.set_visible(false);
-    let apply_btn = Button::with_label("应用并重启");
+    let apply_btn = Button::new();
+    app.tr_text({ let b = apply_btn.clone(); move || b.set_label(&tr!("btn.apply_restart")) });
     apply_btn.set_visible(false);
     apply_btn.set_css_classes(&["suggested-action"]);
     // 「打开发布页」：制品 404（Release 未创建/附件未上传）时的手动下载出口。
-    let page_btn = Button::with_label("打开发布页");
+    let page_btn = Button::new();
+    app.tr_text({ let b = page_btn.clone(); move || b.set_label(&tr!("btn.release_page")) });
     page_btn.set_css_classes(&["flat"]);
     page_btn.set_tooltip_text(Some(updater::RELEASES_PAGE_URL));
     update_btn_row.append(&check_btn);
@@ -4292,7 +4387,7 @@ block_scroll_warp(&interval_combo, &scroll);
 
     // ---- 主机推流（视频）分区（v0.4.4 新增节标题：此前的采集/分辨率/帧率/
     //      画质/码率/GOP 设置都挂在「自动更新」节下无头排放，归属不清）----
-    let (video_card, _video_head, video_box) = section_card("主机推流（视频）");
+    let (video_card, _video_head, video_box) = section_card(app, "sec.video");
     video_box.append(&host_pointer);
 
     let cfg = app.config.borrow();
@@ -4602,7 +4697,7 @@ block_scroll_warp(&keyframe_combo, &scroll);
     form.append(&video_card);
 
         // ---- 观看（客户端）分区（v0.3.7 重组：客户端专属项独立成节；v0.4.4 入卡）----
-    let (watch_card, _watch_head, watch_box) = section_card("观看（客户端）");
+    let (watch_card, _watch_head, watch_box) = section_card(app, "sec.watch");
 
     // 观看连接后的沉浸模式（v0.3.5 全屏 / 无边框窗口）：自动进入的默认值。
     let immersive_combo = ComboBoxText::new();
@@ -4670,7 +4765,7 @@ block_scroll_warp(&jitter_row, &scroll);
     form.append(&watch_card);
 
         // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
-    let (general_card, _general_head, general_box) = section_card("常规");
+    let (general_card, _general_head, general_box) = section_card(app, "sec.general");
 let single_check = CheckButton::with_label("同时只运行一个实例（关闭后下次启动可多开）");
     single_check.set_active(cfg.single_instance);
     general_box.append(&single_check);
@@ -4766,13 +4861,66 @@ block_scroll_warp(&theme_combo, &scroll);
         sync_log_tag_colors(&app_theme);
     });
 }
+// 界面语言（R2 P1，v0.6）：两档下拉；切换即写 config.language 并全量重设
+// 已登记静态文案（导航/页头/分区标题/按钮）。动态消息文案（状态行/错误）
+// 未入登记表——重启后完全生效（提示行已说明；P2 抽取后消除该差异）。
+// 词条链：内嵌 zh-CN/en 双表 + 应用目录 locales/{code}.json 按键覆盖。
+let lang_combo = ComboBoxText::new();
+for l in Lang::ALL {
+    lang_combo.append(Some(l.code()), l.label());
+}
+lang_combo.set_active_id(Some(Lang::from_code(&cfg.language).code()));
+if lang_combo.active().is_none() {
+    lang_combo.set_active_id(Some(Lang::ZhCn.code()));
+}
+{
+    // 行标题经词条表登记（随语言切换）；布局与 setting_row 同构。
+    let row = Box::new(Orientation::Horizontal, 10);
+    let caption = Label::new(None);
+    caption.set_width_request(170);
+    caption.set_xalign(0.0);
+    app.tr_text({
+        let c = caption.clone();
+        move || c.set_text(&tr!("set.language"))
+    });
+    lang_combo.set_hexpand(true);
+    row.append(&caption);
+    row.append(&lang_combo);
+    general_box.append(&row);
+    let lang_hint = Label::new(None);
+    lang_hint.set_xalign(0.0);
+    lang_hint.set_wrap(true);
+    lang_hint.set_css_classes(&["muted"]);
+    app.tr_text({
+        let h = lang_hint.clone();
+        move || h.set_text(&tr!("set.language_hint"))
+    });
+    general_box.append(&lang_hint);
+}
+block_scroll_warp(&lang_combo, &scroll);
+{
+    let app_lang = app.clone();
+    let combo = lang_combo.clone();
+    combo.connect_changed(move |c| {
+        let Some(id) = c.active_id() else { return };
+        let lang = Lang::from_code(&id);
+        i18n::set_lang(lang);
+        if let Ok(mut cfg) = app_lang.config.try_borrow_mut() {
+            cfg.language = lang.code().to_string();
+            if cfg.save().is_err() {
+                logsink::push_ui(LogLevel::Warn, "保存语言设置失败");
+            }
+        }
+        app_lang.apply_language();
+    });
+}
     drop(cfg);
     form.append(&general_card);
 
     // ---- M4-D 登录授权记录（v0.3.7）----
     // 凭证登录验证成功后写入：仅「目标设备 + 主机账号 + 授权时间」，
     // 从数据结构上不可能携带口令（Config::record_trusted_auth 不接收口令参数）。
-    let (auth_card, _auth_head, auth_box) = section_card("登录授权记录");
+    let (auth_card, _auth_head, auth_box) = section_card(app, "sec.auth");
     let auth_hint = Label::new(Some(
         "验证成功后记录的授权状态：仅设备、主机账号与授权时间——口令从不写入本文件。",
     ));
@@ -4819,7 +4967,7 @@ block_scroll_warp(&theme_combo, &scroll);
     auth_box.append(&auth_clear);
     form.append(&auth_card);
 
-    let (misc_card, _misc_head, misc_box) = section_card("应用与关于");
+    let (misc_card, _misc_head, misc_box) = section_card(app, "sec.about");
     // 两行排放：常规操作一行、沉浸模式手动切换一行（六键单行会在窄窗口溢出）。
     let misc_row = Box::new(Orientation::Horizontal, 8);
     {
@@ -5714,6 +5862,7 @@ mod tests {
     #[test]
     fn log_toggle_switches_between_show_and_hide_labels() {
         // 关闭（完全隐藏）态：按钮引导「显示」；打开态引导「收起」。
+        // R2 P1 起文案经词条表（zh-CN 权威内嵌表，测试环境无覆盖文件仍可断言）。
         assert_eq!(log_toggle_label(false), "显示日志 ▾");
         assert_eq!(log_toggle_label(true), "收起日志 ▴");
     }
