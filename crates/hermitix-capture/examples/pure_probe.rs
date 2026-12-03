@@ -47,7 +47,7 @@ fn main() {
         if !a.has_desktop_output {
             continue;
         }
-        match DxgiCapturer::new_with_adapter_output(a.index, 0) {
+        match DxgiCapturer::new_with_adapter_output(a.index, 0, false) {
             Ok(mut cap) => {
                 let size = cap.size();
                 let mut line = Vec::new();
@@ -100,12 +100,12 @@ fn main() {
     // —— Tier2 复刻探针（runtime::host_gpu_loop 的预览/编码同路径）——
     // DXGI 桌面纹理 → VideoProcessor(BGRA→NV12+缩放) → readback_nv12 → nv12_to_bgra。
     // 对比：原始 BGRA（capture_bgra）与 Tier2 链输出，揭示 VP/回读层是否产出有效画面。
-    match DxgiCapturer::new_with_adapter_output(0, 0) {
+    match DxgiCapturer::new_with_adapter_output(0, 0, false) {
         Ok(mut cap) => {
             let (dw, dh) = cap.size();
             let tw = 1280u32;
             let th = dh * tw / dw;
-            let mut conv = match GpuConverter::new(cap.d3d_device(), cap.d3d_context(), dw, dh, tw, th) {
+            let mut conv = match GpuConverter::new(cap.d3d_device(), cap.d3d_context(), dw, dh, tw, th, false) {
                 Ok(c) => c,
                 Err(e) => {
                     println!("TIER2: GpuConverter 创建失败: {e}");

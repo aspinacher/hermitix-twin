@@ -349,7 +349,7 @@ fn main() {
                         "Tier2 NV12 回读"
                     };
                     let (dw, dh) = dx.size();
-                    match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, 1280, 720) {
+                    match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, 1280, 720, false) {
                         Ok(mut conv) => {
                             let (cw, ch) = conv.size();
                             println!(

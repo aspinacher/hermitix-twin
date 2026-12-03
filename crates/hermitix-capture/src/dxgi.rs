@@ -10,6 +10,10 @@
 //! - 只复制主显示器的合成桌面（多屏拼接虚拟桌面）。
 //!
 //! 帧格式：GPU 合成桌面即 B8G8R8A8_UNORM（与 gdk MemoryTexture 的 B8g8r8a8 一致）。
+//! HDR（R1 v0.7）：`IDXGIOutput5::DuplicateOutput1` 以格式表
+//! `[R10G10B10A2_UNORM, B8G8R8A8_UNORM]` 协商——桌面处于 HDR 模式时 DXGI
+//! 交付 R10G10B10A2（PQ+BT.2020 10bit），否则交付 BGRA；staging 与实际
+//! 桌面纹理格式跟随（`capture_bgra` 内按帧重建）。
 
 use hermitix_core::{HermitixError, Result};
 use windows::{
@@ -20,12 +24,13 @@ use windows::{
         ID3D11DeviceContext, ID3D11Texture2D,
     },
     Win32::Graphics::Dxgi::Common::{
-        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_SAMPLE_DESC,
     },
     Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST,
         DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
-        IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput6,
+        IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
         IDXGIOutputDuplication, IDXGIResource,
     },
     core::Interface,
@@ -267,6 +272,36 @@ pub fn output_hdr_active(adapter_index: u32, output_index: u32) -> bool {
     }
 }
 
+/// HDR 桌面峰值亮度（尼特）：desc1.MaxLuminance（mastering display 上限）。
+/// 0（未配置/驱动未上报）或任何失败 = None——调用方按未知处理，
+/// 不猜默认值（反硬编码：峰值亮度是显示器物理属性，只能实测或没有）。
+pub fn output_hdr_max_luminance(adapter_index: u32, output_index: u32) -> Option<u32> {
+    unsafe {
+        let factory: IDXGIFactory1 = match CreateDXGIFactory1() {
+            Ok(f) => f,
+            Err(_) => return None,
+        };
+        let Ok(adapter) = factory.EnumAdapters1(adapter_index) else {
+            return None;
+        };
+        let Ok(output) = adapter.EnumOutputs(output_index) else {
+            return None;
+        };
+        let Ok(output6) = output.cast::<IDXGIOutput6>() else {
+            return None;
+        };
+        let Ok(desc1) = output6.GetDesc1() else {
+            return None;
+        };
+        let nits = desc1.MaxLuminance.round();
+        if nits.is_finite() && nits >= 100.0 {
+            Some(nits as u32)
+        } else {
+            None
+        }
+    }
+}
+
 /// 按显示器索引探测桌面 HDR（R1 P1；索引语义与 `enumerate_monitors` 一致：
 /// 跨适配器收集已附加桌面的输出按序对应，越界回退最后一块——与
 /// `Capturer::new_for` 的回退语义相同）。CPU 路径用：无精确 DXGI 映射时
@@ -323,6 +358,11 @@ pub struct DxgiCapturer {
     /// staging 纹理尺寸（跟随桌面变化重建）。
     tex_w: u32,
     tex_h: u32,
+    /// staging 纹理像素格式（跟随实际桌面纹理格式重建：HDR 桌面为
+    /// R10G10B10A2_UNORM，SDR 为 B8G8R8A8_UNORM）。
+    staging_format: DXGI_FORMAT,
+    /// 最近一帧桌面纹理的像素格式（None = 从未取到帧）。
+    last_frame_format: Option<DXGI_FORMAT>,
     /// 上一帧指针内容是否已处理（ReleaseFrame 幂等保护）。
     frame_held: bool,
 }
@@ -335,13 +375,21 @@ impl DxgiCapturer {
 
     /// 使用指定 DXGI 适配器初始化桌面复制捕获（取该适配器第一个输出）。
     pub fn new_with_adapter(adapter_index: u32) -> Result<Self> {
-        Self::new_with_adapter_output(adapter_index, 0)
+        Self::new_with_adapter_output(adapter_index, 0, false)
     }
 
     /// 使用指定 DXGI 适配器 + 输出索引初始化桌面复制捕获。
     /// `output_index` 与 `hermitix_capture::enumerate_monitors` 的索引语义一致
     /// （单显卡多屏时直接对应；多显卡时以该适配器内输出为准，失败由上层回退 CPU 路径）。
-    pub fn new_with_adapter_output(adapter_index: u32, output_index: u32) -> Result<Self> {
+    /// `hdr` = HDR 管线（R1 v0.7）：请求 `DuplicateOutput1` 格式表
+    /// `[R10G10B10A2_UNORM, B8G8R8A8_UNORM]`，桌面处于 HDR 模式时交付 10bit
+    /// PQ 纹理；DuplicateOutput1 不可用/失败则回落普通 `DuplicateOutput`
+    /// （恒 BGRA，上层按实际帧格式感知）。
+    pub fn new_with_adapter_output(
+        adapter_index: u32,
+        output_index: u32,
+        hdr: bool,
+    ) -> Result<Self> {
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| {
                 HermitixError::Capture(format!("创建适配器 {adapter_index} 的 DXGI 工厂失败: {e}"))
@@ -403,14 +451,54 @@ impl DxgiCapturer {
             let rect = desc.DesktopCoordinates;
             let w = (rect.right - rect.left).max(1) as u32;
             let h = (rect.bottom - rect.top).max(1) as u32;
-            let duplication: IDXGIOutputDuplication = output1
-                .DuplicateOutput(&device)
-                .map_err(|e| {
+            // HDR 管线：DuplicateOutput1 带格式表（R10 优先，BGRA 兜底）；
+            // 失败（老系统无 IDXGIOutput5 / 驱动不支持）回落普通 DuplicateOutput。
+            let duplication: IDXGIOutputDuplication = if hdr {
+                match output.cast::<IDXGIOutput5>() {
+                    Ok(output5) => {
+                        let formats = [
+                            DXGI_FORMAT_R10G10B10A2_UNORM,
+                            DXGI_FORMAT_B8G8R8A8_UNORM,
+                        ];
+                        let device_raw: windows::core::IUnknown =
+                            device.cast().map_err(|e| {
+                                HermitixError::Capture(format!(
+                                    "转换适配器 {adapter_index} 的 D3D11 设备为 IUnknown 失败: {e}"
+                                ))
+                            })?;
+                        match output5.DuplicateOutput1(Some(&device_raw), 0, &formats) {
+                            Ok(d) => d,
+                            Err(e) => {
+                                tracing::warn!(
+                                    "HDR 桌面复制（DuplicateOutput1）失败，回落普通 DuplicateOutput: {e}"
+                                );
+                                output1.DuplicateOutput(&device).map_err(|e| {
+                                    HermitixError::Capture(format!(
+                                        "适配器 {adapter_index} 输出 {output_index} 的 DuplicateOutput 失败: {e}"
+                                    ))
+                                })?
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "输出不支持 IDXGIOutput5（{e}），HDR 管线回落普通 DuplicateOutput"
+                        );
+                        output1.DuplicateOutput(&device).map_err(|e| {
+                            HermitixError::Capture(format!(
+                                "适配器 {adapter_index} 输出 {output_index} 的 DuplicateOutput 失败: {e}"
+                            ))
+                        })?
+                    }
+                }
+            } else {
+                output1.DuplicateOutput(&device).map_err(|e| {
                     HermitixError::Capture(format!(
                         "适配器 {adapter_index} 输出 {output_index} 的 DuplicateOutput 失败: {e}"
                     ))
-                })?;
-            let staging = make_staging(&device, w, h)?;
+                })?
+            };
+            let staging = make_staging(&device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)?;
             Ok(Self {
                 device,
                 context,
@@ -418,6 +506,8 @@ impl DxgiCapturer {
                 staging,
                 tex_w: w,
                 tex_h: h,
+                staging_format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                last_frame_format: None,
                 frame_held: false,
             })
         }
@@ -435,6 +525,23 @@ impl DxgiCapturer {
             let desc = self.duplication.GetDesc();
             (desc.ModeDesc.Width, desc.ModeDesc.Height)
         }
+    }
+
+    /// 最近一帧桌面纹理的像素格式（capture/frame_texture 成功后刷新；
+    /// 无帧（超时）保持上一次——桌面完全静止时格式信息不丢）。
+    pub fn last_frame_format(&self) -> Option<DXGI_FORMAT> {
+        self.last_frame_format
+    }
+
+    /// 最近一帧是否为 HDR R10G10B10A2 格式。
+    pub fn last_frame_is_hdr(&self) -> bool {
+        self.last_frame_format
+            .is_some_and(|f| f == DXGI_FORMAT_R10G10B10A2_UNORM)
+    }
+
+    /// 是否已知最近一帧格式（None = 从未取到帧）。
+    pub fn last_frame_format_known(&self) -> bool {
+        self.last_frame_format.is_some()
     }
 
     /// D3D11 设备句柄（供 GPU 转换器/编码器共享）。
@@ -482,6 +589,11 @@ impl DxgiCapturer {
         let tex: ID3D11Texture2D = resource
             .cast()
             .map_err(|e| HermitixError::Capture(format!("桌面纹理转换失败: {e}")))?;
+        // 记录帧格式（HDR 开关切换感知用；帧无格式查询开销——GetDesc 免调用）。
+        let tex: ID3D11Texture2D = {
+            self.last_frame_format = Some(desktop_texture_format(&tex));
+            tex
+        };
         Ok(Some(tex))
     }
 
@@ -519,17 +631,25 @@ impl DxgiCapturer {
             let desktop: ID3D11Texture2D = resource
                 .cast()
                 .map_err(|e| HermitixError::Capture(format!("桌面纹理转换失败: {e}")))?;
-            // 桌面尺寸变化（分辨率切换）：duplication.GetDesc 实时报告 ModeDesc。
+            // 桌面尺寸/格式变化（分辨率切换、HDR 开关）：duplication.GetDesc
+            // 实时报告 ModeDesc，桌面纹理格式从纹理描述读（HDR 桌面=R10G10B10A2）。
             let dupl_desc = self.duplication.GetDesc();
-            if dupl_desc.ModeDesc.Width != self.tex_w || dupl_desc.ModeDesc.Height != self.tex_h {
+            let frame_format = desktop_texture_format(&desktop);
+            if dupl_desc.ModeDesc.Width != self.tex_w
+                || dupl_desc.ModeDesc.Height != self.tex_h
+                || frame_format != self.staging_format
+            {
                 self.staging = make_staging(
                     &self.device,
                     dupl_desc.ModeDesc.Width,
                     dupl_desc.ModeDesc.Height,
+                    frame_format,
                 )?;
                 self.tex_w = dupl_desc.ModeDesc.Width;
                 self.tex_h = dupl_desc.ModeDesc.Height;
+                self.staging_format = frame_format;
             }
+            self.last_frame_format = Some(frame_format);
             self.context
                 .CopySubresourceRegion(&self.staging, 0, 0, 0, 0, &desktop, 0, None);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -570,14 +690,40 @@ impl Drop for DxgiCapturer {
     }
 }
 
-/// 创建 BGRA 系统内存 staging 纹理（CPU 可读）。
-unsafe fn make_staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
+/// 桌面纹理的实际像素格式（每帧都可能不同：HDR 桌面 = R10G10B10A2_UNORM，
+/// SDR 桌面 = B8G8R8A8_UNORM；DuplicateOutput1 格式表协商的结果只能从
+/// 帧纹理描述读）。GPU 管线据此决定转换器输入格式与编码链（R1 v0.7）。
+pub fn desktop_texture_format(tex: &ID3D11Texture2D) -> DXGI_FORMAT {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { tex.GetDesc(&mut desc) };
+    desc.Format
+}
+
+/// HDR 管线期望的桌面纹理格式：DuplicateOutput1 格式表 R10 优先协商结果；
+/// SDR 管线恒 BGRA。帧循环用它与实际帧格式比对——不一致（HDR 开关被切换）
+/// 即整管重建重协商编码链。
+pub fn expected_desktop_format(hdr: bool) -> DXGI_FORMAT {
+    if hdr {
+        DXGI_FORMAT_R10G10B10A2_UNORM
+    } else {
+        DXGI_FORMAT_B8G8R8A8_UNORM
+    }
+}
+
+/// 创建 BGRA/R10G10B10A2 系统内存 staging 纹理（CPU 可读；两种格式均 4 字节/像素，
+/// 回读行宽公式一致，仅像素编码不同）。
+unsafe fn make_staging(
+    device: &ID3D11Device,
+    w: u32,
+    h: u32,
+    format: DXGI_FORMAT,
+) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,

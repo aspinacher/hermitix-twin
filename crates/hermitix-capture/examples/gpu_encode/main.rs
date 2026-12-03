@@ -61,7 +61,7 @@ fn main() {
     }
     enc.set_keyframe_interval(GOP_INTERVAL);
 
-    let mut conv = match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, tw, th) {
+    let mut conv = match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, tw, th, false) {
         Ok(c) => c,
         Err(e) => {
             println!("GPU 转换器创建失败: {e}");

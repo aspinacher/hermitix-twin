@@ -10,17 +10,22 @@ use hermitix_audio::{
 };
 use hermitix_capture::Capturer;
 #[cfg(windows)]
-use hermitix_capture::dxgi::DxgiCapturer;
+use hermitix_capture::dxgi::{DxgiCapturer, desktop_texture_format, expected_desktop_format};
 #[cfg(windows)]
 use hermitix_capture::gpu::GpuConverter;
+#[cfg(windows)]
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+#[cfg(windows)]
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use hermitix_core::{
-    CaptureBackend, Config, DeviceInfo, DisplayMode, DisplayReport, HermitixError, HostCredential,
-    InputEvent, LoginReport, MediaKind, Result, ScreenMode, VideoDecoderChoice,
-    VideoEncoderChoice, consts, tag_payload, unpack_payload,
+    CaptureBackend, ColorDepth, ColorSpace, Config, DeviceInfo, DisplayMode, DisplayReport,
+    FrameMeta, HermitixError, HostCredential, InputEvent, LoginReport, MediaKind, Result,
+    ScreenMode, VideoDecoderChoice, VideoEncoderChoice, append_frame_meta, consts, tag_payload,
+    unpack_payload,
 };
 use hermitix_input::Injector;
 #[cfg(windows)]
-use hermitix_media::mf::H264Encoder;
+use hermitix_media::mf::{H264Encoder, HevcMain10Encoder};
 use hermitix_media::{VideoDecoder, VideoEncoder, select_decoder, select_encoder};
 use hermitix_session::{
     DeviceIdentity, HandshakeInitiator, HandshakeResponder, HostSessionState, SessionContext,
@@ -1259,6 +1264,10 @@ fn start_gpu_pipe(
     settings: &VideoSettings,
     demoted: &[u32],
     effective_monitor: u32,
+    // R1 v0.7 HDR 管线裁决输入：对端 HEVC 能力位与协议 v2 协商结果
+    // （客户端 v0.7 以下恒 false，主机侧全 H.264 SDR 链）。
+    peer_supports_hevc: bool,
+    protocol_v2: bool,
 ) -> Result<HostGpu> {
     let adapters = hermitix_capture::dxgi::enumerate_adapters();
     let plan = hermitix_capture::dxgi::gpu_adapter_plan(&adapters, settings.gpu_adapter);
@@ -1309,6 +1318,8 @@ fn start_gpu_pipe(
                 output_index,
                 switch_note.clone(),
                 effective_monitor,
+                peer_supports_hevc,
+                protocol_v2,
             ) {
                 Ok(pipe) => return Ok(pipe),
                 Err(e) => {
@@ -1378,15 +1389,30 @@ fn verify_gpu_adapter(dx: &mut DxgiCapturer) -> GpuProbeVerdict {
     probe_verdict(&samples)
 }
 
-/// 单次 GPU 管线组装尝试（自建编码器——失败重试需要全新实例）。
+/// HDR 管线裁决（纯函数，单测覆盖——判定逻辑不依赖真实 DXGI/MFT 环境）：
+/// 五条全满足才启用 HEVC Main10 HDR 链，缺一回落 H.264 SDR（现状行为）。
+/// 1. `desktop_hdr`：桌面当前处于 HDR 模式（DXGI ColorSpace=G2084 PQ BT.2020）；
+/// 2. `peer_supports_hevc`：对端在 HELLO 上报了 HEVC 能力位（v0.7+ 客户端）；
+/// 3. `protocol_v2`：握手协议版本协商到 v2（FrameMeta 尾随段/新 kind 的载体）；
+/// 4. 编码档位为「自动」：显式 H264Hw/JpegSw 是用户的 8bit 选择，必须尊重；
+/// 5. `hevc_available`：本机 MF 枚举到 HEVC Main10 编码器（能力探测）。
+pub fn hdr_pipeline_enabled(
+    desktop_hdr: bool,
+    peer_supports_hevc: bool,
+    protocol_v2: bool,
+    encoder_choice: VideoEncoderChoice,
+    hevc_available: bool,
+) -> bool {
+    desktop_hdr
+        && peer_supports_hevc
+        && protocol_v2
+        && hevc_available
+        && matches!(encoder_choice, VideoEncoderChoice::Auto)
+}
+
+/// 构建 H.264 SDR 编码器实例（失败重试需要全新实例）。
 #[cfg(windows)]
-fn try_gpu_pipe(
-    settings: &VideoSettings,
-    adapter_index: u32,
-    output_index: u32,
-    switch_note: Option<String>,
-    effective_monitor: u32,
-) -> Result<HostGpu> {
+fn build_h264_encoder(settings: &VideoSettings) -> Result<H264Encoder> {
     let mut encoder = H264Encoder::new(settings.quality)?;
     encoder.set_fps(settings.fps);
     encoder.set_bitrate_kbps(settings.bitrate_kbps);
@@ -1394,6 +1420,87 @@ fn try_gpu_pipe(
         settings.keyframe_secs,
         settings.fps,
     ));
+    Ok(encoder)
+}
+
+/// 构建 HEVC Main10 HDR 编码器实例（R1 v0.7，异步 MFT 驱动）。
+#[cfg(windows)]
+fn build_hevc_encoder(settings: &VideoSettings) -> Result<HevcMain10Encoder> {
+    let mut encoder = HevcMain10Encoder::new(settings.quality)?;
+    encoder.set_fps(settings.fps);
+    encoder.set_bitrate_kbps(settings.bitrate_kbps);
+    encoder.set_keyframe_interval(keyframe_interval_frames(
+        settings.keyframe_secs,
+        settings.fps,
+    ));
+    Ok(encoder)
+}
+
+/// 单次 GPU 管线组装尝试（自建编码器——失败重试需要全新实例）。
+/// R1 v0.7：HDR 桌面 + 对端能力齐备时优先 HEVC Main10 链；HDR 链任何一级
+/// 失败（编码器不可用/VP 不支持 P010/试采帧格式不符）都自动回落 SDR
+/// H.264 链重试一次，再失败才判定该适配器不可用（交回上层换候选/CPU）。
+#[cfg(windows)]
+fn try_gpu_pipe(
+    settings: &VideoSettings,
+    adapter_index: u32,
+    output_index: u32,
+    switch_note: Option<String>,
+    effective_monitor: u32,
+    peer_supports_hevc: bool,
+    protocol_v2: bool,
+) -> Result<HostGpu> {
+    let hdr = hdr_pipeline_enabled(
+        hermitix_capture::dxgi::output_hdr_active(adapter_index, output_index),
+        peer_supports_hevc,
+        protocol_v2,
+        settings.video_encoder,
+        hermitix_media::mf::hevc_main10_available(),
+    );
+    if hdr {
+        // Ok(None) = HDR 协商未落实到 R10 帧（桌面实际非 HDR），已记日志；
+        // Err = HDR 链初始化失败，同样回落——都不阻断 SDR 重试。
+        if let Ok(Some(pipe)) = build_and_verify_pipe(
+            settings,
+            adapter_index,
+            output_index,
+            switch_note.clone(),
+            effective_monitor,
+            true,
+        ) {
+            return Ok(pipe);
+        }
+        tracing::warn!(
+            "HDR 管线（HEVC Main10）不可用，本会话回落 SDR H.264 链（显卡 #{adapter_index} 输出 {output_index}）"
+        );
+    }
+    build_and_verify_pipe(
+        settings,
+        adapter_index,
+        output_index,
+        switch_note,
+        effective_monitor,
+        false,
+    )
+    .map(|pipe| pipe.expect("SDR 路径不会触发 HDR 格式回落"))
+}
+
+/// 组装 + 启动试采验证；`use_hdr` 时验证帧格式确为 R10G10B10A2，
+/// 否则 Ok(None) 让上层回落 SDR（防「探测说 HDR 但帧是 BGRA」的重建循环）。
+#[cfg(windows)]
+fn build_and_verify_pipe(
+    settings: &VideoSettings,
+    adapter_index: u32,
+    output_index: u32,
+    switch_note: Option<String>,
+    effective_monitor: u32,
+    use_hdr: bool,
+) -> Result<Option<HostGpu>> {
+    let encoder = if use_hdr {
+        GpuEncoder::Hevc(build_hevc_encoder(settings)?)
+    } else {
+        GpuEncoder::H264(build_h264_encoder(settings)?)
+    };
     let mut pipe = HostGpu::start(
         encoder,
         settings,
@@ -1401,16 +1508,25 @@ fn try_gpu_pipe(
         output_index,
         switch_note,
         effective_monitor,
+        use_hdr,
     )?;
     // v0.3.3 启动试采验证：全纯色即该适配器无效（虚拟显示驱动/输出未激活的
     // 典型形态），直接判失败让上层改试下一候选——不把无效帧推给客户端。
     match verify_gpu_adapter(&mut pipe.dx) {
-        GpuProbeVerdict::Pass => Ok(pipe),
-        GpuProbeVerdict::Neutral => Ok(pipe),
-        GpuProbeVerdict::Uniform => Err(HermitixError::Capture(format!(
-            "显卡 #{adapter_index} 输出 {output_index} 启动试采连续为纯色画面（疑似虚拟显示驱动或该输出未接到真实桌面），已验证失败"
-        ))),
+        GpuProbeVerdict::Pass | GpuProbeVerdict::Neutral => {}
+        GpuProbeVerdict::Uniform => {
+            return Err(HermitixError::Capture(format!(
+                "显卡 #{adapter_index} 输出 {output_index} 启动试采连续为纯色画面（疑似虚拟显示驱动或该输出未接到真实桌面），已验证失败"
+            )))
+        }
     }
+    if use_hdr && pipe.dx.last_frame_format_known() && !pipe.dx.last_frame_is_hdr() {
+        tracing::warn!(
+            "HDR 管线协商未取得 R10G10B10A2 帧（桌面实际不在 HDR 模式），回落 SDR H.264 链"
+        );
+        return Ok(None);
+    }
+    Ok(Some(pipe))
 }
 
 /// 编码器卡死判定（纯函数，单测覆盖）：
@@ -1528,6 +1644,11 @@ fn run_host_capture(
         if settings.capture_backend == CaptureBackend::Gpu
             && settings.video_encoder != VideoEncoderChoice::JpegSw
         {
+            // R1 v0.7 HDR 管线裁决输入（来自握手上下文，整个会话不变）：
+            // 对端 HEVC 能力位 + 协议版本协商 v2。客户端 v0.6 及以下不上报
+            // 能力位 → 全链路 H.264 SDR，行为与 v0.6 完全一致。
+            let peer_supports_hevc = ctx.peer_supports_hevc();
+            let protocol_v2 = ctx.protocol_version >= consts::PROTOCOL_VERSION;
             // 远程会话（RDP 等）下 DXGI Desktop Duplication 不可用：现场实测两种形态
             // ——初始化即失败（0x8000FFFF 灾难性故障），或初始化成功但持续输出
             // 纯色帧（远程客户端最小化/冻屏时合成器只给纯色，且**不报错**）。
@@ -1545,7 +1666,13 @@ fn run_host_capture(
                 );
             } else {
                 let demoted_snapshot = demoted.lock().unwrap().clone();
-                match start_gpu_pipe(&settings, &demoted_snapshot, effective_monitor) {
+                match start_gpu_pipe(
+                    &settings,
+                    &demoted_snapshot,
+                    effective_monitor,
+                    peer_supports_hevc,
+                    protocol_v2,
+                ) {
                     Ok(pipe) => {
                         match host_gpu_loop(
                             pipe,
@@ -1620,6 +1747,13 @@ fn host_cpu_loop(
     // settings_changed 仍按用户原始配置判定 Reconfigure）。
     effective_monitor: u32,
 ) -> Result<CaptureFlow> {
+    // R1 v0.7：GPU 后台重试探测需带握手裁决位（对端 HEVC 能力 + 协议版本），
+    // 在 ctx 移入发送器前取出（SessionContext 非 Copy）。
+    #[allow(unused_variables)]
+    let retry_caps = (
+        ctx.peer_supports_hevc(),
+        ctx.protocol_version >= consts::PROTOCOL_VERSION,
+    );
     let mut capturer = Capturer::new_for(settings.quality, effective_monitor)?;
     // R4：按档位选择编码器；强制硬编不可用 → 提示一次并回落 JPEG（失败回退矩阵）。
     let mut encoder = match select_encoder(
@@ -1649,7 +1783,7 @@ fn host_cpu_loop(
     #[cfg(windows)]
     let hdr_detect: Box<dyn Fn() -> String + Send> = {
         let monitor = effective_monitor;
-        Box::new(move || hdr_line(hermitix_capture::dxgi::monitor_hdr_active(monitor)))
+        Box::new(move || hdr_line(hermitix_capture::dxgi::monitor_hdr_active(monitor), false))
     };
     #[cfg(not(windows))]
     let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
@@ -1687,7 +1821,8 @@ fn host_cpu_loop(
         }
         if gpu_retry && Instant::now() >= gpu_probe_due {
             #[cfg(windows)]
-            let gpu_back = start_gpu_pipe(&settings, &[], 0).is_ok();
+            let gpu_back =
+                start_gpu_pipe(&settings, &[], 0, retry_caps.0, retry_caps.1).is_ok();
             #[cfg(not(windows))]
             let gpu_back = false;
             if gpu_back {
@@ -1759,16 +1894,25 @@ fn host_cpu_loop(
 }
 
 /// GPU Host 管线（Windows，Tier1/Tier2）：DXGI 捕获器 + VideoProcessor 转换器 +
-/// MF H.264 编码器。`texture` = Tier1 纹理直送；false = Tier2 NV12 回读
-/// （编码器非 D3D-aware）。分辨率变化时重建转换器（编码器按尺寸自动重配）。
+/// MF 编码器（SDR=H.264/NV12，HDR=HEVC Main10/P010，R1 v0.7）。
+/// `texture` = Tier1 纹理直送；false = Tier2 读回（编码器非 D3D-aware）。
+/// 分辨率变化时重建转换器（编码器按尺寸自动重配）。
 #[cfg(windows)]
 struct HostGpu {
     dx: DxgiCapturer,
     conv: Option<GpuConverter>,
     in_size: (u32, u32),
     out_size: (u32, u32),
-    encoder: H264Encoder,
+    /// 期望的桌面纹理格式（HDR=R10G10B10A2 / SDR=BGRA）；与帧格式不一致
+    /// （HDR 开关切换）即整管重建重协商编码链。
+    in_format: DXGI_FORMAT,
+    encoder: GpuEncoder,
     texture: bool,
+    /// R1 v0.7：本管线是否为 HDR（HEVC Main10 + P010）链。
+    hdr: bool,
+    /// HDR mastering 峰值亮度（尼特；SDR 为 None）。FrameMeta 的
+    /// max_luminance_nits 数据源（启动时取一次——会话内重取无意义）。
+    max_luminance: Option<u32>,
     /// R6 P1：解析后的推流源显示器索引（CPU 保活帧采集用，与主推流同屏）。
     monitor_index: u32,
     /// 实际生效的 DXGI 适配器/输出索引（v0.3.2 自动切换后可能与设置不同，
@@ -1779,20 +1923,84 @@ struct HostGpu {
     switch_note: Option<String>,
 }
 
+/// GPU 管线编码器：SDR H.264 与 HDR HEVC Main10 双链（R1 v0.7）。
+/// 编码链只在管线启动/重建时定档（会话内不变——HDR 开关切换走整管重建）。
+#[cfg(windows)]
+enum GpuEncoder {
+    H264(H264Encoder),
+    Hevc(HevcMain10Encoder),
+}
+
+#[cfg(windows)]
+impl GpuEncoder {
+    fn enable_d3d(&mut self, device: &ID3D11Device) -> bool {
+        match self {
+            GpuEncoder::H264(e) => e.enable_d3d(device),
+            GpuEncoder::Hevc(e) => e.enable_d3d(device),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            GpuEncoder::H264(e) => e.name(),
+            GpuEncoder::Hevc(e) => e.name(),
+        }
+    }
+
+    /// 本编码器对应的线格式 kind（客户端按 kind 字节切解码器）。
+    fn media_kind(&self) -> MediaKind {
+        match self {
+            GpuEncoder::H264(_) => MediaKind::H264,
+            GpuEncoder::Hevc(_) => MediaKind::H265,
+        }
+    }
+
+    /// Tier1：纹理直送编码（NV12 或 P010 纹理，取决于档位）。
+    fn encode_texture(&mut self, texture: &ID3D11Texture2D, w: u32, h: u32) -> Result<Vec<u8>> {
+        match self {
+            GpuEncoder::H264(e) => e.encode_texture(texture, w, h),
+            GpuEncoder::Hevc(e) => e.encode_texture(texture, w, h),
+        }
+    }
+
+    /// Tier2 SDR：NV12 读回 → CPU 样本编码。
+    fn encode_nv12(&mut self, bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+        match self {
+            GpuEncoder::H264(e) => e.encode_nv12(bytes, w, h),
+            GpuEncoder::Hevc(_) => Err(HermitixError::Media(
+                "HEVC 链不接受 NV12 输入（应为 P010）".into(),
+            )),
+        }
+    }
+
+    /// Tier2 HDR：P010 读回 → CPU 样本编码。
+    fn encode_p010(&mut self, bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+        match self {
+            GpuEncoder::H264(_) => Err(HermitixError::Media(
+                "H.264 链不接受 P010 输入（应为 NV12）".into(),
+            )),
+            GpuEncoder::Hevc(e) => e.encode_p010(bytes, w, h),
+        }
+    }
+}
+
 #[cfg(windows)]
 impl HostGpu {
     /// 探测并组装 GPU 管线；任一级不可用即 Err（上层回退 CPU 路径）。
     /// `adapter_index`/`output_index` 由 `start_gpu_pipe` 按 `gpu_adapter_plan`
     /// 裁决后传入——用户所选无桌面输出（虚拟显示驱动命中）时可能不是设置里的值。
+    /// `hdr` = HDR 链（R1 v0.7）：DXGI 请求 R10 桌面格式 + VP 输出 P010 +
+    /// HEVC Main10 编码；false = SDR（BGRA→NV12→H.264，v0.6 行为）。
     fn start(
-        mut encoder: H264Encoder,
+        mut encoder: GpuEncoder,
         settings: &VideoSettings,
         adapter_index: u32,
         output_index: u32,
         switch_note: Option<String>,
         monitor_index: u32,
+        hdr: bool,
     ) -> Result<Self> {
-        let mut dx = DxgiCapturer::new_with_adapter_output(adapter_index, output_index)?;
+        let mut dx = DxgiCapturer::new_with_adapter_output(adapter_index, output_index, hdr)?;
         let in_size = dx.current_size();
         let out_size = target_size_for(in_size.0, in_size.1, settings);
         let texture = encoder.enable_d3d(dx.d3d_device());
@@ -1803,14 +2011,24 @@ impl HostGpu {
             in_size.1,
             out_size.0,
             out_size.1,
+            hdr,
         )?;
+        // HDR mastering 峰值亮度：启动时取一次供 FrameMeta 用（会话内不变）。
+        let max_luminance = if hdr {
+            hermitix_capture::dxgi::output_hdr_max_luminance(adapter_index, output_index)
+        } else {
+            None
+        };
         Ok(Self {
             dx,
             conv: Some(conv),
             in_size,
             out_size,
+            in_format: expected_desktop_format(hdr),
             encoder,
             texture,
+            hdr,
+            max_luminance,
             monitor_index,
             adapter_index,
             output_index,
@@ -1866,11 +2084,19 @@ fn host_gpu_loop(
     let mut sender = SecureFrameSender::shared(socket, ctx);
     // R1 P1：HDR 桌面实况按 GPU 管线实际生效的 DXGI（适配器，输出）每秒
     // 重探——自动切换后与设置值可能不同（探测失败保守按 SDR）。
+    // R1 P2：编码链档位由管线裁决（pipe.hdr）决定：HDR 桌面 + 对端能力
+    // 齐备 → HEVC Main10；否则 SDR 8bit。桌面 HDR 但链为 SDR 时如实注明。
     #[cfg(windows)]
     let hdr_detect: Box<dyn Fn() -> String + Send> = {
         let adapter = pipe.adapter_index;
         let output = pipe.output_index;
-        Box::new(move || hdr_line(hermitix_capture::dxgi::output_hdr_active(adapter, output)))
+        let chain_hdr = pipe.hdr;
+        Box::new(move || {
+            hdr_line(
+                hermitix_capture::dxgi::output_hdr_active(adapter, output),
+                chain_hdr,
+            )
+        })
     };
     #[cfg(not(windows))]
     let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
@@ -1936,24 +2162,30 @@ fn host_gpu_loop(
                     None // 超时无帧 = 桌面静止，不算纯色
                 }
             };
-            // 内容链：回读最近一次转换的 NV12 → BGRA（与主机预览同一路径）。
-            let chain = pipe.conv.as_mut().and_then(|c| {
-                c.readback_nv12().ok().map(|(bytes, _)| {
-                    let (tw, th) = pipe.out_size;
-                    let y_len = (tw * th) as usize;
-                    if bytes.len() >= y_len + y_len / 2 {
-                        let bgra = hermitix_media::nv12::nv12_to_bgra(
-                            &bytes[..y_len],
-                            &bytes[y_len..y_len + y_len / 2],
-                            tw,
-                            th,
-                        );
-                        frame_is_uniform(&bgra)
-                    } else {
-                        true // 长度异常按坏处理
-                    }
+            // 内容链：回读最近一次转换的输出 → BGRA（与 Tier2 编码实际喂的像素同源）。
+            // HDR 链的 VP 输出是 P010（16bit 布局），NV12→BGRA 质检不适用——
+            // 原文 BGRA（R10 桌面纹理，同样 4 字节/像素）采样仍照常生效。
+            let chain = if pipe.hdr {
+                None
+            } else {
+                pipe.conv.as_mut().and_then(|c| {
+                    c.readback_nv12().ok().map(|(bytes, _)| {
+                        let (tw, th) = pipe.out_size;
+                        let y_len = (tw * th) as usize;
+                        if bytes.len() >= y_len + y_len / 2 {
+                            let bgra = hermitix_media::nv12::nv12_to_bgra(
+                                &bytes[..y_len],
+                                &bytes[y_len..y_len + y_len / 2],
+                                tw,
+                                th,
+                            );
+                            frame_is_uniform(&bgra)
+                        } else {
+                            true // 长度异常按坏处理
+                        }
+                    })
                 })
-            });
+            };
             // 判定以内容链为准：回读失败时退回原始 BGRA，再不行按静止不算。
             let sampled = match chain {
                 Some(u) => Some(u),
@@ -2128,6 +2360,19 @@ fn host_gpu_loop(
             }
             Err(e) => return Err(e),
         };
+        // HDR 桌面开关切换：桌面纹理格式变了（R10G10B10A2↔BGRA），编码链
+        // （HEVC/P010 vs H.264/NV12）按帧切不了——整管重建让裁决重跑
+        // （关闭后回 SDR、开启后按新能力上 HDR）。桌面完全静止时 DDS 格式
+        // 不变，不触发重建。
+        let frame_format = desktop_texture_format(&tex);
+        if frame_format != pipe.in_format {
+            let _ = tx.send_blocking(UiMessage::Status(format!(
+                "桌面 HDR 模式变化（{} → 编码链重协商），GPU 管线重建（客户端保持连接）",
+                if pipe.hdr { "HDR" } else { "SDR" }
+            )));
+            pipe.dx.release_frame();
+            return Ok(CaptureFlow::Reconfigure);
+        }
         // 分辨率切换：转换器 CONTENT_DESC 绑定输入尺寸，必须重建（编码器自动重配）。
         let cur = pipe.dx.current_size();
         if cur != pipe.in_size || pipe.conv.is_none() {
@@ -2140,6 +2385,7 @@ fn host_gpu_loop(
                 cur.1,
                 out.0,
                 out.1,
+                pipe.hdr,
             )?;
                 pipe.conv = Some(c);
                 pipe.in_size = cur;
@@ -2151,18 +2397,19 @@ fn host_gpu_loop(
         }
         let (tw, th) = pipe.out_size;
         // GPU 转换：环池纹理引用（编码器持有期由 4 环池隔离）。
-        let nv12 = pipe
+        let converted = pipe
             .conv
             .as_mut()
             .ok_or_else(|| HermitixError::Capture("GPU 转换器缺失".into()))?
             .convert(&tex)?;
-        // 编码：Tier1 纹理直送；失败降级 Tier2 NV12 回读（CPU 样本）。
+        // 编码：Tier1 纹理直送；失败降级 Tier2 读回（CPU 样本，NV12/P010
+        // 按当前编码链选读回格式）。
         let media = if pipe.texture {
-            match pipe.encoder.encode_texture(nv12, tw, th) {
+            match pipe.encoder.encode_texture(converted, tw, th) {
                 Ok(m) => m,
                 Err(e) => {
                     let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "GPU 纹理编码失败，降级 NV12 回读（{e}）"
+                        "GPU 纹理编码失败，降级读回编码（{e}）"
                     )));
                     pipe.texture = false;
                     tier2_encode(&mut pipe, tw, th)?
@@ -2176,7 +2423,20 @@ fn host_gpu_loop(
         if !media.is_empty() {
             frames_since_encode = 0;
             last_encode_out = Instant::now();
-            let payload = tag_payload(MediaKind::H264, &media);
+            let mut payload = tag_payload(pipe.encoder.media_kind(), &media);
+            // R1 v0.7 HDR：方差 + PQ 元数据随帧同行（协商 v2 端专用尾随段；
+            // HDR 链组装前提已含 protocol_v2 与 peer_caps，此处必然成立）。
+            if pipe.hdr {
+                payload = append_frame_meta(
+                    &payload,
+                    &FrameMeta {
+                        color_depth: ColorDepth::Hdr10,
+                        color_space: ColorSpace::Bt2020Pq,
+                        display_slot: 0,
+                        max_luminance_nits: pipe.max_luminance,
+                    },
+                );
+            }
             let (fid, chunk_n) = match sender.send_frame(&payload, target) {
                 Ok(v) => v,
                 Err(e) => {
@@ -2195,7 +2455,7 @@ fn host_gpu_loop(
     Ok(CaptureFlow::Stop)
 }
 
-/// Tier2 编码：NV12 回读（GPU→CPU）→ CPU 样本编码。
+/// Tier2 编码：GPU→CPU 读回（NV12 或 P010，按当前编码链）→ CPU 样本编码。
 #[cfg(windows)]
 fn tier2_encode(pipe: &mut HostGpu, tw: u32, th: u32) -> Result<Vec<u8>> {
     let (bytes, _pitch) = pipe
@@ -2203,7 +2463,11 @@ fn tier2_encode(pipe: &mut HostGpu, tw: u32, th: u32) -> Result<Vec<u8>> {
         .as_mut()
         .ok_or_else(|| HermitixError::Capture("GPU 转换器缺失".into()))?
         .readback_nv12()?;
-    pipe.encoder.encode_nv12(&bytes, tw, th)
+    if pipe.hdr {
+        pipe.encoder.encode_p010(&bytes, tw, th)
+    } else {
+        pipe.encoder.encode_nv12(&bytes, tw, th)
+    }
 }
 
 /// 流目标尺寸：宽=0 为原生；高=0 按宽度等比缩窄；宽和高均非 0 时精确输出。
@@ -2249,14 +2513,18 @@ fn capture_cpu_frame(
     Ok((resized.into_raw(), target.0, target.1))
 }
 
-/// R1 P1：HDR 桌面实况文案（探测结果 → 设置页「HDR 桌面」行）。
-/// 编码链当前恒为 SDR 8bit（10bit 全链属 P2），探测开启时如实注明。
+/// R1：HDR 桌面实况文案（探测结果 + 实际编码链档位 → 设置页「HDR 桌面」行）。
+/// `hdr_chain` = 当前管线是否 HDR 链（HEVC Main10）：HDR 桌面但链为 SDR
+/// （客户端未上报 HEVC 能力/协议未到 v2/用户显式选 8bit 档/本机无 HEVC
+/// 编码器）时如实注明，不把「桌面 HDR」包装成「画面 HDR」。
 #[cfg(windows)]
-fn hdr_line(active: bool) -> String {
-    if active {
-        "HDR 桌面：开启（编码链 SDR 8bit）".into()
-    } else {
+fn hdr_line(active: bool, hdr_chain: bool) -> String {
+    if !active {
         "HDR 桌面：关闭".into()
+    } else if hdr_chain {
+        "HDR 桌面：开启（编码链 HDR 10bit）".into()
+    } else {
+        "HDR 桌面：开启（编码链 SDR 8bit）".into()
     }
 }
 
@@ -2784,8 +3052,74 @@ mod tests {
     /// 探测只显式化状态，不改变编码行为），关闭时简洁陈述。
     #[test]
     fn hdr_line_states_encoding_chain_remains_sdr() {
-        assert_eq!(hdr_line(true), "HDR 桌面：开启（编码链 SDR 8bit）");
-        assert_eq!(hdr_line(false), "HDR 桌面：关闭");
+        // HDR 桌面但编码链为 SDR（客户端不支持/协议未到 v2/用户选 8bit 档/
+        // 本机无 HEVC 编码器）：如实注明，不谎报画面 HDR。
+        assert_eq!(hdr_line(true, false), "HDR 桌面：开启（编码链 SDR 8bit）");
+        // HDR 链：P2 起真实状态。
+        assert_eq!(hdr_line(true, true), "HDR 桌面：开启（编码链 HDR 10bit）");
+        // 桌面未开 HDR：与链档位无关。
+        assert_eq!(hdr_line(false, true), "HDR 桌面：关闭");
+        assert_eq!(hdr_line(false, false), "HDR 桌面：关闭");
+    }
+
+    /// R1 v0.7 HDR 管线裁决：五条全满足才启用 HEVC Main10，缺一回落 H.264。
+    #[test]
+    fn hdr_pipeline_gate_requires_all_five_conditions() {
+        // 基线：全满足 → 启用。
+        assert!(hdr_pipeline_enabled(
+            true,
+            true,
+            true,
+            VideoEncoderChoice::Auto,
+            true
+        ));
+        // 缺桌面 HDR。
+        assert!(!hdr_pipeline_enabled(
+            false,
+            true,
+            true,
+            VideoEncoderChoice::Auto,
+            true
+        ));
+        // 对端未上报 HEVC 能力位（旧客户端）：恒 SDR 链。
+        assert!(!hdr_pipeline_enabled(
+            true,
+            false,
+            true,
+            VideoEncoderChoice::Auto,
+            true
+        ));
+        // 协议未协商到 v2（旧主机/旧客户端混合）：恒 SDR 链。
+        assert!(!hdr_pipeline_enabled(
+            true,
+            true,
+            false,
+            VideoEncoderChoice::Auto,
+            true
+        ));
+        // 用户显式选 8bit 编码档（H264Hw/JpegSw）：尊重，不上 HDR。
+        assert!(!hdr_pipeline_enabled(
+            true,
+            true,
+            true,
+            VideoEncoderChoice::H264Hw,
+            true
+        ));
+        assert!(!hdr_pipeline_enabled(
+            true,
+            true,
+            true,
+            VideoEncoderChoice::JpegSw,
+            true
+        ));
+        // 本机无 HEVC Main10 编码器：能力不具备，回落。
+        assert!(!hdr_pipeline_enabled(
+            true,
+            true,
+            true,
+            VideoEncoderChoice::Auto,
+            false
+        ));
     }
 
     /// v0.4.7：accept 暂态连接重置判定——Windows ICMP 回执（10054/10053）与
