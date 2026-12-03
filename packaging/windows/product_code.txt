@@ -1,10 +1,11 @@
-PRODUCT_CODE {0CBD3A13-F045-4FE4-AAA6-78BC921CCDB3}
-v0.7.1 (0.7.1.0) per-user x64
-来源：dist/hermitix-twin-v0.7.1-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证；scripts/build_msi.sh 复建同值不变——每次 build 仍会变）
+PRODUCT_CODE {00A15C8C-159E-4796-A03D-B76449CEC5CF}
+v0.8.0 (0.8.0.0) per-user x64
+来源：dist/hermitix-twin-v0.8.0-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证；scripts/build_msi.sh 复建同值不变——每次 build 仍会变）
 UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8}（固定，见 upgrade_code.txt）
 注意：WiX v4 每次 build 重新生成 ProductCode（升级链由 UpgradeCode + MajorUpgrade 维系，不依赖此值保持）
 
 历史记录（保留）：
+- v0.7.1 (0.7.1.0)：{0CBD3A13-F045-4FE4-AAA6-78BC921CCDB3}（wix msi decompile 回读存证）
 - v0.7.0 (0.7.0.0)：{9D922920-6B1D-4F35-B408-6CB9D63B7A86}（wix msi decompile 回读存证）
 - v0.6.0 (0.6.0.0)：{8FCD9CFF-D389-4D3D-8D17-73D89DD7C583}（wix msi decompile 回读存证）
 - v0.5.4 (0.5.4.0)：{D319C999-DD10-41EF-9AEC-C6ABE2281E1B}（wix msi decompile 回读存证）
