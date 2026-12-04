@@ -83,22 +83,25 @@ fn main() -> glib::ExitCode {
     // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。
     // 必须先于 UI 构建——构建期 tr! 即按当前语言设初值。
     i18n::init(&config.language);
-    // 双开契约（仅调试构建）：仅设 HT_ALLOW_MULTI=1 不够——自研互斥体（single_instance）
-    // 与 GApplication 单实例语义是两层独立防护。GApplication 默认非 NON_UNIQUE：
-    // 同 application_id 的第二实例经 D-Bus 把 activate 转交给首实例后即退出
-    // （实测第二实例窗口都建不出来，实例隔离无法真正成立）。NON_UNIQUE 下每个
-    // 实例都是独立 GApplication，各自 activate → 各自建窗，多开才真正成立。
-    // 正式发布构建经 cfg(debug_assertions) 恒走单实例防护（旁路仅剩设置页开关）。
+    // 双开契约：自研互斥体（single_instance）与 GApplication 单实例语义是两层
+    // 独立防护，共用 multi_instance_wanted 同一裁决（见函数文档）。GApplication
+    // 默认非 NON_UNIQUE：同 application_id 的第二实例经 D-Bus 把 activate 转交
+    // 首实例后即退出（实测第二实例窗口都建不出来）。NON_UNIQUE 下每个实例都是
+    // 独立 GApplication，各自 activate → 各自建窗，多开才真正成立。多开来源两个：
+    // 设置页「同时只运行一个实例」开关（持久化；v0.9.3 起两层全旁路——修复前
+    // 只旁路互斥层，开关形同虚设）+ HT_ALLOW_MULTI=1（仅 debug 构建）。
     #[cfg(debug_assertions)]
     let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");
     #[cfg(not(debug_assertions))]
     let allow_multi = false;
-    if config.single_instance && !allow_multi && single_instance::another_instance_running() {
+    if !multi_instance_wanted(config.single_instance, allow_multi)
+        && single_instance::another_instance_running()
+    {
         tracing::info!("单实例：检测到已在运行的实例，本进程退出（可在设置页关闭单实例限制）");
         return glib::ExitCode::SUCCESS;
     }
     let mut app_builder = Application::builder().application_id("dev.hermitix.twin");
-    if allow_multi {
+    if multi_instance_wanted(config.single_instance, allow_multi) {
         app_builder = app_builder.flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
     }
     let app = app_builder.build();
@@ -118,4 +121,43 @@ fn main() -> glib::ExitCode {
         ui::build(app, config);
     });
     app.run()
+}
+
+/// 多开裁决（纯函数，单测覆盖——设置页「单实例」开关生效性的唯一锁）。
+/// 两层独立防护共用同一裁决：Win32 命名互斥体（[`single_instance`]）与
+/// GApplication 唯一语义（application_id 默认唯一，第二实例经 D-Bus 把
+/// activate 转交首实例后静默退出）。
+///
+/// 曾经的不变量破坏（用户报障「单实例的配置项失效了」）：旧实现让设置页
+/// 开关只旁路互斥层、NON_UNIQUE 标志只认调试变量 HT_ALLOW_MULTI（且该
+/// 变量在 release 构建被编译期剔除）——关掉开关后第二实例仍被
+/// GApplication 吞掉，设置页文案「关闭后下次启动可多开」名存实亡。
+///
+/// 返回 true = 两层全旁路（真正多开）：开关关闭（持久化）或调试变量置位。
+fn multi_instance_wanted(config_single_instance: bool, allow_multi: bool) -> bool {
+    !config_single_instance || allow_multi
+}
+
+#[cfg(test)]
+mod tests {
+    use super::multi_instance_wanted;
+
+    /// 设置页关掉单实例：两层防护都必须旁路（报障复现路径的锁）。
+    #[test]
+    fn settings_switch_off_disables_both_layers() {
+        assert!(multi_instance_wanted(false, false));
+        assert!(multi_instance_wanted(false, true));
+    }
+
+    /// 开关开着且无调试变量：两层防护全生效（默认行为不回归）。
+    #[test]
+    fn single_instance_enforced_by_default() {
+        assert!(!multi_instance_wanted(true, false));
+    }
+
+    /// 调试环境变量（仅 debug 构建存在）按既有契约旁路两层。
+    #[test]
+    fn debug_env_var_still_bypasses() {
+        assert!(multi_instance_wanted(true, true));
+    }
 }
