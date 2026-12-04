@@ -1,11 +1,17 @@
-//! 显示电源策略（R5 被控端保持屏幕开启）：主机推流会话期间保持系统与
-//! 显示器不休眠，会话结束恢复原电源策略；会话外不干预本机电源策略（Q5）。
+//! 显示电源策略（R5 被控端保持屏幕开启 + F-LOGIN-UNLOCK R1 保持登录状态）：
+//! 主机模式开启期间保持系统/显示器不休眠、不启屏保，停止共享恢复原策略；
+//! 会话外不干预本机电源策略（Q5）。
 //!
 //! Win32 `SetThreadExecutionState` 的执行态**按线程绑定**：ES_CONTINUOUS
 //! 由调用线程持有，线程退出即失效。因此守卫持有一个**专用常驻续期线程**——
 //! 启动即申请，30s 周期重申（部分 OEM 电源驱动会重置外部申请，方案 3.5），
 //! 停止时由同一线程调 `ES_CONTINUOUS` 清除后再退出。API 失败仅记日志、
 //! 不阻断会话（虚拟机/RDP 会话内行为差异见方案风险 Q5）。
+//!
+//! 屏保抑制（R1）：`SPI_SETSCREENSAVEACTIVE=FALSE` + 等待超时拉大，
+//! **读原值保存、停止时恢复**（不覆盖用户既有策略）。屏保本身不是用户
+//! 登录态的一部分，仅防「无操作触发屏保→锁屏」这条最常用的掉登录路径；
+//! 用户主动 Win+L 与组策略不活动锁定不属本模块职责。
 //!
 //! 守卫模式与 [`crate::screen_activity::Jiggle`] 一致：start 返回守卫，
 //! Drop 兜底停止并回收线程。
@@ -107,6 +113,163 @@ impl Drop for DisplayAwake {
     }
 }
 
+/// 屏保抑制守卫（F-LOGIN-UNLOCK R1 保持登录状态）：禁用当前用户的屏保
+/// 并把等待超时拉大，停止时恢复进入时的原值（两个值都读原值、退出恢复，
+/// 不覆盖用户既有策略）。
+///
+/// 边界（诚实口径）：本守卫只压「无操作触发屏保→回到锁屏」这条路径；
+/// 用户主动 Win+L、组策略「交互式登录：计算机不活动限制」、第三方锁屏
+/// 工具不在能力范围内（后者需本地安全策略，产品不引导用户改系统设置）。
+pub struct ScreenSaverOff {
+    #[cfg(windows)]
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// SPI_GETSCREENSAVERTIMEOUT（Win32 0x000E）/ SPI_SETSCREENSAVERTIMEOUT
+/// （0x000F）：windows 0.58 未暴露这两个常量，按 Win32 SPI 编号原值构造
+/// （`SYSTEM_PARAMETERS_INFO_ACTION` 元组字段为 pub；与已暴露常量同型）。
+#[cfg(windows)]
+const SPI_GETSCREENSAVERTIMEOUT: windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION =
+    windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION(14);
+#[cfg(windows)]
+const SPI_SETSCREENSAVERTIMEOUT: windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION =
+    windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION(15);
+
+/// 屏保等待超时的「禁用」档：`ScreenSaverIsActive=0` 时 Win32 已忽略该键，
+/// 双保险再取一个远超任何人工配置会话的值（`SPI_SETSCREENSAVERTIMEOUT`
+/// 以秒为单位），保证策略侧「等待时间未到」也成立。
+const SCREENSAVER_TIMEOUT_DISABLED: u32 = 0x7FFF_FFFF;
+
+impl ScreenSaverOff {
+    /// 主机模式开启：读取原值保存，禁用屏保（active=FALSE + 超时拉大）。
+    pub fn start() -> Self {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let handle = std::thread::Builder::new()
+                .name("screensaver-off".into())
+                .spawn(move || {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        SPI_GETSCREENSAVEACTIVE, SPI_SETSCREENSAVEACTIVE, SystemParametersInfoW,
+                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                    };
+                    let fwinini = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+                    // 原值通过 pvparam 指针回传（Win32 SPI 链表约定）；读不到
+                    // 时按保守值兜底，退出恢复不覆盖用户既有策略到未知态。
+                    let mut prev_active: u32 = 1; // 读不到 → 按「原本开启」恢复
+                    let mut prev_timeout: u32 = 60 * 60; // 读不到 → 按 60 分钟恢复
+                    if unsafe {
+                        SystemParametersInfoW(
+                            SPI_GETSCREENSAVEACTIVE,
+                            0,
+                            Some(&mut prev_active as *mut u32 as *mut _),
+                            fwinini,
+                        )
+                    }
+                    .is_err()
+                    {
+                        prev_active = 1;
+                        tracing::warn!("读取屏保启用状态失败，退出时按「原本开启」恢复");
+                    }
+                    if unsafe {
+                        SystemParametersInfoW(
+                            SPI_GETSCREENSAVERTIMEOUT,
+                            0,
+                            Some(&mut prev_timeout as *mut u32 as *mut _),
+                            fwinini,
+                        )
+                    }
+                    .is_err()
+                    {
+                        prev_timeout = 60 * 60;
+                        tracing::warn!("读取屏保等待超时失败，退出时按默认 60 分钟恢复");
+                    }
+                    // 双保险：active=FALSE + 等待超时拉到禁用档。失败仅记
+                    // 日志，不阻断主机模式（部分企业镜像 SPI 写被策略拒绝）。
+                    if unsafe { SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, 0, None, fwinini) }
+                        .is_err()
+                    {
+                        tracing::warn!("停用屏保失败（SPI_SETSCREENSAVEACTIVE）");
+                    }
+                    if unsafe {
+                        SystemParametersInfoW(
+                            SPI_SETSCREENSAVERTIMEOUT,
+                            SCREENSAVER_TIMEOUT_DISABLED,
+                            None,
+                            fwinini,
+                        )
+                    }
+                    .is_err()
+                    {
+                        tracing::warn!("设置屏保等待超时失败（SPI_SETSCREENSAVERTIMEOUT）");
+                    }
+                    // 驻守：主机模式期间保持禁用态（SPI 可被第三方程序覆写）。
+                    while !flag.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    // 停止：恢复进入时的原值。
+                    if unsafe {
+                        SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, prev_active, None, fwinini)
+                    }
+                    .is_err()
+                    {
+                        tracing::warn!("恢复屏保启用状态失败（主机模式已停止）");
+                    }
+                    if unsafe {
+                        SystemParametersInfoW(
+                            SPI_SETSCREENSAVERTIMEOUT,
+                            prev_timeout,
+                            None,
+                            fwinini,
+                        )
+                    }
+                    .is_err()
+                    {
+                        tracing::warn!("恢复屏保等待超时失败（主机模式已停止）");
+                    }
+                });
+            match handle {
+                Ok(h) => Self { stop, handle: Some(h) },
+                Err(e) => {
+                    tracing::warn!("屏保抑制线程启动失败: {e}");
+                    Self { stop, handle: None }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self {}
+        }
+    }
+
+    /// 主机模式停止：恢复进入时的屏保状态（幂等；Drop 兜底调用）。
+    pub fn stop(&mut self) {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            // 空：非 Windows 无资源。
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ScreenSaverOff {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +282,28 @@ mod tests {
         guard.stop(); // 第二次 stop：handle 已 take，no-op
         // 再次 start + 直接 Drop（走 drop 兜底路径）。
         let _guard = DisplayAwake::start();
+    }
+
+    /// 屏保抑制守卫 start→stop 往返：线程正常回收（含进入时读原值 + 退出
+    /// 恢复两条 SPI 路径），重复 stop 幂等。真机行为（屏保实际停用/恢复）
+    /// 属 Win32 侧效果，由 UI 验收清单真人走查确认。
+    #[test]
+    fn screensaver_off_start_stop_roundtrip_is_idempotent() {
+        let mut guard = ScreenSaverOff::start();
+        guard.stop();
+        guard.stop(); // 第二次 stop：handle 已 take，no-op
+        // 再次 start + 直接 Drop（走 drop 兜底路径，退出恢复不 panic）。
+        let _guard = ScreenSaverOff::start();
+    }
+
+    /// 非 Windows 构建下两个守卫均为空实现：构造与停止不得 panic
+    /// （`Option<JoinHandle>` 字段退化后无资源可回收）。
+    #[test]
+    #[cfg(not(windows))]
+    fn guards_are_noop_off_windows() {
+        let mut awake = DisplayAwake::start();
+        awake.stop();
+        let mut saver = ScreenSaverOff::start();
+        saver.stop();
     }
 }

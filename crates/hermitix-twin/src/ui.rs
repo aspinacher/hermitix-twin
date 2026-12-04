@@ -6130,6 +6130,37 @@ log_area_check.set_active(app.log_area_visible.get());
     log_area_check.connect_toggled(move |c| app_log.set_log_area_visible(c.is_active()));
 }
 general_box.append(&log_area_check);
+// F-LOGIN-UNLOCK R1 保持登录状态（v0.8 后追加）：被控端开启主机模式期间
+// 保持不锁屏/不息屏/不启屏保（避免「等连接」或「没人看」期间掉登录后
+// 客户端再也找不回机器）。默认开——关掉即完全尊重本机电源/屏保策略
+// （v0.7.x 行为）。实现 = display power::DisplayAwake + ScreenSaverOff 双
+// 守卫，失败仅日志不阻断会话。开启时若本机有组策略/第三方锁屏接管，
+// 以其为准（产品不引导用户改系统设置）。
+let keep_login_check = CheckButton::with_label(
+    "开启远程协助时保持被控端登录状态（不锁屏、不息屏、不启动屏保；关闭则尊重本机电源策略）",
+);
+keep_login_check.set_active(cfg.keep_display_awake);
+{
+    let app_login = app.clone();
+    keep_login_check.connect_toggled(move |c| {
+        if let Ok(mut cfg) = app_login.config.try_borrow_mut() {
+            cfg.keep_display_awake = c.is_active();
+            if cfg.save().is_err() {
+                logsink::push_ui(LogLevel::Warn, "保存保持登录状态开关失败");
+            } else {
+                logsink::push_ui(
+                    LogLevel::Info,
+                    if c.is_active() {
+                        "已开启保持登录状态：下次开启远程协助时不锁屏/不息屏/不启动屏保"
+                    } else {
+                        "已关闭保持登录状态：被控端按本机电源/屏保策略运行"
+                    },
+                );
+            }
+        }
+    });
+}
+general_box.append(&keep_login_check);
 // 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
 // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
 // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页

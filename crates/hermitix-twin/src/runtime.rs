@@ -664,6 +664,22 @@ impl Runtime {
                     // 重读磁盘。
                     let identity = DeviceIdentity::load_or_create()?;
 
+                    // F-LOGIN-UNLOCK R1 保持登录状态（v0.8 后追加）：
+                    // 被控端开启主机模式 = 进入「无人值守待命」窗口，此窗口内
+                    // 锁屏/熄屏 = 客户端断线后无法找回机器。守卫在此处（accept
+                    // 循环外）持有，覆盖「等待连接」与「推流中」两段——此前
+                    // 常亮只在握手成功后生效，等连接期间照样锁屏掉登录。
+                    // 生命周期 = host 线程（start_host 起、stop 触发 return 后
+                    // Drop 恢复原策略）；SPI/电源 API 失败仅记日志不阻断。
+                    let _keep_session_awake = if Config::load().keep_display_awake {
+                        Some((
+                            hermitix_capture::power::DisplayAwake::start(),
+                            hermitix_capture::power::ScreenSaverOff::start(),
+                        ))
+                    } else {
+                        None
+                    };
+
                     loop {
                         if stop_cap.load(Ordering::Relaxed) {
                             return Ok(());
@@ -755,14 +771,11 @@ impl Runtime {
                             client: client_name.clone(),
                         }));
 
-                        // R5 屏幕常亮：会话期间保持被控端系统/显示器不休眠
-                        // （配置 keep_display_awake 可关，默认开；API 失败仅记
-                        // 日志不阻断会话）。守卫在本会话块尾 Drop 恢复电源策略。
-                        let _display_awake = if Config::load().keep_display_awake {
-                            Some(hermitix_capture::power::DisplayAwake::start())
-                        } else {
-                            None
-                        };
+                        // F-LOGIN-UNLOCK R1 保持登录状态：常亮/屏保守卫已在
+                        // host 线程启动处按 keep_display_awake 持有（覆盖等连接
+                        // 与推流两段），此处不再重复申请——同一线程重复申请
+                        // SetThreadExecutionState 只会刷新执行态标志，但屏保
+                        // 原值会被第二次读到的「已禁用」态覆盖，退出恢复失效。
 
                         // 每会话生命周期：session_stop 只结束本会话线程组；
                         // last_seen 由输入线程随当前对端的认证包刷新（含 keepalive）。
