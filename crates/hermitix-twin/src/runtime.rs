@@ -921,8 +921,9 @@ let input_handle = self.input_handle.clone();
                     raise_thread_priority(ThreadPriority::Media);
                     // 初始连接自动重试（≤3 次，退避 1.5s×次数）：网络抖动容错。
                     // 确定性错误（配对码不一致/参数非法/指纹变更）不重试——重试不会变好。
-                    // 会话建立后（Phase::Watching）不再自动重试：会话中断线重连需要
-                    // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
+                    // 已观看（Phase::Watching）会话断线后自动重连（下方会话循环）：
+                    // 客户端退避重新握手，主机侧 8s 存活判定结束旧会话后回到
+                    // accept 循环免重启接受新握手（v0.2.4 起闭环，全链已实现）。
                     // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
                     // connect_once 内部闭包作用域遮挡。host_port=0 → 协议默认端口。
                     let port = if host_port == 0 { bind_port() } else { host_port };
@@ -3477,6 +3478,35 @@ mod tests {
         assert!(!is_loopback_host("192.168.1.20"));
         assert!(!is_loopback_host("hermitix-host.local"));
         assert!(!is_loopback_host("8.8.8.8"));
+    }
+
+    /// 断线重连退避序列（会话循环重连用）：1s→2s→4s→8s 封顶，防重连风暴。
+    #[test]
+    fn reconnect_backoff_doubles_and_caps_at_eight_seconds() {
+        assert_eq!(reconnect_backoff(1), Duration::from_secs(1));
+        assert_eq!(reconnect_backoff(2), Duration::from_secs(2));
+        assert_eq!(reconnect_backoff(3), Duration::from_secs(4));
+        assert_eq!(reconnect_backoff(4), Duration::from_secs(8));
+        assert_eq!(reconnect_backoff(5), Duration::from_secs(8));
+        assert_eq!(reconnect_backoff(999), Duration::from_secs(8));
+        // 超大 attempt 不 panic（saturating 语义）。
+        assert_eq!(
+            reconnect_backoff(u32::MAX),
+            Duration::from_secs(8)
+        );
+    }
+
+    /// 断线重连的确定性错误分类：配对码/互信撤销/协议/参数/配置不重试
+    /// （重试不会变好）；网络类暂态错误必须可重试（会话循环据 is_permanent_error 分流）。
+    #[test]
+    fn permanent_error_classifies_deterministic_failures_only() {
+        assert!(is_permanent_error(&HermitixError::PinMismatch));
+        assert!(is_permanent_error(&HermitixError::TrustRevoked("撤销".into())));
+        assert!(is_permanent_error(&HermitixError::Protocol("坏包".into())));
+        assert!(is_permanent_error(&HermitixError::InvalidArgument("参数".into())));
+        assert!(is_permanent_error(&HermitixError::Config("配置".into())));
+        // 网络错误 = 暂态：允许退避重连。
+        assert!(!is_permanent_error(&HermitixError::Network("超时".into())));
     }
 
     /// v0.4.0.1 清晰度/卡顿默认值回归：原生流宽（不降采样）+ 30fps + 画质 80。
