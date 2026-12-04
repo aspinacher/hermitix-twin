@@ -421,3 +421,11 @@
 - 内容：协议层 stream=8 主机指令 / stream=9 指令回执双向流（复用会话密钥 input_key/av_key 域，AAD 绑定 session+epoch+stream+seq 防重放）+ hostcmd 执行器（ExitWindowsEx EWX_REBOOT|EWX_FORCE，失败回落 shutdown /r /t 0；先回执后执行）+ 观看页底条 destructive-action 按钮（设置页「允许观看端重启本机」开关默认关、显隐跨页同步）+ MessageDialog 二次确认 + 回执落状态行/日志；断开重连由既有退避链自动承接。
 - 门禁：全 workspace **340 passed / 0 failed**（transport 22/0 含新指令流往返+重放拒绝测试；hostcmd 3 单测）；clippy 零告警。
 - 待真人验收：⑨ **R3 一键重启**——双机互联后：设置页默认关时观看页无重启按钮；开启开关后按钮出现（destructive 红色）；点击弹二次确认（说明强制重启不保存）；确认后主机回执「正在重启」并真实重启；观看端断开后按退避链自动重连成功；主机端拒绝（开关被远端关闭/非 Windows）时观看端显示 Unsupported 提示；会话未建立时点击按钮提示指令通道不可用。
+
+## 追加批次记录（开机自启 R3 后半，2026-12-05，非发布制品）
+
+- 背景：F-LOGIN-UNLOCK §9.3 R3 第二项（用户裁定维持「按需提权」路线）：无人值守场景下被控机重启后自动登录桌面并拉起本应用。与 R1 保持登录状态、一键重启构成无人值守恢复链。
+- 内容：新模块 autostart（schtasks ONSTART 计划任务 /RL HIGHEST + Winlogon AutoAdminLogon 三件套 + DefaultPassword，与系统 netplwiz 同机制）+ 按需提权链（ShellExecuteW runas 拉起自身 --autostart-apply 子命令，GTK 前分流绝不建窗；口令经 tmp 暂存读后即删，不进命令行/config/日志/备份）+ 设置页开关（默认关、真实态以系统为准）+ 口令收集对话框（强告知：注册表可读边界）+ 结果文件轮询（UI 线程零阻塞）。
+- 实测修复：shell_run 只看 spawn 不看退出码的判定缺陷（schtasks /Query 任务不存在也返回 true）——按 status.success() 判定。
+- 门禁：全 workspace **347 passed / 0 failed**（autostart +7 单测）；clippy 零告警。
+- 待真人验收（需真实重启）：⑩ **R3 开机自启**——默认关时无副作用；开启弹 UAC 与口令对话框（含强告知文案）；开启后 schtasks 出现 HermitixTwin-AutoBoot、Winlogon 出现 AutoAdminLogon=1；重启机器自动登录到桌面且应用启动（上次主机模式为开时自动恢复共享）；关闭后清 Winlogon 四项（含口令）与计划任务；UAC 取消时如实提示未开启；口令为空/账号为空时红字拒绝提交。
