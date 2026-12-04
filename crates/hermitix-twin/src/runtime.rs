@@ -4092,6 +4092,17 @@ mod tests {
                 }
             }
             let _ = std::fs::remove_dir_all(&self.path);
+            // 收尾两层空壳：`target/runtime-ui-test-home` 与 `target/`（cargo 把
+            // 测试二进制的 cwd 设在包目录，隔离根因此落在 crates/<pkg>/target/，
+            // 与 workspace 的 target/ 无关，也不在 .gitignore 的 /target/ 范围）。
+            // remove_dir 仅空目录成功——并行用例的在途目录天然保护，互不干扰。
+            let mut shell = self.path.parent().map(std::path::Path::to_path_buf);
+            while let Some(dir) = shell {
+                if std::fs::remove_dir(&dir).is_err() {
+                    break;
+                }
+                shell = dir.parent().map(std::path::Path::to_path_buf);
+            }
         }
     }
 

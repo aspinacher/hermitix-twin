@@ -142,7 +142,14 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.9.3 已上线（Gitee Release id 1407920，当前唯一在线 Release；tag v0.9.3，manifest latest=0.9.3）**：**单实例配置项生效修复 + 发版链加固**（详见《docs/研发实施/交接-单实例配置项失效修复.md》）——
+**v0.9.4 已上线（Gitee Release id 1408304，当前唯一在线 Release；tag v0.9.4，manifest latest=0.9.4）**：**凭证登录「踢出 RDP 占用 + 登录成功」**（详见《docs/研发实施/交接-凭证登录踢出RDP占用.md》）——
+- **把占用控制台的 RDP 会话注销（踢出登录状态）**：口令校验通过后，先 `tscon` 接回被挤走的本机桌面，再对「占着控制台的远程会话（mstsc/RDP）」执行 `WTSLogoffSession` 注销——旧实现只把它挤到断开态（仍登录着、随时可重连），与「踢出」是两回事。安全边界：**绝不注销接管目标、也绝不注销应用自己的会话**（app 跑在被接管的远程会话里时如实告知，不硬踢）；注销失败（非管理员/占用方是别的账号）不阻断，桌面接回仍成功，回执注明「仍为断开态可重连」。
+- **回执必达（超时护栏）**：`tscon` 外部命令改 10 秒超时即 kill——旧实现无超时，异常环境（会话切换中/挂起）若永不返回，主机校验线程挂着不放、回执永不到达，客户端只等到 30s 超时（用户观感「没有回执」）。口令校验全链（LogonUserW → tscon → 注销）现有界。
+- **接管目标裁决强化**：同账号**本地**断开会话优先；**远程断开会话一律不作接管目标**（把它接上控制台与「踢出 RDP」目标相反）。引导卡 RDP/锁屏两态文案同步。
+
+验证：全 workspace **364 passed / 0 failed / 2 ignored**（新增 4 单测：接管计划四路径）、clippy 零告警。制品：`dist/hermitix-twin-v0.9.4-win64-portable.zip`（18,924,358 字节，sha256 `32e03bddbf9103e4aa813b4d5b2f9eee56fcf89bee9d08a0c9aadcddb926831e`）+ `dist/hermitix-twin-v0.9.4-x64.msi`（14,889,624 字节，sha256 `a4161595a5cb3cac536d91017bff7c2a0dc369ff253a38cd95ecbd5590523c33`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {56C4C457-5714-4748-97EE-DCD983C894B8} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.9.4。按「只保留最新版制品」策略，v0.9.3 Release（id 1407920）已移除（tag 保留）。已知限制：注销远程会话需权限（会话归属者/管理员）；app 在被接管的远程会话内时回执如实告知、不硬踢自己（该形态的应用自重启恢复未做，属后续分期）；主机无任何已登录会话时仍引导本机输入口令/开机自启链；**本版未做实机验证**（本机无法安全构造 mstsc 占用现场），真机行为待验收批次 ⑬。
+
+**v0.9.3 已上线（Gitee Release id 1407920，按策略已被 v0.9.4 取代：tag 保留，制品记录见 dist/releases/v0.9.3.md）**：**单实例配置项生效修复 + 发版链加固**（详见《docs/研发实施/交接-单实例配置项失效修复.md》）——
 - **设置页「同时只运行一个实例」开关真正生效**：单实例本是**两层独立防护**（Win32 命名互斥体 + GApplication 唯一语义），旧实现让开关只旁路互斥层、NON_UNIQUE 标志只认调试变量 HT_ALLOW_MULTI（release 构建已编译期剔除）——关掉开关后第二实例仍被 GApplication 经 D-Bus 转交首实例后静默退出，设置页文案「关闭后下次启动可多开」名存实亡。修复：纯函数 `multi_instance_wanted` 作两层防护唯一裁决出口（来源 = 设置页开关[持久化] 或 HT_ALLOW_MULTI=1[仅 debug]）。
 - **真实构件双向实证**（用户实例运行中，隔离数据目录 + 完整合法 config）：开关关闭 → 第二 release 实例真实并行运行（建窗/mDNS 广播/存活；修复前静默 exit 0）；开关开着（默认）→ 互斥层退出并留日志，默认防护零回归。
 - **发版链加固**：`release.sh` prune 旧制品改「尽力而为」——旧 bundle 被运行中实例占用（Windows EBUSY）时留告警跳过、不再中断发版链（v0.9.2 首跑即因此步中断，MSI 段靠 `PUBLISH_FROM=msi` 续跑才收尾；本轮 prune 告警跳过正常闭环）。
