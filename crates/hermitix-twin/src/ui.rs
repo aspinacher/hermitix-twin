@@ -2446,7 +2446,8 @@ fn start_auth_report_countdown(self: &AppRef) {
             } else {
                 *app.auth_wait_until.borrow_mut() = None;
                 app.guide_login_status.set_text(&format!(
-                    "主机 {AUTH_REPORT_TIMEOUT_SECS} 秒未回执——可能主机正忙或回执丢失；\
+                    "主机 {AUTH_REPORT_TIMEOUT_SECS} 秒未回执——可能主机正忙、回执丢失或主机侧日志可见：\
+                     打开主机「设置 → 显示日志区域」看是否有「收到凭证登录请求」；\
                      可点「用上次口令重试」重发（需勾选过记住密码），或「返回主机列表」后重连。"
                 ));
                 app.guide_login_btn.set_sensitive(true);
@@ -3548,15 +3549,26 @@ fn spawn_update_thread(&self) {
                     },
                     &format!("凭证登录结果：{} — {}", report.outcome.label(), report.detail),
                 );
-                if self.page.get() == PAGE_WATCH {
+                // 回执可见性不依赖页判（v0.9.4 报障「没有看到明确的回执显示」
+                // 的收尾）：卡片随 HostState 引导出现后，页面可能已因断线回落，
+                // 旧实现只把结果写进日志 = 用户侧什么都看不到。只要有本次连接的
+                // 引导上下文（guide_state 在），就重弹卡片把结果摆到人眼前。
+                if let Some(state) = *self.guide_state.borrow() {
                     if !self.guide_card.is_visible() {
-                        if let Some(state) = *self.guide_state.borrow() {
-                            self.show_guide_card(state);
-                        }
+                        self.show_guide_card(state);
                     }
-                    // M4-D：重试计数/锁定/授权记录统一走这里（纯状态机 + UI 落位）。
-                    self.on_login_report(&report);
                 }
+                // 观看页：结果同步到观看页统计行（卡片被「知道了」收走后仍有
+                // 一个显眼落点）；主机页仅日志留痕（凭证流程在客户端引导卡内）。
+                if self.page.get() == PAGE_WATCH {
+                    self.watch_stats.set_text(&format!(
+                        "凭证登录{}：{}",
+                        report.outcome.label(),
+                        report.detail
+                    ));
+                }
+                // M4-D：重试计数/锁定/授权记录统一走这里（纯状态机 + UI 落位）。
+                self.on_login_report(&report);
             }
             UiMessage::HostCommandReport(report) => {
                 // R3 一键重启回执（Host 受理后回传 / 主机侧自身留痕）：
