@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.9.0",
-  "min_supported": "0.9.0",
-  "published_at": "2026-12-04T18:13:56+08:00",
+  "latest": "0.9.1",
+  "min_supported": "0.9.1",
+  "published_at": "2026-12-04T18:46:33+08:00",
   "channel": "stable",
-  "notes": "# v0.9.0 发布说明\n\n> **本版内容**：无人值守恢复链与远程可达性双主题——「静态主机」跨网段手工登记（F-DIS-003）、「保持登录状态」（R1）、「一键重启主机」（R3 前半）、「无人值守·开机自启」（R3 后半，计划任务 + Windows 自动登录 + 按需提权）。四项均为产品级可配置功能（默认关或既有行为增强），构成「远程开机不可用场景下的完整恢复链」：开机自启 → 自动登录桌面 → 保持登录不锁屏 → 异常时一键重启远程恢复。\n>\n> 编写日期：2026-12-05　｜　对应提交：`a1836a2`（静态主机 core+UI）、`bbbbb13`（e2e 交接）、`0c8db97`+`60e8b8e`+`7d78da4`（R1 保持登录状态全链）、`ff61773`（R3 一键重启）、`2b95d99`（R3 交接）、`dee8e00`（R3 开机自启）、`d8ada7b`+`36b9622`（文档与日志）\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` **347 passed / 0 failed**；clippy 零告警\n\n## 新功能\n\n### 1. 静态主机（F-DIS-003）\n\n- 补 v0.4.5 起「跨网段主机不再可达」的记录在案需求空白：设置页高级「静态主机」手工登记（地址可带 `:端口`，缺省 48010；可选名称；上限 16 台；即时持久化）。\n- 登记后进入「远程协助他人」下拉（📌 标注），选中即按登记端口连接；与在线发现主机同址时下拉不重复出现。\n- `parse_static_host` 纯函数：IP/域名/IPv6 + 可选端口，非法输入显式报错；旧配置 JSON 缺字段经 serde default 补空列表，零迁移。信任判定恒按长期公钥与地址无关，静态主机与发现主机握手/互信链完全同构。\n\n### 2. 保持登录状态（R1）\n\n- 新增屏保守卫 `ScreenSaverOff`（SPI_SETSCREENSAVEACTIVE=FALSE + 超时拉大双保险，进入读原值、退出恢复原值）。\n- 常亮/屏保守卫生命周期上移到 host 线程启动处——覆盖「等连接」+「推流中」两段，此前仅在握手成功后生效，等连接期间照样锁屏掉登录。\n- 设置页「保持被控端登录状态」开关（暴露既有 keep_display_awake 字段，默认开）；切换即时持久化。\n- 边界（诚实口径）：只压「无操作触发屏保→锁屏」路径；用户主动 Win+L、组策略、第三方锁屏工具不覆盖；SPI 写被企业策略拒绝时仅日志不阻断会话。\n\n### 3. 一键重启主机（R3 前半）\n\n- 协议层新增 stream=8（主机指令）/ stream=9（指令回执）双向流：复用会话密钥（input_key/av_key 域），AAD 绑定 session_id+epoch+stream+seq 防重放，seq 严格递增。\n- 主机执行器：`ExitWindowsEx(EWX_REBOOT|EWX_FORCE)` 失败回落 `shutdown /r /t 0`；**先回执后执行**（重启即进程退出，观看端必须先收到 Accepted）。\n- 观看页底条「重启主机」破坏性按钮（destructive-action，按配置显隐）+ MessageDialog 二次确认；断开重连由既有退避链自动承接。\n- 三重闸：配置开关默认关（`allow_reboot_host`）→ 观看页按钮按开关显隐 → 二次确认对话框。\n\n### 4. 无人值守·开机自启（R3 后半）\n\n- **计划任务开机自启**：`schtasks /SC ONSTART /RL HIGHEST` 注册 `HermitixTwin-AutoBoot`，开机即触发（无需任何人登录）。\n- **Windows 自动登录**：Winlogon `AutoAdminLogon` 三件套 + `DefaultPassword`——与系统 `netplwiz` 完全同机制；开启对话框强告知「口令以注册表 REG_SZ 存放（管理员/同机高权限程序可读，Windows 机制固有约束）」。\n- **按需提权**：应用默认普通用户身份运行；仅在开启/关闭自启时 ShellExecuteW(runas) 拉起自身 `--autostart-apply` 子命令（GTK 初始化前分流，绝不建窗）。UI 线程全程零阻塞（结果文件轮询 1.2s×120 上限）。\n- **口令流动纪律**：经应用目录 tmp 暂存（提权子进程读后即删），不进命令行、config.json、日志、manifest、备份。\n- 关闭自启 = 删计划任务 + 清 Winlogon 四项（含口令值），任一步失败显式报错。\n\n## 底层修复\n\n- **外部命令成败判定**：`shell_run` 首版只看 spawn 是否成功（任务不存在也判真），修复为按退出码判定——本机测试实测发现。\n- **e2e 示例流匹配**：`e2e_closed_loop` 的 stream_kind 标签 match 补齐 Command/CommandResult 新变体。\n\n## 已知限制\n\n- R1 屏保抑制：用户主动 Win+L、组策略计算机不活动限制、第三方锁屏工具不覆盖。\n- 一键重启：非 Windows 主机回执恒 Unsupported；`EWX_FORCE` 会强制关闭应用不保存（确认对话框已明示）。\n- 开机自启：Microsoft 账户机器自动登录可能不生效（系统策略/两步验证），待真人走查后视情况补 UI 提示；开机拉起应用后主机模式是否恢复共享取决于关机前的主机开关状态。\n- 真人走查项沿承：UI 验收清单 ⑦（静态主机）/⑧（R1 保持登录）/⑨（一键重启）/⑩（开机自启，需真实重启）四批 + v0.7.1 七条 + v0.7.0 HDR 五条。\n- F-LOGIN-UNLOCK 锁屏档增强（IDD 虚拟显示 + VHF 代打）依赖 EV 证书采购（RK-05），按既定分期未纳入本版。",
+  "notes": "# v0.9.1 发布说明\n\n> **本版内容**：安全收口——调试开关从正式发布构建中**编译期剔除**。此前 `HT_DUMP_PIN`（配对码落盘）、`HT_PIN_STATIC`（暂停配对码轮换）、`HT_SHOW_LOOPBACK`（本机回环条目）、`HT_ALLOW_MULTI`（多开旁路）四个调试开关虽默认关闭，但代码与字符串常量一直存在于 release 二进制中。本版起经 `cfg(debug_assertions)` 门控，正式构建中上述代码路径与字符串**完全消失**（已做二进制级验证）；调试能力仅保留在 debug 构建供 e2e 脚本使用。\n>\n> 编写日期：2026-12-05　｜　对应提交：`6b926fa`\n>\n> 门禁基线：debug `cargo test --workspace --all-targets -- --test-threads=1` **347 passed / 0 failed**；release-profile twin 单测 **116/0**（被剔除用例正确排除）；clippy 零告警\n\n## 变更明细\n\n- `HT_DUMP_PIN`：`dump_host_pin`/`dump_host_pin_to` 两函数 + 调用点 + 对应单测全部 `cfg(debug_assertions)` 门控——正式构建配对码零落盘路径不存在。\n- `HT_PIN_STATIC`：轮换定时器分双分支，正式构建恒走自动轮换（编译期剔除分支判断）。\n- `HT_SHOW_LOOPBACK`：函数按 profile 分立，正式构建恒 false 内联零开销；回环条目入口整体剔除。\n- `HT_ALLOW_MULTI`：多开旁路正式构建恒 false——单实例防护恒开（旁路仅剩设置页「关闭单实例限制」开关）。\n- `scripts/dual_instance_e2e.ps1`：默认二进制改指 debug 构建（release 已无开关，对 release 运行会因单实例互斥/无回环条目失败）。\n- 保留项（非调试代码）：`HERMITIX_DATA_DIR`（paths 落盘总闸，单测纪律依赖）；`HT_EMBED_RES`（打包构建开关）；`HT_TEST_PORT`（原本即 `cfg(test)` 门控）。\n\n## 已知限制\n\n- 真人走查项沿承：UI 验收清单 ⑦（静态主机）/⑧（保持登录）/⑨（一键重启）/⑩（开机自启）四批 + v0.7.1 七条 + v0.7.0 HDR 五条 + v0.8.0 按键映射五用例。\n- 同机双实例 e2e 必须使用 debug 二进制（脚本已同步）；对正式制品做自动化验证请走双机或真机路径。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.9.0-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.9.0/hermitix-twin-v0.9.0-win64-portable.zip",
-      "sha256": "9bd0da501a2981bb28f671a6db91e299e1e80f3121e478a488ee346bac6bd9e3",
-      "size_bytes": 18915917
+      "name": "hermitix-twin-v0.9.1-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.9.1/hermitix-twin-v0.9.1-win64-portable.zip",
+      "sha256": "0e8e8d3403b8b4631c3e5c36d001eb41e662865897c31d0e9fcef57174cfad06",
+      "size_bytes": 18915522
     }
   ]
 }
