@@ -68,15 +68,21 @@ fn main() -> glib::ExitCode {
     // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。
     // 必须先于 UI 构建——构建期 tr! 即按当前语言设初值。
     i18n::init(&config.language);
+    // 双开契约（测试开关）：仅设 HT_ALLOW_MULTI=1 不够——自研互斥体（single_instance）
+    // 与 GApplication 单实例语义是两层独立防护。GApplication 默认非 NON_UNIQUE：
+    // 同 application_id 的第二实例经 D-Bus 把 activate 转交给首实例后即退出
+    // （实测第二实例窗口都建不出来，进程秒退）。NON_UNIQUE 下每个实例都是
+    // 独立 GApplication，各自 activate → 各自建窗，多开才真正成立。
     let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");
     if config.single_instance && !allow_multi && single_instance::another_instance_running() {
         tracing::info!("单实例：检测到已在运行的实例，本进程退出（HT_ALLOW_MULTI=1 或设置页可关闭此行为）");
         return glib::ExitCode::SUCCESS;
     }
-
-    let app = Application::builder()
-        .application_id("dev.hermitix.twin")
-        .build();
+    let mut app_builder = Application::builder().application_id("dev.hermitix.twin");
+    if allow_multi {
+        app_builder = app_builder.flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    }
+    let app = app_builder.build();
     let config_slot: RefCell<Option<Config>> = RefCell::new(Some(config));
     app.connect_activate(move |app| {
         // 单窗口守卫：GApplication 二次 activate（远程启动/快速双击）时，
