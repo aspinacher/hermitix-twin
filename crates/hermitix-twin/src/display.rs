@@ -104,7 +104,9 @@ pub fn current_display_report() -> DisplayReport {
 }
 
 // 枚举活动显示器（EnumDisplayMonitors + GetMonitorInfoW）。
-// 回调不可捕获环境：用 thread_local 暂存，主线程调用场景安全。
+// 回调在调用线程同步执行、不产生新线程：用 thread_local 暂存 sink，天然
+// 线程安全（主机输入分发线程调用也成立）；调用前 clear、取数后 drain，
+// 同一线程内不会跨调用残留。
 #[cfg(windows)]
 thread_local! {
     static MONITOR_SINK: std::cell::RefCell<Vec<DisplayInfo>> = const { std::cell::RefCell::new(Vec::new()) };

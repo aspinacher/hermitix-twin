@@ -1229,7 +1229,13 @@ let input_handle = self.input_handle.clone();
                             }
                         };
                         let result = match connect_result {
-                            Ok(v) => v,
+                            Ok(v) => {
+                                // 重连成功即复位退避序列：下一次断线从 1s 重新起算，
+                                // 不继承上次重连的退避进度（否则长期会话后每次断线
+                                // 都顶格 8s 起步，恢复体验差）。
+                                reconnect_attempt = 0;
+                                v
+                            }
                             Err(e) => {
                                 if stop.load(Ordering::Relaxed) {
                                     return;
