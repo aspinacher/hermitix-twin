@@ -22,6 +22,7 @@ mod tray;
 mod ui;
 mod updater;
 mod winsession;
+mod autostart;
 
 use gtk4::prelude::*;
 use gtk4::{glib, Application};
@@ -32,6 +33,18 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
 
 fn main() -> glib::ExitCode {
+    // R3 开机自启提权子命令：必须在 GTK/单实例/日志初始化之前分流——提权的是
+    // 本 exe 的 `--autostart-apply <mode> <pw-path> [account] [domain]`，
+    // 干完活即退出（绝不建窗，避免出现第二个 UI 实例）。
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() >= 4 && argv[1] == "--autostart-apply" {
+        let mode = argv[2].clone();
+        let pw_path = argv[3].clone();
+        let account = argv.get(4).cloned().unwrap_or_default();
+        let domain = argv.get(5).cloned().unwrap_or_default();
+        std::process::exit(autostart::run_apply_command(&mode, &pw_path, &account, &domain));
+    }
+
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。
     // 两层共用同一 EnvFilter；面板消费与 RUST_LOG 过滤一致的行。
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()

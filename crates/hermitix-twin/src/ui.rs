@@ -27,6 +27,7 @@
 //! 不是外部进程；本文件只是其 UI 接线。
 
 use crate::i18n::{self, Lang};
+use crate::autostart;
 use crate::logsink::{self, LogLevel};
 use crate::runtime::{FailKind, Phase, Runtime, UiMessage, VideoSettings, classify_failure_public};
 use crate::theme;
@@ -2681,6 +2682,222 @@ fn start_auth_report_countdown(self: &AppRef) {
             None => {
                 self.watch_stats.set_text("会话未建立，主机指令通道不可用。");
             }
+        }
+    }
+
+    /// R3 开机自启：收集口令（强告知）→ 暂存 → 提权拉起自身 apply 子命令
+    /// → 轮询结果文件。UI 线程全程不阻塞（UAC 期间用户可继续操作）。
+    fn enable_boot_start(self: &AppRef) {
+        let dialog = gtk4::Window::builder()
+            .modal(true)
+            .title(tr!("bootstart.dialog.title"))
+            .default_width(460)
+            .build();
+        if let Some(root) = self
+            .stack
+            .root()
+            .and_then(|o| o.downcast::<gtk4::ApplicationWindow>().ok())
+        {
+            dialog.set_transient_for(Some(&root));
+        }
+        let box_ = Box::new(Orientation::Vertical, 10);
+        box_.set_margin_start(18);
+        box_.set_margin_end(18);
+        box_.set_margin_top(16);
+        box_.set_margin_bottom(18);
+
+        // 强告知：口令会写入系统自动登录注册表（与系统 netplwiz 机制同级），
+        // 管理员或同机高权限程序可读。确认后才进入口令输入。
+        let notice = Label::new(Some(&tr!("bootstart.password.notice")));
+        notice.set_wrap(true);
+        notice.set_xalign(0.0);
+        notice.set_css_classes(&["dim-label"]);
+        box_.append(&notice);
+
+        // 账号/域/口令表单（账号/域按当前会话预填）。
+        let form = Box::new(Orientation::Vertical, 6);
+        let user_row = Box::new(Orientation::Horizontal, 8);
+        let user_entry = Entry::new();
+        user_entry.set_text(&autostart::current_account());
+        user_entry.set_placeholder_text(Some(&tr!("bootstart.username")));
+        user_row.append(&Label::new(Some(&tr!("bootstart.username"))));
+        user_row.append(&user_entry);
+        let domain_row = Box::new(Orientation::Horizontal, 8);
+        let domain_entry = Entry::new();
+        domain_entry.set_text(&autostart::current_domain());
+        domain_row.append(&Label::new(Some(&tr!("bootstart.domain"))));
+        domain_row.append(&domain_entry);
+        form.append(&user_row);
+        form.append(&domain_row);
+        box_.append(&form);
+
+        let pass_entry = gtk4::PasswordEntry::new();
+        pass_entry.set_show_peek_icon(true);
+        pass_entry.set_placeholder_text(Some(&tr!("bootstart.password")));
+        box_.append(&pass_entry);
+
+        let err = Label::new(None);
+        err.set_wrap(true);
+        err.set_xalign(0.0);
+        err.add_css_class("error");
+        box_.append(&err);
+
+        let btn_row = Box::new(Orientation::Horizontal, 8);
+        btn_row.set_halign(Align::End);
+        let cancel = Button::with_label(&tr!("reboot.confirm.cancel"));
+        let confirm = Button::with_label(&tr!("bootstart.enable"));
+        confirm.add_css_class("suggested-action");
+        btn_row.append(&cancel);
+        btn_row.append(&confirm);
+        box_.append(&btn_row);
+        dialog.set_child(Some(&box_));
+
+        {
+            let dialog_c = dialog.clone();
+            cancel.connect_clicked(move |_| dialog_c.destroy());
+        }
+        {
+            let dialog_state = dialog.clone();
+            let err = err.clone();
+            let user_entry = user_entry.clone();
+            let domain_entry = domain_entry.clone();
+            let app_w = self.clone();
+            confirm.connect_clicked(move |_| {
+                let account = user_entry.text().trim().to_string();
+                let domain = domain_entry.text().trim().to_string();
+                let password = pass_entry.text().to_string();
+                if account.is_empty() || password.is_empty() {
+                    err.set_text(&tr!("bootstart.empty_fields"));
+                    return;
+                }
+                if dialog_state.is_sensitive() {
+                    dialog_state.set_sensitive(false);
+                }
+                app_w.boot_start_enable_flow(&account, &domain, &password, &err);
+                // 关窗与结果轮询并行（提权窗口在后台干活）。
+                dialog_state.destroy();
+            });
+        }
+        dialog.show();
+    }
+
+    /// 开机自启开启流程：暂存口令 → 提权子命令 → 结果轮询（120s 上限）。
+    /// 口令 String 在本函数入口即被消费（暂存后原值不再引用）。
+    fn boot_start_enable_flow(
+        self: &AppRef,
+        account: &str,
+        domain: &str,
+        password: &str,
+        err: &Label,
+    ) {
+        let staged = match autostart::stage_password(password) {
+            Ok(p) => p,
+            Err(e) => {
+                self.show_boot_start_error(&e);
+                err.set_text(&e.user_message);
+                return;
+            }
+        };
+        // 口令已暂存到磁盘：本堆上的明文 String 自此不再被引用（参数按值传入，
+        // 调用方在传参后无副本留存）。
+        let param = format!(
+            "--autostart-apply enable \"{}\" \"{}\" \"{}\"",
+            staged.display(),
+            account,
+            domain
+        );
+        if let Err(e) = autostart::elevate_apply(&param) {
+            // UAC 被取消/系统拒绝：清理暂存文件，如实告知。
+            let _ = std::fs::remove_file(&staged);
+            err.set_text(&e.user_message);
+            logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{}", e.user_message));
+            return;
+        }
+        logsink::push_ui(LogLevel::Info, "开机自启：已发起管理员授权，等待结果…");
+        self.poll_boot_start_result(err, 0);
+    }
+
+    /// 轮询提权子命令结果（1.2s 间隔，120 次 = 144s 上限后超时收尾）。
+    fn poll_boot_start_result(self: &AppRef, err: &Label, attempt: u32) {
+        const MAX_ATTEMPTS: u32 = 120;
+        if attempt > MAX_ATTEMPTS {
+            self.show_boot_start_error(&autostart::BootStartError::new(
+                "开机自启执行超时（管理员授权窗口未响应）——可重新尝试",
+            ));
+            err.set_text("开机自启执行超时，请重新尝试");
+            autostart::clear_apply_result();
+            return;
+        }
+        match autostart::read_apply_result() {
+            Some(outcome) => {
+                autostart::clear_apply_result();
+                if let Some(msg) = outcome.strip_prefix("ERR:") {
+                    err.set_text(msg);
+                    logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{msg}"));
+                } else {
+                    logsink::push_ui(
+                        LogLevel::Info,
+                        "开机自启已开启：开机计划任务 + Windows 自动登录均已生效",
+                    );
+                    self.reflect_boot_start_switch(true);
+                }
+            }
+            None => {
+                let err_c = err.clone();
+                let app_c = self.clone();
+                glib::timeout_add_local(Duration::from_millis(1200), move || {
+                    if err_c.root().is_some() {
+                        app_c.poll_boot_start_result(&err_c, attempt + 1);
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
+        }
+    }
+
+    /// 关闭开机自启：清 Winlogon 四项 + 删计划任务（同样走提权子命令）。
+    fn disable_boot_start(self: &AppRef) {
+        let dialog = gtk4::MessageDialog::builder()
+            .modal(true)
+            .message_type(gtk4::MessageType::Warning)
+            .title(tr!("bootstart.disable.title"))
+            .text(tr!("bootstart.disable.message"))
+            .transient_for(&self.win)
+            .buttons(gtk4::ButtonsType::OkCancel)
+            .build();
+        let app_w = self.clone();
+        dialog.connect_response(move |d, resp| {
+            d.destroy();
+            if resp == gtk4::ResponseType::Ok {
+                if let Err(e) = autostart::elevate_apply("--autostart-apply disable") {
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        &format!("关闭开机自启失败：{}", e.user_message),
+                    );
+                    return;
+                }
+                logsink::push_ui(LogLevel::Info, "开机自启：已发起管理员授权，等待结果…");
+                app_w.poll_boot_start_result(&Label::new(None), 0);
+            }
+        });
+        dialog.show();
+    }
+
+    /// 提权子命令返回的错误统一播报（状态行 + 日志）。
+    fn show_boot_start_error(&self, e: &autostart::BootStartError) {
+        logsink::push_ui(LogLevel::Warn, &format!("开机自启失败：{}", e.user_message));
+    }
+
+    /// 开关状态同步：设置页开关勾选状态随系统实际状态翻转（开启成功=true，
+    /// 关闭成功=false）。通过递归子树遍历找到命名控件（设置页构建时已
+    /// set_widget_name("boot_start_check")），无需把控件挂进 App 字段。
+    fn reflect_boot_start_switch(&self, active: bool) {
+        if let Some(page) = self
+            .stack
+            .child_by_name(PAGE_SET)
+            .and_then(|c| c.downcast::<gtk4::Box>().ok())
+        {
+            walk_set_boot_check(page.upcast_ref::<gtk4::Widget>(), active);
         }
     }
 
@@ -6268,6 +6485,36 @@ reboot_check.set_active(cfg.allow_reboot_host);
     });
 }
 general_box.append(&reboot_check);
+// R3 无人值守·开机自启（可配置选项，默认关）：开启后开机计划任务 + Windows
+// 自动登录（需一次管理员授权；开启前强告知口令存放边界）。配置字段
+// auto_boot_start 只存用户意愿，真实状态以 schtasks/Winlogon 为准。
+let boot_status = autostart::status();
+let boot_start_check = CheckButton::with_label(
+    "无人值守：开机后自动登录本机并启动本程序（开启需管理员授权，会要求输入开机口令）",
+);
+boot_start_check.set_widget_name("boot_start_check");
+boot_start_check.set_active(app.config.borrow().auto_boot_start || boot_status.auto_logon_ready);
+{
+    let app_boot = app.clone();
+    let boot_start_check_c = boot_start_check.clone();
+    boot_start_check.connect_toggled(move |c| {
+        if !c.is_sensitive() {
+            return; // 结果回写中，忽略程序态翻转
+        }
+        let active = c.is_active();
+        let app_boot_c = app_boot.clone();
+        if active {
+            // 开启：走口令收集 → 提权流程（结果轮询成功后 reflect 翻转）。
+            app_boot_c.enable_boot_start();
+        } else {
+            // 关闭：清 Winlogon + 删计划任务（同样提权，成功后才翻转配置）。
+            app_boot_c.disable_boot_start();
+        }
+        // 真实态以系统为准，UI 勾选暂由结果回写（reflect_boot_start_switch）。
+        let _ = boot_start_check_c;
+    });
+}
+general_box.append(&boot_start_check);
 // 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
 // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
 // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
@@ -6812,6 +7059,24 @@ let known_newer = app
 /// 诊断弹窗（P5 / 愿景条目 2 的 MVP 版）：
 /// 自检版本/本机 IP/端口占用/防火墙规则/mDNS，并提供「一键放行防火墙」。
 /// 防火墙规则查询：本应用是否已有按程序路径的放行规则（netsh 查询无需管理员）。
+/// 递归子树设置 CheckButton 活动态（开机自启结果回写用）。
+/// 只改命名控件，不改其他开关；控件未构建（页未打开）时静默。
+fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
+    if widget.widget_name() == "boot_start_check" {
+        if let Some(cb) = widget.downcast_ref::<CheckButton>() {
+            if cb.is_active() != active {
+                cb.set_active(active);
+            }
+            return;
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        walk_set_boot_check(&c, active);
+        child = c.next_sibling();
+    }
+}
+
 fn firewall_rule_present(exe: &str) -> bool {
     std::process::Command::new("netsh")
         .args([

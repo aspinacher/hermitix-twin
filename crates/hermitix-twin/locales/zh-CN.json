@@ -51,5 +51,14 @@
   "chk.remember": "记住密码",
   "set.language": "界面语言",
   "set.language_hint": "切换立即生效；部分动态文案（状态/错误消息）重启后完全生效。",
-  "test.only_zh": "仅中文词条"
+  "test.only_zh": "仅中文词条",
+  "bootstart.username": "登录账号",
+  "bootstart.domain": "域/计算机名",
+  "bootstart.password": "开机口令",
+  "bootstart.password.notice": "开启后：开机自动登录本机并启动本程序。口令将写入系统自动登录注册表（与系统 netplwiz 同一机制；管理员或同机高权限程序可读。本应用不会把口令写进自己的配置、日志或备份）。本机账户的域请填计算机名。",
+  "bootstart.dialog.title": "开启无人值守·开机自启",
+  "bootstart.enable": "开启",
+  "bootstart.empty_fields": "请填写账号与开机口令",
+  "bootstart.disable.title": "关闭开机自启",
+  "bootstart.disable.message": "确定关闭开机自启吗？将清除开机计划任务与 Windows 自动登录设置（含已存口令）。"
 }

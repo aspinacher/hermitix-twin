@@ -50,5 +50,14 @@
   "chk.play_audio": "Play host audio",
   "chk.remember": "Remember password",
   "set.language": "Language",
-  "set.language_hint": "Applies instantly; some dynamic messages take effect after restart."
+  "set.language_hint": "Applies instantly; some dynamic messages take effect after restart.",
+  "bootstart.username": "Account",
+  "bootstart.domain": "Domain / computer",
+  "bootstart.password": "Boot password",
+  "bootstart.password.notice": "When enabled: Windows auto-signs-in at boot and this app starts. The password is written to the system auto-logon registry (same mechanism as netplwiz; readable by admins or high-privilege processes on this machine. This app never writes the password to its own config, logs or backups). For a local account, enter the computer name as domain.",
+  "bootstart.dialog.title": "Enable unattended boot start",
+  "bootstart.enable": "Enable",
+  "bootstart.empty_fields": "Account and boot password are required",
+  "bootstart.disable.title": "Disable boot start",
+  "bootstart.disable.message": "Disable unattended boot start? This removes the boot scheduled task and Windows auto-logon (including the stored password)."
 }
