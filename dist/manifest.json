@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.9.3",
-  "min_supported": "0.9.3",
-  "published_at": "2026-12-04T22:00:39+08:00",
+  "latest": "0.9.4",
+  "min_supported": "0.9.4",
+  "published_at": "2026-12-04T23:17:51+08:00",
   "channel": "stable",
-  "notes": "# v0.9.3 发布说明\n\n> **本版内容**：用户实机报障修复——「单实例的配置项失效了」。设置页「同时只运行一个实例」开关关掉后，第二次启动依然无法多开（release 构建下第二实例静默退出、窗口都不出现）。纯修复版：协议、线格式、配置结构零变更，v0.9.2 制品可直接覆盖升级。\n>\n> 编写日期：2026-12-05　｜　对应提交：见 `git log`（v0.9.3 提交链）\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` **360 passed / 0 failed / 2 ignored**；clippy 零告警\n\n## 修复\n\n### 设置页「单实例」开关真正生效（两层防护统一裁决）\n\n- **根因**：单实例是**两层独立防护**——Win32 命名互斥体（single_instance）+ GApplication 唯一语义（同 application_id 的第二实例经 D-Bus 把 activate 转交首实例后退出）。旧实现让设置页开关只旁路互斥层，而 GApplication 的 NON_UNIQUE 标志只认调试环境变量 HT_ALLOW_MULTI（该变量在 release 构建被编译期剔除，v0.9.1 安全收口）——release 构建里关掉开关只拆了第一层，第二层照旧吞掉第二实例。设置页文案「关闭后下次启动可多开」自 v0.3.x 起名存实亡。\n- **修复**：纯函数 multi_instance_wanted 作为两层防护的唯一裁决出口（true = 两层全旁路 = 真正多开；来源 = 设置页开关[持久化] 或 HT_ALLOW_MULTI=1[仅 debug]）。互斥层条件与 NON_UNIQUE 标志条件共用同一裁决。\n- **实证**（用户实例运行中，隔离数据目录 + 完整合法 config，重建 release 构件双向验证）：开关关闭 → 第二实例真实并行运行（窗口建立、mDNS 广播、进程存活；修复前静默 exit 0）；开关开着（默认）→ 第二实例经互斥层退出并留日志，默认防护零回归。\n\n## 质量\n\n- 新增单测 3 个（开关关闭两层全旁路 / 默认两层全生效 / 调试变量旁路）。\n- 交接文档：`docs/研发实施/交接-单实例配置项失效修复.md`；UI 验收清单追加批次 ⑫（待真人走查）。\n\n## 升级注意\n\n- 从 v0.9.2 升级：零迁移；开关语义不变（下次启动生效），仅接线修正。关闭开关后重启即可多开；重新打开并重启后恢复单实例。",
+  "notes": "# v0.9.4 发布说明\n\n> **本版内容**：凭证登录「踢出 RDP 占用 + 登录成功」——用户复测 v0.9.2 后反馈「登录还是不行，我要的是可以把 rdp 登录踢出登录状态，并且当前登录能够登录成功」。纯修复版：协议、线格式、配置结构零变更，v0.9.3 制品可直接覆盖升级。\n>\n> 编写日期：2026-12-05　｜　对应提交：见 `git log`（v0.9.4 提交链）\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` **364 passed / 0 failed / 2 ignored**；clippy 零告警\n\n## 修复\n\n### 1. 把占用控制台的 RDP 会话**注销**（踢出登录状态），不再是「断开」\n\n- **根因**：上版的 `tscon <target> /dest:console` 只把原控制台持有者挤到**断开态**——它仍登录着、mstsc 随时可重连，与「踢出登录状态」是两回事。\n- **修复**：口令校验通过后，对「占着控制台且是远程会话（mstsc/RDP，WTSIsRemoteSession 判定）」执行 `WTSLogoffSession` 注销（bWait=false：立即返回、系统侧强制结束该会话进程）。用户要的「踢出」就是这个语义。\n- **顺序与安全边界**：先 `tscon` 接回（控制台上始终有会话），再注销被挤走的远程占用方；**绝不注销接管目标，也绝不注销应用自己的会话**（app 若就跑在被接管的远程会话里，注销它=注销自己——那种形态回执如实告知，不硬踢）；注销失败（非管理员/权限不足）不阻断，桌面接回仍成功，回执注明「仍为断开态可重连」。\n\n### 2. 回执必达——外部命令超时护栏\n\n- **根因（「没有看到明确的回执显示」的可能路径之一）**：`tscon` 外部命令无超时——会话切换中/挂起等异常环境下若永不返回，主机校验线程挂着不放，回执永不到达，客户端只能等 30 秒超时提示。\n- **修复**：`tscon` 改 `run_command_with_timeout`（10 秒超时即 kill，按失败如实回报）；`WTSLogoffSession` bWait=false 无挂起风险。口令校验全链（LogonUserW → tscon → 注销）现在**有界**，回执必然到达或超时可见。\n\n### 3. 接管目标裁决强化 + 引导卡文案\n\n- `pick_reattach_target`：同账号**本地**断开会话优先（本进程优先）；**远程断开会话一律不作接管目标**（把它接上控制台与「踢出 RDP」目标相反）。\n- 引导卡 RDP/锁屏两态步骤文案同步：「发送凭证登录」= 校验通过后注销占用控制台的远程会话（踢出登录状态）+ 接回本机桌面。\n\n## 质量\n\n- 新增单测 4 个（`plan_console_takeover` 四路径）；winsession 16/16。\n- 交接文档：`docs/研发实施/交接-凭证登录踢出RDP占用.md`；UI 验收清单追加批次 ⑬（**决定性真人验收项**）。\n\n## 升级注意\n\n- 从 v0.9.3 升级：零迁移；仅主机侧凭证登录的执行语义增强（注销替代裸断开 + 超时护栏）。\n- 踢出远程会话是**该会话进程被强制结束**（无保存提示）——由主机账号口令的持有者发起，语义即「接管」；若主机以非管理员身份运行且占用方是别的账号，注销会失败并如实回报（退化为断开）。\n- 未做实机验证：本机无法安全构造 mstsc 占用现场（自 RDP 本机会把当前控制台会话挤断，具破坏性），真机行为待双机复测 ⑬。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.9.3-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.9.3/hermitix-twin-v0.9.3-win64-portable.zip",
-      "sha256": "0fe290e75ce18c7cd7dad381aa23a3c4c3e88299073af73450e2c51b9f351104",
-      "size_bytes": 18913936
+      "name": "hermitix-twin-v0.9.4-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.9.4/hermitix-twin-v0.9.4-win64-portable.zip",
+      "sha256": "32e03bddbf9103e4aa813b4d5b2f9eee56fcf89bee9d08a0c9aadcddb926831e",
+      "size_bytes": 18924358
     }
   ]
 }
