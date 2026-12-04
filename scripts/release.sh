@@ -280,7 +280,14 @@ prune_dist_artifacts() {
   for dir in dist/hermitix-twin-*-win64; do
     [[ -d $dir ]] || continue
     if [[ $dir != "dist/hermitix-twin-$VERSION-win64" ]]; then
-      rm -rf "$dir"; removed=$((removed+1))
+      # 尽力而为：旧 bundle 被运行中的实例占用（Windows EBUSY）时不得阻断
+      # 发版链——v0.9.2 首跑即因此步中断，MSI 段靠 PUBLISH_FROM=msi 续跑才
+      # 收尾。清理失败留告警，由实例退出后的下一轮 prune 或手工清理承接。
+      if rm -rf "$dir" 2>/dev/null; then
+        removed=$((removed+1))
+      else
+        warn "旧 bundle 清理跳过（$dir 被占用中——有实例正在运行？保留待后续清理）"
+      fi
     fi
   done
   # 根一级的 zip/MSI/wixpdb：只清非当前版本（manifest/releases/ 由上一循环与
@@ -292,7 +299,11 @@ prune_dist_artifacts() {
     case "$(basename "$f")" in
       *"-v$VERSION-"*) continue ;;  # 当前版本制品保留
     esac
-    rm -f "$f"; removed=$((removed+1))
+    if rm -f "$f" 2>/dev/null; then
+      removed=$((removed+1))
+    else
+      warn "旧制品清理跳过（$f 被占用中）"
+    fi
   done
   if (( removed > 0 )); then
     log "旧制品清理：删除 $removed 项（保留 $TAG 与 manifest/releases/archive/）"
