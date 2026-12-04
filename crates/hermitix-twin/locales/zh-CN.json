@@ -17,6 +17,7 @@
   "sec.video": "主机推流（视频）",
   "sec.watch": "观看（客户端）",
   "sec.general": "常规",
+  "sec.static": "静态主机（跨网段）",
   "sec.auth": "登录授权记录",
   "sec.about": "应用与关于",
   "btn.connect": "连接",

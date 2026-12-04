@@ -10,6 +10,26 @@ use std::path::PathBuf;
 /// 授权记录数量上限（M4-D）：防配置无限膨胀，超出丢弃最旧一条。
 pub const AUTH_TRUSTED_MAX: usize = 16;
 
+/// 静态主机（F-DIS-003）数量上限：防配置无限膨胀；跨网段手工维护场景
+/// 十几台已远超实际需要。超出后新添加被拒绝并报错（不静默丢弃旧条目——
+/// 与授权记录「丢最旧」不同，静态主机是用户显式录入的数据）。
+pub const STATIC_HOSTS_MAX: usize = 16;
+
+/// 静态主机（F-DIS-003，v0.8.x）：用户在设置页手工登记的跨网段主机。
+/// mDNS 发现不可用（不同子网 / AP 隔离 / 对端经 Tailscale 等隧道接入）
+/// 时的兜底连接入口——自动发现仍是第一路径，本表只增补不替代。
+/// 地址不区分发现来源直接进「远程协助他人」下拉，握手与互信链路
+/// 与发现主机完全同构（信任判定恒按长期公钥，与地址无关）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticHost {
+    /// 展示名称（添加时缺省 = 地址本身）。
+    pub name: String,
+    /// 主机地址（IP 或域名，不含端口）。
+    pub addr: String,
+    /// 握手端口（1–65535；添加时缺省 = 协议默认端口 48010）。
+    pub port: u16,
+}
+
 /// 主机视频采集后端。GPU 失败时运行时始终可回退 CPU 主动抓屏。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -222,6 +242,10 @@ pub struct Config {
     /// 应用目录 `locales/{code}.json` 存在时按键覆盖（社区翻译入口）。
     #[serde(default = "default_language")]
     pub language: String,
+    /// 静态主机（F-DIS-003）：设置页手工登记的跨网段主机列表。
+    /// 旧配置 JSON 缺字段经 serde default 补空列表，无需迁移。
+    #[serde(default)]
+    pub static_hosts: Vec<StaticHost>,
 }
 
 /// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
@@ -326,6 +350,55 @@ fn default_language() -> String {
     "zh-CN".into()
 }
 
+/// 静态主机输入解析（F-DIS-003 纯函数，单测覆盖）：设置页「地址」输入框
+/// 唯一入口。接受 `IP` / `IP:端口` / `域名` / `域名:端口`；端口缺省 =
+/// 协议默认端口（[`crate::consts::DEFAULT_PORT`]），范围 1–65535。
+/// 名称缺省 = 地址本身（用户改名走设置页列表，不做强制填写）。
+/// 非法输入返回可读错误文案（设置页红字直出），不做静默纠正。
+pub fn parse_static_host(input: &str) -> Result<StaticHost> {
+    use crate::HermitixError;
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(HermitixError::Config("地址不能为空".into()));
+    }
+    // 拆 host:port。仅按最后一个冒号拆（容忍 IPv6 字面量写法中端口前的冒号；
+    // 无端口 IPv6 裸地址不含冒号歧义时整体作为主机名处理）。
+    let (addr_part, port) = match input.rsplit_once(':') {
+        Some((a, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            let port: u16 = p.parse().map_err(|_| {
+                HermitixError::Config(format!("端口「{p}」超出 1–65535 范围"))
+            })?;
+            if port == 0 {
+                return Err(HermitixError::Config("端口不能为 0".into()));
+            }
+            (a, port)
+        }
+        // 无端口段（或冒号后含非数字 → 整体视为主机名，交给字符校验裁决）
+        _ => (input, crate::consts::DEFAULT_PORT),
+    };
+    let addr = addr_part.trim();
+    if addr.is_empty() {
+        return Err(HermitixError::Config("地址不能为空".into()));
+    }
+    // 地址字符校验：字母/数字/点/冒号/连字符 + IPv6 方括号（覆盖
+    // IPv4/IPv6/域名）。方括号保留在 addr 内——拼回 "{addr}:{port}" 即
+    // Rust ToSocketAddrs 可解析的 IPv6 套接字地址。空格、斜杠、路径、
+    // 用户信息等一律拒绝——这里不是 URL 解析器。
+    if !addr
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'-' | b'[' | b']'))
+    {
+        return Err(HermitixError::Config(format!(
+            "地址「{addr}」含非法字符——只支持 IP 或域名（可带 :端口）"
+        )));
+    }
+    Ok(StaticHost {
+        name: addr.to_string(),
+        addr: addr.to_string(),
+        port,
+    })
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -366,6 +439,7 @@ impl Default for Config {
             video_decoder: VideoDecoderChoice::Auto,
             screen_mode: ScreenMode::PrimaryOnly,
             language: default_language(),
+            static_hosts: Vec::new(),
         }
     }
 }
@@ -440,6 +514,43 @@ impl Config {
     /// 清除全部授权记录（设置页「清除全部授权记录」；不含口令，仅作状态重置）。
     pub fn clear_trusted_auth(&mut self) {
         self.trusted_auth.clear();
+    }
+
+    /// 添加静态主机（F-DIS-003）：按 addr:port 去重（重复添加刷新名称），
+    /// 超出 [`STATIC_HOSTS_MAX`] 拒绝并报错（用户显式录入的数据不静默丢弃）。
+    pub fn add_static_host(&mut self, host: StaticHost) -> Result<()> {
+        if self.static_hosts.len() >= STATIC_HOSTS_MAX {
+            return Err(crate::HermitixError::Config(format!(
+                "静态主机数量已达上限 {STATIC_HOSTS_MAX} 台，请先删除不再使用的条目"
+            )));
+        }
+        match self
+            .static_hosts
+            .iter_mut()
+            .find(|h| h.addr == host.addr && h.port == host.port)
+        {
+            Some(existing) => {
+                existing.name = host.name;
+                Ok(())
+            }
+            None => {
+                self.static_hosts.push(host);
+                Ok(())
+            }
+        }
+    }
+
+    /// 删除静态主机（按 addr:port 定位）；未命中静默返回（幂等删除）。
+    pub fn remove_static_host(&mut self, addr: &str, port: u16) {
+        self.static_hosts
+            .retain(|h| !(h.addr == addr && h.port == port));
+    }
+
+    /// 查找静态主机（addr:port 定位；下拉选中回查用）。
+    pub fn static_host_for(&self, addr: &str, port: u16) -> Option<&StaticHost> {
+        self.static_hosts
+            .iter()
+            .find(|h| h.addr == addr && h.port == port)
     }
 }
 
@@ -715,5 +826,114 @@ mod tests {
         let cfg = Config { language: "en".into(), ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.language, "en");
+    }
+
+    #[test]
+    fn static_hosts_roundtrip_and_legacy_default_empty() {
+        // F-DIS-003：默认空列表；旧配置 JSON 缺字段 → serde 缺省空。
+        assert!(Config::default().static_hosts.is_empty());
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert!(decoded.static_hosts.is_empty());
+        // 显式条目 roundtrip 保持（设置页静态主机列表数据源）。
+        let cfg = Config {
+            static_hosts: vec![StaticHost {
+                name: "书房主机".into(),
+                addr: "10.8.0.2".into(),
+                port: 48010,
+            }],
+            ..Default::default()
+        };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.static_hosts.len(), 1);
+        assert_eq!(decoded.static_hosts[0].name, "书房主机");
+        assert_eq!(decoded.static_hosts[0].addr, "10.8.0.2");
+        assert_eq!(decoded.static_hosts[0].port, 48010);
+    }
+
+    #[test]
+    fn parse_static_host_accepts_ip_domain_with_optional_port() {
+        use crate::consts::DEFAULT_PORT;
+        // 裸 IPv4：端口缺省 = 协议默认端口，名称 = 地址本身。
+        let h = parse_static_host("10.8.0.2").unwrap();
+        assert_eq!(h.addr, "10.8.0.2");
+        assert_eq!(h.port, DEFAULT_PORT);
+        assert_eq!(h.name, "10.8.0.2");
+        // IPv4 + 自定义端口。
+        let h = parse_static_host(" 192.168.31.7:5900 ").unwrap();
+        assert_eq!(h.addr, "192.168.31.7");
+        assert_eq!(h.port, 5900);
+        // 域名（Tailscale/WireGuard 主机名场景）+ 端口。
+        let h = parse_static_host("host.tailnet.ts.net:48010").unwrap();
+        assert_eq!(h.addr, "host.tailnet.ts.net");
+        assert_eq!(h.port, 48010);
+        // 裸域名。
+        let h = parse_static_host("living-pc").unwrap();
+        assert_eq!(h.port, DEFAULT_PORT);
+        // IPv6 字面量（含端口按最后一个冒号拆）。
+        let h = parse_static_host("[::1]:6000").unwrap();
+        assert_eq!(h.addr, "[::1]");
+        assert_eq!(h.port, 6000);
+    }
+
+    #[test]
+    fn parse_static_host_rejects_invalid_input() {
+        // 空输入。
+        assert!(parse_static_host("").is_err());
+        assert!(parse_static_host("   ").is_err());
+        // 只有端口段、地址为空。
+        assert!(parse_static_host(":48010").is_err());
+        // 端口超范围。
+        assert!(parse_static_host("1.2.3.4:99999").is_err());
+        assert!(parse_static_host("1.2.3.4:0").is_err());
+        // URL / 路径 / 空格等非法字符。
+        assert!(parse_static_host("http://1.2.3.4").is_err());
+        assert!(parse_static_host("1.2.3.4/home").is_err());
+        assert!(parse_static_host("my host").is_err());
+    }
+
+    #[test]
+    fn add_remove_static_host_dedup_and_cap() {
+        let mut cfg = Config::default();
+        cfg.add_static_host(StaticHost {
+            name: "书房".into(),
+            addr: "10.8.0.2".into(),
+            port: 48010,
+        })
+        .unwrap();
+        // 同 addr:port 再加 → 刷新名称（去重，不产生重复条目）。
+        cfg.add_static_host(StaticHost {
+            name: "书房主机".into(),
+            addr: "10.8.0.2".into(),
+            port: 48010,
+        })
+        .unwrap();
+        assert_eq!(cfg.static_hosts.len(), 1);
+        assert_eq!(cfg.static_hosts[0].name, "书房主机");
+        // 查找命中。
+        assert_eq!(cfg.static_host_for("10.8.0.2", 48010).unwrap().name, "书房主机");
+        assert!(cfg.static_host_for("10.8.0.2", 5900).is_none());
+        // 删除幂等。
+        cfg.remove_static_host("10.8.0.2", 48010);
+        cfg.remove_static_host("10.8.0.2", 48010);
+        assert!(cfg.static_hosts.is_empty());
+        // 超上限拒绝且不静默丢条目。
+        for i in 0..STATIC_HOSTS_MAX {
+            cfg.add_static_host(StaticHost {
+                name: format!("h{i}"),
+                addr: format!("10.0.0.{i}"),
+                port: 48010,
+            })
+            .unwrap();
+        }
+        assert_eq!(cfg.static_hosts.len(), STATIC_HOSTS_MAX);
+        assert!(cfg
+            .add_static_host(StaticHost {
+                name: "extra".into(),
+                addr: "10.0.0.99".into(),
+                port: 48010,
+            })
+            .is_err());
+        assert!(cfg.static_host_for("10.0.0.99", 48010).is_none());
     }
 }

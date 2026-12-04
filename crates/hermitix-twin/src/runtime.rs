@@ -866,12 +866,15 @@ impl Runtime {
 
     /// 启动真实 Client：单端口握手 + 信任校验 + 接收显示 + 输入发送器 + 音频播放。
     /// `audio_enabled` 控制握手成功后是否创建音频抖动缓冲并派生播放线程。
+    /// `host_port`：目标主机握手端口——0 = 协议默认端口（bind_port）；
+    /// 静态主机（F-DIS-003）允许自定义端口，发现主机恒传其 mDNS 报文端口。
     // 线程管线参数直传：拆参数结构体会拉长全部调用点且无行为收益，按管线惯例放行。
     #[allow(clippy::too_many_arguments)]
     pub fn start_client(
         &mut self,
         tx: async_channel::Sender<UiMessage>,
         host_addr: &str,
+        host_port: u16,
         host_name: &str,
         pin: &str,
         audio_enabled: bool,
@@ -921,8 +924,9 @@ let input_handle = self.input_handle.clone();
                     // 会话建立后（Phase::Watching）不再自动重试：会话中断线重连需要
                     // 协议心跳 + 主机重接受循环（预登记 M4，见里程碑 §12 遗留项）。
                     // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
-                    // connect_once 内部闭包作用域遮挡。
-                    let hs_target = format!("{}:{}", host, bind_port());
+                    // connect_once 内部闭包作用域遮挡。host_port=0 → 协议默认端口。
+                    let port = if host_port == 0 { bind_port() } else { host_port };
+                    let hs_target = format!("{}:{}", host, port);
                     let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState, u8)> {
                         // 同机回环目标（同机双实例 / 集成测试 / 本机自连）不能用
                         // bind_preferred 抢主机同端口：抢到后 HELLO 环回给自己，
@@ -4126,6 +4130,7 @@ mod tests {
             .start_client(
                 client_tx,
                 "127.0.0.1",
+                0,
                 "runtime-host",
                 "246810",
                 false,
@@ -4218,6 +4223,7 @@ mod tests {
             .start_client(
                 client_tx,
                 "127.0.0.1",
+                0,
                 "runtime-host-a",
                 "135790",
                 false,
@@ -4347,6 +4353,7 @@ mod tests {
             .start_client(
                 client_tx,
                 "127.0.0.1",
+                0,
                 "runtime-host-a",
                 "135790",
                 false,

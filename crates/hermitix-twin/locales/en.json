@@ -17,6 +17,7 @@
   "sec.video": "Host streaming (video)",
   "sec.watch": "Watch (client)",
   "sec.general": "General",
+  "sec.static": "Static hosts (cross-subnet)",
   "sec.auth": "Login authorizations",
   "sec.about": "App & about",
   "btn.connect": "Connect",

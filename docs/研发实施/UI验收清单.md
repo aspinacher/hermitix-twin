@@ -397,3 +397,12 @@
 - 状态：tag v0.5.3 与 main 已推 gitee（97c53eb requery 修复+e2e / a8694df bump 0.5.3 / a2a8b04 e2e 时限加固 / cd48308 静止桌面保活帧 / 53620f7 manifest 与发布记录 / 618337a 匿名复核记录）；manifest latest=0.5.3；**Gitee Release 已上线（id 1396750，zip + MSI 双附件，匿名复核 sha 均与本地一致）**；按「只留最新版」策略 v0.5.2 Release（id 1394267）已删除（tag 保留）。
 - 本版特有验证：全 workspace **78/78**（2 ignored：live 网络项）；新版工具链 clippy 零警告；release.sh 测试门禁（`--test-threads=1`）连跑两轮全绿（43.19s / 43.09s）；新增跨进程 e2e 两例（活对端 last_seen 刷新 / 猝死对端不被缓存重放复活）+ `standby_refresh_due` 节拍单测。
 - 未覆盖（自动测试不可替代）：双机真人走查见顶部「v0.5.3 待真人验收项」；D56–D78 既有 GTK 走查、双机首帧/发现稳定性、Tier1 D3D-aware 实体 GPU、远端按键注入、CPU 路径原生 4K 实测、MSI 代码签名（RK-05 待证书）。
+
+## 追加批次记录（静态主机 F-DIS-003，2026-12-04，非发布制品）
+
+- 背景：v0.8.0 发版后的**代码追加批次**（未重打包 zip/MSI）。补 v0.4.5 起「跨网段主机不再可达」记录在案的需求空白：设置页高级「静态主机」手工登记（v0.4.4 交接既定补法，不回退到表单行）。
+- 内容：设置页「静态主机」分区（地址[可带 :端口，缺省 48010] + 可选名称，添加/删除即时持久化，上限 16 台，去重刷新名称）；登记后进入「远程协助他人」下拉（📌 标注），选中即按登记端口连接；`Runtime::start_client` 增端口参数（0=协议默认端口）。
+- 改动层：`hermitix-core` config（`StaticHost` / `static_hosts` serde default 空 / `parse_static_host` 纯函数[IP/域名/IPv6 + 可选端口，非法输入显式报错] / `add_static_host` 去重+上限拒绝 / `remove_static_host` 幂等）→ `hermitix-twin` runtime（`start_client` host_port 参数，三处测试调用点同步）→ ui（`COMBO_STATIC_PREFIX` + `static_combo_id`/`parse_static_combo_id` 纯函数 + 下拉合并静态主机[与发现条目同址去重] + combo changed 静态分支装配 selected_host + 设置页分区增删 UI + 签名函数纳入静态主机）+ i18n zh-CN/en 双表 `sec.static`。
+- 兼容性：旧配置 JSON 缺 `static_hosts` 字段经 serde default 补空列表，零迁移；信任判定恒按长期公钥与地址无关，静态主机与发现主机握手/互信链完全同构。
+- 门禁：全 workspace **333 passed / 0 failed / 2 ignored**（新增 core 4 + ui 2）；clippy 零告警。
+- 待真人验收（GTK 层，解压制品实测）：⑦ **静态主机**——设置页添加 `10.x.x.x:端口` 与非法输入（空地址/超范围端口/URL）红字即时拒绝；登记后下拉出现 📌 条目，选中输入配对码可跨网段连接（对端经 Tailscale 等隧道实测）；删除条目后下拉即时移除；与在线发现主机同址时下拉不重复出现。

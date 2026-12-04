@@ -76,6 +76,27 @@ const PIN_REFRESH_SECS: u64 = 60;
 /// 互信但当前离线设备的下拉 id 前缀（选中=提示等待对方开启共享，无手动输入兜底）。
 const COMBO_TRUSTED_PREFIX: &str = "trusted:";
 
+/// 静态主机（F-DIS-003）的下拉 id 前缀。id 形如 `static:{addr}:{port}`；
+/// 选中即装配 `selected_host`（port 取静态主机登记值），连接链与发现主机同构。
+const COMBO_STATIC_PREFIX: &str = "static:";
+
+/// 静态主机下拉 id 编码（纯函数，单测覆盖）：addr 含 IPv6 冒号，
+/// 用最后一维端口定界——`static:{addr}:{port}`，解析按 rsplit_once。
+fn static_combo_id(addr: &str, port: u16) -> String {
+    format!("{COMBO_STATIC_PREFIX}{addr}:{port}")
+}
+
+/// 静态主机下拉 id 解码（纯函数，单测覆盖）：成功返回 (addr, port)；
+/// 非法端口返回 None（防御手改配置文件）。
+fn parse_static_combo_id(id: &str) -> Option<(String, u16)> {
+    let rest = id.strip_prefix(COMBO_STATIC_PREFIX)?;
+    let (addr, port) = rest.rsplit_once(':')?;
+    if addr.is_empty() {
+        return None;
+    }
+    port.parse().ok().map(|p| (addr.to_string(), p))
+}
+
 /// 沉浸模式（观看页）：常规 / 全屏（覆盖任务栏）/ 无边框窗口（去装饰铺满工作区）。
 ///
 /// v0.3.5 用户需求「需要支持全屏模式和无边框窗口模式」：串流观看本质是
@@ -2837,10 +2858,12 @@ fn start_auth_report_countdown(self: &AppRef) {
     /// Mutual 时走互信免 PIN 快速通道（v0.7.1 设备管理报障修复：协议层
     /// fast_path 不使用 PIN，权威判定在主机侧按长期公钥查库）。
     fn start_client(&self) {
-        // 主机只来自自动发现下拉（v0.5 起无手动输入字段）：
-        // 选中在线主机即就绪；无选中时按发现状态给出针对性提示。
-        let (host_addr, host_name) = match self.selected_host.borrow().as_ref() {
-            Some(d) => (d.addr.clone(), d.name.clone()),
+        // 主机来自「远程协助他人」下拉：在线发现主机（id=地址）或静态主机
+        // （F-DIS-003，id=static:addr:port，port=登记值）。端口一律取
+        // DeviceInfo.port——静态主机为登记端口，发现主机为 mDNS 报文端口；
+        // 0 值经 Runtime 层语义回落协议默认端口。
+        let (host_addr, host_port, host_name) = match self.selected_host.borrow().as_ref() {
+            Some(d) => (d.addr.clone(), d.port, d.name.clone()),
             None => {
                 let msg = if self.devices.borrow().is_empty() {
                     "暂未发现主机——请确认对方已在「远程协助本机」开启共享，且与本机处于同一网络；主机出现后将自动加入列表。"
@@ -2863,12 +2886,14 @@ fn start_auth_report_countdown(self: &AppRef) {
             self.client_error
                 .set_text(&format!("互信设备「{host_name}」免配对码直连中…"));
         }
-        self.connect_to_host(&host_addr, &host_name, &pin);
+        self.connect_to_host(&host_addr, host_port, &host_name, &pin);
     }
 
     /// 连接主机的公共尾部：UI 态置起 → Runtime 启动客户端 → 失败分类。
     /// `pin` 为空串 = 互信免 PIN 快速通道（v0.7.1 设备管理页直连复用）。
-    fn connect_to_host(&self, host_addr: &str, host_name: &str, pin: &str) {
+    /// `host_port`：目标握手端口——静态主机（F-DIS-003）携带自定义端口，
+    /// 发现主机恒为 mDNS 报文端口（DeviceInfo.port，当前协议下即默认端口）。
+    fn connect_to_host(&self, host_addr: &str, host_port: u16, host_name: &str, pin: &str) {
         let tx = match self.tx.borrow().as_ref() {
             Some(t) => t.clone(),
             None => return,
@@ -2885,6 +2910,7 @@ fn start_auth_report_countdown(self: &AppRef) {
         match runtime.start_client(
             tx,
             host_addr,
+            host_port,
             host_name,
             pin,
             audio_on,
@@ -3860,6 +3886,40 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 app.ra_pin_entry.grab_focus();
                 return;
             }
+            // 静态主机（F-DIS-003）：id=static:addr:port，从配置回查登记条目，
+            // 装配 selected_host（port=登记值）后连接即就绪（与在线主机同链）。
+            if let Some((addr, port)) = parse_static_combo_id(&id) {
+                let found = app
+                    .config
+                    .borrow()
+                    .static_host_for(&addr, port)
+                    .cloned();
+                match found {
+                    Some(h) => {
+                        let name = h.name.clone();
+                        *app.selected_host.borrow_mut() = Some(DeviceInfo {
+                            id: static_combo_id(&h.addr, h.port),
+                            name: h.name,
+                            addr: h.addr,
+                            port: h.port,
+                            caps: "role=static".into(),
+                            last_seen: 0,
+                        });
+                        app.connect_btn.set_sensitive(true);
+                        combo.set_tooltip_text(Some(&format!(
+                            "已选静态主机：{name}（{addr}:{port}）——跨网段直连；连接失败请确认隧道/路由可达"
+                        )));
+                    }
+                    None => {
+                        // 配置已删但下拉尚未刷新（下一轮 3s 节拍重建会移除）。
+                        *app.selected_host.borrow_mut() = None;
+                        app.connect_btn.set_sensitive(false);
+                        combo.set_tooltip_text(None);
+                    }
+                }
+                app.ra_pin_entry.grab_focus();
+                return;
+            }
             // 在线主机（id = 地址）：记住选中设备，连接即就绪。
             let addr = id.to_string();
             let found = app.devices.borrow().iter().find(|d| d.addr == addr).cloned();
@@ -4038,7 +4098,7 @@ fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                             "互信设备「{}」（{}）免配对码直连中…",
                             d.name, d.addr
                         ));
-                        app.connect_to_host(&d.addr, &d.name, "");
+                        app.connect_to_host(&d.addr, d.port, &d.name, "");
                     } else {
                         app.dev_select_hint.set_text(&format!(
                             "已选主机「{}」（{}）——前往「远程协助」页输入配对码即可连接。",
@@ -4560,9 +4620,14 @@ fn device_list_signature(devices: &[DeviceInfo]) -> String {
 }
 
 /// 远程协助页「远程协助他人」下拉候选签名（纯函数，单测覆盖）：
-/// 在线主机（addr 键）+ 互信未在线设备（trusted:name 键）的有序拼接。
+/// 在线主机（addr 键）+ 互信未在线设备（trusted:name 键）+ 静态主机
+/// （static:addr:port 键，F-DIS-003）的有序拼接。
 /// 刷新（每 3s）只在签名变化时重建下拉内容——避免弹窗开展中被抽换。
-fn device_combo_signature(devices: &[DeviceInfo], trusted: &[TrustedEntry]) -> String {
+fn device_combo_signature(
+    devices: &[DeviceInfo],
+    trusted: &[TrustedEntry],
+    statics: &[hermitix_core::config::StaticHost],
+) -> String {
     let mut online: Vec<String> = devices.iter().map(|d| d.addr.clone()).collect();
     online.sort();
     online.dedup();
@@ -4572,7 +4637,11 @@ fn device_combo_signature(devices: &[DeviceInfo], trusted: &[TrustedEntry]) -> S
         .into_iter()
         .filter(|n| !devices.iter().any(|d| &d.name == n))
         .collect();
-    format!("{}|{}", online.join(","), offline.join(","))
+    let statics: Vec<String> = statics
+        .iter()
+        .map(|h| static_combo_id(&h.addr, h.port))
+        .collect();
+    format!("{}|{}|{}", online.join(","), offline.join(","), statics.join(","))
 }
 
 /// 「远程协助他人」发现状态行文案（纯函数，单测覆盖四态）：
@@ -4594,11 +4663,17 @@ fn ra_discovery_status(polls: u32, count: usize, failed: Option<&str>) -> String
 }
 
 /// 重建「远程协助他人」下拉：在线主机（id=地址，🖥 名称 + 地址），
-/// 最后互信未在线设备（id=trusted:name，🔒 名称标注未在线；无手动输入项）。
+/// 最后互信未在线设备（id=trusted:name，🔒 名称标注未在线）、
+/// 静态主机（id=static:addr:port，📌 名称 + addr:port，F-DIS-003）。
 /// dev_syncing 守卫屏蔽重建过程中的 changed 副作用；用户原选中按 id 恢复。
-fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[TrustedEntry]) {
+fn rebuild_ra_device_combo(
+    app: &App,
+    devices: &[DeviceInfo],
+    trusted: &[TrustedEntry],
+    statics: &[hermitix_core::config::StaticHost],
+) {
     // 签名防抖：候选集未变则整个跳过（含 set_active_id 的 changed 副作用）。
-    let signature = device_combo_signature(devices, trusted);
+    let signature = device_combo_signature(devices, trusted, statics);
     if *app.ra_combo_sig.borrow() == signature {
         return;
     }
@@ -4619,10 +4694,22 @@ fn rebuild_ra_device_combo(app: &App, devices: &[DeviceInfo], trusted: &[Trusted
             );
         }
     }
+    for h in statics {
+        // 与在线发现条目重合（同地址）时跳过：发现路径优先，避免同机双行。
+        if devices.iter().any(|d| d.addr == h.addr) {
+            continue;
+        }
+        app.ra_device_combo.append(
+            Some(&static_combo_id(&h.addr, h.port)),
+            &format!("📌 {}（{}:{}）", h.name, h.addr, h.port),
+        );
+    }
     // 恢复原选中（还在候选里）；无有效原选中时置空（连接按钮保持不可点，
     // 用户需要显式从发现列表选一台——流程零配置但不隐式自动连接）。
     let keep = prev_selected.filter(|id| {
-        id.starts_with(COMBO_TRUSTED_PREFIX) || devices.iter().any(|d| &d.addr == id)
+        id.starts_with(COMBO_TRUSTED_PREFIX)
+            || id.starts_with(COMBO_STATIC_PREFIX)
+            || devices.iter().any(|d| &d.addr == id)
     });
     if keep.is_none() && had_prev {
         // 原选中的在线主机已消失：清陈旧选中并禁连接按钮（避免连到已下线地址）。
@@ -4948,7 +5035,12 @@ fn refresh_devices(app: &App) {
     }
     // v0.4.0：互信设备列表与协助下拉随发现刷新一并重建（各自带签名防抖）。
     rebuild_trusted_list(app, &devices);
-    rebuild_ra_device_combo(app, &devices, &app.trusted_snapshots.borrow());
+    rebuild_ra_device_combo(
+        app,
+        &devices,
+        &app.trusted_snapshots.borrow(),
+        &app.config.borrow().static_hosts,
+    );
     // 设备集签名未变（不含 last_seen：mDNS 每轮都会变）：整表跳过重建——
     // 3s 定时刷新只改计数文本，行与选中态原样保留（防闪烁、防焦点丢失、
     // 防用户点选瞬间被抽换）。选中态本就与上轮一致，无需按 id 重放。
@@ -6093,6 +6185,141 @@ block_scroll_warp(&lang_combo, &scroll);
 }
     drop(cfg);
     form.append(&general_card);
+
+    // ---- F-DIS-003 静态主机（跨网段兜底）----
+    // mDNS 发现不可达的主机（不同子网 / AP 隔离 / 对端经 Tailscale 等隧道
+    // 接入）由用户在此手工登记；登记后进入「远程协助他人」下拉（📌 标注），
+    // 连接链路与发现主机完全同构（信任判定恒按长期公钥，与地址无关）。
+    let (static_card, _static_head, static_box) = section_card(app, "sec.static");
+    let static_hint = Label::new(Some(
+        "自动发现不到的主机（跨网段、AP 隔离、或经 Tailscale/WireGuard 等隧道接入）在此手工登记，\
+登记后出现在「远程协助他人」下拉（📌 标注）。\n地址填 IP 或域名，可带 :端口（缺省 48010）；\
+对端需与本机网络可达（跨网段请自备隧道，本应用不自建中继）。",
+    ));
+    static_hint.set_xalign(0.0);
+    static_hint.set_wrap(true);
+    static_hint.set_max_width_chars(56);
+    static_hint.set_css_classes(&["muted"]);
+    static_box.append(&static_hint);
+
+    // 添加行：地址输入（必填）+ 名称输入（可选，缺省=地址）+ 添加按钮。
+    let static_add_row = Box::new(Orientation::Horizontal, 8);
+    let static_addr_entry = Entry::new();
+    static_addr_entry.set_placeholder_text(Some("地址（如 10.8.0.2 或 host.tailnet.ts.net:48010）"));
+    static_addr_entry.set_hexpand(true);
+    let static_name_entry = Entry::new();
+    static_name_entry.set_placeholder_text(Some("名称（可选）"));
+    static_name_entry.set_width_request(150);
+    let static_add_btn = Button::with_label("添加");
+    static_add_row.append(&static_addr_entry);
+    static_add_row.append(&static_name_entry);
+    static_add_row.append(&static_add_btn);
+    static_box.append(&static_add_row);
+    let static_error = Label::new(None);
+    static_error.set_xalign(0.0);
+    static_error.set_wrap(true);
+    static_error.set_css_classes(&["error"]);
+    static_error.set_visible(false);
+    static_box.append(&static_error);
+
+    // 静态主机列表（行内删除按钮）。
+    let static_list = Box::new(Orientation::Vertical, 4);
+    static_box.append(&static_list);
+
+    /// 重建设置页静态主机列表 + 同步「远程协助他人」下拉。
+    /// 列表变更后清空下拉签名并按当前数据即时重建（不等 3s 发现节拍）。
+    fn rebuild_static_ui(app: &AppRef, list: &Box, error: &Label) {
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let hosts = app.config.borrow().static_hosts.clone();
+        if hosts.is_empty() {
+            let empty = Label::new(Some("暂无静态主机。"));
+            empty.set_xalign(0.0);
+            empty.set_css_classes(&["muted"]);
+            list.append(&empty);
+        } else {
+            for h in hosts {
+                let row = Box::new(Orientation::Horizontal, 8);
+                let name = Label::new(Some(&format!("📌 {}（{}:{}）", h.name, h.addr, h.port)));
+                name.set_hexpand(true);
+                name.set_xalign(0.0);
+                row.append(&name);
+                let del = Button::with_label("删除");
+                del.set_css_classes(&["flat"]);
+                let app_del = app.clone();
+                let list_del = list.clone();
+                let error_del = error.clone();
+                let addr = h.addr.clone();
+                let port = h.port;
+                del.connect_clicked(move |_| {
+                    app_del.config.borrow_mut().remove_static_host(&addr, port);
+                    if let Err(e) = app_del.config.borrow().save() {
+                        logsink::push_ui(LogLevel::Warn, &format!("保存静态主机删除失败：{e}"));
+                    }
+                    rebuild_static_ui(&app_del, &list_del, &error_del);
+                });
+                row.append(&del);
+                list.append(&row);
+            }
+        }
+        // 下拉即时同步：清签名强制下一轮重建，并按当前数据立即重建一次。
+        app.ra_combo_sig.borrow_mut().clear();
+        let devices = app.devices.borrow().clone();
+        rebuild_ra_device_combo(
+            app,
+            &devices,
+            &app.trusted_snapshots.borrow(),
+            &app.config.borrow().static_hosts,
+        );
+    }
+    {
+        // 添加动作经 Rc 共享：按钮点击与地址框回车两条入口同一链路。
+        let app = app.clone();
+        let addr_entry = static_addr_entry.clone();
+        let name_entry = static_name_entry.clone();
+        let list = static_list.clone();
+        let error = static_error.clone();
+        let add_action: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+            let raw = addr_entry.text().trim().to_string();
+            let custom_name = name_entry.text().trim().to_string();
+            error.set_visible(false);
+            match hermitix_core::config::parse_static_host(&raw) {
+                Ok(mut host) => {
+                    if !custom_name.is_empty() {
+                        host.name = custom_name;
+                    }
+                    match app.config.borrow_mut().add_static_host(host) {
+                        Ok(()) => {
+                            if let Err(e) = app.config.borrow().save() {
+                                error.set_text(&format!("保存失败：{e}"));
+                                error.set_visible(true);
+                                return;
+                            }
+                            addr_entry.set_text("");
+                            name_entry.set_text("");
+                            rebuild_static_ui(&app, &list, &error);
+                        }
+                        Err(e) => {
+                            error.set_text(&e.to_string());
+                            error.set_visible(true);
+                        }
+                    }
+                }
+                Err(e) => {
+                    error.set_text(&e.to_string());
+                    error.set_visible(true);
+                }
+            }
+        });
+        let btn_add = add_action.clone();
+        static_add_btn.connect_clicked(move |_| btn_add());
+        // 地址输入框回车即添加（与「添加」按钮同一链路）。
+        let act_add = add_action;
+        static_addr_entry.connect_activate(move |_| act_add());
+    }
+    rebuild_static_ui(app, &static_list, &static_error);
+    form.append(&static_card);
 
     // ---- M4-D 登录授权记录（v0.3.7）----
     // 凭证登录验证成功后写入：仅「目标设备 + 主机账号 + 授权时间」，
@@ -7239,20 +7466,72 @@ mod tests {
                 level: TrustLevel::Mutual,
             }]
         };
-        let sig1 = device_combo_signature(&online, &trusted_offline("旧笔记本"));
+        let sig1 = device_combo_signature(&online, &trusted_offline("旧笔记本"), &[]);
         // 主机下线、互信设备接替：签名必须变化（下拉需要重建）。
-        let sig2 = device_combo_signature(&[], &trusted_offline("主机A"));
+        let sig2 = device_combo_signature(&[], &trusted_offline("主机A"), &[]);
         assert_ne!(sig1, sig2);
         // 同候选、不同 mDNS 顺序：addr 排序后签名一致（防抖生效）。
         let mut reordered = online.clone();
         reordered.reverse();
         assert_eq!(
-            device_combo_signature(&reordered, &trusted_offline("旧笔记本")),
+            device_combo_signature(&reordered, &trusted_offline("旧笔记本"), &[]),
             sig1
         );
         // 同候选、显示名变化（用户改了设备名）不触发重建——id 才是候选键。
         let renamed = vec![mk_device("mdns-A", "改了名")];
-        assert_eq!(device_combo_signature(&renamed, &trusted_offline("旧笔记本")), sig1);
+        assert_eq!(device_combo_signature(&renamed, &trusted_offline("旧笔记本"), &[]), sig1);
+    }
+
+    #[test]
+    fn static_combo_id_roundtrip_and_rejects_bad_port() {
+        // F-DIS-003：id 编码/解码往返；IPv6 冒号地址按最后一维端口定界。
+        let id = static_combo_id("10.8.0.2", 48010);
+        assert_eq!(id, "static:10.8.0.2:48010");
+        assert_eq!(
+            parse_static_combo_id(&id),
+            Some(("10.8.0.2".into(), 48010))
+        );
+        // 域名 + 自定义端口。
+        let id = static_combo_id("host.tailnet.ts.net", 5900);
+        assert_eq!(
+            parse_static_combo_id(&id),
+            Some(("host.tailnet.ts.net".into(), 5900))
+        );
+        // 非法端口 / 缺端口 / 空地址 → None（防御手改配置）。
+        assert_eq!(parse_static_combo_id("static:1.2.3.4:notaport"), None);
+        assert_eq!(parse_static_combo_id("static:1.2.3.4"), None);
+        assert_eq!(parse_static_combo_id("static::48010"), None);
+        // 前缀不匹配 → None（互信/在线分支不受影响）。
+        assert_eq!(parse_static_combo_id("trusted:x"), None);
+        assert_eq!(parse_static_combo_id("1.2.3.4"), None);
+    }
+
+    #[test]
+    fn device_combo_signature_includes_static_hosts() {
+        // 静态主机进出/端口变化必须改变签名（下拉需要重建）；显示名变化不影响。
+        let empty: Vec<TrustedEntry> = Vec::new();
+        let base_sig = device_combo_signature(&[], &empty, &[]);
+        let host = hermitix_core::config::StaticHost {
+            name: "书房主机".into(),
+            addr: "10.8.0.2".into(),
+            port: 48010,
+        };
+        let with_static = device_combo_signature(&[], &empty, std::slice::from_ref(&host));
+        assert_ne!(with_static, base_sig);
+        // 同 addr:port 改名 → 签名不变（id 才是候选键）。
+        let renamed = device_combo_signature(
+            &[],
+            &empty,
+            &[hermitix_core::config::StaticHost { name: "改名".into(), ..host.clone() }],
+        );
+        assert_eq!(renamed, with_static);
+        // 端口变化 → 签名变化。
+        let port_changed = device_combo_signature(
+            &[],
+            &empty,
+            &[hermitix_core::config::StaticHost { port: 5900, ..host }],
+        );
+        assert_ne!(port_changed, with_static);
     }
 
     #[test]
