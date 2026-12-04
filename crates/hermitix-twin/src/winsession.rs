@@ -231,10 +231,12 @@ fn ansi_lossy(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide[..written as usize])
 }
 
-/// 已登录会话快照（WTS 枚举，纯数据）：会话 id + 账号名 + 是否断开态。
+/// 已登录会话快照（WTS 枚举，纯数据）：会话 id + 账号名 + 断开态 + 远程态。
 /// 断开态 = 会话仍在内存、桌面完好，`tscon` 接回控制台即恢复画面——
 /// RDP 占用主机时本机用户的会话正是这一态（用户报障「RDP 登录中主机的
-/// 凭证登录无效」的事实源）。
+/// 凭证登录无效」的事实源）。远程态 = 该会话由 RDP/mstsc 建立
+/// （`WTSIsRemoteSession`）——用户要「把 RDP 登录踢出登录状态」时，
+/// 它就是被 `WTSLogoffSession` 注销（而非仅断开）的对象。
 ///
 /// 非 Windows 构建不会被运行时路径引用（接还控制台仅 Windows 实现），
 /// allow(dead_code) 只为跨平台编译零告警，勿因「用不到」删除——纯函数与
@@ -248,6 +250,8 @@ pub struct LoggedOnSession {
     pub user: String,
     /// 是否断开态（WTSDisconnected）。
     pub disconnected: bool,
+    /// 是否远程会话（RDP/mstsc；WTSIsRemoteSession）。
+    pub remote: bool,
 }
 
 /// 账号名归一：取账号部分并小写——`域\用户` / `用户@域` / `.\用户` 三种
@@ -265,10 +269,12 @@ pub fn bare_user_name(user: &str) -> String {
 
 /// 选择「交还控制台」的目标会话（纯函数，单测覆盖——用户实机报障的复现
 /// 路径锁死在这里）：
-/// - **同账号的断开会话优先**（其中本进程会话优先于其他同账号断开会话）：
-///   桌面还在内存里，接回控制台即恢复，是凭证登录在这类主机上唯一免走路的
-///   恢复路径；优先自己还避免「接回别的同账号会话 → 本进程会话反被踢到
-///   断开 → 下次再踢回来」的会话乒乓；
+/// - **同账号的「本地 + 断开」会话优先**（其中本进程会话优先于其他同账号
+///   断开会话）：桌面还在内存里，接回控制台即恢复，是凭证登录在这类主机上
+///   唯一免走路的恢复路径；优先自己还避免「接回别的同账号会话 → 本进程会话
+///   反被踢到断开 → 下次再踢回来」的会话乒乓。**远程**（RDP/mstsc）断开会话
+///   一律不作目标——用户要的是把远程登录踢出登录状态，把断开的远程会话接上
+///   控制台与目标相反；
 /// - 枚举不可用（`sessions=None`：旧主机/权限受限）或无同账号断开会话：
 ///   本进程会话不在控制台就交还它自己（v0.3.6 起的行为，app 跑在远程会话
 ///   里时的恢复路径）；
@@ -294,15 +300,63 @@ pub fn pick_reattach_target(
         }
         if let Some(hit) = list
             .iter()
-            .find(|s| s.disconnected && bare_user_name(&s.user) == bare)
+            .find(|s| {
+                s.disconnected && !s.remote && bare_user_name(&s.user) == bare
+            })
         {
             return Some(hit.id);
         }
+        // 同账号只剩断开的**远程**会话：不是接管目标——用户要的是「把 RDP
+        // 登录踢出登录状态」，把断开的远程会话接上控制台与这个目标相反
+        // （它的桌面应由控制台本地会话提供；真要它上控制台，用户本地操作
+        // 即可）。故不设远程断开会话次选，直接走「本进程会话」回落。
     }
     if own != console_active {
         return Some(own);
     }
     None
+}
+
+/// 控制台接管计划（纯函数，单测覆盖——「把 RDP 登录踢出登录状态 + 当前
+/// 登录成功」的裁决锁）：口令校验通过后主机要做的两件事。
+///
+/// - `reattach`：接回控制台的会话（[`pick_reattach_target`] 的裁决）——
+///   被占用的本机会话/同账号断开会话接回后，桌面恢复、画面续推；
+/// - `kick`：要**注销**（踢出登录状态）的会话——当前挂在控制台上的
+///   **远程**会话（mstsc/RDP）。`tscon` 只会把它挤到断开态（仍登录着、
+///   随时可重连），用户要的是「踢出登录状态」，故补 `WTSLogoffSession`。
+///
+/// 安全边界：kick 只打「占着控制台的远程会话」，且**绝不**是接管目标、也
+/// **绝不**是本进程自己的会话（app 若就跑在被接管的远程会话里，注销它等于
+/// 注销自己——那种形态如实告知，不硬踢）。
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakeoverPlan {
+    /// 接回控制台的目标会话（None = 无可接回目标）。
+    pub reattach: Option<u32>,
+    /// 要注销的占用会话（None = 无需/不可注销）。
+    pub kick: Option<u32>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn plan_console_takeover(
+    own: u32,
+    console_active: u32,
+    user: &str,
+    sessions: Option<&[LoggedOnSession]>,
+) -> TakeoverPlan {
+    let reattach = pick_reattach_target(own, console_active, user, sessions);
+    let kick = sessions.and_then(|list| {
+        list.iter()
+            .find(|s| {
+                s.id == console_active
+                    && s.remote
+                    && Some(s.id) != reattach
+                    && s.id != own
+            })
+            .map(|s| s.id)
+    });
+    TakeoverPlan { reattach, kick }
 }
 
 /// 枚举当前已登录会话（WTSEnumerateSessionsW + WTSUserName 回报账号）。
@@ -331,6 +385,7 @@ fn enumerate_logged_on_sessions() -> Option<Vec<LoggedOnSession>> {
         out.push(LoggedOnSession {
             id: info.SessionId,
             disconnected: info.State == WTSDisconnected,
+            remote: query_session_remote(info.SessionId),
             user,
         });
     }
@@ -372,16 +427,129 @@ fn query_session_user(session_id: u32) -> String {
     name
 }
 
-/// 按凭证账号选择目标会话并交还物理控制台（`tscon <session> /dest:console`）。
-/// Ok = 已在控制台或成功执行；Err = 执行失败原因（人话）。
-/// 账号只用于「同账号断开会话优先」裁决；tscon 执行不接触凭证。
+/// WTSIsRemoteSession 查询：true = 该会话由 RDP/mstsc 建立（「踢出登录
+/// 状态」的判定依据）；查询失败保守按 false（本地会话，不动它）。
+#[cfg(windows)]
+fn query_session_remote(session_id: u32) -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTSIsRemoteSession, WTSQuerySessionInformationW,
+    };
+    let mut buffer: windows::core::PWSTR = windows::core::PWSTR::null();
+    let mut len: u32 = 0;
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            session_id,
+            WTSIsRemoteSession,
+            &mut buffer,
+            &mut len,
+        )
+    };
+    if ok.is_err() || buffer.is_null() {
+        return false;
+    }
+    // BOOL 信息类：缓冲首字节非 0 即真；len 至少 4 字节。
+    let remote = len >= std::mem::size_of::<i32>() as u32
+        && unsafe { *(buffer.0 as *const i32) } != 0;
+    unsafe { windows::Win32::System::RemoteDesktop::WTSFreeMemory(buffer.0 as *mut _) };
+    remote
+}
+
+/// 注销指定会话（`WTSLogoffSession`）——把远程会话**踢出登录状态**：
+/// 不只是断开（断开态仍登录着、可随时重连），而是连会话带进程一起结束，
+/// mstsc/RDP 那一端必须重新登录才能再来。Ok = 已发起注销；Err = 失败原因。
+#[cfg(windows)]
+fn logoff_session(session: u32) -> Result<String, String> {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::System::RemoteDesktop::{WTS_CURRENT_SERVER_HANDLE, WTSLogoffSession};
+    // bWait=false：立即返回、注销在系统侧完成（强制结束该会话进程，无保存提示）。
+    let ok = unsafe { WTSLogoffSession(WTS_CURRENT_SERVER_HANDLE, session, BOOL(0)) };
+    if ok.is_ok() {
+        Ok(format!("已注销占用控制台的远程会话 {session}（踢出登录状态）"))
+    } else {
+        Err(format!("注销占用控制台的远程会话 {session} 失败"))
+    }
+}
+
+/// 按凭证账号接管控制台：接回目标会话 + 注销占用控制台的远程会话。
+/// Ok = 已执行的动作（人话，逐条可读）；Err = 接回失败原因。
+/// 账号只用于「同账号断开会话优先 / 占用方注销」裁决；tscon/logoff 不接触凭证。
 #[cfg(windows)]
 pub fn try_console_reattach_for(user: &str) -> Result<String, String> {
     let current = session_id();
     let active = active_console_session_id();
-    match pick_reattach_target(current, active, user, enumerate_logged_on_sessions().as_deref()) {
-        None => Ok("本进程已在控制台会话".to_string()),
-        Some(target) => tscon_to_console(target),
+    let plan = plan_console_takeover(
+        current,
+        active,
+        user,
+        enumerate_logged_on_sessions().as_deref(),
+    );
+    let mut done: Vec<String> = Vec::new();
+    // 先接回（保证控制台上始终有会话），再把被挤走的远程占用方注销。
+    match plan.reattach {
+        None => done.push("本进程已在控制台会话".to_string()),
+        Some(target) => {
+            // 接回失败：桌面没恢复，实话实说（注销占用方也无意义）。
+            tscon_to_console(target)?;
+            done.push(format!("已执行 tscon {target} /dest:console（会话交还控制台）"));
+        }
+    }
+    if let Some(kick) = plan.kick {
+        match logoff_session(kick) {
+            Ok(how) => done.push(how),
+            Err(why) => done.push(format!(
+                "{why}（仍为断开态可随时重连；如需彻底踢出请以管理员身份运行主机）"
+            )),
+        }
+    }
+    Ok(done.join("；"))
+}
+
+/// 外部命令超时（秒）：tscon 等系统工具在异常环境（会话正在切换/挂起）
+/// 可能不返回——挂着不放会让主机校验线程永不回执，客户端只能等 30s 超时，
+/// 用户观感即「没有回执」（v0.9.2 报障现象之一）。
+#[cfg(windows)]
+const TSCON_TIMEOUT_SECS: u64 = 10;
+
+/// 带超时的子进程执行：超时即 kill，按失败处理并如实回报（不挂死链路）。
+#[cfg(windows)]
+fn run_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("无法执行 {program}（{e}）"))?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|e| format!("读取 {program} 输出失败（{e}）"));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{program} 执行超时（{} 秒）已终止",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("等待 {program} 退出失败（{e}）")),
+        }
     }
 }
 
@@ -389,28 +557,26 @@ pub fn try_console_reattach_for(user: &str) -> Result<String, String> {
 /// 只会话归属者/管理员可用；权限受限时如实回报，不改写注册表（需管理员）。
 #[cfg(windows)]
 fn tscon_to_console(session: u32) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = Command::new("tscon.exe")
-        .arg(session.to_string())
-        .arg("/dest:console")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(out) if out.status.success() => Ok(format!(
+    let output = match run_command_with_timeout(
+        "tscon.exe",
+        &[&session.to_string(), "/dest:console"],
+        std::time::Duration::from_secs(TSCON_TIMEOUT_SECS),
+    ) {
+        Ok(o) => o,
+        Err(why) => return Err(format!("自动交还控制台失败：{why}")),
+    };
+    if output.status.success() {
+        Ok(format!(
             "已执行 tscon {session} /dest:console（会话交还控制台）"
-        )),
-        Ok(out) => {
-            let mut detail = ansi_lossy(&out.stderr).trim().to_string();
-            if detail.is_empty() {
-                detail = ansi_lossy(&out.stdout).trim().to_string();
-            }
-            Err(format!(
-                "自动交还控制台失败（tscon {session} /dest:console{detail}）"
-            ))
+        ))
+    } else {
+        let mut detail = ansi_lossy(&output.stderr).trim().to_string();
+        if detail.is_empty() {
+            detail = ansi_lossy(&output.stdout).trim().to_string();
         }
-        Err(e) => Err(format!("自动交还控制台失败：无法执行 tscon（{e}）")),
+        Err(format!(
+            "自动交还控制台失败（tscon {session} /dest:console{detail}）"
+        ))
     }
 }
 
@@ -566,11 +732,13 @@ mod tests {
                 id: 2,
                 user: "intruder".into(),
                 disconnected: false,
+                    remote: false,
             },
             super::LoggedOnSession {
                 id: 1,
                 user: "hs".into(),
                 disconnected: true,
+                    remote: false,
             },
         ];
         for form in ["hs", ".\\hs", "HOST\\hs", "hs@corp.com", " hs "] {
@@ -591,11 +759,13 @@ mod tests {
                 id: 2,
                 user: "hs".into(),
                 disconnected: false, // 本进程（RDP 会话，占用控制台）
+            remote: true, // 本进程跑在被占用的远程会话里
             },
             super::LoggedOnSession {
                 id: 1,
                 user: "hs".into(),
                 disconnected: true, // 本机用户被挤到断开态
+            remote: false, // 本机会话（非远程）
             },
         ];
         assert_eq!(super::pick_reattach_target(2, 2, "hs", Some(&sessions)), Some(1));
@@ -611,11 +781,13 @@ mod tests {
                 id: 5,
                 user: "hs".into(),
                 disconnected: true,
+                    remote: false,
             },
             super::LoggedOnSession {
                 id: 1,
                 user: "hs".into(),
                 disconnected: true,
+                    remote: false,
             },
         ];
         assert_eq!(super::pick_reattach_target(1, 2, "hs", Some(&sessions)), Some(1));
@@ -629,6 +801,7 @@ mod tests {
             id: 1,
             user: "hs".into(),
             disconnected: false,
+                remote: false,
         }];
         assert_eq!(super::pick_reattach_target(1, 1, "hs", Some(&sessions)), None);
         // 枚举成功但无任何已登录会话（主机停在登录界面、app 可能在会话 0）：
@@ -653,6 +826,7 @@ mod tests {
             id: 3,
             user: "intruder".into(),
             disconnected: true,
+                remote: false,
         }];
         // 只有 intruder 的断开会话：不得选它，回落本进程会话（1≠控制台 2）。
         assert_eq!(super::pick_reattach_target(1, 2, "hs", Some(&sessions)), Some(1));
@@ -661,6 +835,7 @@ mod tests {
             id: 4,
             user: "HS".into(),
             disconnected: true,
+                remote: false,
         }];
         assert_eq!(super::pick_reattach_target(1, 2, "hs", Some(&mine)), Some(4));
     }
@@ -674,15 +849,103 @@ mod tests {
                 id: 1,
                 user: "hs".into(),
                 disconnected: false, // 控制台上的活动会话
+            remote: true, // 占用控制台的远程会话
             },
             super::LoggedOnSession {
                 id: 2,
                 user: "hs".into(),
                 disconnected: false, // 同为活动（不可能两个都连，防御性）
+            remote: false,
             },
         ];
         // 无断开候选：本进程会话（2）不在控制台 → 交还它自己（旧路径）。
         assert_eq!(super::pick_reattach_target(2, 1, "hs", Some(&sessions)), Some(2));
+    }
+
+    /// 用户要的完整行为（「把 RDP 登录踢出登录状态 + 当前登录成功」）：
+    /// app 跑在被 RDP 挤到断开态的本机会话里 → 接回本进程会话 + 注销占用
+    /// 控制台的远程会话。tscon 只把占用方挤到断开态（仍登录着、可重连），
+    /// 注销（WTSLogoffSession）才叫「踢出登录状态」。
+    #[test]
+    fn takeover_reattaches_own_and_logs_off_remote_occupier() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 2,
+                user: "hs".into(),
+                disconnected: false,
+                remote: true, // mstsc：占着控制台
+            },
+            super::LoggedOnSession {
+                id: 1,
+                user: "hs".into(),
+                disconnected: true, // 本机用户被挤到断开态（app 在这里）
+                remote: false,
+            },
+        ];
+        let plan = super::plan_console_takeover(1, 2, "hs", Some(&sessions));
+        assert_eq!(plan.reattach, Some(1));
+        assert_eq!(plan.kick, Some(2));
+    }
+
+    /// app 自己就跑在被接管的远程会话里（own == 控制台持有者）：照样接回
+    /// 同账号的断开会话，但**绝不注销自己**（kick=None）——那种形态由回执
+    /// 如实告知「应用在被接管的远程会话内」，不硬踢。
+    #[test]
+    fn takeover_never_logs_off_own_session() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 2,
+                user: "hs".into(),
+                disconnected: false,
+                remote: true, // 本进程（mstsc 会话，占用控制台）
+            },
+            super::LoggedOnSession {
+                id: 1,
+                user: "hs".into(),
+                disconnected: true,
+                remote: false,
+            },
+        ];
+        let plan = super::plan_console_takeover(2, 2, "hs", Some(&sessions));
+        assert_eq!(plan.reattach, Some(1));
+        assert_eq!(plan.kick, None);
+    }
+
+    /// 本地控制台真锁屏（无远程占用方）：只引导本机解锁，不注销任何会话。
+    #[test]
+    fn takeover_does_nothing_on_local_locked_console() {
+        let sessions = vec![super::LoggedOnSession {
+            id: 1,
+            user: "hs".into(),
+            disconnected: false,
+            remote: false,
+        }];
+        let plan = super::plan_console_takeover(1, 1, "hs", Some(&sessions));
+        assert_eq!(plan.reattach, None);
+        assert_eq!(plan.kick, None);
+    }
+
+    /// kick 只打「占控制台的远程会话」：别人的断开远程会话不在控制台上，
+    /// 不注销（避免误伤）；同账号断开会话也不是占用方。
+    #[test]
+    fn takeover_kicks_only_the_console_holding_remote_session() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 5,
+                user: "hs".into(),
+                disconnected: true,
+                remote: true, // 别的远程会话，已断开、不占控制台
+            },
+            super::LoggedOnSession {
+                id: 2,
+                user: "hs".into(),
+                disconnected: false,
+                remote: true, // 占控制台的 mstsc
+            },
+        ];
+        let plan = super::plan_console_takeover(1, 2, "hs", Some(&sessions));
+        assert_eq!(plan.reattach, Some(1));
+        assert_eq!(plan.kick, Some(2));
     }
 
     /// 账号名归一：`域\用户` / `用户@域` / `.\用户` 取账号部分并小写，
