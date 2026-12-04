@@ -142,9 +142,15 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.8.0 后追加（已合入 main，随下次发版发布；详见《交接-静态主机F-DIS-003》）**：**静态主机（F-DIS-003，跨网段兜底）**——设置页新增「静态主机」分区（地址[可带 :端口，缺省 48010] + 可选名称，增删即时持久化，上限 16 台）；登记后进入「远程协助他人」下拉（📌 标注，与在线发现条目同址去重），选中即按登记端口连接，握手与互信链路与发现主机完全同构（信任判定恒按长期公钥）；`Runtime::start_client` 打通自定义端口链（0=协议默认端口）。mDNS 自动发现仍是第一路径，本功能只补 v0.4.5 起记录的跨网段差距，不替代发现。
+**v0.9.0 已上线（Gitee Release id 1407092，当前唯一在线 Release；tag v0.9.0，manifest latest=0.9.0）**：**无人值守恢复链与远程可达性双主题**——四项产品级可配置功能构成「远程开机不可用场景下的完整恢复链」（详见《交接-静态主机F-DIS-003》《交接-保持登录状态R1》《交接-一键重启R3》《交接-开机自启R3》）：
+- **静态主机（F-DIS-003，跨网段兜底）**：设置页高级「静态主机」手工登记（地址可带 :端口，缺省 48010；上限 16 台；即时持久化）；登记后进入「远程协助他人」下拉（📌 标注，与发现条目同址去重），信任判定恒按长期公钥，握手/互信链与发现主机完全同构；mDNS 自动发现仍是第一路径。
+- **保持登录状态（R1）**：屏保守卫 `ScreenSaverOff`（SPI 双保险禁用，进入读原值、退出恢复原值）；常亮/屏保守卫生命周期上移到 host 线程启动处——覆盖「等连接」+「推流中」两段，此前等连接期间照样锁屏掉登录；设置页开关（默认开）。只压「无操作触发屏保→锁屏」路径，主动 Win+L/组策略/第三方锁屏不覆盖。
+- **一键重启主机（R3 前半）**：协议层 stream=8 指令/stream=9 回执双向流（复用会话密钥，AAD 绑 session+epoch+stream+seq 防重放）；主机 `ExitWindowsEx` 失败回落 `shutdown /r`，**先回执后执行**；观看页破坏性按钮（配置默认关→按钮显隐→二次确认三重闸）；断开重连由既有退避链自动承接。
+- **无人值守·开机自启（R3 后半）**：schtasks ONSTART 计划任务（/RL HIGHEST，开机即触发）+ Windows 自动登录（Winlogon AutoAdminLogon 三件套 + DefaultPassword，与系统 netplwiz 同机制，开启对话框强告知「口令注册表 REG_SZ 可被高权限程序读取」的固有边界）；按需提权（应用默认普通用户身份，仅开启/关闭时 ShellExecuteW runas 拉起自身 apply 子命令，UI 线程零阻塞）；口令经 tmp 暂存读后即删，不进命令行/config/日志/备份；关闭即清任务与 Winlogon 四项。
 
-**v0.8.0 已上线（Gitee Release id 1404090，当前唯一在线 Release；tag v0.8.0，manifest latest=0.8.0）**：**按键映射（Keymap）重构 P2–P4 全链交付**（详见《交接-按键映射P4组合工具条》《交接-按键映射P3-Nack与自检ping》）：
+验证：全 workspace **347 passed / 0 failed** 测试通过（autostart +7 单测）、clippy 零告警。制品：`dist/hermitix-twin-v0.9.0-win64-portable.zip`（18,915,917 字节，sha256 `9bd0da50…bd9e3`）+ `dist/hermitix-twin-v0.9.0-x64.msi`（14,881,432 字节，sha256 `7147eed2…e20df`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {3DA6A9AC-986A-4A77-A366-33038AEDCF5E} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.9.0。按「只保留最新版制品」策略，v0.8.0 Release（id 1404090）已移除（tag 保留）。已知限制：真人走查项 UI 验收清单 ⑦（静态主机）/⑧（保持登录）/⑨（一键重启）/⑩（开机自启，需真实重启）四批待双机闭环；一键重启非 Windows 主机恒 Unsupported、EWX_FORCE 强制关应用不保存（对话框已明示）；开机自启对 Microsoft 账户机器可能不生效（系统策略/两步验证）；R1 屏保抑制不覆盖主动锁屏/组策略/第三方工具；F-LOGIN-UNLOCK 锁屏档增强（IDD+VHF）依赖 EV 证书（RK-05）按分期未纳入。
+
+**v0.8.0 已上线（Gitee Release id 1404090，按策略已被 v0.9.0 取代：tag 保留，制品记录见 dist/releases/v0.8.0.md）**：**按键映射（Keymap）重构 P2–P4 全链交付**（详见《交接-按键映射P4组合工具条》《交接-按键映射P3-Nack与自检ping》）：
 - **三层按键分配（P2）**：`KEY_LOCAL_RESERVED` 预算表数据化（F11/ESC/Ctrl+Q/Ctrl+M/Ctrl+,/F1，accel 注册由表驱动且单测对拍）；未登记键走既有 `InputEvent::Key` 直通（存量配置零变化）；修饰状态机按下时刻快照 + 三层采集归一 `plan_key_event`，组合走协议 v2 `Chord`——修「Shift+End/Alt+字符丢修饰」；组合释放用同快照发对称 Chord Up，修「先松修饰后松主键 → 主机修饰卡住」。
 - **结构化配置模型与迁移（P3）**：`KeyBinding{from, to}` 取代纯字符串；每行「源=目标」+ `#` 注释 + 行内校验带行号；旧 JSON 配置自动迁移（坏行跳过不阻断启动，v0.5.3 的 `f12=delete` 升级后仍转发 Delete）；落库前整表校验，空映射行内红字拒绝。
 - **设置页按键配置 UI（P3）**：组合录制控件（捕获真实组合取代手打黑话）、生效键表（协议键名 + 中文展示名双列）、行内校验红字（目标键名/重复源/映射到 L0 键即时拒绝）、「高级文本」折叠入口（双语法批量导入）。
