@@ -7,10 +7,12 @@
   → Client 经「本机回环」下拉连接 → 连接成功观测 → kill Host → 验证 Client
   自动重连 UI → 重启 Host 待重连成功 → 收双方日志零 Gtk-WARNING 校验 → 报告。
 
-  开关契约（v0.8.1 修复后完整生效）：
+  开关契约（v0.9.1 起调试开关仅存在于 debug 构建，脚本必须用 debug 二进制）：
     HT_ALLOW_MULTI=1   旁路自研互斥体 + GApplication NON_UNIQUE（两实例各自建窗）
     HERMITIX_DATA_DIR  数据根隔离（各自独立 trust/config/日志，互不串味）
     HT_SHOW_LOOPBACK=1 客户端下拉出现「本机回环（同机测试）」条目（127.0.0.1:48010）
+  正式 release 构建已剔除上述开关（cfg(debug_assertions)），对 release 二进制
+  运行本脚本会因单实例互斥/无回环条目而失败——默认路径已指向 debug 构建。
 
 .NOTES
   路径与端口全部由参数/环境变量注入，无硬编码业务数据。
@@ -19,7 +21,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$ReleaseExe = "D:\workspace\hermitix-twin\target\release\hermitix-twin.exe",
+    [string]$ReleaseExe = "D:\workspace\hermitix-twin\target\debug\hermitix-twin.exe",
     [string]$WorkDir = "D:\ht_dual_test",
     [int]$BootWaitSec = 12,
     [int]$HandshakeWaitSec = 20,

@@ -1,8 +1,9 @@
 //! Hermitix Twin 桌面应用（GTK4）。
 //! 单体双角色：作为主机 / 作为客户端。局域网内 Client 通过 mDNS 自动发现 Host。
 //!
-//! 启动序：读配置 → 单实例检查（可被设置页关闭或 HT_ALLOW_MULTI=1 旁路，便于测试多开）
-//! → GApplication activate（已有窗口只聚焦，不重复建窗）→ UI 构建（ui.rs）。
+//! 启动序：读配置 → 单实例检查（可被设置页关闭；调试构建另可用 HT_ALLOW_MULTI=1
+//! 旁路便于测试多开，正式构建不含此开关）→ GApplication activate（已有窗口只聚焦，
+//! 不重复建窗）→ UI 构建（ui.rs）。
 //!
 //! Windows 双窗口修复：GUI 应用必须声明 `windows_subsystem = "windows"`。
 //! 缺省 PE 子系统是 CONSOLE(3)，进程启动时除主窗口外还会额外弹出一个控制台
@@ -82,14 +83,18 @@ fn main() -> glib::ExitCode {
     // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。
     // 必须先于 UI 构建——构建期 tr! 即按当前语言设初值。
     i18n::init(&config.language);
-    // 双开契约（测试开关）：仅设 HT_ALLOW_MULTI=1 不够——自研互斥体（single_instance）
+    // 双开契约（仅调试构建）：仅设 HT_ALLOW_MULTI=1 不够——自研互斥体（single_instance）
     // 与 GApplication 单实例语义是两层独立防护。GApplication 默认非 NON_UNIQUE：
     // 同 application_id 的第二实例经 D-Bus 把 activate 转交给首实例后即退出
-    // （实测第二实例窗口都建不出来，进程秒退）。NON_UNIQUE 下每个实例都是
-    // 独立 GApplication，各自 activate → 各自建窗，多开才真正成立。
+    // （实测第二实例窗口都建不出来，实例隔离无法真正成立）。NON_UNIQUE 下每个
+    // 实例都是独立 GApplication，各自 activate → 各自建窗，多开才真正成立。
+    // 正式发布构建经 cfg(debug_assertions) 恒走单实例防护（旁路仅剩设置页开关）。
+    #[cfg(debug_assertions)]
     let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");
+    #[cfg(not(debug_assertions))]
+    let allow_multi = false;
     if config.single_instance && !allow_multi && single_instance::another_instance_running() {
-        tracing::info!("单实例：检测到已在运行的实例，本进程退出（HT_ALLOW_MULTI=1 或设置页可关闭此行为）");
+        tracing::info!("单实例：检测到已在运行的实例，本进程退出（可在设置页关闭单实例限制）");
         return glib::ExitCode::SUCCESS;
     }
     let mut app_builder = Application::builder().application_id("dev.hermitix.twin");

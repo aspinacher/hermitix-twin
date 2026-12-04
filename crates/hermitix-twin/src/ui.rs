@@ -1931,13 +1931,16 @@ let header = app.header.clone();
                 return glib::ControlFlow::Continue;
             };
             if anchor.elapsed() >= Duration::from_secs(PIN_REFRESH_SECS) {
-                // 调试模式（HT_PIN_STATIC）：暂停自动轮换——双机等同 e2e 时序
-                // 与 60s 轮换赛跑时，Read 到的码可能已在轮换后失效。显式开关
-                // 下锚点恒定不推进（手动「刷新配对码」仍可用——测试仍能覆盖
-                // 轮换链路本身）。生产环境不设此变量，行为零变化。
+                // 调试模式（HT_PIN_STATIC，仅调试构建）：暂停自动轮换——双机
+                // 等同 e2e 时序与 60s 轮换赛跑时，Read 到的码可能已在轮换后
+                // 失效。显式开关下锚点恒定不推进（手动「刷新配对码」仍可用）。
+                // 正式发布构建经 cfg(debug_assertions) 恒走轮换分支。
+                #[cfg(debug_assertions)]
                 if std::env::var_os("HT_PIN_STATIC").is_none() {
                     app_pin.refresh_host_pin();
                 }
+                #[cfg(not(debug_assertions))]
+                app_pin.refresh_host_pin();
             }
             glib::ControlFlow::Continue
         });
@@ -3074,10 +3077,9 @@ fn start_auth_report_countdown(self: &AppRef) {
                         self.ra_host_ident
                             .set_text(&format!("{} · {}:{}", device_name, ip, self.config.borrow().port));
                         self.ra_host_pin.set_text(&pin);
-                        // 双机等同自动化取码通道（HT_DUMP_PIN）：主机初始配对码
-                        // 不落日志（口令不入日志纪律），同机双实例 e2e 无法从视觉
-                        // 稳定读屏——测试开关显式开启时把当前生效码写到数据目录
-                        // pin.txt（仅隔离数据目录，决不写 C 盘/用户目录）。
+                        // 双机等同自动化取码通道（HT_DUMP_PIN，仅调试构建；
+                        // 正式构建中该调用整体剔除，配对码绝不落盘）。
+                        #[cfg(debug_assertions)]
                         dump_host_pin(&pin);
                         self.ra_host_status.set_text("共享服务已开启，等待客户端连接…");
                         self.ra_host_stop.set_sensitive(true);
@@ -4915,12 +4917,13 @@ fn restore_selection_position(devices: &[DeviceInfo], selected_id: Option<&str>)
     devices.iter().position(|d| d.id == id)
 }
 
-/// 双机等同自动化取码通道：仅在显式设置 `HT_DUMP_PIN` 环境变量时，把主机
-/// 当前生效配对码写到数据目录 `pin.txt`（`HERMITIX_DATA_DIR` 治理下，绝不落
-/// 系统盘/用户目录）。默认关闭——配对码不落盘、不进日志是口令纪律；同机
-/// 双实例 e2e 无法从视觉稳定读屏（computer-use advisor 定位按钮场景受限），
-/// 故沿用 `HT_SHOW_LOOPBACK` 测试开关先例开此逃生门。失败仅记日志，不阻断
+/// 双机等同自动化取码通道（**仅调试构建**）：显式设置 `HT_DUMP_PIN` 环境变量
+/// 时把主机当前生效配对码写到数据目录 `pin.txt`（`HERMITIX_DATA_DIR` 治理下，
+/// 绝不落系统盘/用户目录）。正式发布构建经 `cfg(debug_assertions)` 整体剔除——
+/// 配对码不落盘是口令纪律，release 二进制中不存在此代码路径；同机双实例 e2e
+/// 走 debug 构建（见 scripts/dual_instance_e2e.ps1）。失败仅记日志，不阻断
 /// 开共享流程（e2e 缺此文件时报错可读）。
+#[cfg(debug_assertions)]
 fn dump_host_pin(pin: &str) {
     if std::env::var_os("HT_DUMP_PIN").is_none() {
         return;
@@ -4930,6 +4933,7 @@ fn dump_host_pin(pin: &str) {
 }
 
 /// 配对码落盘纯逻辑（拆分以便单测：trim + 覆盖写；失败仅告警不阻断）。
+#[cfg(debug_assertions)]
 fn dump_host_pin_to(path: &std::path::Path, pin: &str) {
     match std::fs::write(path, pin.trim()) {
         Ok(()) => tracing::info!("HT_DUMP_PIN：当前配对码已写入 {}", path.display()),
@@ -4937,12 +4941,21 @@ fn dump_host_pin_to(path: &std::path::Path, pin: &str) {
     }
 }
 
-/// 「本机回环」条目只用于同机双实例测试：仅显式设置 HT_SHOW_LOOPBACK 环境
-/// 变量时显示（v0.5.2 收紧：debug 构建默认不再显示——用户实机反馈正式
-/// 列表里出现「本机回环（同机测试）」即本机条目，被当作本机过滤失效）。
+/// 「本机回环」条目只用于同机双实例测试（**仅调试构建**）：显式设置
+/// HT_SHOW_LOOPBACK 环境变量时显示（v0.5.2 收紧：debug 构建默认不再显示——
+/// 用户实机反馈正式列表里出现「本机回环（同机测试）」即本机条目，被当作
+/// 本机过滤失效）。正式发布构建恒 false，release 二进制无此入口。
+#[cfg(debug_assertions)]
 fn loopback_entry_visible() -> bool {
     static SHOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SHOW.get_or_init(|| std::env::var_os("HT_SHOW_LOOPBACK").is_some())
+}
+
+/// 正式发布构建：回环条目入口整体剔除，恒 false（编译期内联，零开销）。
+#[cfg(not(debug_assertions))]
+#[inline]
+fn loopback_entry_visible() -> bool {
+    false
 }
 
 /// 设备页在线主机列表签名（纯函数）：id/名称/地址的有序拼接。
@@ -7730,7 +7743,9 @@ mod tests {
 
     /// 双机等同 e2e 取码通道：dump_host_pin 把 6 位码写数据目录（HERMITIX_DATA_DIR
     /// 隔离子目录），读回逐字相等；不落盘纪律下开关默认关（无 env = 不写）。
+    /// 仅调试构建（被测函数在 release 构建中被整体剔除）。
     #[test]
+    #[cfg(debug_assertions)]
     fn dump_host_pin_writes_pin_file_when_enabled() {
         let dir = std::env::temp_dir().join(format!("hermitix-pin-dump-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
