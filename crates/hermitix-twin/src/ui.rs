@@ -1927,7 +1927,13 @@ let header = app.header.clone();
                 return glib::ControlFlow::Continue;
             };
             if anchor.elapsed() >= Duration::from_secs(PIN_REFRESH_SECS) {
-                app_pin.refresh_host_pin();
+                // 调试模式（HT_PIN_STATIC）：暂停自动轮换——双机等同 e2e 时序
+                // 与 60s 轮换赛跑时，Read 到的码可能已在轮换后失效。显式开关
+                // 下锚点恒定不推进（手动「刷新配对码」仍可用——测试仍能覆盖
+                // 轮换链路本身）。生产环境不设此变量，行为零变化。
+                if std::env::var_os("HT_PIN_STATIC").is_none() {
+                    app_pin.refresh_host_pin();
+                }
             }
             glib::ControlFlow::Continue
         });
@@ -2801,6 +2807,11 @@ fn start_auth_report_countdown(self: &AppRef) {
                         self.ra_host_ident
                             .set_text(&format!("{} · {}:{}", device_name, ip, self.config.borrow().port));
                         self.ra_host_pin.set_text(&pin);
+                        // 双机等同自动化取码通道（HT_DUMP_PIN）：主机初始配对码
+                        // 不落日志（口令不入日志纪律），同机双实例 e2e 无法从视觉
+                        // 稳定读屏——测试开关显式开启时把当前生效码写到数据目录
+                        // pin.txt（仅隔离数据目录，决不写 C 盘/用户目录）。
+                        dump_host_pin(&pin);
                         self.ra_host_status.set_text("共享服务已开启，等待客户端连接…");
                         self.ra_host_stop.set_sensitive(true);
                         // v0.4.0：配对码自动轮换锚点置零——从启动码起算 30s。
@@ -4598,6 +4609,28 @@ pub fn guide_content(state: HostSessionState) -> (&'static str, &'static str, &'
 fn restore_selection_position(devices: &[DeviceInfo], selected_id: Option<&str>) -> Option<usize> {
     let id = selected_id?;
     devices.iter().position(|d| d.id == id)
+}
+
+/// 双机等同自动化取码通道：仅在显式设置 `HT_DUMP_PIN` 环境变量时，把主机
+/// 当前生效配对码写到数据目录 `pin.txt`（`HERMITIX_DATA_DIR` 治理下，绝不落
+/// 系统盘/用户目录）。默认关闭——配对码不落盘、不进日志是口令纪律；同机
+/// 双实例 e2e 无法从视觉稳定读屏（computer-use advisor 定位按钮场景受限），
+/// 故沿用 `HT_SHOW_LOOPBACK` 测试开关先例开此逃生门。失败仅记日志，不阻断
+/// 开共享流程（e2e 缺此文件时报错可读）。
+fn dump_host_pin(pin: &str) {
+    if std::env::var_os("HT_DUMP_PIN").is_none() {
+        return;
+    }
+    let path = hermitix_core::paths::app_data_dir().join("pin.txt");
+    dump_host_pin_to(&path, pin);
+}
+
+/// 配对码落盘纯逻辑（拆分以便单测：trim + 覆盖写；失败仅告警不阻断）。
+fn dump_host_pin_to(path: &std::path::Path, pin: &str) {
+    match std::fs::write(path, pin.trim()) {
+        Ok(()) => tracing::info!("HT_DUMP_PIN：当前配对码已写入 {}", path.display()),
+        Err(e) => tracing::warn!("HT_DUMP_PIN：写入 {} 失败：{e}", path.display()),
+    }
 }
 
 /// 「本机回环」条目只用于同机双实例测试：仅显式设置 HT_SHOW_LOOPBACK 环境
@@ -7291,6 +7324,20 @@ fn key_name(key: &gtk4::gdk::Key) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 双机等同 e2e 取码通道：dump_host_pin 把 6 位码写数据目录（HERMITIX_DATA_DIR
+    /// 隔离子目录），读回逐字相等；不落盘纪律下开关默认关（无 env = 不写）。
+    #[test]
+    fn dump_host_pin_writes_pin_file_when_enabled() {
+        let dir = std::env::temp_dir().join(format!("hermitix-pin-dump-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pin.txt");
+        std::fs::write(&path, "").unwrap();
+        dump_host_pin_to(&path, "  482913  ");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "482913");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn mk_device(id: &str, name: &str) -> DeviceInfo {
         DeviceInfo {
