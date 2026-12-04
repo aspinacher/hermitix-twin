@@ -107,6 +107,10 @@ fn raise_thread_priority(level: ThreadPriority) {
 /// 此前 10s 宽限会在用户输完口令前就把会话拆掉（观感即「登录卡死」）。
 /// 宽限有界：超限仍无首帧照常拆会话，不会对真死主机无限等待。
 const GUIDE_FIRST_FRAME_GRACE: Duration = Duration::from_secs(120);
+/// 主机侧采集宽限（与 GUIDE_FIRST_FRAME_GRACE 同源）：登录界面/会话 0/
+/// 桌面被远控占用时截屏被拒属环境性失败——凭证登录与桌面交还的恢复窗口
+/// 内保持会话不拆，桌面恢复后重建采集管线自然续推。有界，超限终断。
+const CAPTURE_GRACE: Duration = GUIDE_FIRST_FRAME_GRACE;
 /// v0.7.1 远程登录卡死修复：凭证登录在途（主机 LogonUserW + tscon 交还控制台，
 /// 桌面切换期间采集暂停超过 10s/12s 属预期）时，看门狗暂停拆会话的宽限上限；
 /// 超限仍无帧照常拆，防止主机真死时无限等待。
@@ -1840,6 +1844,15 @@ fn resolve_effective_monitor(
     }
 }
 
+/// 环境性采集失败的重试判定（纯函数，单测覆盖）：`Capture` 类错误（截屏
+/// 被拒：主机停在登录界面/会话 0/桌面被远程会话占用）在宽限内可重试——
+/// 凭证登录与桌面交还的恢复窗口内拆会话 = 用户观感「登录到一半连接断了」；
+/// 网络/协议类错误不重试（重试不会变好），宽限外同样终断。宽限与客户端
+/// `needs_guidance` 首帧宽限同源（GUIDE_FIRST_FRAME_GRACE = CAPTURE_GRACE）。
+fn capture_failure_retryable(err: &HermitixError, elapsed: Duration) -> bool {
+    matches!(err, HermitixError::Capture(_)) && elapsed < CAPTURE_GRACE
+}
+
 /// Host 捕获循环：CPU 是可靠基线；设置页选择 GPU 时启用三级 GPU 链。
 /// GPU 失败不再是一次性降级：环境性失败（RDP/锁屏/驱动重置）保持 CPU 推流并
 /// 后台按 2s→30s 指数退避自动重试 GPU，恢复即切回；永久失败只降级不重试。
@@ -1856,6 +1869,9 @@ fn run_host_capture(
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
 ) -> Result<()> {
+    // 采集宽限起点（本会话建立时刻）：环境性截屏失败（登录界面/会话 0/
+    // 桌面被远控占用）在 CAPTURE_GRACE 内不拆会话，见下方 match 分支。
+    let capture_entered = Instant::now();
     // GPU 适配器禁选表（v0.3.3）：本会话内经试采验证失败/运行期 8s 纯色
     // 改选写入；start_gpu_pipe 过滤候选时剔除。仅本会话内存有效——
     // 环境变化（RDP 回本地控制台、驱动重装）后新会话重新裁决。
@@ -1959,9 +1975,27 @@ fn run_host_capture(
             video_settings.clone(),
             gpu_retry,
             effective_monitor,
-        )? {
-            CaptureFlow::Reconfigure => continue,
-            CaptureFlow::Stop => return Ok(()),
+        ) {
+            Ok(flow) => match flow {
+                CaptureFlow::Reconfigure => continue,
+                CaptureFlow::Stop => return Ok(()),
+            },
+            // 环境性采集失败（截屏被拒：主机停在登录界面/会话 0/桌面被远程
+            // 会话占用）在宽限内**不拆会话**：凭证登录与桌面交还的恢复窗口
+            // 内拆会话 = 用户观感「登录到一半连接断了」（RDP 登录中主机的凭证
+            // 登录报障复现路径第二段——host 侧对应 v0.7.1 客户端看门狗宽限）。
+            // 桌面恢复（tscon 交还控制台/UAC 确认/本机解锁）后本循环重建采集
+            // 管线即自然续推；宽限有界（与客户端 needs_guidance 首帧宽限同源），
+            // 超限照旧终断。网络/协议类错误不宽限——重试不会变好。
+            Err(e) if capture_failure_retryable(&e, capture_entered.elapsed()) => {
+                let _ = tx.send_blocking(UiMessage::Status(format!(
+                    "主机暂时无法截屏（{e}）——将在 {} 秒内保持连接等待桌面恢复（凭证登录/会话交还后自动继续推流）",
+                    CAPTURE_GRACE.as_secs()
+                )));
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            Err(e) => return Err(e),
         }
     }
 }
@@ -3891,6 +3925,31 @@ mod tests {
             video_stall_reason(started, None, started + GUIDE_FIRST_FRAME_GRACE, GUIDE_FIRST_FRAME_GRACE)
                 .is_some_and(|reason| reason.contains("首帧"))
         );
+    }
+
+    /// 主机侧采集宽限（RDP 登录中主机的凭证登录报障修复第二段）：截屏被拒
+    /// （Capture 类：登录界面/会话 0/桌面被占用）在宽限内可重试不拆会话——
+    /// 凭证登录/桌面交还的恢复窗口内拆会话 = 用户观感「登录到一半连接断了」。
+    /// 网络/协议类错误不宽限（重试不会变好）；宽限有界，超限终断。
+    #[test]
+    fn capture_failure_retryable_only_for_capture_errors_within_grace() {
+        let capture = HermitixError::Capture("截屏失败: 拒绝访问".into());
+        let network = HermitixError::Network("发送视频分片失败".into());
+        let protocol = HermitixError::Protocol("尚未握手".into());
+        assert!(capture_failure_retryable(&capture, Duration::from_secs(0)));
+        assert!(capture_failure_retryable(
+            &capture,
+            CAPTURE_GRACE - Duration::from_secs(1)
+        ));
+        // 宽限外：照旧终断（防环境永不恢复时无限挂住会话）。
+        assert!(!capture_failure_retryable(&capture, CAPTURE_GRACE));
+        assert!(!capture_failure_retryable(
+            &capture,
+            CAPTURE_GRACE + Duration::from_secs(60)
+        ));
+        // 非采集类错误：即使宽限内也不重试。
+        assert!(!capture_failure_retryable(&network, Duration::from_secs(0)));
+        assert!(!capture_failure_retryable(&protocol, Duration::from_secs(0)));
     }
 
     #[test]

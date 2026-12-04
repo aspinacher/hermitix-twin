@@ -69,12 +69,15 @@ pub fn host_session_state() -> HostSessionState {
 ///
 /// 两步（均在主机本地执行；凭证只进内存，一次调用后即可丢弃）：
 /// 1. `LogonUserW`（交互式登录）校验账号口令——远程会话/锁屏环境同样可执行；
-/// 2. 校验通过且本进程不在控制台会话时，用 `tscon <本会话> /dest:console`
-///    把会话交还物理控制台（RDP 占用时恢复桌面输出的免重启路径）。
+/// 2. 校验通过即尝试把桌面交还控制台（`tscon <目标会话> /dest:console`）——
+///    **含锁屏/安全桌面态**：远程会话占用主机时，本机用户的会话只是被挤到
+///    断开态（桌面仍在），接回即恢复画面；目标会话由
+///    [`pick_reattach_target`] 按「同账号断开会话优先」裁决（见其文档）。
 ///
 /// 权限边界（《远程连接与桌面会话设计》§12 M4-C）：
-/// - 锁屏/安全桌面场景口令校验可通过，但 Windows 禁止向安全桌面注入输入，
-///   `AutoAdminLogon` 仅重启后生效——回执如实告知需本机解锁，不谎称成功；
+/// - 口令校验通过后一律尝试交还控制台；只有真锁屏（本进程会话就是控制台且
+///   无同账号断开会话可接回）时才止步——Windows 禁止向安全桌面注入输入，
+///   `AutoAdminLogon` 仅重启后生效，回执如实告知需本机解锁，不谎称成功；
 /// - 非 Windows / 无交互登录权限 / 其他系统错误 → [`LoginOutcome::Unsupported`]。
 pub fn attempt_host_login(cred: &HostCredential) -> LoginReport {
     #[cfg(windows)]
@@ -92,25 +95,49 @@ pub fn attempt_host_login(cred: &HostCredential) -> LoginReport {
                 ),
             },
             Ok(()) => {
-                if on_secure_desktop() {
-                    // 口令正确，但锁屏/安全桌面不能代为注入输入（设计文档 §12 权限边界）。
-                    return LoginReport::new(
-                        LoginOutcome::Accepted,
-                        "口令已通过主机校验；主机当前处于锁屏/安全桌面——请在本机输入口令解除锁屏\
-                         （Windows 不允许向安全桌面注入输入；解除后画面自动恢复）",
-                    );
-                }
-                match try_console_reattach() {
-                    Ok(how) => LoginReport::new(
-                        LoginOutcome::Accepted,
-                        format!("口令已通过主机校验；{how}——桌面正在恢复，画面随后自动继续"),
-                    ),
-                    Err(why) => LoginReport::new(
-                        LoginOutcome::Accepted,
-                        format!(
-                            "口令已通过主机校验；{why}——可手动断开远程会话/在本机登录后重试"
-                        ),
-                    ),
+                // 口令正确即尝试把桌面交还控制台——含锁屏/安全桌面态。
+                // 用户实机报障根因（「对方设备在 RDP 登录中，凭证登录无效」）：
+                // 远程会话占用主机时本机用户会话被挤到**断开态**、物理屏停在
+                // 登录界面，on_secure_desktop() 为真；旧实现在这里直接放弃交还
+                // 控制台、只提示「请本机解锁」——但断开会话的桌面还在，tscon
+                // 接回即恢复，用户不必走到主机前输口令。仅当无断开会话可接回
+                // （真锁屏/停在登录界面无已登录会话）时才如实引导本机输入口令。
+                match try_console_reattach_for(&cred.user) {
+                    Ok(how) => {
+                        if on_secure_desktop() {
+                            // 无可接回的断开会话（真锁屏）：Windows 禁止向安全
+                            // 桌面注入输入，如实告知；主机若刚被远程会话占用过，
+                            // 断开该远程会话通常也能恢复。
+                            LoginReport::new(
+                                LoginOutcome::Accepted,
+                                format!(
+                                    "口令已通过主机校验；{how}。主机当前处于锁屏/安全桌面——Windows 不允许向安全桌面注入输入，请在本机输入口令解除锁屏（若主机正被远程会话占用，断开该远程会话后画面也会自动恢复）"
+                                ),
+                            )
+                        } else {
+                            LoginReport::new(
+                                LoginOutcome::Accepted,
+                                format!("口令已通过主机校验；{how}——桌面正在恢复，画面随后自动继续"),
+                            )
+                        }
+                    }
+                    Err(why) => {
+                        if on_secure_desktop() {
+                            LoginReport::new(
+                                LoginOutcome::Accepted,
+                                format!(
+                                    "口令已通过主机校验；{why}；主机当前处于锁屏/安全桌面——请在本机输入口令解除锁屏，或结束占用控制台的远程会话后重试"
+                                ),
+                            )
+                        } else {
+                            LoginReport::new(
+                                LoginOutcome::Accepted,
+                                format!(
+                                    "口令已通过主机校验；{why}——可手动断开远程会话/在本机登录后重试"
+                                ),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -204,27 +231,175 @@ fn ansi_lossy(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide[..written as usize])
 }
 
-/// 把本会话交还物理控制台（`tscon <session> /dest:console`）。
-/// Ok = 已在控制台或成功执行；Err = 执行失败原因（人话）。
+/// 已登录会话快照（WTS 枚举，纯数据）：会话 id + 账号名 + 是否断开态。
+/// 断开态 = 会话仍在内存、桌面完好，`tscon` 接回控制台即恢复画面——
+/// RDP 占用主机时本机用户的会话正是这一态（用户报障「RDP 登录中主机的
+/// 凭证登录无效」的事实源）。
+///
+/// 非 Windows 构建不会被运行时路径引用（接还控制台仅 Windows 实现），
+/// allow(dead_code) 只为跨平台编译零告警，勿因「用不到」删除——纯函数与
+/// 其单测是裁决逻辑的唯一锁。
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedOnSession {
+    /// WTS 会话 id（`tscon <id>` 的目标）。
+    pub id: u32,
+    /// 该会话的登录账号（WTSUserName 回报；空账号 = 未登录会话，枚举时已剔除）。
+    pub user: String,
+    /// 是否断开态（WTSDisconnected）。
+    pub disconnected: bool,
+}
+
+/// 账号名归一：取账号部分并小写——`域\用户` / `用户@域` / `.\用户` 三种
+/// 输入形式统一到裸账号，供 WTS 回报账号与登录框任意输入形式对拍；形式
+/// 差异不该让用户错过自己账号的断开会话（报障复现路径的一环）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn bare_user_name(user: &str) -> String {
+    let raw = user.trim();
+    let without_domain = raw.rsplit_once('\\').map_or(raw, |(_, u)| u);
+    let account = without_domain
+        .split_once('@')
+        .map_or(without_domain, |(u, _)| u);
+    account.trim().to_ascii_lowercase()
+}
+
+/// 选择「交还控制台」的目标会话（纯函数，单测覆盖——用户实机报障的复现
+/// 路径锁死在这里）：
+/// - **同账号的断开会话优先**（其中本进程会话优先于其他同账号断开会话）：
+///   桌面还在内存里，接回控制台即恢复，是凭证登录在这类主机上唯一免走路的
+///   恢复路径；优先自己还避免「接回别的同账号会话 → 本进程会话反被踢到
+///   断开 → 下次再踢回来」的会话乒乓；
+/// - 枚举不可用（`sessions=None`：旧主机/权限受限）或无同账号断开会话：
+///   本进程会话不在控制台就交还它自己（v0.3.6 起的行为，app 跑在远程会话
+///   里时的恢复路径）；
+/// - `None` = 已在控制台且无断开会话可接回（真锁屏 / 停在登录界面无已登录
+///   会话）：调用方如实引导「本机输入口令」，不谎称已恢复。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn pick_reattach_target(
+    own: u32,
+    console_active: u32,
+    user: &str,
+    sessions: Option<&[LoggedOnSession]>,
+) -> Option<u32> {
+    let bare = bare_user_name(user);
+    if let Some(list) = sessions {
+        // 本进程会话自己就是同账号断开会话：优先接回它自己（app 在其中，
+        // 桌面/推流/输入全部就地恢复；接回别的同账号会话会把本进程会话踢到
+        // 断开态，下次再触发又反过来踢——乒乓）。
+        if let Some(hit) = list
+            .iter()
+            .find(|s| s.id == own && s.disconnected && bare_user_name(&s.user) == bare)
+        {
+            return Some(hit.id);
+        }
+        if let Some(hit) = list
+            .iter()
+            .find(|s| s.disconnected && bare_user_name(&s.user) == bare)
+        {
+            return Some(hit.id);
+        }
+    }
+    if own != console_active {
+        return Some(own);
+    }
+    None
+}
+
+/// 枚举当前已登录会话（WTSEnumerateSessionsW + WTSUserName 回报账号）。
+/// `None` = 枚举失败（旧主机/权限受限）——调用方按「只有本进程会话」处理；
+/// `Some(空)` = 枚举成功但无任何已登录会话（主机停在登录界面）。
 #[cfg(windows)]
-pub fn try_console_reattach() -> Result<String, String> {
+fn enumerate_logged_on_sessions() -> Option<Vec<LoggedOnSession>> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory,
+        WTS_SESSION_INFOW,
+    };
+    let mut ptr: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+    let mut count: u32 = 0;
+    // version 必须为 1（wtsapi32 约定）。
+    let ok = unsafe { WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut ptr, &mut count) };
+    if ok.is_err() || ptr.is_null() || count == 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for i in 0..count as usize {
+        let info = unsafe { *ptr.add(i) };
+        let user = query_session_user(info.SessionId);
+        if user.is_empty() {
+            continue; // 未登录会话（登录界面/监听态）：无账号可对拍，不可接回
+        }
+        out.push(LoggedOnSession {
+            id: info.SessionId,
+            disconnected: info.State == WTSDisconnected,
+            user,
+        });
+    }
+    unsafe { WTSFreeMemory(ptr as *mut _) };
+    Some(out)
+}
+
+/// WTSUserName 查询（失败/空账号/无权限 = 空串；缓冲由 WTSFreeMemory 释放）。
+#[cfg(windows)]
+fn query_session_user(session_id: u32) -> String {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName,
+    };
+    let mut buffer: windows::core::PWSTR = windows::core::PWSTR::null();
+    let mut len: u32 = 0;
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            session_id,
+            WTSUserName,
+            &mut buffer,
+            &mut len,
+        )
+    };
+    if ok.is_err() || buffer.is_null() {
+        return String::new();
+    }
+    // len = 字节数；剥掉尾部 NUL 后按 UTF-16 还原。
+    let mut chars = (len as usize) / 2;
+    while chars > 0 && unsafe { *buffer.0.add(chars - 1) } == 0 {
+        chars -= 1;
+    }
+    let name = if chars > 0 {
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(buffer.0, chars) })
+    } else {
+        String::new()
+    };
+    unsafe { WTSFreeMemory(buffer.0 as *mut _) };
+    name
+}
+
+/// 按凭证账号选择目标会话并交还物理控制台（`tscon <session> /dest:console`）。
+/// Ok = 已在控制台或成功执行；Err = 执行失败原因（人话）。
+/// 账号只用于「同账号断开会话优先」裁决；tscon 执行不接触凭证。
+#[cfg(windows)]
+pub fn try_console_reattach_for(user: &str) -> Result<String, String> {
+    let current = session_id();
+    let active = active_console_session_id();
+    match pick_reattach_target(current, active, user, enumerate_logged_on_sessions().as_deref()) {
+        None => Ok("本进程已在控制台会话".to_string()),
+        Some(target) => tscon_to_console(target),
+    }
+}
+
+/// `tscon <session> /dest:console`：把指定会话交还物理控制台。
+/// 只会话归属者/管理员可用；权限受限时如实回报，不改写注册表（需管理员）。
+#[cfg(windows)]
+fn tscon_to_console(session: u32) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let current = session_id();
-    let active = active_console_session_id();
-    if active != u32::MAX && current == active {
-        return Ok("本进程已在控制台会话".to_string());
-    }
-    // tscon 只会话归属者可用；非同用户/权限受限时如实回报，不改写注册表（需管理员）。
     let output = Command::new("tscon.exe")
-        .arg(current.to_string())
+        .arg(session.to_string())
         .arg("/dest:console")
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     match output {
         Ok(out) if out.status.success() => Ok(format!(
-            "已执行 tscon {current} /dest:console（会话交还控制台）"
+            "已执行 tscon {session} /dest:console（会话交还控制台）"
         )),
         Ok(out) => {
             let mut detail = ansi_lossy(&out.stderr).trim().to_string();
@@ -232,7 +407,7 @@ pub fn try_console_reattach() -> Result<String, String> {
                 detail = ansi_lossy(&out.stdout).trim().to_string();
             }
             Err(format!(
-                "自动交还控制台失败（tscon {current} /dest:console{detail}）"
+                "自动交还控制台失败（tscon {session} /dest:console{detail}）"
             ))
         }
         Err(e) => Err(format!("自动交还控制台失败：无法执行 tscon（{e}）")),
@@ -328,6 +503,29 @@ mod tests {
         }
     }
 
+    /// WTS 枚举真实 FFI 验证（仅 Windows 实机）：指针遍历 / UTF-16 还原 /
+    /// WTSFreeMemory 一旦写错，逻辑单测抓不到——这里拿真 API 对拍。当前
+    /// 进程若是已登录交互会话，必须出现在枚举结果里且账号名与 WTSUserName
+    /// 直查一致（会话 0 等服务场景无账号，跳过该断言、不断言具体形态）。
+    #[test]
+    #[cfg(windows)]
+    fn enumerate_logged_on_sessions_roundtrips_real_wts_api() {
+        let list = super::enumerate_logged_on_sessions().expect("WTS 枚举应成功");
+        let own = super::session_id();
+        let own_user = super::query_session_user(own);
+        if !own_user.trim().is_empty() {
+            let entry = list
+                .iter()
+                .find(|s| s.id == own)
+                .expect("当前已登录会话应在枚举结果中");
+            assert_eq!(entry.user, own_user, "账号名应与 WTSUserName 直查一致");
+        }
+        // 枚举出的每个条目都必须是已登录会话（账号名非空——未登录会话被剔除）。
+        for s in &list {
+            assert!(!s.user.trim().is_empty(), "枚举结果混入未登录会话: {s:?}");
+        }
+    }
+
     /// M4-C：明显不存在的账号 + 错口令必须判「账号或口令错误」（1326），
     /// 而不是「不支持」——客户端据此提示用户改口令而非放弃。
     #[test]
@@ -354,5 +552,148 @@ mod tests {
         });
         assert!(!report.outcome.label().is_empty());
         assert!(!report.detail.trim().is_empty(), "detail 不得为空");
+    }
+
+    /// 用户实机报障复现路径（「对方设备在 RDP 登录中，凭证登录无效」）：
+    /// 远程会话占用主机 → 本机用户会话被挤到**断开态**、物理屏停在登录界面
+    /// （on_secure_desktop 为真）。凭证校验通过后必须仍能把断开会话接回
+    /// 控制台——目标就是本进程会话自己（app 就跑在那个断开的会话里）。
+    /// 账号的三种输入形式（.\\用户 / 主机\\用户 / 用户@域）都必须命中。
+    #[test]
+    fn pick_reattach_target_reads_back_own_disconnected_session() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 2,
+                user: "intruder".into(),
+                disconnected: false,
+            },
+            super::LoggedOnSession {
+                id: 1,
+                user: "hs".into(),
+                disconnected: true,
+            },
+        ];
+        for form in ["hs", ".\\hs", "HOST\\hs", "hs@corp.com", " hs "] {
+            assert_eq!(
+                super::pick_reattach_target(1, 2, form, Some(&sessions)),
+                Some(1),
+                "账号形式 {form:?} 应接回本进程的断开会话"
+            );
+        }
+    }
+
+    /// app 跑在占用控制台的远程会话里、同账号本机会话已断开：应接回那个
+    /// 断开会话（物理屏才拿得到桌面），而不是无视它停在登录界面。
+    #[test]
+    fn pick_reattach_target_prefers_same_user_disconnected_over_own_console() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 2,
+                user: "hs".into(),
+                disconnected: false, // 本进程（RDP 会话，占用控制台）
+            },
+            super::LoggedOnSession {
+                id: 1,
+                user: "hs".into(),
+                disconnected: true, // 本机用户被挤到断开态
+            },
+        ];
+        assert_eq!(super::pick_reattach_target(2, 2, "hs", Some(&sessions)), Some(1));
+    }
+
+    /// 本进程会话自己就是同账号断开会话时优先它自己——app 在其中，桌面/
+    /// 推流/输入全部就地恢复；否则接回别的同账号会话会把本进程会话踢到
+    /// 断开态，下次再触发又反过来踢，形成会话乒乓。
+    #[test]
+    fn pick_reattach_target_prefers_own_disconnected_first() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 5,
+                user: "hs".into(),
+                disconnected: true,
+            },
+            super::LoggedOnSession {
+                id: 1,
+                user: "hs".into(),
+                disconnected: true,
+            },
+        ];
+        assert_eq!(super::pick_reattach_target(1, 2, "hs", Some(&sessions)), Some(1));
+    }
+
+    /// 真锁屏（本进程会话就是控制台、无断开会话可接回）：None——调用方
+    /// 如实引导「本机解锁」，不谎称已恢复。
+    #[test]
+    fn pick_reattach_target_none_when_own_session_is_locked_console() {
+        let sessions = vec![super::LoggedOnSession {
+            id: 1,
+            user: "hs".into(),
+            disconnected: false,
+        }];
+        assert_eq!(super::pick_reattach_target(1, 1, "hs", Some(&sessions)), None);
+        // 枚举成功但无任何已登录会话（主机停在登录界面、app 可能在会话 0）：
+        // 没有可接回的目标，回落本进程会话——tscon 它必然失败，由调用方如实
+        // 回报，不会谎称「已在控制台」。
+        assert_eq!(super::pick_reattach_target(0, 1, "hs", Some(&[])), Some(0));
+    }
+
+    /// 枚举不可用（旧主机/权限受限）：保持 v0.3.6 起的行为——本进程会话
+    /// 不在控制台就交还它自己；已在控制台则不动作。
+    #[test]
+    fn pick_reattach_target_falls_back_to_own_session_without_enumeration() {
+        assert_eq!(super::pick_reattach_target(3, 1, "hs", None), Some(3));
+        assert_eq!(super::pick_reattach_target(1, 1, "hs", None), None);
+    }
+
+    /// 别人的断开会话绝不接回：凭证只授权了输入的那个账号；无同账号候选
+    /// 时回落本进程会话，绝不劫持他人会话。
+    #[test]
+    fn pick_reattach_target_never_picks_other_users_session() {
+        let sessions = vec![super::LoggedOnSession {
+            id: 3,
+            user: "intruder".into(),
+            disconnected: true,
+        }];
+        // 只有 intruder 的断开会话：不得选它，回落本进程会话（1≠控制台 2）。
+        assert_eq!(super::pick_reattach_target(1, 2, "hs", Some(&sessions)), Some(1));
+        // 大小写不敏感：`HS` 的断开会话就是凭证账号 `hs` 自己的会话，可以接回。
+        let mine = vec![super::LoggedOnSession {
+            id: 4,
+            user: "HS".into(),
+            disconnected: true,
+        }];
+        assert_eq!(super::pick_reattach_target(1, 2, "hs", Some(&mine)), Some(4));
+    }
+
+    /// 同账号的「活动中」会话不接回（它正在被用，接回等于把对端踢下线），
+    /// 只有断开态才是恢复桌面安全的候选。
+    #[test]
+    fn pick_reattach_target_ignores_active_sessions() {
+        let sessions = vec![
+            super::LoggedOnSession {
+                id: 1,
+                user: "hs".into(),
+                disconnected: false, // 控制台上的活动会话
+            },
+            super::LoggedOnSession {
+                id: 2,
+                user: "hs".into(),
+                disconnected: false, // 同为活动（不可能两个都连，防御性）
+            },
+        ];
+        // 无断开候选：本进程会话（2）不在控制台 → 交还它自己（旧路径）。
+        assert_eq!(super::pick_reattach_target(2, 1, "hs", Some(&sessions)), Some(2));
+    }
+
+    /// 账号名归一：`域\用户` / `用户@域` / `.\用户` 取账号部分并小写，
+    /// WTS 回报的裸账号才能与用户任意输入形式对拍。
+    #[test]
+    fn bare_user_name_normalizes_account_forms() {
+        assert_eq!(super::bare_user_name(" hs "), "hs");
+        assert_eq!(super::bare_user_name(".\\hs"), "hs");
+        assert_eq!(super::bare_user_name("HOST\\HS"), "hs");
+        assert_eq!(super::bare_user_name("hs@corp.com"), "hs");
+        assert_eq!(super::bare_user_name("corp.com\\hs@corp.com"), "hs");
+        assert_eq!(super::bare_user_name(""), "");
     }
 }
