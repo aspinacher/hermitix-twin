@@ -142,7 +142,11 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.9.0 已上线（Gitee Release id 1407092，当前唯一在线 Release；tag v0.9.0，manifest latest=0.9.0）**：**无人值守恢复链与远程可达性双主题**——四项产品级可配置功能构成「远程开机不可用场景下的完整恢复链」（详见《交接-静态主机F-DIS-003》《交接-保持登录状态R1》《交接-一键重启R3》《交接-开机自启R3》）：
+**v0.9.1 已上线（Gitee Release id 1407252，当前唯一在线 Release；tag v0.9.1，manifest latest=0.9.1）**：**安全收口——调试开关从正式发布构建中编译期剔除**。此前 `HT_DUMP_PIN`（配对码落盘）、`HT_PIN_STATIC`（暂停配对码轮换）、`HT_SHOW_LOOPBACK`（本机回环条目）、`HT_ALLOW_MULTI`（多开旁路）四个调试开关虽默认关闭，但代码与字符串常量一直存在于 release 二进制中。本版起经 `cfg(debug_assertions)` 门控，正式构建中上述代码路径与字符串**完全消失**（已做二进制级验证）；调试能力仅保留在 debug 构建供 e2e 脚本使用（`scripts/dual_instance_e2e.ps1` 已改指 debug 二进制）。保留项（非调试代码）：`HERMITIX_DATA_DIR`（paths 落盘总闸，单测纪律依赖）、`HT_EMBED_RES`（打包构建开关）、`HT_TEST_PORT`（原本即 cfg(test) 门控）。
+
+验证：debug 门禁 **347 passed / 0 failed**、release-profile twin 单测 **116/0**（被剔除用例正确排除）、clippy 零告警；binary grep 验证 release exe 中调试开关字符串完全消失。制品：`dist/hermitix-twin-v0.9.1-win64-portable.zip`（18,915,522 字节，sha256 `0e8e8d34…cfad06`）+ `dist/hermitix-twin-v0.9.1-x64.msi`（14,885,528 字节，sha256 `62b7b8c5…9bf99f2`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {9ECA2AF0-AA8B-418D-A2DB-205E2C0FF227} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.9.1。按「只保留最新版制品」策略，v0.9.0 Release（id 1407092）已移除（tag 保留）。已知限制：同机双实例 e2e 必须使用 debug 二进制；真人走查项沿承 v0.9.0 段（⑦~⑩ 四批 + v0.7.1 七条 + v0.7.0 HDR 五条 + v0.8.0 按键映射五用例）。
+
+**v0.9.0 已上线（Gitee Release id 1407092，按策略已被 v0.9.1 取代：tag 保留，制品记录见 dist/releases/v0.9.0.md）**：**无人值守恢复链与远程可达性双主题**——四项产品级可配置功能构成「远程开机不可用场景下的完整恢复链」（详见《交接-静态主机F-DIS-003》《交接-保持登录状态R1》《交接-一键重启R3》《交接-开机自启R3》）：
 - **静态主机（F-DIS-003，跨网段兜底）**：设置页高级「静态主机」手工登记（地址可带 :端口，缺省 48010；上限 16 台；即时持久化）；登记后进入「远程协助他人」下拉（📌 标注，与发现条目同址去重），信任判定恒按长期公钥，握手/互信链与发现主机完全同构；mDNS 自动发现仍是第一路径。
 - **保持登录状态（R1）**：屏保守卫 `ScreenSaverOff`（SPI 双保险禁用，进入读原值、退出恢复原值）；常亮/屏保守卫生命周期上移到 host 线程启动处——覆盖「等连接」+「推流中」两段，此前等连接期间照样锁屏掉登录；设置页开关（默认开）。只压「无操作触发屏保→锁屏」路径，主动 Win+L/组策略/第三方锁屏不覆盖。
 - **一键重启主机（R3 前半）**：协议层 stream=8 指令/stream=9 回执双向流（复用会话密钥，AAD 绑 session+epoch+stream+seq 防重放）；主机 `ExitWindowsEx` 失败回落 `shutdown /r`，**先回执后执行**；观看页破坏性按钮（配置默认关→按钮显隐→二次确认三重闸）；断开重连由既有退避链自动承接。
