@@ -5146,7 +5146,43 @@ fn block_scroll_warp<W: IsA<gtk4::Widget>>(widget: &W, scroll: &ScrolledWindow) 
 }
 
 /// 用系统默认浏览器打开 URL（gio AppInfo；失败仅记日志，不弹错误框打扰）。
+/// 用系统默认程序打开 URL（发布页/关于页链接）。
+/// Windows 用 `ShellExecuteW("open")`——GIO 的 `launch_default_for_uri` 依赖
+/// gio-win32 注册表后端解析 https 默认浏览器，GTK4 便携包环境下常见解析
+/// 失败导致点击无反应（用户报障「发布页打不开」）；ShellExecuteW 走
+/// Shell 关联机制，与「开始菜单运行框打开 URL」同链路，任何有默认浏览器的
+/// 系统上都可用。非 Windows（开发环境）回落 GIO。
 fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        let operation = wide("open");
+        let target = wide(url);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(operation.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW 返回值 > 32 = 成功；否则是错误码（手册约定）。
+        let code = result.0 as isize;
+        if code <= 32 {
+            logsink::push_ui(
+                LogLevel::Warn,
+                &format!("打开链接失败（{url}）：ShellExecuteW 错误码 {code}"),
+            );
+        }
+    }
+    #[cfg(not(windows))]
     if let Err(e) = gtk4::gio::AppInfo::launch_default_for_uri(
         url,
         None::<&gtk4::gio::AppLaunchContext>,
