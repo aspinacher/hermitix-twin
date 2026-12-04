@@ -6,14 +6,17 @@
 //! 显示模式包（M4-E）：HXS1(4) | stream=5(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = DisplayMode JSON）
 //! 显示模式回执（M4-E）：HXS1(4) | stream=6(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = DisplayReport JSON）
 //! 输入回执（v0.6）：HXS1(4) | stream=7(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = InputEvent::Nack JSON）
+//! 主机指令（R3）：HXS1(4) | stream=8(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = HostCommand JSON）
+//! 主机指令回执（R3）：HXS1(4) | stream=9(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = HostCommandReport JSON）
 //! AAD = session_id(4) | epoch(4) | stream(1) | seq(8)，杜绝重放与跨流重放。
 //! 分流：`stream_kind()` 按 magic + stream 字节把同一 UDP 端口上的数据报分为
 //! 握手（HXP1）/ 视频 / 输入 / 音频 / 凭证（M4-C）/ 显示模式（M4-E），
 //! 对齐设计裁决的「单端口 48010」语义。
 
 use hermitix_core::{
-    CHUNK_PAYLOAD_MAX, DisplayMode, DisplayReport, FRAME_MAGIC, HermitixError, HostCredential,
-    InputEvent, LoginReport, Result, SECURE_MAGIC,
+    CHUNK_PAYLOAD_MAX, DisplayMode, DisplayReport, FRAME_MAGIC, HermitixError, HostCommand,
+    HostCommandReport, HostCredential, InputEvent, LoginReport, Result,
+    SECURE_MAGIC,
 };
 use hermitix_crypto::{AeadContext, CipherKind};
 use hermitix_session::SessionContext;
@@ -46,6 +49,12 @@ pub const STREAM_DISPLAY: u8 = 5;
 /// 显示模式切换回执流标识（M4-E，Host → Client，复用输入包格式与 av_key，
 /// 载荷 = `DisplayReport` JSON：生效模式 + 拒绝/回退原因 + 显示器清单）。
 pub const STREAM_DISPLAY_RESULT: u8 = 6;
+/// 主机指令流标识（R3 一键重启，Client → Host，复用输入包格式与 input_key，
+/// 载荷 = `HostCommand` JSON：当前集合仅 `reboot`）。
+pub const STREAM_COMMAND: u8 = 8;
+/// 主机指令回执流标识（R3，Host → Client，复用输入包格式与 av_key，
+/// 载荷 = `HostCommandReport` JSON：受理/不支持 + 人话说明）。
+pub const STREAM_COMMAND_RESULT: u8 = 9;
 const SECURE_VIDEO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23
 const SECURE_INPUT_HEADER_LEN: usize = 4 + 1 + 4 + 8 + 2; // 19
 const SECURE_AUDIO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23（与视频同构）
@@ -71,6 +80,10 @@ pub enum StreamKind {
     DisplayResult,
     /// 加密输入回执 Nack（v0.6，Host → Client）：输入事件不可执行。
     InputResult,
+    /// 加密主机指令（R3 一键重启，Client → Host）。
+    Command,
+    /// 加密主机指令回执（R3，Host → Client）。
+    CommandResult,
     /// 无法识别（噪声或异协议包）。
     Unknown,
 }
@@ -98,6 +111,8 @@ pub fn stream_kind(pkt: &[u8]) -> StreamKind {
             STREAM_DISPLAY => StreamKind::Display,
             STREAM_DISPLAY_RESULT => StreamKind::DisplayResult,
             STREAM_INPUT_RESULT => StreamKind::InputResult,
+            STREAM_COMMAND => StreamKind::Command,
+            STREAM_COMMAND_RESULT => StreamKind::CommandResult,
             _ => StreamKind::Unknown,
         };
     }
@@ -1028,7 +1043,7 @@ impl SecureAudioReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitix_core::DisplayInfo;
+    use hermitix_core::{DisplayInfo, HostCommandOutcome};
     use hermitix_crypto::{IdentityKeypair, derive_session_keys};
     use hermitix_session::{HandshakeInitiator, HandshakeResponder};
     use std::thread;
@@ -1750,6 +1765,68 @@ mod tests {
         assert!(input_rx.feed_packet(&buf[..n]).is_some());
         assert_eq!(input_rx.last_packet_seq(), Some(0));
     }
+
+    /// R3 指令流往返：stream=8/9 分类 + HostCommand/Reboot 载荷解出 +
+    /// 回执方向互换 + 重放/异会话拒绝。
+    #[test]
+    fn command_stream_roundtrip_and_replay_rejected() {
+        let (host_ctx, client_ctx) = paired_sessions();
+        let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx_sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
+        let mut buf = vec![0u8; 1024];
+
+        // Client → Host 指令：stream=8 识别为 Command，主机解出 Reboot。
+        let mut cmd_tx =
+            SecureCommandSender::bind("127.0.0.1:0", client_ctx.clone(), CommandFlow::Command)
+                .unwrap();
+        cmd_tx.send_command(&HostCommand::Reboot, &target).unwrap();
+        let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+        assert_eq!(stream_kind(&buf[..n]), StreamKind::Command);
+        let mut host_rx = SecureCommandReceiver::detached(host_ctx.clone(), CommandFlow::Command);
+        assert_eq!(
+            host_rx.feed_packet(&buf[..n]),
+            Some(CommandPacket::Command(HostCommand::Reboot))
+        );
+        // 重放拒绝。
+        assert_eq!(host_rx.feed_packet(&buf[..n]), None);
+        // 异会话密钥拒绝。
+        let (other, _) = paired_sessions();
+        let mut host_rx_other = SecureCommandReceiver::detached(other, CommandFlow::Command);
+        assert_eq!(host_rx_other.feed_packet(&buf[..n]), None);
+
+        // Host → Client 回执：stream=9 识别为 CommandResult，客户端解出 Accepted。
+        let mut rep_tx =
+            SecureCommandSender::bind("127.0.0.1:0", host_ctx, CommandFlow::Result).unwrap();
+        rep_tx
+            .send_report(
+                &HostCommandReport::new(HostCommandOutcome::Accepted, "30 秒后断开"),
+                &target,
+            )
+            .unwrap();
+        let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+        assert_eq!(stream_kind(&buf[..n]), StreamKind::CommandResult);
+        let mut client_rx = SecureCommandReceiver::detached(client_ctx, CommandFlow::Result);
+        let got = client_rx
+            .feed_packet(&buf[..n])
+            .expect("合法回执必须解出");
+        assert_eq!(
+            got,
+            CommandPacket::Report(HostCommandReport::new(
+                HostCommandOutcome::Accepted,
+                "30 秒后断开"
+            ))
+        );
+        assert_eq!(
+            got.report().unwrap().outcome.label(),
+            "主机正在重启，将在几秒后断开"
+        );
+
+        // 方向守卫：指令发送器不能发回执（协议层显式拒绝）。
+        assert!(cmd_tx
+            .send_report(&HostCommandReport::new(HostCommandOutcome::Accepted, ""), &target)
+            .is_err());
+    }
 }
 
 // ---------------------------------------------------------------- 显示模式（M4-E）
@@ -2154,6 +2231,254 @@ impl SecureNackReceiver {
                     return Ok(None);
                 }
                 Err(e) => return Err(HermitixError::Network(format!("接收 Nack 失败: {e}"))),
+            }
+        };
+        Ok(self.feed_packet(&buf[..n]))
+    }
+}
+
+/// 主机指令消息方向（R3，F-LOGIN-UNLOCK）：决定 stream 字节与密钥域——
+/// Client→Host 走 input_key，Host→Client 走 av_key，与凭证流一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandFlow {
+    /// Client → Host：主机指令（stream=8，input_key）。
+    Command,
+    /// Host → Client：指令回执（stream=9，av_key）。
+    Result,
+}
+
+impl CommandFlow {
+    /// 线格式 stream 字节。
+    fn stream(self) -> u8 {
+        match self {
+            CommandFlow::Command => STREAM_COMMAND,
+            CommandFlow::Result => STREAM_COMMAND_RESULT,
+        }
+    }
+}
+
+/// 主机指令发送器（R3）：按 `CommandFlow` 方向绑定密钥域，包格式与输入包一致。
+/// 指令/回执均为**单发短消息**（seq 严格递增，重放由接收器拒绝）。
+pub struct SecureCommandSender {
+    socket: Arc<UdpSocket>,
+    cipher: AeadContext,
+    session: SessionContext,
+    flow: CommandFlow,
+    seq: u64,
+}
+
+impl SecureCommandSender {
+    /// 绑定独立 socket 的发送器（测试 / 单流场景）。
+    pub fn bind(addr: &str, session: SessionContext, flow: CommandFlow) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
+            .map_err(|e| HermitixError::Network(format!("绑定指令发送端失败: {e}")))?;
+        Ok(Self::shared(Arc::new(socket), session, flow))
+    }
+
+    /// 与分发循环共享同一 socket 的发送器（单端口模式）。
+    pub fn shared(socket: Arc<UdpSocket>, session: SessionContext, flow: CommandFlow) -> Self {
+        let key = match flow {
+            CommandFlow::Command => session.input_key(),
+            CommandFlow::Result => session.av_key(),
+        };
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, key, session.session_id);
+        Self {
+            socket,
+            cipher,
+            session,
+            flow,
+            seq: 0,
+        }
+    }
+
+    /// 发送主机指令（Client → Host）。
+    pub fn send_command(&mut self, cmd: &HostCommand, target: &str) -> Result<()> {
+        if self.flow != CommandFlow::Command {
+            return Err(HermitixError::Protocol(
+                "主机指令须用 CommandFlow::Command 方向的发送器".into(),
+            ));
+        }
+        self.send_json(cmd, target)
+    }
+
+    /// 发送指令回执（Host → Client）。
+    pub fn send_report(&mut self, report: &HostCommandReport, target: &str) -> Result<()> {
+        if self.flow != CommandFlow::Result {
+            return Err(HermitixError::Protocol(
+                "指令回执须用 CommandFlow::Result 方向的发送器".into(),
+            ));
+        }
+        self.send_json(report, target)
+    }
+
+    fn send_json(&mut self, payload: &impl serde::Serialize, target: &str) -> Result<()> {
+        let json = serde_json::to_vec(payload)
+            .map_err(|e| HermitixError::Protocol(format!("指令载荷序列化失败: {e}")))?;
+        let seq = self.seq;
+        self.seq = self.seq.wrapping_add(1);
+        let aad = AeadContext::build_aad(self.session.session_id, self.session.epoch, self.flow.stream(), seq);
+        let (ct, _) = self
+            .cipher
+            .encrypt(&json, &aad)
+            .map_err(|e| HermitixError::Protocol(format!("指令载荷加密失败: {e}")))?;
+        let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
+        pkt.extend_from_slice(&SECURE_MAGIC);
+        pkt.push(self.flow.stream());
+        pkt.extend_from_slice(&self.session.epoch.to_be_bytes());
+        pkt.extend_from_slice(&seq.to_be_bytes());
+        pkt.extend_from_slice(&(ct.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&ct);
+        self.socket
+            .send_to(&pkt, target)
+            .map_err(|e| HermitixError::Network(format!("发送指令消息失败: {e}")))?;
+        Ok(())
+    }
+}
+
+/// 主机指令流消息（R3）：按接收器方向解析出的业务载荷。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandPacket {
+    /// 客户端发来的主机指令。
+    Command(HostCommand),
+    /// 主机回传的指令受理结论。
+    Report(HostCommandReport),
+}
+
+impl CommandPacket {
+    /// 指令载荷（收到回执时调用 = 协议误用，返回 None）。
+    pub fn command(&self) -> Option<&HostCommand> {
+        match self {
+            CommandPacket::Command(c) => Some(c),
+            CommandPacket::Report(_) => None,
+        }
+    }
+
+    /// 回执载荷（收到指令时调用 = 协议误用，返回 None）。
+    pub fn report(&self) -> Option<&HostCommandReport> {
+        match self {
+            CommandPacket::Command(_) => None,
+            CommandPacket::Report(r) => Some(r),
+        }
+    }
+}
+
+/// 主机指令接收器（R3，Host 侧收指令 / Client 侧收回执）：
+/// detached 模式下由单端口分发循环喂入；seq 严格递增（重放防护）。
+pub struct SecureCommandReceiver {
+    socket: Option<UdpSocket>,
+    cipher: AeadContext,
+    session: SessionContext,
+    flow: CommandFlow,
+    last_seq: Option<u64>,
+}
+
+impl SecureCommandReceiver {
+    /// 绑定独立地址并创建接收器（阻塞接收，内部设读超时）。
+    pub fn bind(
+        addr: &str,
+        session: SessionContext,
+        flow: CommandFlow,
+        timeout_ms: u64,
+    ) -> Result<Self> {
+        let socket = UdpSocket::bind(addr)
+            .map_err(|e| HermitixError::Network(format!("绑定指令接收端失败: {e}")))?;
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
+        Ok(Self::detached_at(session, flow, Some(socket)))
+    }
+
+    /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
+    pub fn detached(session: SessionContext, flow: CommandFlow) -> Self {
+        Self::detached_at(session, flow, None)
+    }
+
+    fn detached_at(session: SessionContext, flow: CommandFlow, socket: Option<UdpSocket>) -> Self {
+        let key = match flow {
+            CommandFlow::Command => session.input_key(),
+            CommandFlow::Result => session.av_key(),
+        };
+        let cipher = AeadContext::new(CipherKind::Aes256Gcm, key, session.session_id);
+        Self {
+            socket,
+            cipher,
+            session,
+            flow,
+            last_seq: None,
+        }
+    }
+
+    /// 喂入一个数据报；是本报文方向的合法指令消息则返回。
+    pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<CommandPacket> {
+        if pkt.len() < SECURE_INPUT_HEADER_LEN
+            || pkt[..4] != SECURE_MAGIC
+            || pkt[4] != self.flow.stream()
+        {
+            return None;
+        }
+        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
+        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
+        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
+        if SECURE_INPUT_HEADER_LEN + len > pkt.len()
+            || epoch != self.session.epoch
+            || self.last_seq.map(|last| seq <= last).unwrap_or(false)
+        {
+            return None; // 重放防护：seq 必须严格递增
+        }
+        let aad = AeadContext::build_aad(self.session.session_id, epoch, self.flow.stream(), seq);
+        let json = match self.cipher.decrypt_at(
+            &pkt[SECURE_INPUT_HEADER_LEN..SECURE_INPUT_HEADER_LEN + len],
+            &aad,
+            seq,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(seq, "指令消息密文认证失败: {}", e);
+                return None;
+            }
+        };
+        let packet = match self.flow {
+            CommandFlow::Command => match serde_json::from_slice::<HostCommand>(&json) {
+                Ok(cmd) => CommandPacket::Command(cmd),
+                Err(e) => {
+                    tracing::warn!("指令反序列化失败: {e}");
+                    return None;
+                }
+            },
+            CommandFlow::Result => match serde_json::from_slice::<HostCommandReport>(&json) {
+                Ok(report) => CommandPacket::Report(report),
+                Err(e) => {
+                    tracing::warn!("指令回执反序列化失败: {e}");
+                    return None;
+                }
+            },
+        };
+        self.last_seq = Some(seq);
+        Some(packet)
+    }
+
+    /// 阻塞接收一条指令消息（需 `bind` 创建；detached 模式下由分发循环驱动）。
+    /// 读超时返回 Ok(None)。
+    pub fn recv(&mut self) -> Result<Option<CommandPacket>> {
+        let mut buf = vec![0u8; 1024];
+        let (n, _) = {
+            let socket = match self.socket.as_ref() {
+                Some(s) => s,
+                None => {
+                    return Err(HermitixError::Protocol(
+                        "detached 指令接收器无 socket，请用 feed_packet".into(),
+                    ));
+                }
+            };
+            match socket.recv_from(&mut buf) {
+                Ok(v) => v,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(HermitixError::Network(format!("接收指令消息失败: {e}"))),
             }
         };
         Ok(self.feed_packet(&buf[..n]))

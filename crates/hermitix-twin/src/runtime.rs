@@ -19,7 +19,8 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use hermitix_core::{
     CaptureBackend, ColorDepth, ColorSpace, Config, DeviceInfo, DisplayMode, DisplayReport,
-    FrameMeta, HermitixError, HostCredential, InputEvent, LoginOutcome, LoginReport, MediaKind,
+    FrameMeta, HermitixError, HostCommand, HostCommandOutcome, HostCommandReport, HostCredential,
+    InputEvent, LoginOutcome, LoginReport, MediaKind,
     Result, ScreenMode, VideoDecoderChoice, VideoEncoderChoice, append_frame_meta, consts,
     tag_payload, strip_frame_meta, unpack_payload,
 };
@@ -32,7 +33,8 @@ use hermitix_session::{
     TrustCheck, TrustStore, ACK_INPUT_CAP_FLAG_NO_WIN, HELLO_CAP_FLAG_HEVC,
 };
 use hermitix_transport::secure::{
-    CredFlow, CredPacket, DisplayFlow, DisplayPacket, SecureAudioReceiver, SecureAudioSender,
+    CredFlow, CredPacket, CommandFlow, CommandPacket, DisplayFlow, DisplayPacket,
+    SecureAudioReceiver, SecureAudioSender, SecureCommandReceiver, SecureCommandSender,
     SecureCredentialReceiver, SecureCredentialSender, SecureDisplayReceiver, SecureDisplaySender,
     SecureFrameReceiver, SecureFrameSender, SecureInputReceiver, SecureInputSender, SecureNackReceiver,
     SecureNackSender, StreamKind, stream_kind,
@@ -162,6 +164,9 @@ pub enum UiMessage {
     /// M4-E 显示模式回执（Host 执行切换/会话建立时的拓扑快照）：
     /// 客户端据此更新观看页显示模式下拉与状态行（含拒绝/回退原因）。
     DisplayReport(DisplayReport),
+    /// R3 主机指令回执（Host 受理/失败后回传 / 主机侧自身留痕）：
+    /// 客户端据此在观看页提示「主机正在重启，几秒后断开，将自动重连」。
+    HostCommandReport(HostCommandReport),
     /// 启动期失败（带类型，UI 决定展示位与文案）。
     Failed(FailKind, String),
     /// 运行期非致命错误（注入失败/解码失败等，仅状态栏提示）。
@@ -444,6 +449,10 @@ pub type CredHandle = Arc<Mutex<Option<SecureCredentialSender>>>;
 /// 与 CredHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
 pub type DisplayHandle = Arc<Mutex<Option<SecureDisplaySender>>>;
 
+/// R3：客户端发送主机指令的共享句柄（Client → Host，input_key 域）。
+/// 与 DisplayHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
+pub type CommandHandle = Arc<Mutex<Option<SecureCommandSender>>>;
+
 /// 运行时句柄，Drop 时通知所有线程停止。
 pub struct Runtime {
     stop: Arc<AtomicBool>,
@@ -455,6 +464,8 @@ pub struct Runtime {
     cred_handle: CredHandle,
     /// M4-E：Client 握手成功后填入，UI 通过 send_display_mode 切换对方显示模式。
     display_handle: DisplayHandle,
+    /// R3：Client 握手成功后填入，UI 通过 send_host_command 发送主机指令。
+    command_handle: CommandHandle,
     /// 播放音量（f32 位模式存 AtomicU32，UI 滑块实时更新）。
     audio_volume: Arc<AtomicU32>,
     /// 音频开关（会话中热切换：采集/播放线程按需出声，线程常驻）。
@@ -484,6 +495,7 @@ impl Runtime {
             input_handle: Arc::new(Mutex::new(None)),
             cred_handle: Arc::new(Mutex::new(None)),
             display_handle: Arc::new(Mutex::new(None)),
+            command_handle: Arc::new(Mutex::new(None)),
             audio_volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             audio_on: Arc::new(AtomicBool::new(true)),
             input_target: Arc::new(Mutex::new(format!("127.0.0.1:{}", bind_port()))),
@@ -609,6 +621,21 @@ impl Runtime {
             Some(sender) => sender.send_mode(mode, target),
             None => Err(HermitixError::Protocol(
                 "会话未建立，显示模式通道不可用——请先连接主机".into(),
+            )),
+        }
+    }
+
+    /// R3：发送主机指令（Client → Host，AEAD 加密通道）。
+    /// UI 在观看页「重启主机」确认后调用；主机先回执后执行。
+    pub fn send_host_command(&self, cmd: HostCommand, target: &str) -> Result<()> {
+        let mut guard = self
+            .command_handle
+            .lock()
+            .map_err(|_| HermitixError::Protocol("主机指令句柄锁被污染".into()))?;
+        match guard.as_mut() {
+            Some(sender) => sender.send_command(&cmd, target),
+            None => Err(HermitixError::Protocol(
+                "会话未建立，主机指令通道不可用——请先连接主机".into(),
             )),
         }
     }
@@ -918,6 +945,7 @@ impl Runtime {
 let input_handle = self.input_handle.clone();
     let cred_handle = self.cred_handle.clone();
     let display_handle = self.display_handle.clone();
+    let command_handle = self.command_handle.clone();
     // v0.7.1 远程登录卡死修复：凭证在途标志与客户端线程共享（发送置位于
     // Runtime::send_credential，回执/停机会话内清零）。
     let auth_pending_flag = self.auth_pending.clone();
@@ -1094,6 +1122,13 @@ let input_handle = self.input_handle.clone();
                                 sock.clone(),
                                 ctx.clone(),
                                 DisplayFlow::Mode,
+                            ));
+                        // R3：主机指令发送器（Client → Host，input_key 域）。
+                        *command_handle.lock().unwrap() =
+                            Some(SecureCommandSender::shared(
+                                sock.clone(),
+                                ctx.clone(),
+                                CommandFlow::Command,
                             ));
                         *input_target_for_client.lock().unwrap() =
                             format!("{}:{}", host, bind_port());
@@ -1273,6 +1308,8 @@ let input_handle = self.input_handle.clone();
                         *cred_handle.lock().unwrap() = None;
                         // M4-E：显示模式句柄同步释放；重连后重建（主机回报新拓扑）。
                         *display_handle.lock().unwrap() = None;
+                        // R3：主机指令句柄同步释放；重连后重建。
+                        *command_handle.lock().unwrap() = None;
                         if let Err(ref e) = r {
                             if stop.load(Ordering::Relaxed) {
                                 return;
@@ -1304,6 +1341,8 @@ let input_handle = self.input_handle.clone();
         *self.input_handle.lock().unwrap() = None;
         *self.cred_handle.lock().unwrap() = None;
         *self.display_handle.lock().unwrap() = None;
+        // R3：主机指令句柄同步释放。
+        *self.command_handle.lock().unwrap() = None;
         // v0.7.1 远程登录卡死修复：停机即清算在途凭证登录（重连从干净态起算）。
         self.auth_pending.store(false, Ordering::Relaxed);
         // v0.4.0：配对码随会话清空（下次启动必是新码，绝不复用旧码）。
@@ -2833,6 +2872,8 @@ fn run_client_frames(
     let mut cred_result_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Result);
     // M4-E：显示模式回执接收（Host → Client，av_key 域）。
     let mut display_result_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Result);
+    // R3：主机指令回执接收（Host → Client，av_key 域）。
+    let mut command_result_rx = SecureCommandReceiver::detached(ctx.clone(), CommandFlow::Result);
     // v0.6 按键映射（修 A6）：输入回执 Nack 接收（Host → Client，av_key 域）。
     let mut nack_rx = SecureNackReceiver::detached(ctx.clone());
     let mut jpeg_dec: Option<Box<dyn VideoDecoder>> = None;
@@ -2937,6 +2978,14 @@ fn run_client_frames(
                 display_result_rx.feed_packet(&buf[..n])
             {
                 let _ = tx.send_blocking(UiMessage::DisplayReport(report));
+            }
+            continue;
+        }
+        // R3 主机指令回执分流：受理/失败结论 → UI 观看页与日志面板。
+        if packet_kind == StreamKind::CommandResult {
+            if let Some(CommandPacket::Report(report)) = command_result_rx.feed_packet(&buf[..n])
+            {
+                let _ = tx.send_blocking(UiMessage::HostCommandReport(report));
             }
             continue;
         }
@@ -3149,6 +3198,14 @@ fn run_host_input(
     let mut disp_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Mode);
     let mut disp_result_tx =
         SecureDisplaySender::shared(socket.clone(), ctx.clone(), DisplayFlow::Result);
+    // R3 一键重启通道（Client → Host 指令 / Host → Client 回执），
+    // 回执发送器入 Arc<Mutex>（与凭证回执同范式：先回执后执行期间循环仍要收发）。
+    let mut cmd_rx = SecureCommandReceiver::detached(ctx.clone(), CommandFlow::Command);
+    let cmd_result_tx = Arc::new(std::sync::Mutex::new(SecureCommandSender::shared(
+        socket.clone(),
+        ctx.clone(),
+        CommandFlow::Result,
+    )));
     let mut injector = Injector::new()?;
     // v0.7.1：归一化坐标按采集显示器矩形注入（多显示器/副屏采集落点修正）。
     injector.set_capture_rect(monitor_rect);
@@ -3269,6 +3326,38 @@ fn run_host_input(
                 }
             }
             continue; // 显示模式包不算输入事件
+        }
+        // R3 一键重启指令（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
+        if let Some(pkt) = cmd_rx.feed_packet(&buf[..n]) {
+            last_seen.store(now_millis(), Ordering::Relaxed);
+            if let Some(&cmd) = pkt.command() {
+                tracing::info!(peer = %peer, "R3：收到一键重启指令");
+                let _ = tx.send_blocking(UiMessage::Status(
+                    "收到主机重启指令——先回执后执行（会话将断开，客户端自动重连）".into(),
+                ));
+                // 回执先行：重启一旦执行进程即退出，再无发送机会。
+                let accepted = HostCommandReport::new(
+                    HostCommandOutcome::Accepted,
+                    "被控端正在重启",
+                );
+                {
+                    let mut sender = cmd_result_tx
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Err(e) = sender.send_report(&accepted, peer) {
+                        tracing::warn!("R3：重启回执发送失败: {e}");
+                    }
+                }
+                // 执行（阻塞在系统调用内；成功即不返回）。
+                let report = crate::hostcmd::execute(cmd);
+                // 走到这里 = 重启失败，把失败原因回给客户端。
+                let _ = tx.send_blocking(UiMessage::HostCommandReport(report.clone()));
+                let mut sender = cmd_result_tx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let _ = sender.send_report(&report, peer);
+            }
+            continue; // 指令包不算输入事件
         }
         if let Some(event) = receiver.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);

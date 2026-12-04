@@ -43,8 +43,8 @@ use gtk4::{
     style_context_add_provider_for_display, PolicyType,
 };
 use hermitix_core::{
-    Config, DeviceInfo, DisplayMode, DisplayReport, HostCredential, LoginOutcome, LoginReport,
-    ModState, Mods, ThemeChoice, consts,
+    Config, DeviceInfo, DisplayMode, DisplayReport, HostCommand, HostCommandOutcome,
+    HostCredential, LoginOutcome, LoginReport, ModState, Mods, ThemeChoice, consts,
 };
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
@@ -938,6 +938,8 @@ struct App {
     watch_page_root: Box,
     /// 浮动沉浸提示条（退出按钮 + 快捷键说明），Overlay 顶层，沉浸态可见。
     immersive_hint: Box,
+    /// R3 一键重启按钮（观看页底条）：设置页开关即时显隐跨页引用。
+    reboot_btn: Button,
     /// F11 键是否交给本动作（设置/连接页不抢 F11；观看页才生效）。
     
     // ---- 主窗口与系统托盘 ----
@@ -1520,6 +1522,7 @@ pub fn build(app: &Application, config: Config) {
         watch_controls: watch_controls_shell,
         watch_page_root: watch_root_shell,
         immersive_hint: immersive_hint_shell,
+        reboot_btn: Button::new(),
         win: win.clone(),
         tray: RefCell::new(None),
         // 自引用：供行内闭包（设备页删除按钮等）持有 AppRef（v0.4.2）。
@@ -2634,6 +2637,53 @@ fn start_auth_report_countdown(self: &AppRef) {
 
     /// 停止当前会话并回到主机库（客户端页）：菜单「退出」、两个停止按钮
     /// （主机「停止共享」/观看「断开连接」）与设置页主机开关共用。
+    /// R3 一键重启（破坏性动作）：二次确认对话框 → 确认后发指令。
+    /// 主机先回执后执行；断开与重连由既有退避链自动承接（观看页提示
+    /// 「主机正在重启，几秒后断开，将自动重连」，本会话随之 Failed/重连）。
+    fn confirm_reboot_host(self: &AppRef) {
+        // v4_6 下不 deprecated 的标准模态确认（AlertDialog 需 v4_10，启用会把
+        // 全项目 ComboBoxText 暴露成 deprecation 警告——下拉迁移是独立工程）。
+        let win = self.win.clone();
+        let dialog = gtk4::MessageDialog::builder()
+            .modal(true)
+            .message_type(gtk4::MessageType::Warning)
+            .title(tr!("reboot.confirm.title"))
+            .text(tr!("reboot.confirm.message"))
+            .secondary_text(tr!("reboot.confirm.detail"))
+            .transient_for(&win)
+            .buttons(gtk4::ButtonsType::OkCancel)
+            .build();
+        let app = self.clone();
+        dialog.connect_response(move |d, resp| {
+            d.destroy();
+            if resp == gtk4::ResponseType::Ok {
+                app.send_reboot_host();
+            }
+        });
+        dialog.show();
+    }
+
+    /// R3：发送重启指令（确认后调用；发送结果直接写状态行）。
+    fn send_reboot_host(self: &AppRef) {
+        let target = self.input_target.borrow().clone();
+        match self.runtime.borrow().as_ref() {
+            Some(rt) => match rt.send_host_command(HostCommand::Reboot, &target) {
+                Ok(()) => {
+                    self.watch_stats
+                        .set_text("重启指令已发出——等待主机确认…");
+                    logsink::push_ui(LogLevel::Info, "已发送一键重启指令（等待主机回执）");
+                }
+                Err(e) => {
+                    self.watch_stats.set_text(&format!("重启指令发送失败：{e}"));
+                    logsink::push_ui(LogLevel::Warn, &format!("重启指令发送失败: {e}"));
+                }
+            },
+            None => {
+                self.watch_stats.set_text("会话未建立，主机指令通道不可用。");
+            }
+        }
+    }
+
     fn stop_session(&self) {
         // v0.5.4：会话唯一出口，真实会话标志置假（自动更新排队项据此放行）。
         self.session_active.set(false);
@@ -3288,6 +3338,29 @@ fn spawn_update_thread(&self) {
                     // M4-D：重试计数/锁定/授权记录统一走这里（纯状态机 + UI 落位）。
                     self.on_login_report(&report);
                 }
+            }
+            UiMessage::HostCommandReport(report) => {
+                // R3 一键重启回执（Host 受理后回传 / 主机侧自身留痕）：
+                // 观看页/日志面板均提示「主机正在重启，几秒后断开，将自动重连」
+                // ——断线由既有 1s→8s 退避自动重连承接，不需要用户操作。
+                logsink::push_ui(
+                    match report.outcome {
+                        HostCommandOutcome::Accepted => LogLevel::Info,
+                        HostCommandOutcome::Unsupported => LogLevel::Warn,
+                    },
+                    &format!("主机指令：{} — {}", report.outcome.label(), report.detail),
+                );
+                if self.page.get() == PAGE_WATCH {
+                    self.watch_stats.set_text(&format!(
+                        "主机指令：{} — {}",
+                        report.outcome.label(),
+                        report.detail
+                    ));
+                }
+                self.header_status.set_text(&format!(
+                    "主机指令：{}",
+                    report.outcome.label()
+                ));
             }
             UiMessage::Failed(kind, m) => {
                 // v0.5.4：致命失败 = 会话终结（自动更新「会话进行中」判据置假）。
@@ -4415,6 +4488,13 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     bar.append(&app.volume_scale);
     app.watch_audio_info.set_css_classes(&["muted"]);
     bar.append(&app.watch_audio_info);
+    // R3 一键重启（可配置选项，默认关）：观看页入口按钮仅当 config 打开时
+    // 出现——破坏性动作双重确认（对话框二次确认），发出后主机先回执后执行。
+    app.reboot_btn.set_label(&tr!("btn.reboot_host"));
+    app.reboot_btn.set_css_classes(&["destructive-action"]);
+    app.reboot_btn
+        .set_visible(app.config.borrow().allow_reboot_host);
+    bar.append(&app.reboot_btn);
     let disconnect = Button::new();
     app.tr_text({ let b = disconnect.clone(); move || b.set_label(&tr!("btn.disconnect")) });
     disconnect.set_css_classes(&["destructive-action"]);
@@ -4424,6 +4504,13 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     {
         let app = app.clone();
         disconnect.connect_clicked(move |_| app.stop_session());
+    }
+    // R3 一键重启：破坏性动作二次确认（对话框），确认后发指令。
+    // 主机先回执后执行；断开重连由既有 1s→8s 退避自动承接。
+    {
+        let app_btn = app.clone();
+        app.reboot_btn
+            .connect_clicked(move |_| app_btn.confirm_reboot_host());
     }
     {
         let app = app.clone();
@@ -6161,6 +6248,26 @@ keep_login_check.set_active(cfg.keep_display_awake);
     });
 }
 general_box.append(&keep_login_check);
+// R3 一键重启（可配置选项，默认关）：开启后客户端观看页出现「重启主机」
+// 按钮（破坏性动作，点击仍需对话框二次确认）。开关即时持久化。
+let reboot_check = CheckButton::with_label(
+    "允许在观看页一键重启对方主机（破坏性操作，执行前会二次确认）",
+);
+reboot_check.set_active(cfg.allow_reboot_host);
+{
+    let app_reboot = app.clone();
+    reboot_check.connect_toggled(move |c| {
+        if let Ok(mut cfg) = app_reboot.config.try_borrow_mut() {
+            cfg.allow_reboot_host = c.is_active();
+            if cfg.save().is_err() {
+                logsink::push_ui(LogLevel::Warn, "保存重启主机开关失败");
+            }
+        }
+        // 立即生效：观看页按钮显隐同步（会话内开关即时可见）。
+        app_reboot.reboot_btn.set_visible(c.is_active());
+    });
+}
+general_box.append(&reboot_check);
 // 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
 // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
 // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页

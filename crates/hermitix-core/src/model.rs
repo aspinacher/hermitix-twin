@@ -261,6 +261,57 @@ impl LoginReport {
     }
 }
 
+/// 主机指令（R3 一键重启，F-LOGIN-UNLOCK，协议 v2 追加流）：客户端在
+/// 观看页发起，主机侧短消息执行。**不含任何凭证类载荷**。
+/// 载荷经 AEAD 加密通道（input_key 域）传输，seq 严格递增防重放。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostCommand {
+    /// 立即重启被控端（主机执行 `ExitWindowsEx(EWX_REBOOT|EWX_FORCE)`，
+    /// 失败回落 `shutdown /r /t 0`；进程退出即在途会话自然终止）。
+    Reboot,
+}
+
+/// 主机指令回执（R3，Host → Client，av_key 域回传）：分类 + 人话说明。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostCommandOutcome {
+    /// 指令已受理，主机正在重启（回执先行发送，随后主机执行重启）。
+    Accepted,
+    /// 主机不支持/无法执行（非 Windows、无权限、其他系统错误）。
+    Unsupported,
+}
+
+impl HostCommandOutcome {
+    /// 结果的一句话标签（客户端状态行直出）。
+    pub fn label(self) -> &'static str {
+        match self {
+            HostCommandOutcome::Accepted => "主机正在重启，将在几秒后断开",
+            HostCommandOutcome::Unsupported => "主机无法执行重启指令",
+        }
+    }
+}
+
+/// 主机指令结果回执（R3，Host → Client）：`outcome` 定性、`detail` 人话细化。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCommandReport {
+    pub outcome: HostCommandOutcome,
+    pub detail: String,
+}
+
+impl HostCommandReport {
+    /// 快捷构造（含空 detail 保护：detail 为空时回落 outcome.label()）。
+    pub fn new(outcome: HostCommandOutcome, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        let detail = if detail.trim().is_empty() {
+            outcome.label().to_string()
+        } else {
+            detail
+        };
+        Self { outcome, detail }
+    }
+}
+
 /// 已授权登录记录（M4-D 登录与远程连接认证流程）：凭证校验通过后写入本地配置。
 /// **只记录「目标设备 + 主机账号 + 授权时间」，绝不保存口令**——
 /// 口令仅存在于 UI 输入框与 AEAD 加密发送链路，见 `HostCredential` 的安全注释。

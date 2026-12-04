@@ -246,6 +246,17 @@ pub struct Config {
     /// 旧配置 JSON 缺字段经 serde default 补空列表，无需迁移。
     #[serde(default)]
     pub static_hosts: Vec<StaticHost>,
+    /// R3 一键重启（可配置选项，默认关）：开启后客户端观看页出现「重启主机」
+    /// 按钮（破坏性动作，仍需二次确认对话框）；关闭则入口不出现。
+    /// 「无人值守·开机自启」（R3 第二项）为独立开关，见 auto_boot_start。
+    #[serde(default)]
+    pub allow_reboot_host: bool,
+    /// R3 无人值守·开机自启（可配置选项，默认关）：被控机重启后自动登录到
+    /// Windows 桌面 + 应用自起并恢复共享。Windows 自动登录的账户口令以明文
+    /// blob 写 LSA Secret（同机特权程序可提取）——开启前设置页界面强告知；
+    /// 口令不写本配置文件/日志/manifest/备份。
+    #[serde(default)]
+    pub auto_boot_start: bool,
 }
 
 /// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
@@ -440,6 +451,8 @@ impl Default for Config {
             screen_mode: ScreenMode::PrimaryOnly,
             language: default_language(),
             static_hosts: Vec::new(),
+            allow_reboot_host: false,
+            auto_boot_start: false,
         }
     }
 }

@@ -14,6 +14,7 @@
 mod logsink;
 mod display;
 mod i18n;
+mod hostcmd;
 mod runtime;
 mod single_instance;
 mod theme;

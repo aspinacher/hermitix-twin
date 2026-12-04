@@ -27,7 +27,8 @@ pub use keybinding::{
 };
 pub use model::{
     append_frame_meta, strip_frame_meta, ColorDepth, ColorSpace, DeviceInfo, DisplayInfo,
-    DisplayMode, DisplayReport, FrameHeader, FrameMeta, HostCredential, InputEvent, LoginOutcome,
+    DisplayMode, DisplayReport, FrameHeader, FrameMeta, HostCommand, HostCommandOutcome,
+    HostCommandReport, HostCredential, InputEvent, LoginOutcome,
     LoginReport, MediaKind, modifier_for_key, ModState, Mods, Phase, RoleMode, TouchPhase, TrustedAuth, tag_payload,
     unpack_payload,
 };

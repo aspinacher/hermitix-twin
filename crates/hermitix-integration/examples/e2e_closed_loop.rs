@@ -251,6 +251,8 @@ fn main() {
             StreamKind::Display => "显示模式",
             StreamKind::DisplayResult => "显示模式回执",
             StreamKind::InputResult => "输入回执",
+            StreamKind::Command => "主机指令",
+            StreamKind::CommandResult => "主机指令回执",
             StreamKind::Unknown => "未知",
         };
         *kinds.entry(label).or_insert(0) += 1;
