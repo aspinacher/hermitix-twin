@@ -64,6 +64,38 @@ fn main() -> glib::ExitCode {
             Err(e) => { eprintln!("ERR: {e}"); std::process::exit(1); }
         }
     }
+    // v0.13.0：桌面安全边界探针（验证用）——直接测普通进程能否打开 Winlogon 桌面，
+    // 不需要锁屏就能证伪/证实「进程内能否抓锁屏」。`--desktop-probe`。
+    if argv.get(1).map(String::as_str) == Some("--desktop-probe") {
+        use windows::Win32::System::StationsAndDesktops::{
+            CloseDesktop, GetThreadDesktop, OpenDesktopW, OpenInputDesktop,
+            DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
+        };
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        let cons = secure_desktop::in_console_session();
+        let secure = crate::winsession::on_secure_desktop();
+        println!("in_console_session = {:?}", cons);
+        println!("on_secure_desktop  = {}", secure);
+        let tid = unsafe { GetCurrentThreadId() };
+        match unsafe { GetThreadDesktop(tid) } {
+            Ok(_) => println!("GetThreadDesktop     = ok"),
+            Err(e) => println!("GetThreadDesktop     = err {e}"),
+        }
+        // 直接开 Winlogon 桌面（GENERIC_ALL）：普通进程开它必得 ACCESS_DENIED
+        // —— 这就是「进程内抓锁屏」的安全边界，能开才可能抓。
+        let wname = windows::core::w!("Winlogon");
+        let r = unsafe { OpenDesktopW(wname, DESKTOP_CONTROL_FLAGS(0), false, 0x1000_0000u32) };
+        match r {
+            Ok(h) => { println!("OpenDesktop(Winlogon) GENERIC_ALL = OPENED（可抓锁屏）"); unsafe { let _ = CloseDesktop(h); } }
+            Err(e) => println!("OpenDesktop(Winlogon) GENERIC_ALL = DENIED ({e}) —— 普通进程抓不到锁屏"),
+        }
+        let r2 = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x1000_0000)) };
+        match r2 {
+            Ok(h) => { println!("OpenInputDesktop GENERIC_ALL      = OPENED"); unsafe { let _ = CloseDesktop(h); } }
+            Err(e) => println!("OpenInputDesktop GENERIC_ALL      = DENIED ({e})"),
+        }
+        std::process::exit(0);
+    }
 
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。
     // 两层共用同一 EnvFilter；面板消费与 RUST_LOG 过滤一致的行。
