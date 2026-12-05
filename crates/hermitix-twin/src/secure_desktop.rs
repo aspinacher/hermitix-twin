@@ -46,10 +46,10 @@ pub fn in_console_session() -> Result<bool, String> {
 #[cfg(not(windows))]
 pub fn in_console_session() -> Result<bool, String> { Ok(false) }
 
-/// 抓一张当前输入桌面（登录/锁屏态即 Winlogon 安全桌面）的 JPEG。
-/// 成功返回画面尺寸文案（供回执）；失败返回可读原因。
+/// 抓当前输入桌面（登录/锁屏态即 Winlogon 安全桌面）的原始 BGRA 帧。
+/// 会话隔离硬门 + 输入桌面切换 + BitBlt + 复原桌面，是 JPEG/RGBA 两个出口的共享底座。
 #[cfg(windows)]
-pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
+fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
     use windows::Win32::Foundation::GetLastError;
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, GetThreadDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
@@ -93,9 +93,37 @@ pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
     unsafe {
         let _ = CloseDesktop(desk);
     }
-    let (w, h, bgra) = capture?;
+    capture
+}
+
+/// 抓一张当前输入桌面的 JPEG（引导卡/单帧回执用）。
+#[cfg(windows)]
+pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
+    let (w, h, bgra) = grab_input_desktop_bgra()?;
     encode_jpeg(out, w, h, &bgra)?;
     Ok(format!("安全桌面截图 {w}x{h}"))
+}
+
+/// 抓当前输入桌面的 RGBA 帧（**推流回退源**：主机锁屏时喂给编码器，
+/// 远端看到的就是主机控制台锁屏画面）。返回 (rgba, w, h)。
+#[cfg(windows)]
+pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
+    let (w, h, bgra) = grab_input_desktop_bgra()?;
+    // BGRA → RGBA（编码器吃 RGBA；与 capture_cpu_frame 同序）。
+    let mut rgba = vec![0u8; bgra.len()];
+    for (d, s) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(bgra.as_chunks::<4>().0) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+        d[3] = 255;
+    }
+    Ok((rgba, w as u32, h as u32))
+}
+
+/// 非 Windows：无 Winlogon 概念，明确报不可用。
+#[cfg(not(windows))]
+pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
+    Err("锁屏抓取仅支持 Windows".into())
 }
 
 /// BitBlt 当前线程桌面的整屏（32bpp BGRA）。

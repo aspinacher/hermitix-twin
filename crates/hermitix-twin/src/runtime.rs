@@ -2791,6 +2791,29 @@ fn capture_cpu_frame(
     capturer: &mut Capturer,
     settings: &VideoSettings,
 ) -> Result<(Vec<u8>, u32, u32)> {
+    // v0.13.0 锁屏回退（解决方案核心）：主机锁屏时输入桌面是 Winlogon，
+    // 普通 GDI（BitBlt 默认桌面）抓到的是黑屏/错屏；改抓**当前输入桌面**
+    // （Winlogon = 主机本机锁屏画面）喂给编码器——远端因此看到锁屏。
+    // 仅在控制台会话实例生效（secure_desktop 自带会话硬门，RDP 会话拒绝）。
+    #[cfg(windows)]
+    if crate::winsession::on_secure_desktop() {
+        if let Ok((bytes, w, h)) = crate::secure_desktop::capture_to_rgba() {
+            let target = target_size_for(w, h, settings);
+            if (w, h) == target {
+                return Ok((bytes, w, h));
+            }
+            let image = image::RgbaImage::from_raw(w, h, bytes)
+                .ok_or_else(|| HermitixError::Capture("锁屏帧缓冲尺寸异常".into()))?;
+            let resized = image::imageops::resize(
+                &image,
+                target.0,
+                target.1,
+                image::imageops::FilterType::Triangle,
+            );
+            return Ok((resized.into_raw(), target.0, target.1));
+        }
+        // 抓锁屏失败（未提权/会话隔离）→ 落回常规采集，如实推流。
+    }
     let target = target_size_for(capturer.size().0, capturer.size().1, settings);
     let (bytes, w, h) = capturer.capture_rgba()?;
     if (w, h) == target {
