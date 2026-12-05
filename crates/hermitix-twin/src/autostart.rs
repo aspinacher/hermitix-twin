@@ -129,18 +129,6 @@ pub fn plan_task_ready() -> bool {
     shell_run("schtasks", &["/Query", "/TN", TASK_NAME]).unwrap_or(false)
 }
 
-// —— Windows 自动登录凭证（Winlogon AutoAdminLogon）——
-//
-// 口令落点决策（2026-12-05 记录）：与 Windows 原生 `netplwiz` 自动登录同一机制——写
-// HKLM Winlogon 的 `DefaultPassword`（REG_SZ）。不选 LSA `LsaStorePrivateData`
-// 的原因：POLICY_ALL_ACCESS 需 SeTcb 特权（仅 SYSTEM/域管持有），普通 UAC 提权
-// 下必失败；而 Winlogon 只要 `DefaultPassword` 值存在即可自动登录，与
-// AutoAdminLogon=1 三件套同源。**已知边界（开启前 UI 强告知）**：管理员/同机
-// 高权限程序可读该注册表值——这是 Windows 自动登录机制的固有约束，不是本产品
-// 引入的。产品侧纪律：口令**不写**本应用 config.json / 日志 / manifest / 备份，
-// 不进命令行（reg.exe /d 参数除外——已确认系统命令行文本由任务管理器可见，
-// 属 Windows 系统既有面，与告知文本一致）。
-
 /// 当前登录用户名（供 UI 预填；失败回落空串）。
 pub fn current_account() -> String {
     std::env::var("USERNAME").unwrap_or_default()
@@ -268,6 +256,16 @@ fn payload_path(tag: &str) -> Option<PathBuf> {
 #[cfg(windows)]
 pub fn staged_result_path() -> Option<PathBuf> {
     payload_path("result")
+}
+
+/// 清理暂存口令文件（父进程收尾用）：提权子进程读后即删，正常链路下本函数
+/// 是 no-op；**子进程被杀/超时未读**时由父进程在此补刀——口令明文不得在
+/// 磁盘上比流程活得更久（走查第四轮补充的兜底）。
+#[cfg(windows)]
+pub fn clear_staged_password() {
+    if let Some(p) = payload_path("pw") {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// 读回结果（父进程轮询指定路径；文件不存在/读不了 = 子进程尚未写完）。

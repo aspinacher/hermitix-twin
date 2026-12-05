@@ -390,6 +390,9 @@ fn enumerate_logged_on_sessions() -> Option<Vec<LoggedOnSession>> {
     }
     let mut out = Vec::new();
     for i in 0..count as usize {
+        // SAFETY：WTSEnumerateSessionsW 成功且 count>0 时，ptr 指向 count 个
+        // WTS_SESSION_INFOW 的连续数组（Win32 契约），i<count 解引用在界内；
+        // info 为 Copy POD，出作用域无悬垂。
         let info = unsafe { *ptr.add(i) };
         let user = query_session_user(info.SessionId);
         if user.is_empty() {
@@ -431,6 +434,9 @@ fn query_session_user(session_id: u32) -> String {
     while chars > 0 && unsafe { *buffer.0.add(chars - 1) } == 0 {
         chars -= 1;
     }
+    // SAFETY：调用成功且 buffer 非空时，Win32 契约保证 buffer.0 指向
+    // len 字节的可读缓冲；chars = len/2 ≤ 实际元素数，切片在界内；
+    // 缓冲所有权归 WTS（下方 WTSFreeMemory 释放），此处只读不释放。
     let name = if chars > 0 {
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(buffer.0, chars) })
     } else {
@@ -462,6 +468,8 @@ fn query_session_remote(session_id: u32) -> bool {
         return false;
     }
     // BOOL 信息类：缓冲首字节非 0 即真；len 至少 4 字节。
+    // SAFETY：BOOL 信息类的 Win32 契约 = 缓冲承载至少 4 字节；len≥4
+    // 已先行校验，读取前 4 字节在界内（不越过 WTS 分配的缓冲）。
     let remote = len >= std::mem::size_of::<i32>() as u32
         && unsafe { *(buffer.0 as *const i32) } != 0;
     unsafe { windows::Win32::System::RemoteDesktop::WTSFreeMemory(buffer.0 as *mut _) };
@@ -646,7 +654,7 @@ fn tscon_to_console(session: u32) -> Result<String, String> {
             detail = ansi_lossy(&output.stdout).trim().to_string();
         }
         Err(format!(
-            "自动交还控制台失败（tscon {session} /dest:console{detail}）"
+            "自动交还控制台失败（tscon {session} /dest:console：{detail}）"
         ))
     }
 }
@@ -667,18 +675,29 @@ pub fn is_remote_session() -> bool {
 #[cfg(windows)]
 pub fn on_secure_desktop() -> bool {
     use windows::Win32::System::StationsAndDesktops::{
-        DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
+        CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
     };
     // 锁屏/安全桌面（UAC、登录界面）下，输入桌面是 Winlogon / Secure Desktop，
     // 普通进程 OpenInputDesktop 必得 ERROR_ACCESS_DENIED——与现场「拒绝访问」同源。
-    let h = unsafe {
+    // 成功路径必须 CloseDesktop：本函数是每次握手探针 + 每次凭证登录的
+    // 高频调用，句柄每调用泄漏一只（USER 句柄进程配额约 1 万），长期运行
+    // 的主机会把手柄耗尽（走查第四轮修复：闭包即还，行为不变）。
+    //  scrutinee 先落变量再 match：`match unsafe { … } {` 在 Rust 语法里
+    // 不可解析（块 scrutinee 与臂花括号歧义），必须断开写（走查第四轮踩记）。
+    let opened = unsafe {
         OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
             DESKTOP_READOBJECTS,
         )
     };
-    h.is_err()
+    match opened {
+        Ok(h) => {
+            unsafe { let _ = CloseDesktop(h); };
+            false
+        }
+        Err(_) => true,
+    }
 }
 
 #[cfg(windows)]

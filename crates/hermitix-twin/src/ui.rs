@@ -2891,11 +2891,15 @@ fn start_auth_report_countdown(self: &AppRef) {
             let msg = "开机自启执行超时（管理员授权窗口未响应）——可重新尝试";
             self.show_boot_start_error(&autostart::BootStartError::new(msg));
             autostart::clear_apply_result(&result_path);
+            // 子进程可能没读完口令就没了：暂存明文不得比流程活得更久。
+            autostart::clear_staged_password();
             return;
         }
         match autostart::read_apply_result(&result_path) {
             Some(outcome) => {
                 autostart::clear_apply_result(&result_path);
+                // 正常链路下子进程已读删；此处兜底（enable 失败/异常路径同）。
+                autostart::clear_staged_password();
                 if let Some(msg) = outcome.strip_prefix("ERR:") {
                     self.set_boot_start_status(msg);
                     logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{msg}"));

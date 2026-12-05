@@ -1,7 +1,8 @@
 //! 串流运行时（M2-T01 单端口 + M1.1 加密 + PIN + 信任库 + 输入回传）：
-//! 握手 / 视频 / 输入全部复用 48010 一个 UDP 端口（对齐设计裁决的单端口语义），
+//! 握手 / 视频 / 输入全部复用同一个 UDP 端口（对齐设计裁决的单端口语义；
+//! 默认端口 48010，主机自定义端口下为设备宣告端口——host_listen_port 裁决），
 //! 数据报由 `hermitix_transport::secure::stream_kind` 按 magic + stream 字节分流。
-//! Host：绑定 48010 → 握手 → 加密捕获发送；同一 socket 上解密回传输入并注入系统。
+//! Host：绑定宣告端口 → 握手 → 加密捕获发送；同一 socket 上解密回传输入并注入系统。
 //! Client：握手 → 校验信任库 → 解密显示；UI 事件经加密通道回传（与视频同一端口）。
 
 use hermitix_audio::{
@@ -668,7 +669,8 @@ impl Runtime {
         }
     }
 
-    /// 启动真实 Host：绑定 48010 → 等待握手 → 加密捕获 + 输入注入（复用同一 socket）。
+    /// 启动真实 Host：绑定设备宣告端口（host_listen_port）→ 等待握手 →
+    /// 加密捕获 + 输入注入（复用同一 socket）。
     /// `audio_enabled` 控制握手成功后是否派生音频采集线程（loopback 系统混音）。
     pub fn start_host(
         &mut self,
@@ -744,8 +746,8 @@ impl Runtime {
                             return Ok(());
                         }
                         let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                            "主机 {} 等待客户端握手（单端口 48010）…",
-                            device.name
+                            "主机 {} 等待客户端握手（监听 {} 端口）…",
+                            device.name, listen_port
                         )));
 
                         // v0.4.0「刷新配对码」：responder 每次 accept 前按当前生效码
@@ -1135,7 +1137,7 @@ let input_handle = self.input_handle.clone();
                             )));
                         }
 
-                        // 输入发送器（目标 = host 的 48010，与视频同一端口，共享同一 socket）。
+                        // 输入发送器（目标 = host 的会话端口，与视频同一端口，共享同一 socket）。
                         let sock = Arc::new(socket);
                         let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
                         *input_handle.lock().unwrap() = Some(sender);
