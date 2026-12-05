@@ -2331,8 +2331,8 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.guide_steps.set_text(steps);
         self.guide_card.set_visible(true);
         *self.guide_state.borrow_mut() = Some(state);
-        // v0.12.0：桌面不可见时拉一张安全桌面截图（助手在线才拉；不在线
-        // 由引导步骤文字说明，不阻断）。
+        // v0.13.0：桌面不可见时进程内直抓一张安全桌面截图（未提权时
+        // 抓取会失败，由引导步骤文字说明，不阻断启动/连接）。
         if matches!(
             state,
             HostSessionState::RdpRemote | HostSessionState::SecureDesktop
@@ -2344,22 +2344,28 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
                 let _ = std::thread::Builder::new()
                     .name("secure-shot".into())
                     .spawn(move || {
-                        let msg = match crate::session_helper::request_secure_shot() {
-                            Ok(p) => UiMessage::SecureShot(p.display().to_string()),
+                        // v0.13.0：进程内直抓（无外部进程）——线程里跑 GDI，避免卡 UI。
+                        let dir = crate::secure_desktop::shot_dir();
+                        let id = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let out = dir.join(format!("secure-{id}.jpg"));
+                        let msg = match crate::secure_desktop::capture_to_jpeg(&out) {
+                            Ok(_) => UiMessage::SecureShot(out.display().to_string()),
                             Err(e) => UiMessage::Status(format!(
-                                "获取主机画面失败：{}",
-                                crate::session_helper::helper_failure_receipt(&e)
+                                "获取主机画面失败：{e}（锁屏抓取需要管理员权限）"
                             )),
                         };
                         let _ = tx.send_blocking(msg);
                     });
+                }
             }
+            logsink::push_ui(
+                LogLevel::Warn,
+                &format!("主机桌面引导：{title} — {reason}"),
+            );
         }
-        logsink::push_ui(
-            LogLevel::Warn,
-            &format!("主机桌面引导：{title} — {reason}"),
-        );
-    }
 
     /// 收起引导卡片（用户「知道了」、真实帧恢复、断开/停会话时调用）。
     fn hide_guide_card(&self) {
@@ -2710,14 +2716,14 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
     }
 
 
-    /// v0.12.0 会话助手状态行落点（设置页「session_helper_status」命名 Label）。
-    fn set_helper_status(&self, text: &str) {
+    /// v0.13.0 锁屏画面能力状态行（设置页「secure_capture_status」命名 Label）。
+    fn set_secure_status(&self, text: &str) {
         if let Some(page) = self
             .stack
             .child_by_name(PAGE_SET)
             .and_then(|c| c.downcast::<gtk4::Box>().ok())
         {
-            walk_set_helper_status_label(page.upcast_ref::<gtk4::Widget>(), text);
+            walk_set_secure_status_label(page.upcast_ref::<gtk4::Widget>(), text);
         }
     }
     /// 关闭开机自启：清 Winlogon 四项 + 删计划任务（同样走提权子命令）。
@@ -3443,15 +3449,15 @@ fn spawn_update_thread(&self) {
                 );
             }
             UiMessage::SecureShot(path) => {
-                // v0.12.1：会话助手抓到的安全桌面截图 → 引导卡展示；
-                // 文件不在（助手异常/超时）→ 卡片内**如实说明**，不留空白。
+                // v0.13.0：进程内直抓的安全桌面截图 → 引导卡展示；
+                // 文件不在（抓取失败/未提权）→ 卡片内**如实说明**，不留空白。
                 let file = gio::File::for_path(&path);
                 if file.query_exists(None::<&gio::Cancellable>) {
                     self.guide_screen.set_file(Some(&file));
                     self.guide_screen.set_visible(true);
                     logsink::push_ui(LogLevel::Info, "已获取主机当前画面（锁屏/登录界面）");
                 } else {
-                    self.set_helper_status("画面暂不可用（会话助手未就绪）——按下方步骤操作，或到设置页安装会话助手");
+                    self.set_secure_status("画面暂不可用（未提权或抓取失败）——可在设置页开启锁屏画面抓取（一次管理员授权）");
                 }
             }
             UiMessage::HostCommandReport(report) => {
@@ -6293,56 +6299,42 @@ boot_start_status.set_widget_name("boot_start_status");
 boot_start_status.set_xalign(0.0);
 boot_start_status.add_css_class("dim-label");
 general_box.append(&boot_start_status);
-// v0.12.0 会话助手（向日葵/Sunshine 模型）：一次管理员授权安装 SYSTEM 常驻
-// 助手——此后 RDP 占用/锁屏场景由助手抓安全桌面，运行期零 UAC。
-let helper_status = Label::new(Some(&helper_status_text()));
-helper_status.set_widget_name("session_helper_status");
-helper_status.set_xalign(0.0);
-helper_status.set_css_classes(&["dim-label"]);
-general_box.append(&helper_status);
+// v0.13.0 锁屏画面抓取（进程内直抓、无外部进程）：提权态即可看到主机
+// 本机锁屏/登录画面；授权只在首次启用时发生一次，之后不再弹窗。
+let secure_status = Label::new(Some(&secure_capture_status_text()));
+secure_status.set_widget_name("secure_capture_status");
+secure_status.set_xalign(0.0);
+secure_status.set_css_classes(&["dim-label"]);
+general_box.append(&secure_status);
 {
     let app_helper = app.clone();
-    let helper_btn = Button::with_label("安装会话助手（一次管理员授权）");
-    helper_btn.set_tooltip_text(Some("安装后：RDP 占用/锁屏时可直接看到主机本机画面；授权只发生在这一次"));
-    helper_btn.connect_clicked(move |b| {
+    let secure_btn = Button::with_label("启用锁屏画面抓取（一次管理员授权）");
+    secure_btn.set_tooltip_text(Some("授权后：RDP 占用/锁屏时可直接看到主机本机画面；全程只授权这一次，之后不再弹窗"));
+    secure_btn.connect_clicked(move |b| {
         b.set_sensitive(false);
-        // 提权子命令：注册 SYSTEM 计划任务并立即启动（唯一一次 UAC）。
-        match crate::autostart::elevate_apply(crate::session_helper::ARG_INSTALL) {
+        // v0.13.0：runas 自提权重启（无外部进程、无开机任务）。
+        // 若本进程已提权（用户刚授权过重进），直接提示已就绪。
+        if crate::winsession::is_elevated() {
+            app_helper.set_secure_status("本进程已具备抓取能力（提权态）——无需重复授权");
+            b.set_sensitive(true);
+            return;
+        }
+        match crate::autostart::elevate_apply("") {
             Ok(()) => {
-                // 助手由任务即刻拉起：轮询心跳数秒，把真实态写回状态行。
-                let app_h = app_helper.clone();
-                let b2 = b.clone();
-                glib::timeout_add_local(Duration::from_millis(500), move || {
-                    if crate::session_helper::helper_alive() {
-                        app_h.set_helper_status("会话助手已安装并运行（开机自启，运行期不再弹授权）");
-                        b2.set_sensitive(true);
-                        return glib::ControlFlow::Break;
-                    }
-                    glib::ControlFlow::Continue
-                });
-                // 5s 仍无心跳：状态行给可重试指引（任务可能被安全软件延迟）。
-                let app_h2 = app_helper.clone();
-                let b3 = b.clone();
-                glib::timeout_add_local(Duration::from_secs(5), move || {
-                    if !crate::session_helper::helper_alive() {
-                        app_h2.set_helper_status("已发起授权，但助手尚未就绪——可重试或重启主机后再看");
-                        b3.set_sensitive(true);
-                    }
-                    glib::ControlFlow::Break
-                });
+                app_helper.set_secure_status("已发起授权——授权完成后本应用将以管理员身份重新打开");
+                logsink::push_ui(LogLevel::Info, "锁屏抓取授权已发起，等待 UAC 确认");
+                // 授权成功后提权副本会启动；本进程交由用户关闭（不强制退出，
+                // 避免用户还没点允许就丢了界面）。
             }
             Err(e) => {
-                app_helper.set_helper_status(
-                    "会话助手未安装（授权被取消或系统拒绝）——RDP 占用时将看不到主机画面",
-                );
-                logsink::push_ui(LogLevel::Warn, &format!("会话助手安装失败：{}", e.user_message));
+                app_helper.set_secure_status(&format!("授权未完成（{}）——锁屏画面将不可用", e.user_message));
+                logsink::push_ui(LogLevel::Warn, &format!("锁屏抓取授权失败：{}", e.user_message));
                 b.set_sensitive(true);
             }
         }
     });
-    general_box.append(&helper_btn);
+    general_box.append(&secure_btn);
 }
-// 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
 // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
 // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
 // 标题行（含统计），不受本开关影响。
@@ -6924,11 +6916,11 @@ fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
 /// 开机自启状态行初值：系统真实态（计划任务 + 自动登录）人话描述。
 /// 配置开关只存用户意愿，这里的文字以 schtasks/Winlogon 实况为准。
 /// 会话助手状态行文案（v0.12.0）：已注册在运行 / 未安装。
-fn helper_status_text() -> String {
-    if crate::session_helper::helper_alive() {
-        "会话助手运行中（开机自启）——RDP 占用/锁屏时可直接看到主机本机画面".to_string()
+fn secure_capture_status_text() -> String {
+    if crate::winsession::is_elevated() {
+        "本进程具备锁屏画面抓取能力（提权态）——RDP 占用/锁屏时可直接看到主机本机画面".to_string()
     } else {
-        "会话助手未安装——RDP 占用/锁屏时看不到主机本机画面（点下方按钮一次授权安装）".to_string()
+        "当前非提权态——锁屏/登录画面抓取需要管理员权限（下方按钮一次性授权，之后不再弹窗）".to_string()
     }
 }
 
@@ -6956,9 +6948,9 @@ fn walk_set_boot_status_label(widget: &gtk4::Widget, text: &str) {
     }
 }
 
-/// 递归子树设置会话助手状态行文案（命名控件 session_helper_status；未构建时静默）。
-fn walk_set_helper_status_label(widget: &gtk4::Widget, text: &str) {
-    if widget.widget_name() == "session_helper_status" {
+/// 递归子树设置锁屏画面状态行文案（命名控件 secure_capture_status；未构建时静默）。
+fn walk_set_secure_status_label(widget: &gtk4::Widget, text: &str) {
+    if widget.widget_name() == "secure_capture_status" {
         if let Ok(label) = widget.clone().downcast::<Label>() {
             label.set_text(text);
         }
@@ -6966,7 +6958,7 @@ fn walk_set_helper_status_label(widget: &gtk4::Widget, text: &str) {
     }
     let mut child = widget.first_child();
     while let Some(c) = child {
-        walk_set_helper_status_label(&c, text);
+        walk_set_secure_status_label(&c, text);
         child = c.next_sibling();
     }
 }

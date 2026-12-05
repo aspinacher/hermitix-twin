@@ -5,16 +5,26 @@
 //! 桌面，普通权限进程既看不到也抓不到（本产品的 DXGI 采集路径在 RDP 会话里时
 //! 抓的甚至是 RDP 虚拟屏——用户报障「抓错屏幕」的根因）。
 //!
-//! 唯一可行通道：会话助手（SYSTEM /RL HIGHEST 计划任务）用 GDI 抓安全桌面：
+//! 通道：**本进程内直接抓**（用户裁决：不允许外部独立进程）。
 //! SetThreadDesktop 切入当前输入桌面（登录态即 Winlogon）→ BitBlt 屏幕 DC →
-//! GetDIBits 取帧 → JPEG 落盘，由应用经文件协议取给 UI（本次为单帧；连续帧
-//! 流化为后续增量，协议已预留 secure_shot 位）。
+//! GetDIBits 取帧 → JPEG 落盘，由 UI 直接展示（本次为单帧；连续帧流化为后续增量）。
+//!
+//! 权限事实（本机实测）：进程需在**交互会话**内且对桌面有访问权——普通权限
+//! 进程对 Winlogon 桌面会被拒（0x80070005），因此入口要求进程为提权态
+//! （首运行一次 runas 自提权，见 main.rs 的授权标记逻辑）。
 //!
 //! 诚实边界：GDI 截图无法覆盖硬件叠加层（视频/全屏 DirectX 应用的画面可能
 //! 缺失），登录界面本身不受影响；DXGI 在高权限下能否跨会话抓 Winlogon 未在本机
 //! 验证——故取 GDI 这条已被广泛使用的路径。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// 安全桌面截图的临时目录（应用 tmp 目录下；随会话清理）。
+pub fn shot_dir() -> PathBuf {
+    hermitix_core::paths::tmp_dir()
+        .unwrap_or_else(|| std::env::temp_dir())
+        .join("secure-shot")
+}
 
 /// 抓一张当前输入桌面（登录/锁屏态即 Winlogon 安全桌面）的 JPEG。
 /// 成功返回画面尺寸文案（供回执）；失败返回可读原因。

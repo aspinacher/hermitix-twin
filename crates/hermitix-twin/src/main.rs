@@ -19,7 +19,6 @@ mod i18n;
 mod hostcmd;
 mod runtime;
 mod secure_desktop;
-mod session_helper;
 mod single_instance;
 mod theme;
 mod tray;
@@ -54,36 +53,6 @@ fn main() -> glib::ExitCode {
         ));
     }
 
-    // 会话助手两个子命令（v0.12.0 向日葵/Sunshine 模型）：
-    // `--install-session-helper`：注册 SYSTEM 计划任务（**全程唯一一次 UAC**
-    // 就在拉起本子命令这一步），写完即退；`--session-helper`：常驻循环
-    // （计划任务开机触发），零窗口、零单实例，直到进程被杀。
-    match argv.get(1).map(String::as_str) {
-        Some(session_helper::ARG_INSTALL) => {
-            let detail = if cfg!(windows) {
-                session_helper::register_helper()
-            } else {
-                Err("会话助手仅支持 Windows".into())
-            };
-            match detail {
-                Ok(how) => {
-                    println!("{how}");
-                    std::process::exit(0);
-                }
-                Err(why) => {
-                    eprintln!("会话助手注册失败：{why}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        Some(session_helper::ARG_RUN) => {
-            #[cfg(windows)]
-            session_helper::run_helper();
-            #[cfg(not(windows))]
-            std::process::exit(61);
-        }
-        _ => {}
-    }
 
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。
     // 两层共用同一 EnvFilter；面板消费与 RUST_LOG 过滤一致的行。
@@ -119,14 +88,6 @@ fn main() -> glib::ExitCode {
 
     // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。
     let config = Config::load();
-    // v0.12.1 会话助手首次运行自注册（用户裁决「授权在第一次运行就做」）：
-    // 未注册过助手 → 立即以 runas 拉起一次安装子命令（**全程唯一一次 UAC**），
-    // 装好即退；已注册/已提权（计划任务形态）→ 直接走人，运行期零弹窗。
-    // 失败（UAC 取消/非 Windows）不阻断启动——引导卡与设置页会说明未安装。
-    #[cfg(windows)]
-    if !session_helper::helper_registered() && !winsession::is_elevated() {
-        let _ = crate::autostart::elevate_apply(session_helper::ARG_INSTALL);
-    }
     // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。
     // 必须先于 UI 构建——构建期 tr! 即按当前语言设初值。
     i18n::init(&config.language);
