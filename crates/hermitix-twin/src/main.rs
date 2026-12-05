@@ -81,6 +81,7 @@ fn main() -> glib::ExitCode {
             Ok(_) => println!("GetThreadDesktop     = ok"),
             Err(e) => println!("GetThreadDesktop     = err {e}"),
         }
+
         // 直接开 Winlogon 桌面（GENERIC_ALL）：普通进程开它必得 ACCESS_DENIED
         // —— 这就是「进程内抓锁屏」的安全边界，能开才可能抓。
         let wname = windows::core::w!("Winlogon");

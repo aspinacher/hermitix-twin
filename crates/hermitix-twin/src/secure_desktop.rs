@@ -104,12 +104,10 @@ pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
     Ok(format!("安全桌面截图 {w}x{h}"))
 }
 
-/// 抓当前输入桌面的 RGBA 帧（**推流回退源**：主机锁屏时喂给编码器，
-/// 远端看到的就是主机控制台锁屏画面）。返回 (rgba, w, h)。
-#[cfg(windows)]
-pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
-    let (w, h, bgra) = grab_input_desktop_bgra()?;
-    // BGRA → RGBA（编码器吃 RGBA；与 capture_cpu_frame 同序）。
+/// BGRA → RGBA 纯转换（与 capture_cpu_frame 的编码器输入同序：R=src[2],G=src[1],B=src[0],A=255）。
+/// 像素数 = len/4；非 4 倍数长度按整像素处理（尾部余字节忽略）。
+#[cfg(any(windows, test))]
+pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     let mut rgba = vec![0u8; bgra.len()];
     for (d, s) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(bgra.as_chunks::<4>().0) {
         d[0] = s[2];
@@ -117,6 +115,15 @@ pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
         d[2] = s[0];
         d[3] = 255;
     }
+    rgba
+}
+
+/// 抓当前输入桌面的 RGBA 帧（**推流回退源**：主机锁屏时喂给编码器，
+/// 远端看到的就是主机控制台锁屏画面）。返回 (rgba, w, h)。
+#[cfg(windows)]
+pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
+    let (w, h, bgra) = grab_input_desktop_bgra()?;
+    let rgba = bgra_to_rgba(&bgra);
     Ok((rgba, w as u32, h as u32))
 }
 
@@ -217,4 +224,51 @@ fn encode_jpeg(out: &Path, w: i32, h: i32, bgra: &[u8]) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn capture_to_jpeg(_out: &Path) -> Result<String, String> {
     Err("安全桌面截图仅支持 Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bgra_to_rgba;
+
+    /// BGRA→RGBA：通道序必须是 R=src[2]、G=src[1]、B=src[0]、A=255（编码器吃 RGBA 的约定）。
+    #[test]
+    fn bgra_to_rgba_swaps_channels_and_forces_opaque() {
+        // 单像素：B=0x10 G=0x20 R=0x30 A=0x40 → R=0x30 G=0x20 B=0x10 A=255
+        let out = bgra_to_rgba(&[0x10, 0x20, 0x30, 0x40]);
+        assert_eq!(out, vec![0x30, 0x20, 0x10, 0xFF]);
+    }
+
+    /// 多像素逐像素转换，长度不变、每像素独立。
+    #[test]
+    fn bgra_to_rgba_multi_pixel_length_preserved() {
+        let bgra = vec![
+            0x01, 0x02, 0x03, 0x04, // px0
+            0x05, 0x06, 0x07, 0x08, // px1
+        ];
+        let out = bgra_to_rgba(&bgra);
+        assert_eq!(out.len(), 8);
+        assert_eq!(&out[0..4], &[0x03, 0x02, 0x01, 0xFF]);
+        assert_eq!(&out[4..8], &[0x07, 0x06, 0x05, 0xFF]);
+    }
+
+    /// 空输入 → 空输出（不 panic）。
+    #[test]
+    fn bgra_to_rgba_empty_input_is_empty() {
+        assert!(bgra_to_rgba(&[]).is_empty());
+    }
+
+    /// 非 4 倍数长度：只转整像素，尾部余字节忽略（不越界、不 panic）。
+    #[test]
+    fn bgra_to_rgba_trailing_bytes_ignored() {
+        let out = bgra_to_rgba(&[0x10, 0x20, 0x30, 0x40, 0xAA, 0xBB, 0xCC]); // 7 字节 = 1 整像素 + 3 余
+        assert_eq!(out.len(), 7);
+        assert_eq!(&out[0..4], &[0x30, 0x20, 0x10, 0xFF]);
+    }
+
+    /// 全透明像素（A=0）→ 仍强制 A=255（编码器约定：始终不透明）。
+    #[test]
+    fn bgra_to_rgba_alpha_always_255() {
+        let out = bgra_to_rgba(&[0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(out[3], 0xFF);
+    }
 }
