@@ -142,7 +142,11 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
-**v0.10.0 已上线（Gitee Release id 1409567，当前唯一在线 Release；tag v0.10.0，manifest latest=0.10.0）**：**配对码更新时间可配置**——主机共享时配对码的自动轮换周期从编译期常量改为用户可配置，缺省维持 60 秒（历史行为不变），旧配置零迁移：
+**v0.10.1 已上线（Gitee Release id 1409788，当前唯一在线 Release；tag v0.10.1，manifest latest=0.10.1）**：**配对码轮换倒计时**（打磨项，轮换可预期化收尾）——远程协助页配对码下方常驻「配对码 N 秒后自动更换」倒计时，1s ticker 驱动、与轮换判定同源同 tick；设置页切换周期档位即时跟随，选「关闭自动轮换」则明示「不会自动更换（可随时手动刷新）」；停止共享该行清空。纯展示层打磨：协议/配置零变更，v0.10.0 制品可直接覆盖升级。
+
+验证：全 workspace **377 passed / 0 failed / 2 ignored**（新增 1 单测锁倒计时文案四态含越界不 panic）；clippy 零告警。制品：`dist/hermitix-twin-v0.10.1-win64-portable.zip`（18,894,807 字节，sha256 `44403f5728b33733d79ac37f4b8c320bb167509fdaf55d26c76397fdc40b75f8`）+`dist/hermitix-twin-v0.10.1-x64.msi`（15,041,244 字节，sha256 `2b239891c622128bb8ae246695a72c6a5ad2a6d678da79cbc45fb1b8fa0cc172`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {F5AECE7C-E6BB-4E26-9E38-BA2C4C03D735} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.10.1。按「只保留最新版制品」策略，v0.10.0 Release（id 1409567）已移除（tag 保留）。已知限制：本环境进程沙箱无法运行 GUI 子系统进程（倒计时秒级递减待真人，批次 ⑲）；沿承全部真人走查批次（⑱及更早）。
+
+**v0.10.0 已上线（Gitee Release id 1409567，按策略已被 v0.10.1 取代：tag 保留，制品记录见 dist/releases/v0.10.0.md）**：**配对码更新时间可配置**——主机共享时配对码的自动轮换周期从编译期常量改为用户可配置，缺省维持 60 秒（历史行为不变），旧配置零迁移：
 - **设置页「配对码轮换周期」五档**：15 秒 / 30 秒 / 60 秒（默认）/ 5 分钟 / **关闭自动轮换**（仅「刷新配对码」手动更换）；切换即写配置并**即时生效**——host 轮换 ticker 每 tick 现读配置，无需重启或重开共享；周期变更只影响下一次到期判定（不立刻换码、不追溯已过时间）。
 - **数据与兜底**：core 新字段 `pin_refresh_secs`（serde 默认 60，旧 config.json 缺字段加载即得历史值）；`clamp_pin_refresh_secs` 归一野值（0=合法关闭档；10..=3600 秒透传；1~9 秒的「每码一换」竞速与越界值回落 60）；三处 UI 说明按当前档位生成。
 
