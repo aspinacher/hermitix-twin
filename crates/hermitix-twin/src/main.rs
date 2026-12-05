@@ -38,12 +38,18 @@ fn main() -> glib::ExitCode {
     // 本 exe 的 `--autostart-apply <mode> <pw-path> [account] [domain]`，
     // 干完活即退出（绝不建窗，避免出现第二个 UI 实例）。
     let argv: Vec<String> = std::env::args().collect();
-    if argv.len() >= 4 && argv[1] == "--autostart-apply" {
-        let mode = argv[2].clone();
-        let pw_path = argv[3].clone();
-        let account = argv.get(4).cloned().unwrap_or_default();
-        let domain = argv.get(5).cloned().unwrap_or_default();
-        std::process::exit(autostart::run_apply_command(&mode, &pw_path, &account, &domain));
+    // 提权子命令协议（autostart::build_apply_param 生成）：
+    // `--autostart-apply <mode> "<pw-path>" "<result-path>" [account] [domain]`。
+    // 结果文件路径由父进程生成并经此传入——父/子不得各自用 pid 推路径
+    // （v0.9.0 静默失效根因，回归锁见 autostart 单测）。
+    if let Some(a) = autostart::parse_apply_args(argv.get(1..).unwrap_or(&[])) {
+        std::process::exit(autostart::run_apply_command(
+            &a.mode,
+            &a.pw_path,
+            &a.result_path,
+            &a.account,
+            &a.domain,
+        ));
     }
 
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。

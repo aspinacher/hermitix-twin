@@ -217,7 +217,7 @@ pub fn clear_autologon() -> Result<(), BootStartError> {
     }
     match last_err {
         Some(e) => Err(BootStartError::new(format!(
-            "{e}。请手动清理注册表 HKLM Walilog 下的自动登录项。"
+            "{e}。请手动清理注册表 HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon 下的自动登录项。"
         ))),
         None => Ok(()),
     }
@@ -251,11 +251,35 @@ pub fn auto_logon_ready() -> bool {
 // `tmp/autostart-<pid>.pw`（权限 0600 语义；用户私有目录），提权子进程读完即删。
 // 该文件口径：本机管理员可读，与 Windows 自动登录注册表约束同级，已计入强告知。
 
-/// 结果文件名（父/子进程约定）。
+/// 暂存/结果文件名（**父进程生成**；路径经命令行显式传给提权子进程）。
+///
+/// 历史事故（v0.9.0 开机自启静默失效）：口令暂存文件与结果文件的路径最初都
+/// 由「各自进程用自己的 pid 推导」——父子 pid 不同，子进程把结果写进
+/// `autostart-result-<子pid>.txt`，父进程永远轮询 `autostart-result-<父pid>.txt`，
+/// 结果永不到达、父进程只会在 144s 后误报「执行超时」，而系统侧其实已改完。
+/// 现在一律父进程定路径、经参数传子进程，父子对同一文件路径达成一致。
 #[cfg(windows)]
 fn payload_path(tag: &str) -> Option<PathBuf> {
     let pid = std::process::id();
     Some(hermitix_core::paths::tmp_dir()?.join(format!("autostart-{tag}-{pid}.txt")))
+}
+
+/// 父进程生成的结果文件路径（经命令行交给提权子进程写入，父进程轮询同一路径）。
+#[cfg(windows)]
+pub fn staged_result_path() -> Option<PathBuf> {
+    payload_path("result")
+}
+
+/// 读回结果（父进程轮询指定路径；文件不存在/读不了 = 子进程尚未写完）。
+#[cfg(windows)]
+pub fn read_apply_result(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+/// 清理结果文件（父进程收尾：轮询到结果或超时后调用）。
+#[cfg(windows)]
+pub fn clear_apply_result(path: &Path) {
+    let _ = std::fs::remove_file(path);
 }
 
 /// 写口令载荷（父进程调用）。写完不关句柄语义——落盘即交，调用方 drop String。
@@ -322,14 +346,19 @@ pub fn elevate_apply(args_suffix: &str) -> Result<(), BootStartError> {
 
 /// 提权子命令行为（`main` 在 GTK 初始化前分流调用，绝不建窗）。
 ///
-/// 用法：`--autostart-apply <mode> <pw-path> [account] [domain]`，mode = enable | disable。
-/// 结果写到 tmp/autostart-result-<pid>.txt：`OK` 或 `ERR:<message>`。
+/// 用法：`--autostart-apply <mode> "<pw-path>" "<result-path>" [account] [domain]`，
+/// mode = enable | disable。**结果文件路径由父进程生成并经命令行传入**——
+/// 子进程只写给定路径（见 `staged_result_path` 文档里的历史事故记录）。
+/// 结果内容：`OK` 或 `ERR:<message>`。
 #[cfg(windows)]
-pub fn run_apply_command(mode: &str, pw_path: &str, account: &str, domain: &str) -> i32 {
-    let result_path = match payload_path("result") {
-        Some(p) => p,
-        None => return 3,
-    };
+pub fn run_apply_command(
+    mode: &str,
+    pw_path: &str,
+    result_path: &str,
+    account: &str,
+    domain: &str,
+) -> i32 {
+    let result = Path::new(result_path);
     let outcome = match mode {
         "enable" => {
             // 顺序：先建计划任务（不需要口令），再写自动登录（需要注册表）。
@@ -354,23 +383,57 @@ pub fn run_apply_command(mode: &str, pw_path: &str, account: &str, domain: &str)
         other => format!("ERR:未知模式 {other}"),
     };
     let code = if outcome.starts_with("OK") { 0 } else { 4 };
-    let _ = std::fs::write(&result_path, &outcome);
+    let _ = std::fs::write(result, &outcome);
     code
 }
 
-/// 读回结果（父进程轮询；文件不存在返回 None）。
-#[cfg(windows)]
-pub fn read_apply_result() -> Option<String> {
-    let path = payload_path("result")?;
-    std::fs::read_to_string(&path).ok()
+/// 提权子命令参数行（父进程生成）：`--autostart-apply <mode> "<pw>" "<result>" "<account>" "<domain>"`。
+/// 纯函数——父子进程对「结果文件路径」的唯一约定点，单测锁定（历史事故的回归锁）。
+pub fn build_apply_param(
+    mode: &str,
+    pw_path: &str,
+    result_path: &str,
+    account: &str,
+    domain: &str,
+) -> String {
+    format!("--autostart-apply {mode} \"{pw_path}\" \"{result_path}\" \"{account}\" \"{domain}\"")
 }
 
-/// 清理结果文件（父进程收尾）。
-#[cfg(windows)]
-pub fn clear_apply_result() {
-    if let Some(p) = payload_path("result") {
-        let _ = std::fs::remove_file(p);
+/// `main` 分流用的参数解析：`--autostart-apply` 之后的位置参数
+/// （mode / pw-path / result-path / account / domain——disable 不需要口令，
+/// pw-path 允许为空；result-path 必须非空，否则子进程无法回传结论）。
+/// 首个参数不是 `--autostart-apply` → None（交还原生 GUI 启动路径）。
+/// 解析成功即**必定走子命令路径**（绝不静默回退 GUI——那会在提权上下文
+/// 里多开一个窗口）。纯函数、全平台可用——回归测试锁死父子协议。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyArgs {
+    pub mode: String,
+    pub pw_path: String,
+    pub result_path: String,
+    pub account: String,
+    pub domain: String,
+}
+
+pub fn parse_apply_args(args: &[String]) -> Option<ApplyArgs> {
+    if args.first().map(String::as_str) != Some("--autostart-apply") {
+        return None;
     }
+    let mode = args.get(1)?.clone();
+    if mode != "enable" && mode != "disable" {
+        return None;
+    }
+    let pw_path = args.get(2).cloned().unwrap_or_default();
+    let result_path = args.get(3)?.clone();
+    if result_path.is_empty() {
+        return None; // 结果路径缺失 = 子进程无法回传结论，协议不完整
+    }
+    Some(ApplyArgs {
+        mode,
+        pw_path,
+        result_path,
+        account: args.get(4).cloned().unwrap_or_default(),
+        domain: args.get(5).cloned().unwrap_or_default(),
+    })
 }
 
 // —— 非 Windows 空实现 ——
@@ -428,17 +491,22 @@ pub fn elevate_apply(_a: &str) -> Result<(), BootStartError> {
 }
 
 #[cfg(not(windows))]
-pub fn run_apply_command(_m: &str, _p: &str, _a: &str, _d: &str) -> i32 {
+pub fn run_apply_command(_m: &str, _pw: &str, _result: &str, _a: &str, _d: &str) -> i32 {
     3
 }
 
 #[cfg(not(windows))]
-pub fn read_apply_result() -> Option<String> {
+pub fn staged_result_path() -> Option<PathBuf> {
     None
 }
 
 #[cfg(not(windows))]
-pub fn clear_apply_result() {}
+pub fn read_apply_result(_p: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn clear_apply_result(_p: &Path) {}
 
 // —— 状态快照（设置页重建读）——
 
@@ -507,5 +575,78 @@ mod tests {
         // 读不存在的载荷必须显式失败，而不是静默返回空口令。
         let r = take_staged_password(Path::new("/definitely/not/here.txt"));
         assert!(r.is_err());
+    }
+
+    /// 父子路径一致性（v0.9.0 静默失效根因的回归锁）：父进程用 build_apply_param
+    /// 把**自己生成的**结果路径写进参数行，子进程 parse 回来的必须是同一个
+    /// 路径——父轮询的文件正是子写入的文件。
+    #[test]
+    fn apply_param_roundtrip_locks_parent_child_path_agreement() {
+        let param = build_apply_param(
+            "enable",
+            "D:\\app\\tmp\\autostart-pw-4242.txt",
+            "D:\\app\\tmp\\autostart-result-4242.txt",
+            "hs",
+            ".",
+        );
+        let argv: Vec<String> = param
+            .split('"')
+            .flat_map(|s| s.split_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let parsed = parse_apply_args(&argv).expect("protocol line must parse");
+        assert_eq!(parsed.mode, "enable");
+        assert_eq!(parsed.pw_path, "D:\\app\\tmp\\autostart-pw-4242.txt");
+        assert_eq!(
+            parsed.result_path,
+            "D:\\app\\tmp\\autostart-result-4242.txt"
+        );
+        assert_eq!(parsed.account, "hs");
+        assert_eq!(parsed.domain, ".");
+    }
+
+    /// disable 不需要口令：pw 位置允许空串，但结果路径仍必须非空。
+    #[test]
+    fn parse_allows_empty_pw_for_disable_but_requires_result_path() {
+        let argv: Vec<String> = [
+            "--autostart-apply",
+            "disable",
+            "",
+            "D:\\tmp\\autostart-result-1.txt",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let parsed = parse_apply_args(&argv).expect("disable 无口令也应解析");
+        assert_eq!(parsed.mode, "disable");
+        assert_eq!(parsed.pw_path, "");
+        // 结果路径缺失/为空 = 协议不完整（子进程无法回传）→ None，绝不静默回退 GUI。
+        let bad: Vec<String> = ["--autostart-apply", "enable", "D:\\pw.txt"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse_apply_args(&bad).is_none());
+        let empty_result: Vec<String> = ["--autostart-apply", "disable", "", ""]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse_apply_args(&empty_result).is_none());
+    }
+
+    /// 非提权启动（原生 GUI）：首参不是 --autostart-apply → None，不受影响。
+    #[test]
+    fn parse_rejects_plain_gui_launch() {
+        let argv: Vec<String> = ["hermitix-twin.exe"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse_apply_args(&argv).is_none());
+        // 未知模式同样拒绝（不走子命令、也不fall through 到静默干活）。
+        let bad: Vec<String> = ["--autostart-apply", "launch", "D:\\pw.txt", "D:\\r.txt"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(parse_apply_args(&bad).is_none());
     }
 }

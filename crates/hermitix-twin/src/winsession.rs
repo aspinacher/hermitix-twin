@@ -103,7 +103,11 @@ pub fn attempt_host_login(cred: &HostCredential) -> LoginReport {
                 // 接回即恢复，用户不必走到主机前输口令。仅当无断开会话可接回
                 // （真锁屏/停在登录界面无已登录会话）时才如实引导本机输入口令。
                 match try_console_reattach_for(&cred.user) {
-                    Ok(how) => {
+                    Ok(out) => {
+                        // 回执只承诺执行器确认过的事：应用自身会话随接管恢复桌面
+                        // 才说「画面随后自动继续」；否则（服务会话/应用在被接管的
+                        // 远程会话里）说实话——空头恢复承诺正是「登录不成功」观感
+                        // 的来源之一（v0.9.x 报障）。
                         if on_secure_desktop() {
                             // 无可接回的断开会话（真锁屏）：Windows 禁止向安全
                             // 桌面注入输入，如实告知；主机若刚被远程会话占用过，
@@ -111,13 +115,22 @@ pub fn attempt_host_login(cred: &HostCredential) -> LoginReport {
                             LoginReport::new(
                                 LoginOutcome::Accepted,
                                 format!(
-                                    "口令已通过主机校验；{how}。主机当前处于锁屏/安全桌面——Windows 不允许向安全桌面注入输入，请在本机输入口令解除锁屏（若主机正被远程会话占用，断开该远程会话后画面也会自动恢复）"
+                                    "口令已通过主机校验；{detail}。主机当前处于锁屏/安全桌面——Windows 不允许向安全桌面注入输入，请在本机输入口令解除锁屏（若主机正被远程会话占用，断开该远程会话后画面也会自动恢复）",
+                                    detail = out.detail
+                                ),
+                            )
+                        } else if out.own_on_console {
+                            LoginReport::new(
+                                LoginOutcome::Accepted,
+                                format!(
+                                    "口令已通过主机校验；{detail}——桌面正在恢复，画面随后自动继续",
+                                    detail = out.detail
                                 ),
                             )
                         } else {
                             LoginReport::new(
                                 LoginOutcome::Accepted,
-                                format!("口令已通过主机校验；{how}——桌面正在恢复，画面随后自动继续"),
+                                format!("口令已通过主机校验；{detail}", detail = out.detail),
                             )
                         }
                     }
@@ -471,23 +484,59 @@ fn logoff_session(session: u32) -> Result<String, String> {
     }
 }
 
+/// 应用自身能否随接管继续出画面（纯函数，单测覆盖——诚实回执的锁）：
+/// 接管目标就是**本进程会话**（接回自己）或本进程原本就在控制台 → true；
+/// 否则（应用在服务会话 / 在被接管的远程会话里、即将被挤到断开态）→ false。
+/// false 时回执**不得**承诺「画面随后自动继续」——v0.9.x 报障「登录
+/// 不成功」的观感来源之一就是说谎的恢复承诺。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn own_session_survives_takeover(
+    own: Option<&LoggedOnSession>,
+    current: u32,
+    console_active: u32,
+    reattach: Option<u32>,
+) -> bool {
+    match reattach {
+        Some(target) => target == current,
+        None => current == console_active && !own.is_some_and(|s| s.remote),
+    }
+}
+
+/// 接管执行结论：人话描述 + 应用自身会话是否随接管恢复桌面。
+#[cfg(windows)]
+pub struct TakeoverOutcome {
+    /// 已执行动作的人话描述（逐条可读；含诚实的注意事项）。
+    pub detail: String,
+    /// true = 桌面恢复后应用可继续出画面（回执可承诺自动续推）。
+    pub own_on_console: bool,
+}
+
 /// 按凭证账号接管控制台：接回目标会话 + 注销占用控制台的远程会话。
-/// Ok = 已执行的动作（人话，逐条可读）；Err = 接回失败原因。
+/// Ok = 已执行的动作与自身处境（诚实描述）；Err = 接回失败原因。
 /// 账号只用于「同账号断开会话优先 / 占用方注销」裁决；tscon/logoff 不接触凭证。
 #[cfg(windows)]
-pub fn try_console_reattach_for(user: &str) -> Result<String, String> {
+pub fn try_console_reattach_for(user: &str) -> Result<TakeoverOutcome, String> {
     let current = session_id();
     let active = active_console_session_id();
-    let plan = plan_console_takeover(
-        current,
-        active,
-        user,
-        enumerate_logged_on_sessions().as_deref(),
-    );
+    let sessions = enumerate_logged_on_sessions();
+    let own = sessions
+        .as_deref()
+        .and_then(|list| list.iter().find(|s| s.id == current));
+    let plan = plan_console_takeover(current, active, user, sessions.as_deref());
     let mut done: Vec<String> = Vec::new();
     // 先接回（保证控制台上始终有会话），再把被挤走的远程占用方注销。
     match plan.reattach {
-        None => done.push("本进程已在控制台会话".to_string()),
+        None => {
+            // 应用自己就是占着控制台的远程会话、且没有同账号本地会话可接回：
+            // 不能踢自己（注销它=注销应用自身）——如实告知，不假意成功。
+            if own.is_some_and(|s| s.remote) && current == active {
+                return Ok(TakeoverOutcome {
+                    detail: "主机应用正运行在占用控制台的远程会话内——无法代为踢出（会同时结束应用自身）；请让主机方在本机操作，或将应用改为在控制台会话运行".into(),
+                    own_on_console: false,
+                });
+            }
+            done.push("本进程已在控制台会话".to_string());
+        }
         Some(target) => {
             // 接回失败：桌面没恢复，实话实说（注销占用方也无意义）。
             tscon_to_console(target)?;
@@ -502,7 +551,29 @@ pub fn try_console_reattach_for(user: &str) -> Result<String, String> {
             )),
         }
     }
-    Ok(done.join("；"))
+    let own_on_console = own_session_survives_takeover(own, current, active, plan.reattach);
+    if !own_on_console {
+        if own.is_some_and(|s| s.remote) {
+            // 应用在被接管的远程会话里：接管后本会话被挤到断开态，推流中断。
+            done.push(
+                "注意：主机应用原会话将被挤到断开态、推流随之中断——请在主机本地重新启动应用（或改用开机自启无人值守形态）"
+                    .to_string(),
+            );
+        } else if current == 0 {
+            done.push(
+                "注意：主机应用运行在服务会话（无人值守计划任务形态）——桌面已交还控制台，但画面恢复需要应用在控制台会话内运行"
+                    .to_string(),
+            );
+        } else {
+            done.push(
+                "注意：主机应用不在接回的会话内——画面恢复需要应用在控制台会话内运行".to_string(),
+            );
+        }
+    }
+    Ok(TakeoverOutcome {
+        detail: done.join("；"),
+        own_on_console,
+    })
 }
 
 /// 外部命令超时（秒）：tscon 等系统工具在异常环境（会话正在切换/挂起）
@@ -946,6 +1017,62 @@ mod tests {
         let plan = super::plan_console_takeover(1, 2, "hs", Some(&sessions));
         assert_eq!(plan.reattach, Some(1));
         assert_eq!(plan.kick, Some(2));
+    }
+
+    /// 诚实回执的锁（v0.9.x 报障「登录不成功」观感来源之一 = 空头恢复承诺）：
+    /// 接管目标就是本进程会话（接回自己）→ 可承诺画面续推。
+    #[test]
+    fn own_session_survives_when_reattaching_itself() {
+        use super::own_session_survives_takeover;
+        let own = super::LoggedOnSession {
+            id: 1,
+            user: "hs".into(),
+            disconnected: true,
+            remote: false,
+        };
+        assert!(own_session_survives_takeover(Some(&own), 1, 2, Some(1)));
+    }
+
+    /// 接管目标是别的会话（应用在服务会话/被接管的远程会话里）→ 不得承诺。
+    #[test]
+    fn own_session_does_not_survive_when_reattaching_another() {
+        use super::own_session_survives_takeover;
+        let own = super::LoggedOnSession {
+            id: 0,
+            user: String::new(),
+            disconnected: false,
+            remote: false,
+        };
+        assert!(!own_session_survives_takeover(Some(&own), 0, 2, Some(3)));
+        // 应用在被接管的远程会话里（会话 2，占控制台），接回本地会话 1。
+        let rdp = super::LoggedOnSession {
+            id: 2,
+            user: "hs".into(),
+            disconnected: false,
+            remote: true,
+        };
+        assert!(!own_session_survives_takeover(Some(&rdp), 2, 2, Some(1)));
+    }
+
+    /// 无可接回目标且本进程就在控制台：应用在本地控制台 → 可承诺；
+    /// 应用自己就是占控制台的远程会话 → 不可承诺（将被自身拖死）。
+    #[test]
+    fn own_session_survival_without_reattach_target() {
+        use super::own_session_survives_takeover;
+        let local = super::LoggedOnSession {
+            id: 1,
+            user: "hs".into(),
+            disconnected: false,
+            remote: false,
+        };
+        assert!(own_session_survives_takeover(Some(&local), 1, 1, None));
+        let rdp = super::LoggedOnSession {
+            id: 2,
+            user: "hs".into(),
+            disconnected: false,
+            remote: true,
+        };
+        assert!(!own_session_survives_takeover(Some(&rdp), 2, 2, None));
     }
 
     /// 账号名归一：`域\用户` / `用户@域` / `.\用户` 取账号部分并小写，

@@ -2804,41 +2804,63 @@ fn start_auth_report_countdown(self: &AppRef) {
         };
         // 口令已暂存到磁盘：本堆上的明文 String 自此不再被引用（参数按值传入，
         // 调用方在传参后无副本留存）。
-        let param = format!(
-            "--autostart-apply enable \"{}\" \"{}\" \"{}\"",
-            staged.display(),
+        // 结果文件路径父进程定、经命令行传子进程（v0.9.0 静默失效根因的修复）：
+        // 父/子各自用本进程 pid 推路径永远对不上，父进程只会误报超时。
+        let result_path = match autostart::staged_result_path() {
+            Some(p) => p,
+            None => {
+                self.show_boot_start_error(&autostart::BootStartError::new(
+                    "无法定位应用临时目录，结果回传路径未定",
+                ));
+                err.set_text("无法定位应用临时目录，请重试");
+                return;
+            }
+        };
+        // 先清陈旧结果再发起（上次异常退出可能残留同 pid 文件，避免误读旧结论）。
+        autostart::clear_apply_result(&result_path);
+        let param = autostart::build_apply_param(
+            "enable",
+            &staged.display().to_string(),
+            &result_path.display().to_string(),
             account,
-            domain
+            domain,
         );
         if let Err(e) = autostart::elevate_apply(&param) {
             // UAC 被取消/系统拒绝：清理暂存文件，如实告知。
             let _ = std::fs::remove_file(&staged);
+            autostart::clear_apply_result(&result_path);
             err.set_text(&e.user_message);
-            logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{}", e.user_message));
+            logsink::push_ui(
+                LogLevel::Warn,
+                &format!("开机自启未开启：{}", e.user_message),
+            );
             return;
         }
         logsink::push_ui(LogLevel::Info, "开机自启：已发起管理员授权，等待结果…");
-        self.poll_boot_start_result(err, 0);
+        self.poll_boot_start_result(result_path, 0);
     }
 
     /// 轮询提权子命令结果（1.2s 间隔，120 次 = 144s 上限后超时收尾）。
-    fn poll_boot_start_result(self: &AppRef, err: &Label, attempt: u32) {
+    /// 轮询链**不依赖任何控件生命周期**（v0.9.0 缺陷：结果轮询挂在对话框
+    /// 临时 Label 上，对话框一销毁 root() 即 None、轮询链当场断裂，
+    /// 成功/失败结果都到不了界面）；落点 = 日志 + 设置页「boot_start_status」
+    /// 状态行（存在时）+ 开关勾选态回写。
+    fn poll_boot_start_result(self: &AppRef, result_path: std::path::PathBuf, attempt: u32) {
         const MAX_ATTEMPTS: u32 = 120;
         if attempt > MAX_ATTEMPTS {
-            self.show_boot_start_error(&autostart::BootStartError::new(
-                "开机自启执行超时（管理员授权窗口未响应）——可重新尝试",
-            ));
-            err.set_text("开机自启执行超时，请重新尝试");
-            autostart::clear_apply_result();
+            let msg = "开机自启执行超时（管理员授权窗口未响应）——可重新尝试";
+            self.show_boot_start_error(&autostart::BootStartError::new(msg));
+            autostart::clear_apply_result(&result_path);
             return;
         }
-        match autostart::read_apply_result() {
+        match autostart::read_apply_result(&result_path) {
             Some(outcome) => {
-                autostart::clear_apply_result();
+                autostart::clear_apply_result(&result_path);
                 if let Some(msg) = outcome.strip_prefix("ERR:") {
-                    err.set_text(msg);
+                    self.set_boot_start_status(msg);
                     logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{msg}"));
                 } else {
+                    self.set_boot_start_status("开机自启已开启：计划任务 + 自动登录均已生效");
                     logsink::push_ui(
                         LogLevel::Info,
                         "开机自启已开启：开机计划任务 + Windows 自动登录均已生效",
@@ -2847,15 +2869,27 @@ fn start_auth_report_countdown(self: &AppRef) {
                 }
             }
             None => {
-                let err_c = err.clone();
+                // 轮询链不挂控件生命周期：路径经 Rc 逐 tick 传递（FnMut 闭包
+                // 不能吞走捕获变量，clone Rc 即可）。
+                let path_rc = std::rc::Rc::new(result_path);
                 let app_c = self.clone();
+                let path_c = path_rc.clone();
                 glib::timeout_add_local(Duration::from_millis(1200), move || {
-                    if err_c.root().is_some() {
-                        app_c.poll_boot_start_result(&err_c, attempt + 1);
-                    }
+                    app_c.poll_boot_start_result((*path_c).clone(), attempt + 1);
                     glib::ControlFlow::Break
                 });
             }
+        }
+    }
+
+    /// 开机自启状态行落点（设置页「boot_start_status」命名 Label；页面不在时仅日志）。
+    fn set_boot_start_status(&self, text: &str) {
+        if let Some(page) = self
+            .stack
+            .child_by_name(PAGE_SET)
+            .and_then(|c| c.downcast::<gtk4::Box>().ok())
+        {
+            walk_set_boot_status_label(page.upcast_ref::<gtk4::Widget>(), text);
         }
     }
 
@@ -2873,7 +2907,24 @@ fn start_auth_report_countdown(self: &AppRef) {
         dialog.connect_response(move |d, resp| {
             d.destroy();
             if resp == gtk4::ResponseType::Ok {
-                if let Err(e) = autostart::elevate_apply("--autostart-apply disable") {
+                // 与开启同协议：结果路径父进程定、经命令行传提权子进程。
+                let Some(result_path) = autostart::staged_result_path() else {
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        "关闭开机自启失败：无法定位应用临时目录，结果回传路径未定",
+                    );
+                    return;
+                };
+                autostart::clear_apply_result(&result_path);
+                let param = autostart::build_apply_param(
+                    "disable",
+                    "",
+                    &result_path.display().to_string(),
+                    "",
+                    "",
+                );
+                if let Err(e) = autostart::elevate_apply(&param) {
+                    autostart::clear_apply_result(&result_path);
                     logsink::push_ui(
                         LogLevel::Warn,
                         &format!("关闭开机自启失败：{}", e.user_message),
@@ -2881,7 +2932,7 @@ fn start_auth_report_countdown(self: &AppRef) {
                     return;
                 }
                 logsink::push_ui(LogLevel::Info, "开机自启：已发起管理员授权，等待结果…");
-                app_w.poll_boot_start_result(&Label::new(None), 0);
+                app_w.poll_boot_start_result(result_path, 0);
             }
         });
         dialog.show();
@@ -6540,6 +6591,14 @@ boot_start_check.set_active(app.config.borrow().auto_boot_start || boot_status.a
     });
 }
 general_box.append(&boot_start_check);
+// 开机自启状态行（v0.9.6 修复回执可见性）：提权结果（成功/失败/超时）与
+// 当前真实系统态都落这行——不再依赖对话框临时 Label（对话框一销毁轮询
+// 链即断，结果永远到不了界面；`boot_start_status` 命名供递归查找回写）。
+let boot_start_status = Label::new(Some(&boot_start_status_text(&boot_status)));
+boot_start_status.set_widget_name("boot_start_status");
+boot_start_status.set_xalign(0.0);
+boot_start_status.add_css_class("dim-label");
+general_box.append(&boot_start_status);
 // 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
 // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
 // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
@@ -7098,6 +7157,32 @@ fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
     let mut child = widget.first_child();
     while let Some(c) = child {
         walk_set_boot_check(&c, active);
+        child = c.next_sibling();
+    }
+}
+
+/// 开机自启状态行初值：系统真实态（计划任务 + 自动登录）人话描述。
+/// 配置开关只存用户意愿，这里的文字以 schtasks/Winlogon 实况为准。
+fn boot_start_status_text(status: &autostart::BootStartStatus) -> String {
+    match (status.plan_task_ready, status.auto_logon_ready) {
+        (true, true) => "已开启：开机计划任务与自动登录均已生效（重启后生效）".to_string(),
+        (true, false) => "开机计划任务已就绪；Windows 自动登录未配置".to_string(),
+        (false, true) => "Windows 自动登录已配置；开机计划任务未注册".to_string(),
+        (false, false) => "未开启（开启需一次管理员授权）".to_string(),
+    }
+}
+
+/// 递归子树设置开机自启状态行文案（命名控件 boot_start_status；未构建时静默）。
+fn walk_set_boot_status_label(widget: &gtk4::Widget, text: &str) {
+    if widget.widget_name() == "boot_start_status" {
+        if let Some(l) = widget.downcast_ref::<Label>() {
+            l.set_text(text);
+            return;
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        walk_set_boot_status_label(&c, text);
         child = c.next_sibling();
     }
 }
