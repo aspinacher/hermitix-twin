@@ -766,6 +766,11 @@ struct App {
     host_pointer_hint: RefCell<Option<Label>>,
     /// 远程协助页「配对码下次轮换倒计时」标签（v0.10.1：轮换可预期化）。
     pin_rotation_hint: Label,
+    /// R6 P2（v0.11）复制模式：客户端画面铺满开关（主机 FrameMeta.mirror
+    /// 驱动；true = 铺满拉伸 + 输入映射同步切铺满算法）。
+    mirror_fill: std::cell::Cell<bool>,
+    /// 观看页复制模式提示行（「复制模式·画面已铺满」/空）。
+    mirror_hint: Label,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
     /// 密码可见切换按钮：「显示/隐藏」在 guide_login_pass 明文之间切换。
@@ -1470,6 +1475,8 @@ pub fn build(app: &Application, config: Config) {
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
         pin_rotation_hint: Label::new(None),
+        mirror_fill: std::cell::Cell::new(false),
+        mirror_hint: Label::new(None),
         guide_login_peek: Button::with_label("显示"),
         guide_login_remember: CheckButton::with_label("记住密码"),
         guide_login_resend: Button::with_label("用上次口令重试"),
@@ -2520,8 +2527,8 @@ fn start_auth_report_countdown(self: &AppRef) {
             } else {
                 *app.auth_wait_until.borrow_mut() = None;
                 app.guide_login_status.set_text(&format!(
-                    "主机 {AUTH_REPORT_TIMEOUT_SECS} 秒未回执——可能主机正忙、回执丢失或主机侧日志可见：\
-                     打开主机「设置 → 显示日志区域」看是否有「收到凭证登录请求」；\
+                    "主机 {AUTH_REPORT_TIMEOUT_SECS} 秒未回执——可能主机正忙、或主机屏幕正在等待「用户账户控制」授权（交还控制台需管理员权限，请到主机前点允许）；\
+                     也可打开主机「设置 → 显示日志区域」看是否有「收到凭证登录请求」；\
                      可点「用上次口令重试」重发（需勾选过记住密码），或「返回主机列表」后重连。"
                 ));
                 app.guide_login_btn.set_sensitive(true);
@@ -3069,6 +3076,12 @@ fn start_auth_report_countdown(self: &AppRef) {
         self.watch_display_combo.set_sensitive(false);
         self.watch_display_combo.set_active_id(None);
         self.watch_display_status.set_text("");
+        // R6 P2（v0.11）：复制模式复位（铺满态与提示行不得跨会话残留——
+        // 下一次连接若非复制模式，画面与坐标映射都必须是 CONTAIN 语义）。
+        self.mirror_fill.set(false);
+        self.watch_picture
+            .set_content_fit(gtk4::ContentFit::Contain);
+        self.mirror_hint.set_text("");
         // v0.3.7 起：远程协助本机区复位（开关回落、识别码卡收起、状态行清空，
         // 配对码清空——停止共享后界面上不留可复用的旧码）。
         self.ra_host_switch.set_active(false);
@@ -3670,6 +3683,31 @@ fn spawn_update_thread(&self) {
                 }
                 self.watch_display_status
                     .set_text(&display_status_text(&report));
+            }
+            UiMessage::MirrorView(mirror) => {
+                // R6 P2（v0.11）复制模式：主机 FrameMeta.mirror 驱动。
+                // 画面铺满（content_fit=FILL）+ 输入映射同步切铺满算法
+                // （渲染矩形与映射假想矩形必须一致，否则鼠标漂移）；
+                // 关闭复制模式时还原 CONTAIN（等比留边，存量行为）。
+                self.mirror_fill.set(mirror);
+                self.watch_picture.set_content_fit(if mirror {
+                    gtk4::ContentFit::Fill
+                } else {
+                    gtk4::ContentFit::Contain
+                });
+                self.mirror_hint.set_text(if mirror {
+                    "复制模式：画面铺满（镜像主显示器）"
+                } else {
+                    ""
+                });
+                logsink::push_ui(
+                    LogLevel::Info,
+                    if mirror {
+                        "主机处于复制显示模式：客户端画面铺满"
+                    } else {
+                        "主机已退出复制显示模式：画面恢复等比显示"
+                    },
+                );
             }
             UiMessage::LoginReport(report) => {
                 // M4-C/D：主机凭证校验结论（回执经 av_key 加密通道回传）。
@@ -4861,6 +4899,11 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     app.watch_display_status.set_wrap(true);
     app.watch_display_status.set_max_width_chars(30);
     bar.append(&app.watch_display_status);
+    // R6 P2（v0.11）复制模式提示行（主机 FrameMeta.mirror 驱动；非复制
+    // 模式恒空，不占视觉）。
+    app.mirror_hint.set_css_classes(&["muted"]);
+    app.mirror_hint.set_wrap(false);
+    bar.append(&app.mirror_hint);
     bar.append(&Label::new(Some("音量")));
     bar.append(&app.volume_scale);
     app.watch_audio_info.set_css_classes(&["muted"]);
@@ -6104,13 +6147,16 @@ block_scroll_warp(&dec_combo, &scroll);
     setting_row(&video_box, "HDR 桌面", &app.hdr_state);
 
     // R6 P1（v0.6）：显示模式——应用内推流语义（不改被控端系统显示拓扑）。
-    // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏。
+    // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏；
+    // 复制（R6 P2 v0.11）= 恒推主屏 + 客户端画面铺满（镜像显示器语义）。
     let mode_combo = ComboBoxText::new();
     mode_combo.append(Some("primary_only"), "仅电脑屏幕（恒推主显示器）");
     mode_combo.append(Some("secondary_only"), "仅第二屏（推下方所选显示器）");
+    mode_combo.append(Some("mirror"), "复制（镜像主显示器，客户端画面铺满）");
     mode_combo.set_active_id(Some(match cfg.screen_mode {
         hermitix_core::ScreenMode::PrimaryOnly => "primary_only",
         hermitix_core::ScreenMode::SecondaryOnly => "secondary_only",
+        hermitix_core::ScreenMode::Mirror => "mirror",
     }));
     setting_row(&video_box, "显示模式（推流源）", &mode_combo);
 block_scroll_warp(&mode_combo, &scroll);
@@ -7208,6 +7254,7 @@ general_box.append(&pin_hint);
                 };
                 let screen_mode = match mode_combo.active_id().as_deref() {
                     Some("secondary_only") => hermitix_core::ScreenMode::SecondaryOnly,
+                    Some("mirror") => hermitix_core::ScreenMode::Mirror,
                     _ => hermitix_core::ScreenMode::PrimaryOnly,
                 };
                 let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
@@ -7563,6 +7610,15 @@ fn show_about(app: &AppRef) {
 /// CONTAIN 语义：scale = min(cw/fw, ch/fh)，渲染矩形 rw×rh 在控件内居中；
 /// 控件坐标先减居中偏移再除以渲染尺寸，越界 clamp 到 [0,1]（黑边区域落角点）。
 /// 帧尚未到达（f≤0）或控件未分配（c≤0）时按控件自身尺寸退化，保证除零安全。
+/// 铺满（复制模式）映射：控件坐标直接按控件尺寸归一化——GtkPicture
+/// content_fit=FILL 时渲染矩形 = 控件矩形（无居中留边），与 CONTAIN 的
+/// 居中偏移语义互斥。缺省安全兜底与 CONTAIN 版一致（除零保护）。
+pub(crate) fn map_to_frame_fill(x: f64, y: f64, cw: f64, ch: f64) -> (f32, f32) {
+    let nx = if cw > 0.0 { x / cw } else { 0.0 };
+    let ny = if ch > 0.0 { y / ch } else { 0.0 };
+    (nx.clamp(0.0, 1.0) as f32, ny.clamp(0.0, 1.0) as f32)
+}
+
 pub(crate) fn map_to_frame(x: f64, y: f64, cw: f64, ch: f64, fw: f64, fh: f64) -> (f32, f32) {
     if fw <= 0.0 || fh <= 0.0 || cw <= 0.0 || ch <= 0.0 {
         let nx = if cw > 0.0 { x / cw } else { 0.0 };
@@ -7580,15 +7636,15 @@ pub(crate) fn map_to_frame(x: f64, y: f64, cw: f64, ch: f64, fw: f64, fh: f64) -
 /// 键鼠回传采集（观看页生效；与画面同一加密通道回传注入）。
 fn attach_input(app: &AppRef, win: &ApplicationWindow) {
     let normalize = |app: &AppRef, x: f64, y: f64| -> (f32, f32) {
+        let cw = app.watch_picture.width() as f64;
+        let ch = app.watch_picture.height() as f64;
+        // R6 P2（v0.11）：复制模式下画面铺满（content_fit=FILL），坐标映射
+        // 必须同步切铺满算法——否则渲染矩形与映射假想矩形错位=鼠标漂移。
+        if app.mirror_fill.get() {
+            return map_to_frame_fill(x, y, cw, ch);
+        }
         let (fw, fh) = app.frame_size.get();
-        map_to_frame(
-            x,
-            y,
-            app.watch_picture.width() as f64,
-            app.watch_picture.height() as f64,
-            fw as f64,
-            fh as f64,
-        )
+        map_to_frame(x, y, cw, ch, fw as f64, fh as f64)
     };
     let send = |app: &AppRef, ev: hermitix_core::InputEvent| {
         if app.page.get() != PAGE_WATCH {
@@ -8787,6 +8843,28 @@ mod tests {
             pin_next_rotation_text(15, Duration::from_secs(90)),
             "配对码即将自动更换…",
             "超过周期未刷（极端路径）不得出现负数/ panic"
+        );
+    }
+
+    /// R6 P2（v0.11）铺满映射：FILL 语义 = 控件坐标直接归一化
+    /// （无居中偏移）；与 CONTAIN 版在同一控件/帧尺寸下结果不同——
+    /// 两者必须按 mirror_fill 二选一切换，混用即鼠标漂移。
+    #[test]
+    fn map_to_frame_fill_uses_full_control_rect() {
+        // 控件 200×100，帧 100×100：FILL 拉伸满控件 → 右下角归一化 (1,1)。
+        assert_eq!(map_to_frame_fill(200.0, 100.0, 200.0, 100.0), (1.0, 1.0));
+        assert_eq!(map_to_frame_fill(100.0, 50.0, 200.0, 100.0), (0.5, 0.5));
+        // 越界钳制（FILL 下坐标可能越出控件外）。
+        assert_eq!(map_to_frame_fill(250.0, 120.0, 200.0, 100.0), (1.0, 1.0));
+        // 控件未分配（c≤0）：兜底 0，不 panic。
+        assert_eq!(map_to_frame_fill(10.0, 10.0, 0.0, 0.0), (0.0, 0.0));
+        // 与 CONTAIN 的差异锁：同输入下 CONTAIN 因居中偏移不等于 FILL。
+        let (fx, fy) = map_to_frame_fill(50.0, 25.0, 200.0, 100.0);
+        let (cx, cy) = map_to_frame(50.0, 25.0, 200.0, 100.0, 100.0, 100.0);
+        assert_ne!(
+            (fx, fy),
+            (cx, cy),
+            "两种语义必须可区分（否则渲染与映射错位）"
         );
     }
 

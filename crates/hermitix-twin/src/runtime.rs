@@ -169,6 +169,11 @@ pub enum UiMessage {
     /// M4-E 显示模式回执（Host 执行切换/会话建立时的拓扑快照）：
     /// 客户端据此更新观看页显示模式下拉与状态行（含拒绝/回退原因）。
     DisplayReport(DisplayReport),
+    /// R6 P2（v0.11）复制模式镜像标记（Host FrameMeta.mirror → Client）：
+    /// true = 主机「复制」显示模式，客户端把画面铺满观看窗（镜像显示器
+    /// 语义）+ 输入坐标映射同步切铺满算法；仅在标记变化时发送（防每帧
+    /// UI 刷屏）。
+    MirrorView(bool),
     /// R3 主机指令回执（Host 受理/失败后回传 / 主机侧自身留痕）：
     /// 客户端据此在观看页提示「主机正在重启，几秒后断开，将自动重连」。
     HostCommandReport(HostCommandReport),
@@ -1662,6 +1667,14 @@ fn verify_gpu_adapter(dx: &mut DxgiCapturer) -> GpuProbeVerdict {
 /// 3. `protocol_v2`：握手协议版本协商到 v2（FrameMeta 尾随段/新 kind 的载体）；
 /// 4. 编码档位为「自动」：显式 H264Hw/JpegSw 是用户的 8bit 选择，必须尊重；
 /// 5. `hevc_available`：本机 MF 枚举到 HEVC Main10 编码器（能力探测）。
+///
+/// FrameMeta 尾随段附加裁决（纯函数，单测覆盖——R6 P2 v0.11）：HDR 链
+/// （色彩元数据）或复制模式（mirror 标记）任一开启即附加；两者皆无时载荷
+/// 保持纯 `tag_payload` 形态（旧端零感知、默认场景零开销）。
+pub fn needs_frame_meta(hdr: bool, mirror: bool) -> bool {
+    hdr || mirror
+}
+
 pub fn hdr_pipeline_enabled(
     desktop_hdr: bool,
     peer_supports_hevc: bool,
@@ -1733,6 +1746,7 @@ fn try_gpu_pipe(
             switch_note.clone(),
             effective_monitor,
             true,
+            protocol_v2,
         ) {
             return Ok(pipe);
         }
@@ -1747,6 +1761,7 @@ fn try_gpu_pipe(
         switch_note,
         effective_monitor,
         false,
+        protocol_v2,
     )
     .map(|pipe| pipe.expect("SDR 路径不会触发 HDR 格式回落"))
 }
@@ -1761,6 +1776,7 @@ fn build_and_verify_pipe(
     switch_note: Option<String>,
     effective_monitor: u32,
     use_hdr: bool,
+    protocol_v2: bool,
 ) -> Result<Option<HostGpu>> {
     let encoder = if use_hdr {
         GpuEncoder::Hevc(build_hevc_encoder(settings)?)
@@ -1775,6 +1791,7 @@ fn build_and_verify_pipe(
         switch_note,
         effective_monitor,
         use_hdr,
+        protocol_v2,
     )?;
     // v0.3.3 启动试采验证：全纯色即该适配器无效（虚拟显示驱动/输出未激活的
     // 典型形态），直接判失败让上层改试下一候选——不把无效帧推给客户端。
@@ -1874,6 +1891,14 @@ fn resolve_effective_monitor(
                 ));
             }
             settings.monitor_index
+        }
+        // R6 P2（v0.11）复制：采集恒为主屏（与仅电脑屏幕同源），差别在
+        // FrameMeta 标记 mirror 语义 + 客户端铺满映射（见 needs_frame_meta）。
+        ScreenMode::Mirror => {
+            let _ = tx.send_blocking(UiMessage::Status(
+                "显示模式为「复制」：镜像主显示器内容推流（客户端画面铺满）".into(),
+            ));
+            0
         }
     }
 }
@@ -2064,6 +2089,15 @@ fn host_cpu_loop(
         ctx.protocol_version >= consts::PROTOCOL_VERSION,
     );
     let mut capturer = Capturer::new_for(settings.quality, effective_monitor)?;
+    // R6 P2（v0.11）：复制模式本管线标记（mirror 帧头语义；管线级——
+    // 设置变更走 Reconfigure 重建本循环，与 effective_monitor 同生命周期）。
+    let mirror_on = settings.screen_mode == ScreenMode::Mirror
+        && ctx.protocol_version >= consts::PROTOCOL_VERSION;
+    if mirror_on {
+        let _ = tx.send_blocking(UiMessage::Status(
+            "复制模式已开启：客户端将收到镜像标记并铺满画面".into(),
+        ));
+    }
     // R4：按档位选择编码器；强制硬编不可用 → 提示一次并回落 JPEG（失败回退矩阵）。
     let mut encoder = match select_encoder(
         settings.video_encoder,
@@ -2183,7 +2217,18 @@ fn host_cpu_loop(
         let used = t0.elapsed();
         if !media.is_empty() {
             encoder_has_output = true;
-            let payload = tag_payload(kind, &media);
+            // R6 P2（v0.11）：复制模式给 SDR 帧也挂 FrameMeta（mirror 标记）——
+            // 旧端/非 v2 端不受影响（纯 tag_payload 形态不变）。
+            let mut payload = tag_payload(kind, &media);
+            if mirror_on {
+                payload = append_frame_meta(
+                    &payload,
+                    &FrameMeta {
+                        mirror: true,
+                        ..FrameMeta::default()
+                    },
+                );
+            }
             let (fid, chunk_n) = match sender.send_frame(&payload, target) {
                 Ok(v) => v,
                 Err(e) => {
@@ -2224,6 +2269,8 @@ struct HostGpu {
     max_luminance: Option<u32>,
     /// R6 P1：解析后的推流源显示器索引（CPU 保活帧采集用，与主推流同屏）。
     monitor_index: u32,
+    /// R6 P2（v0.11）：复制模式（FrameMeta mirror 标记；SDR 帧也挂尾随段）。
+    mirror: bool,
     /// 实际生效的 DXGI 适配器/输出索引（v0.3.2 自动切换后可能与设置不同，
     /// 供状态播报与排查）。
     adapter_index: u32,
@@ -2300,6 +2347,9 @@ impl HostGpu {
     /// 裁决后传入——用户所选无桌面输出（虚拟显示驱动命中）时可能不是设置里的值。
     /// `hdr` = HDR 链（R1 v0.7）：DXGI 请求 R10 桌面格式 + VP 输出 P010 +
     /// HEVC Main10 编码；false = SDR（BGRA→NV12→H.264，v0.6 行为）。
+    /// `protocol_v2`（R6 P2 v0.11）：FrameMeta 尾随段载体裁决（mirror 标记
+    /// 只在 v2 端挂）。管线参数直传（共享句柄/停止标志），按管线惯例放行。
+    #[allow(clippy::too_many_arguments)]
     fn start(
         mut encoder: GpuEncoder,
         settings: &VideoSettings,
@@ -2308,8 +2358,12 @@ impl HostGpu {
         switch_note: Option<String>,
         monitor_index: u32,
         hdr: bool,
+        protocol_v2: bool,
     ) -> Result<Self> {
         let mut dx = DxgiCapturer::new_with_adapter_output(adapter_index, output_index, hdr)?;
+        // R6 P2（v0.11）：复制模式 = 推流源恒主屏 + 帧头 mirror 标记；
+        // 协议 < v2 的端不解析 FrameMeta，标记无意义——保持旧行为。
+        let mirror = settings.screen_mode == ScreenMode::Mirror && protocol_v2;
         let in_size = dx.current_size();
         let out_size = target_size_for(in_size.0, in_size.1, settings);
         let texture = encoder.enable_d3d(dx.d3d_device());
@@ -2339,6 +2393,7 @@ impl HostGpu {
             hdr,
             max_luminance,
             monitor_index,
+            mirror,
             adapter_index,
             output_index,
             switch_note,
@@ -2735,16 +2790,24 @@ fn host_gpu_loop(
             let mut payload = tag_payload(pipe.encoder.media_kind(), &media);
             // R1 v0.7 HDR：方差 + PQ 元数据随帧同行（协商 v2 端专用尾随段；
             // HDR 链组装前提已含 protocol_v2 与 peer_caps，此处必然成立）。
-            if pipe.hdr {
-                payload = append_frame_meta(
-                    &payload,
-                    &FrameMeta {
+            // R6 P2（v0.11）：SDR + 复制模式同样挂尾随段（mirror 标记）——
+            // 统一走 needs_frame_meta 裁决（旧端/非 v2 端此段不存在）。
+            if needs_frame_meta(pipe.hdr, pipe.mirror) {
+                let meta = if pipe.hdr {
+                    FrameMeta {
                         color_depth: ColorDepth::Hdr10,
                         color_space: ColorSpace::Bt2020Pq,
                         display_slot: 0,
                         max_luminance_nits: pipe.max_luminance,
-                    },
-                );
+                        mirror: pipe.mirror,
+                    }
+                } else {
+                    FrameMeta {
+                        mirror: true,
+                        ..FrameMeta::default()
+                    }
+                };
+                payload = append_frame_meta(&payload, &meta);
             }
             let (fid, chunk_n) = match sender.send_frame(&payload, target) {
                 Ok(v) => v,
@@ -2950,6 +3013,8 @@ fn run_client_frames(
     // media 层 select_decoder 对 H265 返回显式「不支持」，异常场景报错）。
     let mut hevc_dec: Option<Box<dyn VideoDecoder>> = None;
     let mut h264_size: Option<(u32, u32)> = None;
+    // R6 P2（v0.11）：上次上报的镜像标记（变化才发 UiMessage::MirrorView）。
+    let mut last_mirror_view = false;
     socket
         .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
         .map_err(|e| HermitixError::Network(e.to_string()))?;
@@ -3105,18 +3170,25 @@ fn run_client_frames(
             // 主机仅对 pipe.hdr 帧附加，SDR 帧不挂载）。位深/色彩空间决定
             // HDR 实况：HDR 帧走 HEVC Main10 同步解码 + P010→BGRA
             // PQ→SDR Reinhard(203nit) 色调映射（media 层 p010 管线）。
-            let (data, hdr_now) = if ctx.protocol_version >= consts::PROTOCOL_VERSION {
+            let (data, hdr_now, mirror_now) = if ctx.protocol_version >= consts::PROTOCOL_VERSION {
                 match strip_frame_meta(data) {
                     Some((stripped, meta)) => (
                         stripped,
                         matches!(meta.color_depth, ColorDepth::Hdr10)
                             || matches!(meta.color_space, ColorSpace::Bt2020Pq),
+                        meta.mirror,
                     ),
-                    None => (data, false),
+                    None => (data, false, false),
                 }
             } else {
-                (data, false)
+                (data, false, false)
             };
+            // R6 P2（v0.11）：镜像标记变化才报 UI（每帧必报会把消息泵打爆）；
+            // 主机切模式后首帧即触发，断线重连以新会话首帧重新同步。
+            if mirror_now != last_mirror_view {
+                last_mirror_view = mirror_now;
+                let _ = tx.send_blocking(UiMessage::MirrorView(mirror_now));
+            }
             if kind == MediaKind::H264 {
                 let annexb = hermitix_media::annexb::lp_to_annexb(data);
                 if let Some(size) = hermitix_media::sps::frame_size(&annexb) {

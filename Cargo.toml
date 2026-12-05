@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.10.1"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -43,7 +43,7 @@ image = "0.24"
 screenshots = "0.8"
 enigo = "0.6"
 mdns-sd = "0.22"
-gtk4 = { version = "0.11", features = ["v4_6"] }
+gtk4 = { version = "0.11", features = ["v4_6", "v4_8"] }
 glib = "0.22"
 async-channel = "2"
 socket2 = "0.5"

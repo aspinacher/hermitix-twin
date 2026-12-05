@@ -91,14 +91,17 @@ pub enum VideoDecoderChoice {
 /// - `PrimaryOnly`（仅电脑屏幕）：恒推主显示器；「采集显示器」选择被忽略。
 /// - `SecondaryOnly`（仅第二屏）：推「采集显示器」所选屏（`capture_monitor=k`，
 ///   现有单屏采集路径 + 模式显式登记）；k=0 时运行时回退主屏并提示。
+/// - `Mirror`（复制，R6 P2 v0.11）：采集主屏 + FrameMeta 标记 mirror 语义，
+///   客户端把画面铺满观看窗（模拟「镜像显示器」观感；不改被控端系统拓扑）。
 ///
-/// 复制/扩展多路同推属 v0.7/v0.8（方案 3.6 分期），届时追加枚举变体。
+/// 扩展多路同推属 R6 P3（方案 3.6 分期），届时追加枚举变体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreenMode {
     #[default]
     PrimaryOnly,
     SecondaryOnly,
+    Mirror,
 }
 
 /// 界面主题（v0.4.8 颜色重构）：设置页主题选择器的持久化值。
@@ -751,6 +754,18 @@ mod tests {
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded.screen_mode, ScreenMode::SecondaryOnly);
         assert_eq!(decoded.capture_monitor, 2);
+        // R6 P2（v0.11）：复制模式可持久化（snake_case = "mirror"）。
+        let cfg = Config {
+            screen_mode: ScreenMode::Mirror,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(
+            json.contains("\"screen_mode\":\"mirror\""),
+            "复制模式序列化值: {json}"
+        );
+        let decoded: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.screen_mode, ScreenMode::Mirror);
 
         // 迁移纯函数：旧配置（无字段）+ 推副屏 → 仅第二屏（保行为）；
         // 旧配置 + 主屏 → 保持默认；显式字段 → 尊重显式值。

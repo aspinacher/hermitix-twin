@@ -517,6 +517,12 @@ pub struct FrameMeta {
     pub display_slot: u8,
     /// 峰值亮度（尼特，HDR mastering display 上限；SDR None）。
     pub max_luminance_nits: Option<u32>,
+    /// 复制模式标记（R6 P2 v0.11）：主机「复制」显示模式时置位——客户端
+    /// 据此把画面铺满观看窗（镜像显示器语义）。
+    /// `serde(default)`：旧端发出的 meta 无此字段 → false（向后兼容）；
+    /// 新端收到带此字段的 meta，旧客户端按未知字段忽略（serde 默认行为）。
+    #[serde(default)]
+    pub mirror: bool,
 }
 
 impl Default for FrameMeta {
@@ -526,6 +532,7 @@ impl Default for FrameMeta {
             color_space: ColorSpace::Srgb,
             display_slot: 0,
             max_luminance_nits: None,
+            mirror: false,
         }
     }
 }
@@ -676,6 +683,7 @@ mod tests {
             color_space: ColorSpace::Bt2020Pq,
             display_slot: 1,
             max_luminance_nits: Some(1000),
+            mirror: false,
         };
         let with_meta = append_frame_meta(&payload, &meta);
         let (stripped, got) = strip_frame_meta(&with_meta).unwrap();
@@ -684,6 +692,25 @@ mod tests {
         let (kind, data) = unpack_payload(stripped).unwrap();
         assert_eq!(kind, MediaKind::H264);
         assert_eq!(data, hdr);
+    }
+
+    /// R6 P2（v0.11）：mirror 标记随 meta 往返；**旧端 JSON 无 mirror
+    /// 字段时按 serde(default) 解析为 false**——新客户端连旧主机不收铺满。
+    #[test]
+    fn frame_meta_mirror_roundtrip_and_legacy_default() {
+        let payload = tag_payload(MediaKind::H264, b"frame");
+        let meta = FrameMeta {
+            mirror: true,
+            ..FrameMeta::default()
+        };
+        let with_meta = append_frame_meta(&payload, &meta);
+        let (stripped, got) = strip_frame_meta(&with_meta).unwrap();
+        assert_eq!(stripped, payload);
+        assert!(got.mirror, "复制模式标记必须随帧到达");
+        // 旧端 meta（v0.11 前的四字段 JSON）：反序列化得 mirror=false。
+        let legacy = r#"{"color_depth":"sdr8","color_space":"srgb","display_slot":0,"max_luminance_nits":null}"#;
+        let got: FrameMeta = serde_json::from_str(legacy).unwrap();
+        assert!(!got.mirror, "旧端 meta 缺字段 → 默认 false（不误铺满）");
     }
 
     /// 无尾随段/坏尾随段 → strip 返回 None（旧端载荷原样可用）。

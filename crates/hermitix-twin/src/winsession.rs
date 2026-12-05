@@ -545,11 +545,30 @@ pub fn try_console_reattach_for(user: &str) -> Result<TakeoverOutcome, String> {
             }
             done.push("本进程已在控制台会话".to_string());
         }
-        Some(target) => {
-            // 接回失败：桌面没恢复，实话实说（注销占用方也无意义）。
-            tscon_to_console(target)?;
-            done.push(format!("已执行 tscon {target} /dest:console（会话交还控制台）"));
-        }
+        Some(target) => match tscon_to_console(target) {
+            Ok(how) => done.push(how),
+            Err(why) => {
+                // v0.11.0 报障修复（「登录还是失败」截图根因）：非管理员进程
+                // 执行 tscon 恒 ERROR_ACCESS_DENIED——直连失败即按需提权重试
+                // （UAC 一次、用完即弃）。非权限类失败（会话不存在等）不重试，
+                // 如实回报让用户改手动路径。
+                if tscon_needs_elevation(&why) {
+                    match elevated_takeover(target) {
+                        Ok(how) => done.push(format!(
+                            "{how}（已经管理员授权，控制台已交还）"
+                        )),
+                        Err(ewhy) => {
+                            return Err(format!(
+                                "{why}；改以管理员身份重试仍未交还控制台：{ewhy}"
+                            ));
+                        }
+                    }
+                } else {
+                    // 接回失败：桌面没恢复，实话实说（注销占用方也无意义）。
+                    return Err(why);
+                }
+            }
+        },
     }
     if let Some(kick) = plan.kick {
         match logoff_session(kick) {
@@ -675,7 +694,7 @@ pub fn is_remote_session() -> bool {
 #[cfg(windows)]
 pub fn on_secure_desktop() -> bool {
     use windows::Win32::System::StationsAndDesktops::{
-        CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
+        CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
     };
     // 锁屏/安全桌面（UAC、登录界面）下，输入桌面是 Winlogon / Secure Desktop，
     // 普通进程 OpenInputDesktop 必得 ERROR_ACCESS_DENIED——与现场「拒绝访问」同源。
@@ -684,13 +703,7 @@ pub fn on_secure_desktop() -> bool {
     // 的主机会把手柄耗尽（走查第四轮修复：闭包即还，行为不变）。
     //  scrutinee 先落变量再 match：`match unsafe { … } {` 在 Rust 语法里
     // 不可解析（块 scrutinee 与臂花括号歧义），必须断开写（走查第四轮踩记）。
-    let opened = unsafe {
-        OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_READOBJECTS,
-        )
-    };
+    let opened = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) };
     match opened {
         Ok(h) => {
             unsafe { let _ = CloseDesktop(h); };
@@ -710,6 +723,114 @@ fn session_id() -> u32 {
         0
     }
 }
+
+// —— R3 交还控制台的提权执行（v0.11.0 报障修复）——
+//
+// 根因（2026-12-05 本机实测）：**非管理员进程执行 tscon 恒失败**——既便目标
+// 是本用户自己的会话、既便目标就是当前控制台会话，一律 ERROR_ACCESS_DENIED
+// （错误代码 5）。tscon 的设计就是要求提权（等价 SE_TCB 语义）。因此主机应用
+// （默认普通用户身份运行）的「口令校验通过 → 交还控制台」链在非提权下永远走
+// 不通——用户现场即截图里的「自动交还控制台失败 … 错误代码 5 拒绝访问」
+// （报障「登录还是失败」）。
+//
+// 修复：直连 tscon 失败且错误是「拒绝访问」时，按需提权重试——用与开机自启
+// 同一套 ShellExecuteW(runas) 范式拉起**本 exe 的一个专用子命令**
+// （`--takeover-console <会话> "<结果文件>"`），提权子进程执行 tscon 并把
+// 结论写进结果文件，父进程轮询回收。UAC 弹窗一次、用完即弃；不常驻提权。
+
+/// tscon 失败文案是否「拒绝访问」（纯函数，单测覆盖——是否提权重试的判据）：
+/// 命中中英文措辞与错误码 5 任一即真。非权限类失败（会话不存在等）不重试。
+pub fn tscon_needs_elevation(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("错误代码 5")
+        || e.contains("error code 5")
+        || e.contains("error [5]")
+        || e.contains("拒绝访问")
+        || e.contains("access is denied")
+}
+
+/// 提权子命令参数行（纯函数，单测锁定父子协议一致）：
+/// `--takeover-console <会话号> "<结果文件路径>"`。
+pub fn build_takeover_param(session: u32, result_path: &str) -> String {
+    format!("--takeover-console {session} \"{result_path}\"")
+}
+
+/// 解析 `--takeover-console` 之后的两个参数（会话号 + 结果文件路径）。
+/// 纯函数、全平台可测——main() 分流与父/子文件协议的回归锁。
+pub fn parse_takeover_args(args: &[String]) -> Option<(u32, String)> {
+    if args.first().map(String::as_str) != Some("--takeover-console") {
+        return None;
+    }
+    let session: u32 = args.get(1)?.parse().ok()?;
+    let result_path = args.get(2)?.clone();
+    if result_path.is_empty() {
+        return None;
+    }
+    Some((session, result_path))
+}
+
+/// 提权子命令执行体（main() 分流调用；绝不建窗）：跑 tscon（10s 超时护栏）
+/// 并把结论写入父进程指定的结果文件（"OK" / "ERR:<原因>"），返回退出码。
+/// 父/子用同一路径文件协议（v0.9.6 开机自启的教训：路径必须父定子写）。
+#[cfg(windows)]
+pub fn run_takeover_command(session: u32, result_path: &str) -> i32 {
+    let outcome = match tscon_to_console(session) {
+        Ok(how) => how,
+        Err(why) => {
+            let _ = std::fs::write(result_path, format!("ERR:{why}"));
+            return 4;
+        }
+    };
+    let _ = std::fs::write(result_path, format!("OK:{outcome}"));
+    0
+}
+
+/// 提权重试交还控制台（父进程 = 主机校验线程调用；阻塞等待 UAC 与子进程，
+/// 上限 [`TAKEOVER_ELEVATE_TIMEOUT`]）。Ok = 提权执行成功的人话；
+/// Err = UAC 取消/超时/子进程失败的可读原因。
+#[cfg(windows)]
+fn elevated_takeover(session: u32) -> Result<String, String> {
+    // 路径治理：结果文件只能落应用自身 tmp 目录（std::env::temp_dir 是
+    // v0.3.2 明令禁止的 %TEMP%；父/子用同一 paths::tmp_dir 裁决）。
+    let result_path = match hermitix_core::paths::tmp_dir() {
+        Some(dir) => dir
+            .join(format!("hermitix-takeover-{}.txt", std::process::id()))
+            .to_string_lossy()
+            .to_string(),
+        None => return Err("无法定位应用临时目录，提权重试未执行".into()),
+    };
+    let _ = std::fs::remove_file(&result_path);
+    let param = build_takeover_param(session, &result_path);
+    // 复用开机自启同一提权入口（ShellExecuteW runas 拉起本 exe）；
+    // UAC 被取消时它返回 Err——如实转化为本函数的错误。
+    crate::autostart::elevate_apply(&param).map_err(|e| e.user_message.clone())?;
+    let deadline = std::time::Instant::now() + TAKEOVER_ELEVATE_TIMEOUT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&result_path) {
+            let _ = std::fs::remove_file(&result_path);
+            if let Some(msg) = text.strip_prefix("OK:") {
+                return Ok(msg.to_string());
+            }
+            if let Some(msg) = text.strip_prefix("ERR:") {
+                return Err(msg.to_string());
+            }
+            return Err(format!("提权子进程返回了无法识别的结论: {text}"));
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = std::fs::remove_file(&result_path);
+            return Err(format!(
+                "等待管理员授权超时（{} 秒）——控制台未交还",
+                TAKEOVER_ELEVATE_TIMEOUT.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// 提权等待上限：覆盖「用户看到 UAC → 点击允许 → 子进程跑完 tscon」的
+/// 全程；与客户端看门狗预算（auth 宽限 45s + 首帧宽限 120s）相容。
+#[cfg(windows)]
+const TAKEOVER_ELEVATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 // ---- 非 Windows 平台：统一报「本地控制台」（其他平台的会话语义另论）----
 
@@ -999,6 +1120,48 @@ mod tests {
         let plan = super::plan_console_takeover(2, 2, "hs", Some(&sessions));
         assert_eq!(plan.reattach, Some(1));
         assert_eq!(plan.kick, None);
+    }
+
+    /// 提权子命令参数行构建/解析往返（父/子文件协议的回归锁）：
+    /// 路径带空格也必须整段往返不变；非本协议启动返回 None。
+    #[test]
+    fn takeover_param_roundtrip_locks_parent_child_contract() {
+        let param = super::build_takeover_param(2, "D:\\app\\tmp\\hermitix-takeover-12.txt");
+        let argv: Vec<String> = param
+            .split('"')
+            .flat_map(|s| s.split_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let (session, path) = super::parse_takeover_args(&argv).expect("协议行必须解析");
+        assert_eq!(session, 2);
+        assert_eq!(path, "D:\\app\\tmp\\hermitix-takeover-12.txt");
+        // 原生 GUI 启动（无本协议首参）→ None，不影响正常启动路径。
+        let gui: Vec<String> = vec!["hermitix-twin.exe".to_string()];
+        assert!(super::parse_takeover_args(&gui).is_none());
+        // 结果路径缺失/会话号非数字 → None（宁可回落 GUI 也不静默干活）。
+        let bad: Vec<String> = vec!["--takeover-console".to_string(), "abc".to_string(), "p".to_string()];
+        assert!(super::parse_takeover_args(&bad).is_none());
+        let empty: Vec<String> = vec!["--takeover-console".to_string(), "2".to_string(), String::new()];
+        assert!(super::parse_takeover_args(&empty).is_none());
+    }
+
+    /// v0.11.0 报障修复的回归锁：tscon 失败文案命中「错误代码 5 / 拒绝
+    /// 访问 / Access is denied」任一即判需提权重试；会话不存在等非权限
+    /// 失败不重试（免去无谓 UAC）。
+    #[test]
+    fn tscon_needs_elevation_matches_access_denied_only() {
+        // 本机实测文案（用户截图同款）：中文措辞 + 错误码 5。
+        assert!(super::tscon_needs_elevation(
+            "自动交还控制台失败（tscon 2 /dest:console：无法将 session ID 2 连接到 sessionname console, 错误代码 5）"
+        ));
+        assert!(super::tscon_needs_elevation(
+            "Could not connect sessionID 4 to sessionname console, Error code 5"
+        ));
+        assert!(super::tscon_needs_elevation("Error [5]:Access is denied."));
+        // 非权限失败：不触发提权（避免拿 UAC 骚扰用户）。
+        assert!(!super::tscon_needs_elevation("SessionID 99 not found"));
+        assert!(!super::tscon_needs_elevation("执行超时（10 秒）已终止"));
     }
 
     /// 本地控制台真锁屏（无远程占用方）：只引导本机解锁，不注销任何会话。
