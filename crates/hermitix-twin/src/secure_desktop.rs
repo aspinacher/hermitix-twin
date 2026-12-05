@@ -26,6 +26,26 @@ pub fn shot_dir() -> PathBuf {
         .join("secure-shot")
 }
 
+/// 当前进程所在会话与主机物理控制台会话是否一致。
+/// 不一致时（例如本进程跑在 RDP 会话里）抓到的只会是 RDP 自己的桌面，
+/// 绝非主机本机的锁屏——必须拒绝，不能把错的图当"主机画面"展示。
+#[cfg(windows)]
+pub fn in_console_session() -> Result<bool, String> {
+    use windows::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    let mut mine = 0u32;
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) }.is_err() {
+        return Err("无法查询当前进程会话".into());
+    }
+    Ok(mine == console)
+}
+
+#[cfg(not(windows))]
+pub fn in_console_session() -> Result<bool, String> { Ok(false) }
+
 /// 抓一张当前输入桌面（登录/锁屏态即 Winlogon 安全桌面）的 JPEG。
 /// 成功返回画面尺寸文案（供回执）；失败返回可读原因。
 #[cfg(windows)]
@@ -35,6 +55,18 @@ pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
         CloseDesktop, GetThreadDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
     };
     use windows::Win32::System::Threading::GetCurrentThreadId;
+
+    // 会话隔离硬门：RDP 会话里的进程抓不到物理控制台锁屏——
+    // 与其把错图当"主机画面"骗人，不如明确拒绝（用户报障「抓错屏幕」的根因）。
+    match in_console_session() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err("本进程在远程(RDP)会话中——GDI 只能抓本会话桌面，抓不到主机控制台的锁屏。\n\
+                        要看主机本机画面：让主机以控制台会话身份启动本程序（设置→开机自启），\n\
+                        由那个实例抓屏并推流；远程端只做观看。".into());
+        }
+        Err(e) => return Err(format!("会话检测失败（{e}）")),
+    }
 
     let thread = unsafe { GetCurrentThreadId() };
     // GetThreadDesktop 返回 Result<HDESK>：拿不到原桌面就不切（避免回不去）。
