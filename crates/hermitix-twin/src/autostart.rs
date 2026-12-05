@@ -2,7 +2,8 @@
 //!
 //! 两段可分离：
 //! 1. **计划任务开机自启**（无需自动登录，任何登录方式下任务都会触发）：
-//!    schtasks 注册 `HermitixTwin-AutoBoot`（触发器 开机时 /ONSTART），持久化到
+//!    schtasks 注册 `HermitixTwin-AutoBoot`（触发器 用户登录时 /ONLOGON，保证
+//!    进交互会话——会话 0 抓不到桌面），持久化到
 //!    计划任务库，跨重启生效。
 //! 2. **Windows 自动登录**（默认关；Winlogon AutoAdminLogon 三件套 +
 //!    DefaultPassword 口令值——与系统 `netplwiz` 同一机制，口令以注册表
@@ -65,7 +66,8 @@ fn shell_run(program: &str, args: &[&str]) -> std::io::Result<bool> {
 }
 
 /// 以当前提权身份运行 schtasks：注册开机自启计划任务。
-/// - 触发器 `ONSTART`：开机即可触发（不需要任何人登录）。
+/// - 触发器 `ONLOGON`：在**用户登录的交互会话**里启动——只有交互会话才能
+///   用 GDI 抓屏（会话 0 的 ONSTART 任务抓不到桌面，v0.13.0 会话隔离实证）。
 /// - 动作：直接运行本 exe（主机模式启动由应用自身按配置决定）。
 #[cfg(windows)]
 pub fn enable_plan_task() -> Result<(), BootStartError> {
@@ -79,7 +81,7 @@ pub fn enable_plan_task() -> Result<(), BootStartError> {
         "/TN".to_string(),
         TASK_NAME.to_string(),
         "/SC".to_string(),
-        "ONSTART".to_string(),
+        "ONLOGON".to_string(),
         "/TR".to_string(),
         exe_arg,
         "/RL".to_string(),
