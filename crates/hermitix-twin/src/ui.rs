@@ -768,6 +768,8 @@ struct App {
 
     // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
     header_status: Label,
+    /// v0.13.0：会话角色提示（本机控制台/RDP 会话——决定能否抓到主机锁屏）。
+    session_role_status: Label,
 
     // ---- 远程协助本机区控件（v0.4.0：原「投屏/副屏」主机页已移除，主机模式收敛于此）----
     /// 主机推流统计行（mono；原主机页控件，现挂远程协助页「本机」卡底部）。
@@ -1413,6 +1415,7 @@ pub fn build(app: &Application, config: Config) {
         mirror_hint: Label::new(None),
 
         header_status: Label::new(None),
+        session_role_status: Label::new(None),
         host_stats: Label::new(None),
         effective_encoder: Label::new(None),
         hdr_state: Label::new(None),
@@ -1643,6 +1646,10 @@ let header = app.header.clone();
     // 与日志摘要同排：[角色状态] [日志摘要…] [显示日志 ▾]。
     app.header_status.set_text("就绪 — 远程协助");
     status_row.append(&app.header_status);
+    // v0.13.0：会话角色提示——RDP 会话里抓不到主机控制台锁屏，必须让用户一眼看到。
+    app.session_role_status.set_css_classes(&["dim-label"]);
+    app.session_role_status.set_text(&session_role_hint());
+    status_row.append(&app.session_role_status);
     app.log_status.set_css_classes(&["bar-status"]);
     app.log_status.set_hexpand(true);
     app.log_status.set_xalign(0.0);
@@ -6951,6 +6958,15 @@ fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
 /// 开机自启状态行初值：系统真实态（计划任务 + 自动登录）人话描述。
 /// 配置开关只存用户意愿，这里的文字以 schtasks/Winlogon 实况为准。
 /// 会话助手状态行文案（v0.12.0）：已注册在运行 / 未安装。
+/// 会话角色提示（纯函数产物）：当前进程在 RDP 会话时明确告知抓不到主机锁屏。
+fn session_role_hint() -> String {
+    match crate::secure_desktop::in_console_session() {
+        Ok(true) => "本机控制台会话 · 可抓本机画面".to_string(),
+        Ok(false) => "远程(RDP)会话 · 抓不到主机控制台锁屏（远程端只观看）".to_string(),
+        Err(e) => format!("会话角色未知（{e}）"),
+    }
+}
+
 fn secure_capture_status_text() -> String {
     if crate::winsession::is_elevated() {
         "本进程具备锁屏画面抓取能力（提权态）——RDP 占用/锁屏时可直接看到主机本机画面".to_string()
