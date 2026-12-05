@@ -283,4 +283,4 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{helper_alive, register_helper, request_secure_shot, run_helper};
+pub use win::{helper_alive, helper_registered, register_helper, request_secure_shot, run_helper};

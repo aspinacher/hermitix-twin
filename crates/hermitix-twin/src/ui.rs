@@ -3443,12 +3443,15 @@ fn spawn_update_thread(&self) {
                 );
             }
             UiMessage::SecureShot(path) => {
-                // v0.12.0：会话助手抓到的安全桌面截图 → 引导卡展示。
+                // v0.12.1：会话助手抓到的安全桌面截图 → 引导卡展示；
+                // 文件不在（助手异常/超时）→ 卡片内**如实说明**，不留空白。
                 let file = gio::File::for_path(&path);
                 if file.query_exists(None::<&gio::Cancellable>) {
                     self.guide_screen.set_file(Some(&file));
                     self.guide_screen.set_visible(true);
                     logsink::push_ui(LogLevel::Info, "已获取主机当前画面（锁屏/登录界面）");
+                } else {
+                    self.set_helper_status("画面暂不可用（会话助手未就绪）——按下方步骤操作，或到设置页安装会话助手");
                 }
             }
             UiMessage::HostCommandReport(report) => {

@@ -119,6 +119,14 @@ fn main() -> glib::ExitCode {
 
     // 配置先行：单实例开关是用户设置，第二个进程也必须先读它才能决定是否退出。
     let config = Config::load();
+    // v0.12.1 会话助手首次运行自注册（用户裁决「授权在第一次运行就做」）：
+    // 未注册过助手 → 立即以 runas 拉起一次安装子命令（**全程唯一一次 UAC**），
+    // 装好即退；已注册/已提权（计划任务形态）→ 直接走人，运行期零弹窗。
+    // 失败（UAC 取消/非 Windows）不阻断启动——引导卡与设置页会说明未安装。
+    #[cfg(windows)]
+    if !session_helper::helper_registered() && !winsession::is_elevated() {
+        let _ = crate::autostart::elevate_apply(session_helper::ARG_INSTALL);
+    }
     // 界面语言（R2 P1）：按配置设当前语言并加载应用目录覆盖表（社区翻译入口）。
     // 必须先于 UI 构建——构建期 tr! 即按当前语言设初值。
     i18n::init(&config.language);
