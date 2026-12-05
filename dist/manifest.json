@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.9.6",
-  "min_supported": "0.9.6",
-  "published_at": "2026-12-05T09:18:32+08:00",
+  "latest": "0.9.7",
+  "min_supported": "0.9.7",
+  "published_at": "2026-12-05T10:14:54+08:00",
   "channel": "stable",
-  "notes": "# v0.9.6 发布说明\n\n> **本版内容**：开机自启回执链路修复 + 凭证登录诚实回执收尾。两处都属「无人值守/登录恢复链」上的真实缺陷修复：v0.9.0 引入的开机自启提权链存在**两个叠加的静默失效缺陷**（开启/关闭后界面无任何结果）；凭证登录的接管回执收口为「只承诺执行器确认过的事」。协议/配置/端口零变更，v0.9.5 制品可直接覆盖升级。\n>\n> 编写日期：2026-12-05　｜　对应提交：afc39a6（见 `git log`）\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` 370 passed / 0 failed / 2 ignored；clippy 零告警\n\n## 修复\n\n### 开机自启：开启/关闭后界面无结果（v0.9.0 起静默失效）\n\n- **根因一（结果文件路径对不上）**：口令暂存/结果文件路径由父子进程**各自用本进程 pid 推导**——提权子进程是另一个进程，子把结论写进 `autostart-result-<子pid>.txt`，父进程永远轮询 `autostart-result-<父pid>.txt`。系统侧其实已改完（计划任务/Winlogon 都写成功），父进程只会走到 144s 后误报「执行超时」。\n- **根因二（轮询链断裂）**：结果轮询挂在**对话框临时 Label** 上（逐 tick 检查 `root()`）——开启流程的对话框发起提权后即销毁、关闭流程传的是孤儿 Label，`root()` 均为 None，**第一个 tick 轮询链即断**，连同超时收尾都不触发，彻底静默。\n- **修复**：结果文件路径改由**父进程生成**并经命令行显式传给提权子进程（`build_apply_param`/`parse_apply_args`/`run_apply_command` 五参协议，三处同步点有往返单测锁定）；轮询链去掉控件生命周期依赖（`Rc<PathBuf>` 逐 tick 传递）；发起提权前预清陈旧结果文件；设置页新增 **「开机自启」状态行**（初值按 schtasks/Winlogon 真实态；提权的成功/失败/超时结果实时落这行）；顺带修 `clear_autologon` 注册表路径文案 typo。\n\n### 凭证登录接管回执收口\n\n- `try_console_reattach_for` 返回 `TakeoverOutcome{detail, own_on_console}`：**只有应用自身会话随接管恢复桌面时**才承诺「画面随后自动继续」；应用跑在服务会话（无人值守计划任务形态）或在被接管的远程会话里时，回执如实说明（空头恢复承诺正是「登录不成功」观感的来源之一）；应用自己正占控制台的远程会话 → 不踢自己，如实告知请本机操作。\n\n## 质量\n\n- 门禁：全 workspace **370 passed / 0 failed / 2 ignored**（新增 6 单测：父子路径一致性往返、disable 空口令放行但结果路径必填、GUI 启动不受影响、接管存亡裁决×3）；clippy 零告警。\n- 交接/验收：交接-开机自启回执修复-v0.9.6.md；UI 验收清单追加批次 ⑮。\n\n## 升级注意\n\n- 从 v0.9.5 升级：零迁移；仅设置页多一行开机自启状态行 + 提权结果回传可见。\n- 复测路径：设置页开启「无人值守：开机后自动登录本机并启动本程序」→ UAC 授权 → 状态行应出现「已开启：开机计划任务与自动登录均已生效」且开关翻转为开（此前无任何反馈）；关闭同理。沿承 v0.9.0 批次 ⑩（重启后自动登录+应用拉起）与凭证登录批次 ⑬⑭。",
+  "notes": "# v0.9.7 发布说明\n\n> **本版内容**：登录端口链路修复——自定义端口主机（静态主机登记的 NAT 外部端口，或手工改过 config.port 的主机）上「有画面但键鼠标失效、数秒后断、凭证登录永远等不到回执」的根因修复。纯缺陷修复：协议/配置结构零变更，v0.9.6 制品可直接覆盖升级。\n>\n> 编写日期：2026-12-05　｜　对应提交：63d31d9（见 `git log`）\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` 372 passed / 0 failed / 2 ignored；clippy 零告警\n\n## 修复\n\n### 客户端输入/凭证/指令对端端口硬编码 48010\n\n- **现象**：连接非默认端口主机（静态主机登记的端口 ≠ 48010，如 NAT 外部端口）时：握手与视频正常（走登记端口），但**鼠标键盘全部失效**；keepalive 同样发往无人监听的 48010，8s 后被主机存活判定拆断；**凭证登录包也到不了主机**，客户端 30s 后只能报「未回执」。用户视角即「能连上、有画面，但用不了、登不上」。\n- **根因**：客户端两处把「本端首选绑定端口」（bind_port，NAT 对称性用途）当作「对端端口」——runtime 会话线程的 input_target 与 UI 层 input_target 都硬编码默认端口。\n- **修复**：纯函数 `session_peer_port(host_port)`（0 → 默认端口；自定义端口原样透传），会话线程与 UI 共用；状态行显示真实端口。\n\n### 主机监听端口无视宣告端口\n\n- **现象**：主机若配了自定义端口，mDNS 宣告与 UI 识别码行都显示该端口，**实际监听的却是 48010**——发现主机/静态主机按宣告端口连接全部失败。\n- **修复**：纯函数 `host_listen_port(device_port)`：自定义宣告端口原样监听；恰为默认端口时保留测试钩子（HT_TEST_PORT），既有行为零回归。\n\n## 质量\n\n- 门禁：全 workspace **372 passed / 0 failed / 2 ignored**（新增 2 单测锁死两种端口裁决）；clippy 零告警。\n- 交接/验收：交接-登录端口链路修复-v0.9.7.md；UI 验收清单追加批次 ⑯。\n\n## 升级注意\n\n- 从 v0.9.6 升级：零迁移；仅端口裁决行为修正（默认端口场景行为不变）。\n- 复测路径：登记一台非 48010 端口主机（NAT 外部端口或本机改 config.port）→ 连接 → 画面 + 键鼠应同时正常、会话不断；该主机停登录界面时凭证登录应数秒内收到回执。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.9.6-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.9.6/hermitix-twin-v0.9.6-win64-portable.zip",
-      "sha256": "c4a439cfd1e027576af6b98664b5c6bd722fa2dcb235e618e0591aa0e3658ca7",
-      "size_bytes": 18885952
+      "name": "hermitix-twin-v0.9.7-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.9.7/hermitix-twin-v0.9.7-win64-portable.zip",
+      "sha256": "835d6b66fd463411e3e1286d814db8a059cda920f24627f456a044eaa4b46472",
+      "size_bytes": 18887158
     }
   ]
 }
