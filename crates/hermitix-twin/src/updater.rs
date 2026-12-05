@@ -797,7 +797,7 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
 /// 会把 staging 里不存在的这些文件一并**删除**——直接摧毁用户数据与配置，
 /// 正是「更新过程中保留用户数据和配置」要修的头号缺陷。目录名进 robocopy
 /// `/XD`、文件名进 `/XF`，末位注入 [`UPDATE_BAT_TEMPLATE`] 的占位符。
-pub const USER_DATA_DIRS: &str = "backup logs tmp";
+pub const USER_DATA_DIRS: &str = "backup logs tmp locales";
 pub const USER_DATA_FILES: &str = "config.json trust.json identity.key";
 
 /// 更新助手（U3 核心）模板：等待旧进程退出 → 整目录备份 → **无镜像**覆盖替换 →

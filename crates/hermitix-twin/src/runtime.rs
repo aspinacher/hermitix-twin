@@ -1973,7 +1973,7 @@ fn run_host_capture(
             // 超限照旧终断。网络/协议类错误不宽限——重试不会变好。
             Err(e) if capture_failure_retryable(&e, capture_entered.elapsed()) => {
                 let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "主机暂时无法截屏（{e}）——将在 {} 秒内保持连接等待桌面恢复（凭证登录/会话交还后自动继续推流）",
+                    "主机暂时无法截屏（{e}）——将在 {} 秒内保持连接等待桌面恢复（桌面交还/会话恢复后自动继续推流）",
                     CAPTURE_GRACE.as_secs()
                 )));
                 std::thread::sleep(Duration::from_secs(1));
