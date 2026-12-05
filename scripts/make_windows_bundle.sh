@@ -19,20 +19,24 @@ cd "$ROOT"
 
 # ---- GTK 运行时目录（WinGet gvsbuild 包）----
 # ---- GTK 运行时目录 ----
-# 候选顺序（2026-12-05 v0.11.0 变更：WinGet gvsbuild 包目录损坏且 GitHub
-# 下载被网络阻断，改用 MSYS2 ucrt64 同源 GTK4 4.24.2；布局同为 bin/lib/share）：
+# 候选顺序（2026-12-05 v0.11.0：WinGet gvsbuild 包目录已损坏成幽灵条目——
+#   列得出目录、读不到文件（ls -d 通配仍命中，-d 判断也为真），GitHub 下载
+#   被网络阻断无法重装；故候选必须**以真实文件校验**（libgtk-4-1.dll 存在），
+#   再用 MSYS2 ucrt64 同源 GTK4 4.24.2（布局同为 bin/lib/share））：
 #   1. GTK4_BIN 显式指定；
-#   2. WinGet gvsbuild 包 bin；
+#   2. WinGet gvsbuild 包 bin（含 libgtk-4-1.dll 才认）；
 #   3. MSYS2 ucrt64/bin。
 if [[ -z ${GTK4_BIN:-} ]]; then
-    GTK4_BIN=$(ls -d "$LOCALAPPDATA/Microsoft/WinGet/Packages/wingtk.gvsbuild.GTK4_"*/bin 2>/dev/null | head -1 || true)
-fi
-if [[ -z ${GTK4_BIN:-} || ! -d $GTK4_BIN ]]; then
-    for c in "/d/SoftWare/MSYS2/msys64/ucrt64/bin" "$HOME/scoop/apps/msys2/current/ucrt64/bin"; do
-        [[ -d $c ]] && { GTK4_BIN=$c; break; }
+    for c in "$LOCALAPPDATA/Microsoft/WinGet/Packages/wingtk.gvsbuild.GTK4_"*/bin; do
+        [[ -f $c/libgtk-4-1.dll ]] && { GTK4_BIN=$c; break; }
     done
 fi
-[[ -n ${GTK4_BIN:-} && -d $GTK4_BIN ]] || { echo "找不到 GTK4 运行时，请设置 GTK4_BIN" >&2; exit 1; }
+if [[ -z ${GTK4_BIN:-} || ! -f $GTK4_BIN/libgtk-4-1.dll ]]; then
+    for c in "/d/SoftWare/MSYS2/msys64/ucrt64/bin" "$HOME/scoop/apps/msys2/current/ucrt64/bin"; do
+        [[ -f $c/libgtk-4-1.dll ]] && { GTK4_BIN=$c; break; }
+    done
+fi
+[[ -n ${GTK4_BIN:-} && -f $GTK4_BIN/libgtk-4-1.dll ]] || { echo "找不到 GTK4 运行时，请设置 GTK4_BIN" >&2; exit 1; }
 echo "GTK 运行时: $GTK4_BIN"
 
 # ---- 版本与输出目录 ----
