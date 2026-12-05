@@ -246,8 +246,6 @@ fn main() {
             StreamKind::Video => "视频",
             StreamKind::Input => "输入",
             StreamKind::Audio => "音频",
-            StreamKind::Credential => "凭证",
-            StreamKind::CredResult => "凭证回执",
             StreamKind::Display => "显示模式",
             StreamKind::DisplayResult => "显示模式回执",
             StreamKind::InputResult => "输入回执",

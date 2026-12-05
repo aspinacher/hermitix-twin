@@ -2709,6 +2709,17 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         }
     }
 
+
+    /// v0.12.0 会话助手状态行落点（设置页「session_helper_status」命名 Label）。
+    fn set_helper_status(&self, text: &str) {
+        if let Some(page) = self
+            .stack
+            .child_by_name(PAGE_SET)
+            .and_then(|c| c.downcast::<gtk4::Box>().ok())
+        {
+            walk_set_helper_status_label(page.upcast_ref::<gtk4::Widget>(), text);
+        }
+    }
     /// 关闭开机自启：清 Winlogon 四项 + 删计划任务（同样走提权子命令）。
     fn disable_boot_start(self: &AppRef) {
         let dialog = gtk4::MessageDialog::builder()
@@ -4878,9 +4889,9 @@ fn trusted_list_signature(
     format!("{}\n{}", entries.len(), rows)
 }
 
-/// 重建设备页互信设备列表（v0.4.0）：TOFU 信任库 + 登录授权记录合并，
-/// 按名去重（同一设备既 TOFU 互信又有授权记录时并行列账号）；
-/// 在线态按当前发现列表名匹配标注。行数据镜像到 trusted_snapshots 供点击取用。
+/// 重建设备页互信设备列表（v0.4.0）：TOFU 信任库；在线态按当前发现
+/// 列表名匹配标注。行数据镜像到 trusted_snapshots 供点击取用。
+/// （v0.12.0：登录授权记录随凭证登录移除而删除。）
 fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
     // 信任库文件未变（mtime + 长度）时复用缓存：3s 发现刷新不应每轮重读磁盘。
     let file_stat = std::fs::metadata(TrustStore::path())
@@ -4916,22 +4927,6 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
             fresh
         }
     };
-    // 授权记录按设备名并进去重（账号来自凭证登录授权；授权记录无指纹）。
-    for auth in app.config.borrow().trusted_auth.iter() {
-        if let Some(e) = entries.iter_mut().find(|e| e.name == auth.device) {
-            if e.user.is_none() {
-                e.user = Some(auth.user.clone());
-            }
-        } else {
-            entries.push(TrustedEntry {
-                name: auth.device.clone(),
-                fingerprint: "凭证授权".into(),
-                user: Some(auth.user.clone()),
-                first_seen: auth.at,
-                level: TrustLevel::Credential,
-            });
-        }
-    }
     // 最近互信在前（desc）；时间戳相同（同毫秒批量写入）时按名称稳定 tiebreak，
     // 否则 3s 发现刷新会让互信列表在两行之间反复跳动（「凭证授权」指纹同串更需稳定）。
     entries.sort_by(|a, b| {
@@ -5009,7 +5004,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                 .as_ref()
                 .expect("App 自引用未初始化（build 时即应写入）")
                 .clone();
-            let fp = entry.fingerprint.clone();
+            let _fp = entry.fingerprint.clone();
             let dev_name = entry.name.clone();
             del.connect_clicked(move |btn| {
                 if btn.label().as_deref() != Some("确认删除") {
@@ -5021,34 +5016,7 @@ fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     });
                     return;
                 }
-                let mut removed = false;
-                if fp == "凭证授权" {
-                    // 授权记录条目（无指纹）：按设备名删 config.trusted_auth。
-                    let mut cfg = app.config.borrow_mut();
-                    let before = cfg.trusted_auth.len();
-                    cfg.trusted_auth.retain(|a| a.device != dev_name);
-                    removed = cfg.trusted_auth.len() < before;
-                    drop(cfg);
-                    if removed {
-                        if let Ok(cfg) = app.config.try_borrow_mut() {
-                            if let Err(e) = cfg.save() {
-                                logsink::push_ui(
-                                    LogLevel::Error,
-                                    &format!("保存授权记录失败：{e}"),
-                                );
-                            }
-                        }
-                    }
-                } else {
-                    match TrustStore::load().untrust(&fp) {
-                        Ok(hit) => removed = hit,
-                        Err(e) => logsink::push_ui(
-                            LogLevel::Error,
-                            &format!("删除互信设备失败：{e}"),
-                        ),
-                    }
-                }
-                // 选中主机若正好被删，清掉避免持有陈旧地址。
+                let removed = false; // 授权记录已随凭证登录移除（v0.12.0）
                 let hit_selected = app
                     .selected_host
                     .borrow()
@@ -6322,6 +6290,55 @@ boot_start_status.set_widget_name("boot_start_status");
 boot_start_status.set_xalign(0.0);
 boot_start_status.add_css_class("dim-label");
 general_box.append(&boot_start_status);
+// v0.12.0 会话助手（向日葵/Sunshine 模型）：一次管理员授权安装 SYSTEM 常驻
+// 助手——此后 RDP 占用/锁屏场景由助手抓安全桌面，运行期零 UAC。
+let helper_status = Label::new(Some(&helper_status_text()));
+helper_status.set_widget_name("session_helper_status");
+helper_status.set_xalign(0.0);
+helper_status.set_css_classes(&["dim-label"]);
+general_box.append(&helper_status);
+{
+    let app_helper = app.clone();
+    let helper_btn = Button::with_label("安装会话助手（一次管理员授权）");
+    helper_btn.set_tooltip_text(Some("安装后：RDP 占用/锁屏时可直接看到主机本机画面；授权只发生在这一次"));
+    helper_btn.connect_clicked(move |b| {
+        b.set_sensitive(false);
+        // 提权子命令：注册 SYSTEM 计划任务并立即启动（唯一一次 UAC）。
+        match crate::autostart::elevate_apply(crate::session_helper::ARG_INSTALL) {
+            Ok(()) => {
+                // 助手由任务即刻拉起：轮询心跳数秒，把真实态写回状态行。
+                let app_h = app_helper.clone();
+                let b2 = b.clone();
+                glib::timeout_add_local(Duration::from_millis(500), move || {
+                    if crate::session_helper::helper_alive() {
+                        app_h.set_helper_status("会话助手已安装并运行（开机自启，运行期不再弹授权）");
+                        b2.set_sensitive(true);
+                        return glib::ControlFlow::Break;
+                    }
+                    glib::ControlFlow::Continue
+                });
+                // 5s 仍无心跳：状态行给可重试指引（任务可能被安全软件延迟）。
+                let app_h2 = app_helper.clone();
+                let b3 = b.clone();
+                glib::timeout_add_local(Duration::from_secs(5), move || {
+                    if !crate::session_helper::helper_alive() {
+                        app_h2.set_helper_status("已发起授权，但助手尚未就绪——可重试或重启主机后再看");
+                        b3.set_sensitive(true);
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
+            Err(e) => {
+                app_helper.set_helper_status(
+                    "会话助手未安装（授权被取消或系统拒绝）——RDP 占用时将看不到主机画面",
+                );
+                logsink::push_ui(LogLevel::Warn, &format!("会话助手安装失败：{}", e.user_message));
+                b.set_sensitive(true);
+            }
+        }
+    });
+    general_box.append(&helper_btn);
+}
 // 帧率/码率等统计行显隐（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
 // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
 // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
@@ -6639,55 +6656,6 @@ general_box.append(&pin_hint);
     rebuild_static_ui(app, &static_list, &static_error);
     form.append(&static_card);
 
-    // ---- M4-D 登录授权记录（v0.3.7）----
-    // 凭证登录验证成功后写入：仅「目标设备 + 主机账号 + 授权时间」，
-    // 从数据结构上不可能携带口令（Config::record_trusted_auth 不接收口令参数）。
-    let (auth_card, _auth_head, auth_box) = section_card(app, "sec.auth");
-    let auth_hint = Label::new(Some(
-        "验证成功后记录的授权状态：仅设备、主机账号与授权时间——口令从不写入本文件。",
-    ));
-    auth_hint.set_xalign(0.0);
-    auth_hint.set_wrap(true);
-    auth_hint.set_css_classes(&["muted"]);
-    auth_box.append(&auth_hint);
-    let auth_list = Box::new(Orientation::Vertical, 4);
-    let trusted_now: Vec<_> = app.config.borrow().trusted_auth.clone();
-    if trusted_now.is_empty() {
-        let empty = Label::new(Some("暂无授权记录（首次凭证登录成功后自动记录）。"));
-        empty.set_xalign(0.0);
-        empty.set_css_classes(&["muted"]);
-        auth_list.append(&empty);
-    } else {
-        for t in trusted_now.iter().rev() {
-            let row = Label::new(Some(&format!(
-                "{} · 账号 {} · 授权于 {}",
-                t.device,
-                t.user,
-                describe_last_check(t.at)
-            )));
-            row.set_xalign(0.0);
-            row.set_wrap(true);
-            row.set_css_classes(&["stat-mono"]);
-            auth_list.append(&row);
-        }
-    }
-    auth_box.append(&auth_list);
-    let auth_clear = Button::with_label("清除全部授权记录");
-    auth_clear.set_css_classes(&["flat"]);
-    auth_clear.set_tooltip_text(Some("仅清除授权状态记录（下次登录需重新验证）"));
-    {
-        let app = app.clone();
-        auth_clear.connect_clicked(move |b| {
-            app.config.borrow_mut().clear_trusted_auth();
-            if let Err(e) = app.config.borrow().save() {
-                logsink::push_ui(LogLevel::Warn, &format!("清除授权记录失败：{e}"));
-            }
-            b.set_sensitive(false);
-            b.set_label("已清除");
-        });
-    }
-    auth_box.append(&auth_clear);
-    form.append(&auth_card);
 
     let (misc_card, _misc_head, misc_box) = section_card(app, "sec.about");
     // 两行排放：常规操作一行、沉浸模式手动切换一行（六键单行会在窄窗口溢出）。
@@ -6952,6 +6920,15 @@ fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
 
 /// 开机自启状态行初值：系统真实态（计划任务 + 自动登录）人话描述。
 /// 配置开关只存用户意愿，这里的文字以 schtasks/Winlogon 实况为准。
+/// 会话助手状态行文案（v0.12.0）：已注册在运行 / 未安装。
+fn helper_status_text() -> String {
+    if crate::session_helper::helper_alive() {
+        "会话助手运行中（开机自启）——RDP 占用/锁屏时可直接看到主机本机画面".to_string()
+    } else {
+        "会话助手未安装——RDP 占用/锁屏时看不到主机本机画面（点下方按钮一次授权安装）".to_string()
+    }
+}
+
 fn boot_start_status_text(status: &autostart::BootStartStatus) -> String {
     match (status.plan_task_ready, status.auto_logon_ready) {
         (true, true) => "已开启：开机计划任务与自动登录均已生效（重启后生效）".to_string(),
@@ -6972,6 +6949,21 @@ fn walk_set_boot_status_label(widget: &gtk4::Widget, text: &str) {
     let mut child = widget.first_child();
     while let Some(c) = child {
         walk_set_boot_status_label(&c, text);
+        child = c.next_sibling();
+    }
+}
+
+/// 递归子树设置会话助手状态行文案（命名控件 session_helper_status；未构建时静默）。
+fn walk_set_helper_status_label(widget: &gtk4::Widget, text: &str) {
+    if widget.widget_name() == "session_helper_status" {
+        if let Ok(label) = widget.clone().downcast::<Label>() {
+            label.set_text(text);
+        }
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        walk_set_helper_status_label(&c, text);
         child = c.next_sibling();
     }
 }

@@ -1,21 +1,20 @@
 //! 加密传输（单端口版，M2-T01）：
 //! 视频包：HXS1(4) | stream=0(1) | frame_id(8) | idx(u16) | total(u16) | epoch(4) | len(2) | ciphertext
 //! 输入包：HXS1(4) | stream=1(1) | epoch(4) | seq(8) | len(2) | ciphertext
-//! 凭证包（M4-C）：HXS1(4) | stream=3(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = HostCredential JSON）
-//! 凭证回执（M4-C）：HXS1(4) | stream=4(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = LoginReport JSON）
 //! 显示模式包（M4-E）：HXS1(4) | stream=5(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = DisplayMode JSON）
 //! 显示模式回执（M4-E）：HXS1(4) | stream=6(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = DisplayReport JSON）
 //! 输入回执（v0.6）：HXS1(4) | stream=7(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = InputEvent::Nack JSON）
 //! 主机指令（R3）：HXS1(4) | stream=8(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = HostCommand JSON）
 //! 主机指令回执（R3）：HXS1(4) | stream=9(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = HostCommandReport JSON）
 //! AAD = session_id(4) | epoch(4) | stream(1) | seq(8)，杜绝重放与跨流重放。
+//! （v0.12.0：凭证流 3/4 随凭证登录移除，后续编号顺延——收发两端同版本发布。）
 //! 分流：`stream_kind()` 按 magic + stream 字节把同一 UDP 端口上的数据报分为
 //! 握手（HXP1）/ 视频 / 输入 / 音频 / 凭证（M4-C）/ 显示模式（M4-E），
 //! 对齐设计裁决的「单端口 48010」语义。
 
 use hermitix_core::{
     CHUNK_PAYLOAD_MAX, DisplayMode, DisplayReport, FRAME_MAGIC, HermitixError, HostCommand,
-    HostCommandReport, HostCredential, InputEvent, LoginReport, Result,
+    HostCommandReport, InputEvent, Result,
     SECURE_MAGIC,
 };
 use hermitix_crypto::{AeadContext, CipherKind};
@@ -37,24 +36,21 @@ pub const STREAM_VIDEO: u8 = 0;
 pub const STREAM_INPUT: u8 = 1;
 /// 音频流标识（Host → Client，复用视频分片协议与 av_key）。
 pub const STREAM_AUDIO: u8 = 2;
-/// 凭证登录流标识（M4-C，Client → Host，复用输入包格式与 input_key，
-/// 载荷 = `HostCredential` JSON：主机账号口令，不落客户端盘）。
-pub const STREAM_CRED: u8 = 3;
-/// 凭证登录结果流标识（M4-C，Host → Client，复用输入包格式与 av_key，
-/// 载荷 = `LoginReport` JSON：校验结论 + 下一步指引）。
-pub const STREAM_CRED_RESULT: u8 = 4;
 /// 显示模式切换流标识（M4-E，Client → Host，复用输入包格式与 input_key，
 /// 载荷 = `DisplayMode` JSON：复制/仅第二屏幕/扩展/仅电脑屏幕）。
-pub const STREAM_DISPLAY: u8 = 5;
+pub const STREAM_DISPLAY: u8 = 3;
 /// 显示模式切换回执流标识（M4-E，Host → Client，复用输入包格式与 av_key，
 /// 载荷 = `DisplayReport` JSON：生效模式 + 拒绝/回退原因 + 显示器清单）。
-pub const STREAM_DISPLAY_RESULT: u8 = 6;
+pub const STREAM_DISPLAY_RESULT: u8 = 4;
 /// 主机指令流标识（R3 一键重启，Client → Host，复用输入包格式与 input_key，
 /// 载荷 = `HostCommand` JSON：当前集合仅 `reboot`）。
-pub const STREAM_COMMAND: u8 = 8;
+pub const STREAM_COMMAND: u8 = 6;
 /// 主机指令回执流标识（R3，Host → Client，复用输入包格式与 av_key，
 /// 载荷 = `HostCommandReport` JSON：受理/不支持 + 人话说明）。
-pub const STREAM_COMMAND_RESULT: u8 = 9;
+pub const STREAM_COMMAND_RESULT: u8 = 7;
+/// 输入回执流标识（v0.6，Host → Client，复用输入包格式与 av_key，
+/// 载荷 = `InputEvent::Nack` JSON：主机注入失败的原因与 seq）。
+pub const STREAM_INPUT_RESULT: u8 = 5;
 const SECURE_VIDEO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23
 const SECURE_INPUT_HEADER_LEN: usize = 4 + 1 + 4 + 8 + 2; // 19
 const SECURE_AUDIO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23（与视频同构）
@@ -70,10 +66,6 @@ pub enum StreamKind {
     Input,
     /// 加密音频分片。
     Audio,
-    /// 加密凭证登录请求（M4-C，Client → Host）。
-    Credential,
-    /// 加密凭证登录结果回执（M4-C，Host → Client）。
-    CredResult,
     /// 加密显示模式切换请求（M4-E，Client → Host）。
     Display,
     /// 加密显示模式切换回执（M4-E，Host → Client）。
@@ -106,8 +98,6 @@ pub fn stream_kind(pkt: &[u8]) -> StreamKind {
             STREAM_VIDEO => StreamKind::Video,
             STREAM_INPUT => StreamKind::Input,
             STREAM_AUDIO => StreamKind::Audio,
-            STREAM_CRED => StreamKind::Credential,
-            STREAM_CRED_RESULT => StreamKind::CredResult,
             STREAM_DISPLAY => StreamKind::Display,
             STREAM_DISPLAY_RESULT => StreamKind::DisplayResult,
             STREAM_INPUT_RESULT => StreamKind::InputResult,
@@ -603,237 +593,6 @@ impl SecureInputReceiver {
     }
 }
 
-/// 凭证登录消息方向（M4-C）：决定 stream 字节与密钥域——
-/// Client→Host 走 input_key（客户端持有的方向密钥），Host→Client 走 av_key，
-/// 与视频/音频的密钥域划分一致，凭证密文无法被对端误当输入包解开。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CredFlow {
-    /// Client → Host：凭证请求（stream=3，input_key）。
-    Credential,
-    /// Host → Client：结果回执（stream=4，av_key）。
-    Result,
-}
-
-impl CredFlow {
-    /// 线格式 stream 字节。
-    fn stream(self) -> u8 {
-        match self {
-            CredFlow::Credential => STREAM_CRED,
-            CredFlow::Result => STREAM_CRED_RESULT,
-        }
-    }
-}
-
-/// 凭证流消息（M4-C）：按接收器方向解析出的业务载荷。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CredPacket {
-    /// 客户端发来的主机账号口令。
-    Credential(HostCredential),
-    /// 主机回传的校验结论与下一步指引。
-    Report(LoginReport),
-}
-
-/// 凭证登录发送器（M4-C）：按 `CredFlow` 方向绑定密钥域，包格式与输入包一致。
-/// 凭证/回执均为**单发短消息**（seq 严格递增，重放由接收器拒绝）。
-pub struct SecureCredentialSender {
-    socket: Arc<UdpSocket>,
-    cipher: AeadContext,
-    session: SessionContext,
-    flow: CredFlow,
-    seq: u64,
-}
-
-impl SecureCredentialSender {
-    /// 绑定独立 socket 的发送器（测试 / 单流场景）。
-    pub fn bind(addr: &str, session: SessionContext, flow: CredFlow) -> Result<Self> {
-        let socket = UdpSocket::bind(addr)
-            .map_err(|e| HermitixError::Network(format!("绑定凭证发送端失败: {e}")))?;
-        Ok(Self::shared(Arc::new(socket), session, flow))
-    }
-
-    /// 与分发循环共享同一 socket 的发送器（单端口模式）。
-    pub fn shared(socket: Arc<UdpSocket>, session: SessionContext, flow: CredFlow) -> Self {
-        let key = match flow {
-            CredFlow::Credential => session.input_key(),
-            CredFlow::Result => session.av_key(),
-        };
-        let cipher = AeadContext::new(CipherKind::Aes256Gcm, key, session.session_id);
-        Self {
-            socket,
-            cipher,
-            session,
-            flow,
-            seq: 0,
-        }
-    }
-
-    /// 发送主机凭证（Client → Host）。
-    pub fn send_credential(&mut self, cred: &HostCredential, target: &str) -> Result<()> {
-        if self.flow != CredFlow::Credential {
-            return Err(HermitixError::Protocol(
-                "凭证须用 CredFlow::Credential 方向的发送器".into(),
-            ));
-        }
-        self.send_json(cred, target)
-    }
-
-    /// 发送校验结果回执（Host → Client）。
-    pub fn send_report(&mut self, report: &LoginReport, target: &str) -> Result<()> {
-        if self.flow != CredFlow::Result {
-            return Err(HermitixError::Protocol(
-                "结果回执须用 CredFlow::Result 方向的发送器".into(),
-            ));
-        }
-        self.send_json(report, target)
-    }
-
-    fn send_json(&mut self, payload: &impl serde::Serialize, target: &str) -> Result<()> {
-        let json = serde_json::to_vec(payload)
-            .map_err(|e| HermitixError::Protocol(format!("凭证载荷序列化失败: {e}")))?;
-        let seq = self.seq;
-        self.seq = self.seq.wrapping_add(1);
-        let aad = AeadContext::build_aad(self.session.session_id, self.session.epoch, self.flow.stream(), seq);
-        let (ct, _) = self
-            .cipher
-            .encrypt(&json, &aad)
-            .map_err(|e| HermitixError::Protocol(format!("凭证载荷加密失败: {e}")))?;
-        let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
-        pkt.extend_from_slice(&SECURE_MAGIC);
-        pkt.push(self.flow.stream());
-        pkt.extend_from_slice(&self.session.epoch.to_be_bytes());
-        pkt.extend_from_slice(&seq.to_be_bytes());
-        pkt.extend_from_slice(&(ct.len() as u16).to_be_bytes());
-        pkt.extend_from_slice(&ct);
-        self.socket
-            .send_to(&pkt, target)
-            .map_err(|e| HermitixError::Network(format!("发送凭证消息失败: {e}")))?;
-        Ok(())
-    }
-}
-
-/// 凭证登录接收器（M4-C，Host 侧收凭证 / Client 侧收回执）：
-/// detached 模式下由单端口分发循环喂入；seq 严格递增（重放防护）。
-pub struct SecureCredentialReceiver {
-    socket: Option<UdpSocket>,
-    cipher: AeadContext,
-    session: SessionContext,
-    flow: CredFlow,
-    last_seq: Option<u64>,
-}
-
-impl SecureCredentialReceiver {
-    /// 绑定独立地址并创建接收器（阻塞接收，内部设读超时）。
-    pub fn bind(
-        addr: &str,
-        session: SessionContext,
-        flow: CredFlow,
-        timeout_ms: u64,
-    ) -> Result<Self> {
-        let socket = UdpSocket::bind(addr)
-            .map_err(|e| HermitixError::Network(format!("绑定凭证接收端失败: {e}")))?;
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
-            .map_err(|e| HermitixError::Network(e.to_string()))?;
-        Ok(Self::detached_at(session, flow, Some(socket)))
-    }
-
-    /// 无 socket 的接收器：由外部（单端口分发循环）喂入数据报。
-    pub fn detached(session: SessionContext, flow: CredFlow) -> Self {
-        Self::detached_at(session, flow, None)
-    }
-
-    fn detached_at(session: SessionContext, flow: CredFlow, socket: Option<UdpSocket>) -> Self {
-        let key = match flow {
-            CredFlow::Credential => session.input_key(),
-            CredFlow::Result => session.av_key(),
-        };
-        let cipher = AeadContext::new(CipherKind::Aes256Gcm, key, session.session_id);
-        Self {
-            socket,
-            cipher,
-            session,
-            flow,
-            last_seq: None,
-        }
-    }
-
-    /// 喂入一个数据报；是本报文方向的合法凭证消息则返回（重放/异向/认证失败均 None）。
-    pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<CredPacket> {
-        if pkt.len() < SECURE_INPUT_HEADER_LEN
-            || pkt[..4] != SECURE_MAGIC
-            || pkt[4] != self.flow.stream()
-        {
-            return None;
-        }
-        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
-        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
-        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
-        if SECURE_INPUT_HEADER_LEN + len > pkt.len()
-            || epoch != self.session.epoch
-            || self.last_seq.map(|last| seq <= last).unwrap_or(false)
-        {
-            return None; // 重放防护：seq 必须严格递增
-        }
-        let aad = AeadContext::build_aad(self.session.session_id, epoch, self.flow.stream(), seq);
-        let json = match self.cipher.decrypt_at(
-            &pkt[SECURE_INPUT_HEADER_LEN..SECURE_INPUT_HEADER_LEN + len],
-            &aad,
-            seq,
-        ) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(seq, "凭证消息密文认证失败: {}", e);
-                return None;
-            }
-        };
-        let packet = match self.flow {
-            CredFlow::Credential => match serde_json::from_slice::<HostCredential>(&json) {
-                Ok(cred) => CredPacket::Credential(cred),
-                Err(e) => {
-                    tracing::warn!("凭证反序列化失败: {e}");
-                    return None;
-                }
-            },
-            CredFlow::Result => match serde_json::from_slice::<LoginReport>(&json) {
-                Ok(report) => CredPacket::Report(report),
-                Err(e) => {
-                    tracing::warn!("凭证回执反序列化失败: {e}");
-                    return None;
-                }
-            },
-        };
-        self.last_seq = Some(seq);
-        Some(packet)
-    }
-
-    /// 阻塞接收一条凭证消息（需 `bind` 创建；detached 模式下由分发循环驱动）。
-    /// 读超时返回 Ok(None)。
-    pub fn recv(&mut self) -> Result<Option<CredPacket>> {
-        let mut buf = vec![0u8; 4096];
-        let (n, _) = {
-            let socket = match self.socket.as_ref() {
-                Some(s) => s,
-                None => {
-                    return Err(HermitixError::Protocol(
-                        "detached 凭证接收器无 socket，请用 feed_packet".into(),
-                    ));
-                }
-            };
-            match socket.recv_from(&mut buf) {
-                Ok(v) => v,
-                Err(ref e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut =>
-                {
-                    return Ok(None);
-                }
-                Err(e) => return Err(HermitixError::Network(format!("接收凭证消息失败: {e}"))),
-            }
-        };
-        Ok(self.feed_packet(&buf[..n]))
-    }
-}
-
 /// 加密音频帧发送器（Host → Client，复用视频分片协议，stream=2、av_key）。
 /// 音频帧为定长 10ms PCM（1920B 密文 1936B → 2 分片）。
 pub struct SecureAudioSender {
@@ -1231,27 +990,7 @@ mod tests {
         audio.extend_from_slice(&[0u8; 10]);
         assert_eq!(stream_kind(&audio), StreamKind::Audio);
 
-        // 凭证请求（M4-C，stream=3）
-        let mut cred = Vec::new();
-        cred.extend_from_slice(&SECURE_MAGIC);
-        cred.push(STREAM_CRED);
-        cred.extend_from_slice(&1u32.to_be_bytes()); // epoch
-        cred.extend_from_slice(&0u64.to_be_bytes()); // seq
-        cred.extend_from_slice(&(4u16).to_be_bytes()); // len
-        cred.extend_from_slice(&[0u8; 4]);
-        assert_eq!(stream_kind(&cred), StreamKind::Credential);
-
-        // 凭证回执（M4-C，stream=4）
-        let mut cred_result = Vec::new();
-        cred_result.extend_from_slice(&SECURE_MAGIC);
-        cred_result.push(STREAM_CRED_RESULT);
-        cred_result.extend_from_slice(&1u32.to_be_bytes()); // epoch
-        cred_result.extend_from_slice(&0u64.to_be_bytes()); // seq
-        cred_result.extend_from_slice(&(4u16).to_be_bytes()); // len
-        cred_result.extend_from_slice(&[0u8; 4]);
-        assert_eq!(stream_kind(&cred_result), StreamKind::CredResult);
-
-        // 显示模式请求（M4-E，stream=5）
+        // 显示模式请求（M4-E，stream=3）
         let mut disp = Vec::new();
         disp.extend_from_slice(&SECURE_MAGIC);
         disp.push(STREAM_DISPLAY);
@@ -1261,7 +1000,7 @@ mod tests {
         disp.extend_from_slice(&[0u8; 4]);
         assert_eq!(stream_kind(&disp), StreamKind::Display);
 
-        // 显示模式回执（M4-E，stream=6）
+        // 显示模式回执（M4-E，stream=4）
         let mut disp_result = Vec::new();
         disp_result.extend_from_slice(&SECURE_MAGIC);
         disp_result.push(STREAM_DISPLAY_RESULT);
@@ -1274,93 +1013,6 @@ mod tests {
         // 噪声
         assert_eq!(stream_kind(b"XXXX"), StreamKind::Unknown);
         assert_eq!(stream_kind(&[]), StreamKind::Unknown);
-    }
-
-    /// 凭证登录往返（M4-C）：Client→Host 凭证 + Host→Client 回执两个方向独立密钥域。
-    #[test]
-    fn secure_credential_roundtrip() {
-        let (send_ctx, recv_ctx) = paired_sessions();
-        let cred_port = 49320;
-        let result_port = 49321;
-        // Host 侧：收凭证（Credential 向）绑 cred_port。
-        let mut host_rx = SecureCredentialReceiver::bind(
-            &format!("127.0.0.1:{cred_port}"),
-            recv_ctx.clone(),
-            CredFlow::Credential,
-            1000,
-        )
-        .unwrap();
-        // Client 侧：收回执（Result 向）绑 result_port。
-        let mut client_result_rx = SecureCredentialReceiver::bind(
-            &format!("127.0.0.1:{result_port}"),
-            recv_ctx.clone(),
-            CredFlow::Result,
-            1000,
-        )
-        .unwrap();
-        let mut client_tx = SecureCredentialSender::bind(
-            "127.0.0.1:0",
-            send_ctx.clone(),
-            CredFlow::Credential,
-        )
-        .unwrap();
-        let mut host_tx =
-            SecureCredentialSender::bind("127.0.0.1:0", recv_ctx, CredFlow::Result).unwrap();
-
-        let cred = HostCredential {
-            user: "host\\player".into(),
-            password: "p@ssw0rd-凭证".into(),
-        };
-        client_tx
-            .send_credential(&cred, &format!("127.0.0.1:{cred_port}"))
-            .unwrap();
-        let got = host_rx.recv().unwrap().unwrap();
-        assert_eq!(
-            got,
-            CredPacket::Credential(cred.clone()),
-            "主机应收得客户端凭证"
-        );
-
-        let report = LoginReport::new(
-            hermitix_core::LoginOutcome::Accepted,
-            "口令正确；已执行 tscon 回控制台",
-        );
-        host_tx
-            .send_report(&report, &format!("127.0.0.1:{result_port}"))
-            .unwrap();
-        let got = client_result_rx.recv().unwrap().unwrap();
-        assert_eq!(got, CredPacket::Report(report));
-    }
-
-    /// 凭证流方向隔离（M4-C）：凭证密文喂「回执向」接收器必须被拒
-    /// （av 密钥域与 input 域不同 → AAD 的 stream/密钥双重不匹配）。
-    #[test]
-    fn secure_credential_direction_isolated() {
-        let (send_ctx, recv_ctx) = paired_sessions();
-        let port = 49323;
-        let raw_rx = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
-        raw_rx
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut client_tx =
-            SecureCredentialSender::bind("127.0.0.1:0", send_ctx, CredFlow::Credential).unwrap();
-        client_tx
-            .send_credential(
-                &HostCredential {
-                    user: ".".into(),
-                    password: "x".into(),
-                },
-                &format!("127.0.0.1:{port}"),
-            )
-            .unwrap();
-        let mut raw = vec![0u8; 4096];
-        let (n, _) = raw_rx.recv_from(&mut raw).unwrap();
-        // 正确方向（对照组）：能解开。
-        let mut right_rx = SecureCredentialReceiver::detached(recv_ctx.clone(), CredFlow::Credential);
-        assert!(right_rx.feed_packet(&raw[..n]).is_some());
-        // 错误方向：stream 字节与密钥域均不匹配，必须拒绝。
-        let mut wrong_rx = SecureCredentialReceiver::detached(recv_ctx, CredFlow::Result);
-        assert!(wrong_rx.feed_packet(&raw[..n]).is_none());
     }
 
     /// 加密显示模式往返：模式请求（Client→Host）与回执（Host→Client）双双走通。
@@ -2060,11 +1712,6 @@ impl SecureDisplayReceiver {
         Ok(self.feed_packet(&buf[..n]))
     }
 }
-
-/// 输入回执流标识（v0.6，Host → Client）：复用输入包格式与 av_key，
-/// 载荷 = `InputEvent::Nack { seq }` JSON——该 seq 的输入事件不可执行
-/// （未知键名/不支持组合）。客户端以此弹非模态提示（按键映射 Q5）。
-pub const STREAM_INPUT_RESULT: u8 = 7;
 
 /// 主机→客户端的输入回执（v0.6，按键映射修 A6）：被拒输入包的线序号 +
 /// 主机侧分类原因（未知键名/不支持组合/其他注入失败）。客户端据 seq 关联
