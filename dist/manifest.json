@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.11.0",
-  "min_supported": "0.11.0",
-  "published_at": "2026-12-05T14:14:28+08:00",
+  "latest": "0.11.1",
+  "min_supported": "0.11.1",
+  "published_at": "2026-12-05T14:40:28+08:00",
   "channel": "stable",
-  "notes": "# v0.11.0 发布说明\n\n> **本版内容**：两件正事——① **「复制」显示模式**（R6 P2 收官：推流恒为主屏 + 帧头 mirror 标记，客户端画面铺满、坐标映射同步切换，设置页新增档位）；② **凭证登录「交还控制台」报障修复**（截图报障「登录还是失败」的根因：非管理员进程执行 tscon 恒被拒 → 直连失败自动提权重试，主机屏幕弹一次 UAC、允许后控制台交还、画面恢复）。附工具链切换说明（WinGet gvsbuild 包已损坏 → 改用 MSYS2 ucrt64 同源 GTK4 4.24.2）。\n>\n> 编写日期：2026-12-05\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` **381 passed / 0 failed / 2 ignored**；clippy 零告警。\n\n## 修复\n\n### 凭证登录「交还控制台」恒失败（用户报障：还是失败的）\n\n- **根因（本机实测）**：非管理员进程执行 `tscon <会话> /dest:console` **必然 ERROR_ACCESS_DENIED（错误代码 5）**——既便目标是本用户自己的会话、既便就是当前控制台会话。旧实现只跑一次直连 tscon 就如实回报失败，于是凭证明明校验通过，桌面却回不来（用户截图：「自动交还控制台失败 … 错误代码 5 拒绝访问」）。\n- **修复**：直连失败**且错误是拒绝访问**时，按需提权重试——用与开机自启同一套 ShellExecuteW(runas) 范式拉起本 exe 专用子命令 `--takeover-console <会话> \"<结果文件>\"`，提权子进程执行 tscon 并把结论写进结果文件（父进程轮询回收，90s 上限覆盖「看到 UAC → 点允许 → 执行完」全程）。UAC 一次、用完即弃，不常驻提权。\n- **回执文案**：提权成功 →「已经管理员授权，控制台已交还」；失败/取消/超时 → 如实说明（含「非权限类失败不触发提权」的判定，见单测）。客户端 30s 未回执提示同步补一句「主机屏幕可能正在等待用户账户控制授权」。\n\n## 功能\n\n### 「复制」显示模式（R6 P2 收官）\n\n- 设置页「显示模式（推流源）」新增 **复制（镜像主显示器，客户端画面铺满）** 档位，可持久化（`screen_mode: mirror`）。\n- 主机侧：采集恒为主屏（与仅电脑屏幕同源），**SDR/GPU 两条链在复制模式给每帧挂 FrameMeta 的 `mirror` 标记**（`serde(default)`，旧端/非 v2 端零感知）。\n- 客户端侧：收到标记 → 观看窗 `content_fit=FILL` 铺满 + 输入坐标映射同步切铺满算法（**渲染矩形与映射假想矩形必须一致**，否则鼠标漂移）；退出复制模式/断线自动还原 CONTAIN（等比留边）。观看页新增提示行「复制模式：画面铺满（镜像主显示器）」。\n\n## 构建/工具链变更（如实披露）\n\n- **WinGet gvsbuild GTK4 包目录损坏**（子目录全部幽灵条目：列得出、读不到、winget 卸载报 Access denied），且 GitHub 下载被网络阻断（0x80072efd）无法重装 → **改用 MSYS2 ucrt64 同源 GTK4 4.24.2**（`/d/SoftWare/MSYS2/msys64/ucrt64`；bin/lib/share 布局与 gvsbuild 一致）。\n- `scripts/make_windows_bundle.sh` 的 GTK 目录解析增加候选：GTK4_BIN 显式 > WinGet gvsbuild > MSYS2 ucrt64/bin。MSI 链（build_msi.sh → gen_installer_wxs.sh）自动跟随，无需手工改 wxs。\n- **已知边界**：MSYS2 树不含 VC 运行时分发 DLL（vcruntime140.dll 等）——与 gvsbuild 时代一致（依赖目标机 VCRedist 或系统自带）；GTK4 immodules 目录在 MSYS2 树缺失（文本输入模块为可选项，不影响运行）。这两项待真机冒烟确认，若需单带 VC 运行时可作为下批处理。\n\n## 质量\n\n- 门禁：全 workspace **381 passed / 0 failed / 2 ignored**（新增 5 单测：mirror 帧头往返含旧端默认、screen_mode 复制档持久化、tscon 提权判定四态、提权子命令参数往返、铺满映射数学）；clippy 零告警；新代码 rustfmt 零漂移。\n- 待真人验收：UI 验收清单追加批次 ⑳（复制模式三态 + 接管授权链路）。",
+  "notes": "# v0.11.1 发布说明\n\n> **本版内容**：凭证登录「接管恢复」文案与协议打磨（v0.11.0 报障修复的收尾）——① 客户端可见回执人话化：超时/UAC 被取消各有可执行的下一步，原始 Windows 英文错误只进主机日志、不再倒给终端用户；② 提权子命令结果文件改**原子写**（.part + rename），父进程轮询不会读到半截结论；③ 提权失败时直连原始错误落 tracing 日志。纯报文/健壮性打磨，功能面与 v0.11.0 完全一致，可放心覆盖升级。\n>\n> 编写日期：2026-12-05\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` **382 passed / 0 failed / 2 ignored**；clippy 零告警。\n\n## 打磨\n\n### 接管恢复回执（引导卡直出的文案）\n\n- **超时**：「交还控制台需要管理员权限：授权等待超时——请到主机屏幕前（或主机本机上）点「允许」后重试；若主机账户不是管理员，此恢复方式不可用，请改在主机本机登录」——如实说明远场无人值守情形（UAC 窗在主机物理屏，RDP 会话里看不到）。\n- **授权被取消**：「……授权被取消——请到主机屏幕前点「允许」后重试」。\n- **其他**（子进程异常等）：「……提权重试未完成（…）；可重试或按引导卡手动处理（详情见主机日志）」。\n- 成功态去重：旧文「已执行 tscon…（会话交还控制台）（已经管理员授权，控制台已交还）」→「已执行 tscon…（会话交还控制台），经管理员授权」。\n- **原始错误只进日志**：直连失败原文（常含 `sessionname console, Error code 5` 之类 Windows 英文）改走 `tracing::warn!`（设置 → 显示日志区域可见），不再混进用户回执。\n\n### 父/子结果文件协议\n\n- 提权子命令先写 `<结果>.part` 再 `rename` 原子替换——父进程 500ms 轮询的 `read_to_string` 不再可能读到半截 `OK:/`ERR:`（旧实现直写，理论上有误判空结论/乱码的窗口）。\n- 超时路径连带清理 .part 残留。\n\n## 质量\n\n- 门禁：全 workspace **382 passed / 0 failed / 2 ignored**（新增 1 单测：回执三态锁——人话、可执行、无 Windows 原文）；clippy 零告警；新代码 rustfmt 零漂移（逐文件与 HEAD 基线比对）。\n- 待真人验收：UI 验收清单追加批次 ㉑（接管失败三态回执的实际展示）。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.11.0-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.11.0/hermitix-twin-v0.11.0-win64-portable.zip",
-      "sha256": "70af452105fab5a5e9d35a72e0b71dcd38800f5c8b0e7aeaccdc202eb0f8570b",
-      "size_bytes": 26518194
+      "name": "hermitix-twin-v0.11.1-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.11.1/hermitix-twin-v0.11.1-win64-portable.zip",
+      "sha256": "651a13c3340f8a03784046e3973fb0e1b6999f398f8948950701d74d58585c0d",
+      "size_bytes": 26515171
     }
   ]
 }
