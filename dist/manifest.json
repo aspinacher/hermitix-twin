@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.10.0",
-  "min_supported": "0.10.0",
-  "published_at": "2026-12-05T11:06:49+08:00",
+  "latest": "0.10.1",
+  "min_supported": "0.10.1",
+  "published_at": "2026-12-05T12:07:43+08:00",
   "channel": "stable",
-  "notes": "# v0.10.0 发布说明\n\n> **本版内容**：配对码更新时间（轮换周期）可配置——主机共享时配对码的自动轮换周期从编译期常量改为用户可配置：设置页「配对码轮换周期」下拉（15/30/60 秒/5 分钟/关闭自动轮换），保存即生效。缺省维持 60 秒（与 v0.8.0 前的固定行为一致），旧配置零迁移。\n>\n> 编写日期：2026-12-05　｜　对应提交：8ba9ba9（见 `git log`）\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` 376 passed / 0 failed / 2 ignored；clippy 零告警\n\n## 功能\n\n### 配对码轮换周期五档可选（默认 60 秒）\n\n- **设置页「配对码轮换周期」**：15 秒 / 30 秒 / 60 秒（默认）/ 5 分钟 / 关闭自动轮换。切换即写配置并即时生效——host 轮换 ticker 每 tick 现读配置，无需重启或重开共享；周期变更只影响下一次到期判定（不立刻换码、不追溯已过时间）。\n- **关闭档位**：配对码固定不变，仅「刷新配对码」手动更换（设置页提示行已明示安全含义）。\n- **配置与兼容**：新字段 `pin_refresh_secs`（core，serde 默认 60）——旧 `config.json` 缺字段加载即得 60；手改野值（1~9 秒 / 超 3600 秒）由 `clamp_pin_refresh_secs` 归一回落 60。\n- **文案随动**：远程协助页配对码卡下方说明、设置页主机提示、新周期提示行三处均按当前档位生成，「每 0 秒」这类错误显示不可能出现。\n\n## 质量\n\n- 门禁：全 workspace **376 passed / 0 failed / 2 ignored**（新增 4 单测：clamp 档位与野值、序列化往返与旧配置 60、ticker 到期判定含关闭档、描述文案）；clippy 零告警。\n- 交接/验收：交接-配对码轮换周期可配置-v0.10.0.md；UI 验收清单追加批次 ⑰。\n\n## 升级注意\n\n- 从 v0.9.7 升级：零迁移；仅设置页多一行「配对码轮换周期」，默认行为不变。\n- 复测路径：设置页切档位 → 开共享 → 观察配对码按新周期更换；选「关闭自动轮换」→ 码不变、手动刷新仍可换。",
+  "notes": "# v0.10.1 发布说明\n\n> **本版内容**：配对码轮换倒计时（打磨项）——远程协助页配对码下方常驻「N 秒后自动更换」倒计时，1s ticker 驱动、与轮换判定同源；关闭自动轮换档位下明示「不会自动更换（可随时手动刷新）」。纯展示层打磨：协议/配置零变更，v0.10.0 制品可直接覆盖升级。\n>\n> 编写日期：2026-12-05　｜　对应提交：见 `git log`\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` 377 passed / 0 failed / 2 ignored；clippy 零告警\n\n## 打磨\n\n### 配对码轮换可预期化收尾\n\n- **倒计时行**：开启共享后配对码下方显示「配对码 N 秒后自动更换」，每秒递减；到期瞬间「即将自动更换…」并随轮换归零重计。\n- **档位跟随**：设置页切换周期档位即时生效（与轮换判定同 tick 现读配置）；选「关闭自动轮换」→ 文案变「配对码不会自动更换（可随时手动刷新）」。\n- **边界**：停止共享后该行清空（不留过期倒计时）；调试开关 HT_PIN_STATIC 暂停轮换时如实显示「自动轮换已暂停（调试开关）」。\n\n## 质量\n\n- 门禁：全 workspace **377 passed / 0 failed / 2 ignored**（新增 1 单测锁倒计时文案四态含越界不 panic）；clippy 零告警。\n- 交接/验收：交接-配对码轮换倒计时-v0.10.1.md；UI 验收清单追加批次 ⑲。\n\n## 升级注意\n\n- 从 v0.10.0 升级：零迁移；仅远程协助页多一行倒计时。\n- 复测路径：设置页保持默认 60 秒档 → 开共享 → 观察配对码下方每秒递减；到期自动换码并重新计数。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.10.0-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.10.0/hermitix-twin-v0.10.0-win64-portable.zip",
-      "sha256": "609c0033029f4d5f08e5b01ac114b82c97ec3159238b3521e63c19a8ad10c75d",
-      "size_bytes": 18894600
+      "name": "hermitix-twin-v0.10.1-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.10.1/hermitix-twin-v0.10.1-win64-portable.zip",
+      "sha256": "44403f5728b33733d79ac37f4b8c320bb167509fdaf55d26c76397fdc40b75f8",
+      "size_bytes": 18894807
     }
   ]
 }
