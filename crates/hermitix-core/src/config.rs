@@ -15,6 +15,23 @@ pub const AUTH_TRUSTED_MAX: usize = 16;
 /// 与授权记录「丢最旧」不同，静态主机是用户显式录入的数据）。
 pub const STATIC_HOSTS_MAX: usize = 16;
 
+/// 配对码自动轮换周期默认值（秒）。防「码被旁人看到/录屏」的默认强度：
+/// 短到不影响正常连接流程，长到不把「等对端输码」变成竞速。可配置化后
+/// （v0.8.0）本常量仅作缺省与非法值回落锚。
+pub const PIN_REFRESH_DEFAULT_SECS: u64 = 60;
+
+/// 配对码轮换周期钳制（纯函数，单测覆盖）：0 = 用户显式关闭自动轮换
+/// （仅手动刷新，合法档位）；10..=3600 秒透传（下限防“每码一换”把
+/// 对端输入变成竞速，上限防“形同不轮换”）；其余值（含 1..9 与越界值）
+/// 回落默认 60——手改配置文件写入的野值不得把轮变换成没锁的门。
+pub fn clamp_pin_refresh_secs(secs: u64) -> u64 {
+    match secs {
+        0 => 0,
+        s if (10..=3600).contains(&s) => s,
+        _ => PIN_REFRESH_DEFAULT_SECS,
+    }
+}
+
 /// 静态主机（F-DIS-003，v0.8.x）：用户在设置页手工登记的跨网段主机。
 /// mDNS 发现不可用（不同子网 / AP 隔离 / 对端经 Tailscale 等隧道接入）
 /// 时的兜底连接入口——自动发现仍是第一路径，本表只增补不替代。
@@ -257,6 +274,13 @@ pub struct Config {
     /// 口令不写本配置文件/日志/manifest/备份。
     #[serde(default)]
     pub auto_boot_start: bool,
+    /// 配对码自动轮换周期（秒，v0.8.0 起可配置）：开启共享期间每此周期
+    /// 自动更换配对码（旧码对新连接立即失效；在途会话不受影响）。
+    /// 0 = 不自动轮换（仅「刷新配对码」手动换）；合法范围 10..=3600，
+    /// 野值由 `clamp_pin_refresh_secs` 回落默认 60。旧配置缺字段 = 60
+    /// （v0.8.0 之前的固定行为）。
+    #[serde(default = "default_pin_refresh_secs")]
+    pub pin_refresh_secs: u64,
 }
 
 /// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
@@ -337,6 +361,11 @@ pub fn clamp_update_interval_min(v: u32) -> u32 {
 }
 fn default_update_channel() -> String {
     "stable".into()
+}
+/// 配对码轮换周期默认 60 秒（v0.8.0 前即此固定值）：配置缺字段时保持一致，
+/// 用户显式档位（15/30/60/300/0=关闭）经设置页写入。
+fn default_pin_refresh_secs() -> u64 {
+    crate::config::PIN_REFRESH_DEFAULT_SECS
 }
 
 /// 统计行默认**显示**（v0.5.4）：用户可就 fps/码率/丢帧/音频水位一键隐藏
@@ -453,6 +482,7 @@ impl Default for Config {
             static_hosts: Vec::new(),
             allow_reboot_host: false,
             auto_boot_start: false,
+            pin_refresh_secs: default_pin_refresh_secs(),
         }
     }
 }
@@ -482,6 +512,9 @@ impl Config {
                     .is_some();
                 migrate_screen_mode(&mut cfg, !has_explicit_screen_mode);
                 let _skipped = migrate_legacy_keybindings(&mut cfg);
+                // 配对码轮换周期野值归一（手改配置/旧版本写入的越界值）：
+                // 0=关闭轮换合法保留，越界回落默认 60。
+                cfg.pin_refresh_secs = clamp_pin_refresh_secs(cfg.pin_refresh_secs);
                 cfg
             }
             Err(_) => Self::default(),
@@ -739,6 +772,53 @@ mod tests {
         let cfg = Config { log_area_visible: true, ..Default::default() };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert!(decoded.log_area_visible);
+    }
+
+    /// 配对码轮换周期钳制（v0.8.0 可配置化的纯函数锁）：0=关闭轮换
+    /// 合法保留；10..=3600 透传；小于 10（「每码一换」竞速）与越界值
+    /// 回落默认 60——手改配置的野值不得把轮换变成没锁的门。
+    #[test]
+    fn clamp_pin_refresh_secs_locks_presets_and_rebounds_wilds() {
+        assert_eq!(clamp_pin_refresh_secs(0), 0, "关闭轮换是合法档位");
+        assert_eq!(clamp_pin_refresh_secs(60), 60);
+        assert_eq!(clamp_pin_refresh_secs(15), 15);
+        assert_eq!(clamp_pin_refresh_secs(300), 300);
+        assert_eq!(clamp_pin_refresh_secs(10), 10, "10s 下限含");
+        assert_eq!(clamp_pin_refresh_secs(3600), 3600, "3600s 上限含");
+        assert_eq!(
+            clamp_pin_refresh_secs(1),
+            PIN_REFRESH_DEFAULT_SECS,
+            "1s 竞速档回落"
+        );
+        assert_eq!(clamp_pin_refresh_secs(9), PIN_REFRESH_DEFAULT_SECS);
+        assert_eq!(
+            clamp_pin_refresh_secs(3601),
+            PIN_REFRESH_DEFAULT_SECS,
+            "越界回落"
+        );
+        assert_eq!(clamp_pin_refresh_secs(999_999), PIN_REFRESH_DEFAULT_SECS);
+    }
+
+    /// 配对码轮换周期序列化往返与旧配置兼容（v0.8.0 前固定 60s）：
+    /// 旧 JSON 缺字段经 serde default 得 60，行为与 v0.8.0 前一致。
+    #[test]
+    fn pin_refresh_secs_roundtrip_and_legacy_defaults_60() {
+        assert_eq!(Config::default().pin_refresh_secs, PIN_REFRESH_DEFAULT_SECS);
+        let cfg = Config {
+            pin_refresh_secs: 0,
+            ..Default::default()
+        };
+        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(decoded.pin_refresh_secs, 0, "关闭轮换可序列化保持");
+        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
+        let decoded: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.pin_refresh_secs, 60, "旧配置缺字段 = 历史固定行为");
+        // load() 对野值归一（不走磁盘，直接复用 load 的归一表达式语义）。
+        let wild: Config = serde_json::from_str(
+            r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,"pin_refresh_secs":3}"#,
+        )
+        .unwrap();
+        assert_eq!(clamp_pin_refresh_secs(wild.pin_refresh_secs), 60);
     }
 
     #[test]

@@ -10,8 +10,8 @@ pub mod model;
 pub mod paths;
 
 pub use config::{
-    clamp_update_interval_min, CaptureBackend, Config, ScreenMode, ThemeChoice, VideoDecoderChoice,
-    VideoEncoderChoice,
+    clamp_pin_refresh_secs, clamp_update_interval_min, CaptureBackend, Config, ScreenMode,
+    ThemeChoice, VideoDecoderChoice, VideoEncoderChoice, PIN_REFRESH_DEFAULT_SECS,
 };
 pub use consts::{
     negotiate_version, CHUNK_PAYLOAD_MAX, DEFAULT_FPS, DEFAULT_JPEG_QUALITY, DEFAULT_PORT,

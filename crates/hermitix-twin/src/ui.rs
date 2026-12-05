@@ -69,10 +69,34 @@ fn is_client_page(page: &str) -> bool {
     page == PAGE_RA || page == PAGE_DEV
 }
 
-/// 配对码自动刷新周期（v0.4.0 起 30s；v0.5.0 按用户指示调整为 1 分钟）：
-/// 共享本机屏幕开启后固定 60s 轮换一次，与手动「刷新配对码」同一链路
-/// （写 runtime host_pin → 下一个客户端用新码）。
-const PIN_REFRESH_SECS: u64 = 60;
+/// 配对码轮换到期判定（纯函数，单测覆盖；v0.8.0 起周期可配置）：
+/// `secs = 0` 表示用户关闭了自动轮换（仅手动「刷新配对码」换码），
+/// 恒不自动换；否则距锚点满一个配置周期才换。
+fn pin_refresh_due(anchor_elapsed: std::time::Duration, secs: u64) -> bool {
+    secs > 0 && anchor_elapsed >= std::time::Duration::from_secs(secs)
+}
+
+/// 设置页「配对码轮换周期」提示行文案（档位切换即时刷新）：说明当前
+/// 档位语义与在途影响（改档只影响下一次到期，已展示码不变）。
+fn pin_hint_text(secs: u64) -> String {
+    if secs == 0 {
+        "已关闭自动轮换：配对码固定不变，仅可在远程协助页点「刷新配对码」手动更换。".to_string()
+    } else {
+        format!(
+            "当前每 {secs} 秒自动更换一次配对码（在途会话不受影响；切换档位后下一次到期生效）"
+        )
+    }
+}
+
+/// 配对码轮换档位的人话描述（UI 两处说明共用；0 = 已关闭自动轮换）：
+/// 秒值本身即用户所见档位，格式统一「每 N 秒自动刷新」。
+fn pin_rotation_desc(secs: u64) -> String {
+    if secs == 0 {
+        "不会自动刷新（可随时手动刷新）".to_string()
+    } else {
+        format!("每 {secs} 秒自动刷新")
+    }
+}
 
 /// 互信但当前离线设备的下拉 id 前缀（选中=提示等待对方开启共享，无手动输入兜底）。
 const COMBO_TRUSTED_PREFIX: &str = "trusted:";
@@ -722,6 +746,9 @@ struct App {
     guide_login_btn: Button,
     /// 表单状态行：默认说明 + 校验结果回执（LoginReport.detail）。
     guide_login_status: Label,
+    /// 设置页「配对码轮换周期」提示行弱引用（档位切换即刷新文案；
+    /// 页面未构建 = None）。
+    host_pointer_hint: RefCell<Option<Label>>,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
     /// 密码可见切换按钮：「显示/隐藏」在 guide_login_pass 明文之间切换。
@@ -795,7 +822,7 @@ struct App {
     /// 复制识别码/地址（远程协助页）。
     ra_host_copy_ip: Button,
     /// 「刷新配对码」（v0.4.0）：立即生成新 6 位码并经 runtime 写入，
-    /// 对下一个客户端生效；自动轮换（PIN_REFRESH_SECS）也走同一入口。
+    /// 对下一个客户端生效；自动轮换（周期见 config.pin_refresh_secs）也走同一入口。
     ra_host_refresh_pin: Button,
     /// 停止共享（远程协助页）。
     ra_host_stop: Button,
@@ -919,7 +946,7 @@ struct App {
     /// 持久化代际：拖动停顿 800ms 后才写配置（防每像素一次磁盘写）。
     log_save_gen: Cell<u32>,
     /// 配对码自动刷新锚点（v0.4.0）：host_mode 开启后每次生成/刷新码都重置；
-    /// 1s ticker 距锚点 ≥ PIN_REFRESH_SECS 即自动换新码。None = 共享未开启。
+    /// 1s ticker 距锚点 ≥ 配置周期（pin_refresh_secs；0=关闭）即自动换新码。None = 共享未开启。
     pin_refresh_anchor: Cell<Option<std::time::Instant>>,
     /// 观看页「收到的画面持续纯色」识别起始时刻（None = 当前画面非纯色）。
     watch_uniform: RefCell<Option<std::time::Instant>>,
@@ -1424,6 +1451,7 @@ pub fn build(app: &Application, config: Config) {
         guide_login_btn: Button::with_label("发送凭证登录"),
         guide_login_status: Label::new(None),
         guide_state: RefCell::new(None),
+        host_pointer_hint: RefCell::new(None),
         guide_login_peek: Button::with_label("显示"),
         guide_login_remember: CheckButton::with_label("记住密码"),
         guide_login_resend: Button::with_label("用上次口令重试"),
@@ -1913,12 +1941,19 @@ let header = app.header.clone();
         },
     );
 
-    // ---- 配对码自动刷新（v0.4.0）：host_mode 开启后每 PIN_REFRESH_SECS 换新码 ----
+    // ---- 配对码自动刷新（v0.4.0 起；v0.8.0 周期可配置）----
     // 1s ticker 轻量（只比较 Instant）；手动「刷新配对码」重置锚点，
-    // 因此自动轮换恒在「最后一次手动/Auto 刷新」满一个周期后发生。
+    // 因此自动轮换恒在「最后一次手动/Auto 刷新」满一个配置周期后发生。
     // 在途会话不受影响：runtime 只对下一个客户端握手用新码。
+    // 周期每 tick 现读配置（保存即生效，无需重启；try_borrow 防与设置页
+    // 保存路径的 borrow_mut 相撞——取不到就沿用上一 tick 的值）。
     {
         let app_pin = app.clone();
+        let mut last_secs = app_pin
+            .config
+            .try_borrow()
+            .map(|c| c.pin_refresh_secs)
+            .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
         glib::timeout_add_local(Duration::from_secs(1), move || {
             if !app_pin.host_mode.get() {
                 // 共享未开：清锚点（下次开启从新码起算），顺带停掉过期提示。
@@ -1930,7 +1965,12 @@ let header = app.header.clone();
                 app_pin.pin_refresh_anchor.set(Some(std::time::Instant::now()));
                 return glib::ControlFlow::Continue;
             };
-            if anchor.elapsed() >= Duration::from_secs(PIN_REFRESH_SECS) {
+            if let Ok(cfg) = app_pin.config.try_borrow() {
+                last_secs = cfg.pin_refresh_secs;
+            }
+            // 周期变更不追溯：锚点恒为「最后一次手动/自动刷新」，改档位只
+            // 影响下一次到期判定（不会立刻换码，也不会少算已过时间）。
+            if pin_refresh_due(anchor.elapsed(), last_secs) {
                 // 调试模式（HT_PIN_STATIC，仅调试构建）：暂停自动轮换——双机
                 // 等同 e2e 时序与 60s 轮换赛跑时，Read 到的码可能已在轮换后
                 // 失效。显式开关下锚点恒定不推进（手动「刷新配对码」仍可用）。
@@ -4140,8 +4180,14 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_pin.set_halign(Align::Center);
     app.ra_host_pin.set_selectable(true);
     code_box.append(&app.ra_host_pin);
+    let pin_secs = app
+        .config
+        .try_borrow()
+        .map(|c| c.pin_refresh_secs)
+        .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
     let note = Label::new(Some(&format!(
-        "对方打开 Hermitix Twin → 在「远程协助他人」选择本机、输入这 6 位配对码即可连接；配对码每 {PIN_REFRESH_SECS} 秒自动刷新（也可手动刷新）"
+        "对方打开 Hermitix Twin → 在「远程协助他人」选择本机、输入这 6 位配对码即可连接；配对码{}",
+        pin_rotation_desc(pin_secs)
     )));
     note.set_css_classes(&["steps-hint"]);
     note.set_justify(gtk4::Justification::Center);
@@ -5936,8 +5982,14 @@ block_scroll_warp(&interval_combo, &scroll);
     // 主机模式开关/配对码/刷新只在远程协助页「远程协助本机」区出现：
     // 共享是会话动作而非持久配置，两处各放一个开关会让状态源不一致。
     // 此处仅保留导航级提示。
+    let pointer_secs = app
+        .config
+        .try_borrow()
+        .map(|c| c.pin_refresh_secs)
+        .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
     let host_pointer = Label::new(Some(&format!(
-        "共享本机屏幕：请前往「远程协助」页的「远程协助本机」区开启（配对码每 {PIN_REFRESH_SECS} 秒自动轮换，也可手动刷新）。"
+        "共享本机屏幕：请前往「远程协助」页的「远程协助本机」区开启（配对码{}）。",
+        pin_rotation_desc(pointer_secs)
     )));
     host_pointer.set_xalign(0.0);
     host_pointer.set_wrap(true);
@@ -6725,6 +6777,63 @@ block_scroll_warp(&lang_combo, &scroll);
         app_lang.apply_language();
     });
 }
+// 配对码自动轮换周期（v0.8.0 起可配置）：id 即秒数；0 = 关闭自动轮换
+// （仅「刷新配对码」手动换码）。默认 60（v0.8.0 前的固定行为），档位经
+// core clamp_pin_refresh_secs 兜底（10s 下限防竞速、3600s 上限防形同不轮换）。
+// 切换即写配置并即时生效——host 轮换 ticker 每 tick 现读本字段，无需重启。
+let pin_combo = ComboBoxText::new();
+for (id, label) in [
+    ("15", "每 15 秒"),
+    ("30", "每 30 秒"),
+    ("60", "每 60 秒（默认）"),
+    ("300", "每 5 分钟"),
+    ("0", "关闭自动轮换（仅手动刷新）"),
+] {
+    pin_combo.append(Some(id), label);
+}
+{
+    let cfg = app.config.borrow();
+    pin_combo.set_active_id(Some(&hermitix_core::clamp_pin_refresh_secs(
+        cfg.pin_refresh_secs,
+    )
+    .to_string()));
+    if pin_combo.active().is_none() {
+        pin_combo.set_active_id(Some("60"));
+    }
+}
+block_scroll_warp(&pin_combo, &scroll);
+{
+    let app_pin_cfg = app.clone();
+    let combo = pin_combo.clone();
+    combo.connect_changed(move |c| {
+        let Some(id) = c.active_id() else { return };
+        let Ok(secs) = id.parse::<u64>() else { return };
+        let secs = hermitix_core::clamp_pin_refresh_secs(secs);
+        if let Ok(mut cfg) = app_pin_cfg.config.try_borrow_mut() {
+            if cfg.pin_refresh_secs != secs {
+                cfg.pin_refresh_secs = secs;
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, "保存配对码轮换周期失败");
+                }
+            }
+        }
+        // 轮换 ticker 下个 tick 即按新周期判定；在途会话与已展示的码不变。
+        if let Some(hint) = app_pin_cfg.host_pointer_hint.borrow_mut().take() {
+            hint.set_text(&pin_hint_text(secs));
+        }
+    });
+}
+setting_row(&general_box, "配对码轮换周期", &pin_combo);
+let pin_hint = Label::new(None);
+pin_hint.set_xalign(0.0);
+pin_hint.set_wrap(true);
+pin_hint.set_css_classes(&["muted"]);
+{
+    let secs = hermitix_core::clamp_pin_refresh_secs(app.config.borrow().pin_refresh_secs);
+    pin_hint.set_text(&pin_hint_text(secs));
+}
+general_box.append(&pin_hint);
+*app.host_pointer_hint.borrow_mut() = Some(pin_hint.clone());
     drop(cfg);
     form.append(&general_card);
 
@@ -7064,6 +7173,13 @@ let update_interval_min = interval_combo
     .active_id()
     .and_then(|id| id.parse::<u32>().ok())
     .unwrap_or(360);
+// 配对码轮换周期（id 即秒数；0 = 关闭自动轮换）：钳制同样交给 core 纯函数。
+let pin_refresh_secs = hermitix_core::clamp_pin_refresh_secs(
+    pin_combo
+        .active_id()
+        .and_then(|id| id.parse::<u64>().ok())
+        .unwrap_or(hermitix_core::PIN_REFRESH_DEFAULT_SECS),
+);
                 {
                     let mut cfg = app.config.borrow_mut();
                     cfg.device_name = name_entry.text().trim().to_string();
@@ -7089,6 +7205,7 @@ let update_interval_min = interval_combo
                     cfg.minimize_to_tray = tray_check.is_active();
                     cfg.jitter_ms = jitter_ms;
                     cfg.update_interval_min = hermitix_core::clamp_update_interval_min(update_interval_min);
+                    cfg.pin_refresh_secs = pin_refresh_secs;
                     cfg.auto_download = auto_dl_check.is_active();
                     cfg.auto_apply = auto_apply_check.is_active();
                     cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
@@ -8583,6 +8700,34 @@ mod tests {
     }
 
     /// M4-D：未锁定返回 None；未来时刻返回向上取整的剩余秒数；过期返回 None。
+    /// 配对码轮换到期判定（v0.8.0 可配置化的 ticker 纯函数锁）：
+    /// 0 = 关闭自动轮换（恒不自动换，仅手动刷新）；否则满配置周期才换。
+    #[test]
+    fn pin_refresh_due_respects_configured_cycle() {
+        use std::time::Duration;
+        assert!(
+            !pin_refresh_due(Duration::from_secs(3600), 0),
+            "关闭轮换不自动换"
+        );
+        assert!(!pin_refresh_due(Duration::from_secs(59), 60));
+        assert!(pin_refresh_due(Duration::from_secs(60), 60));
+        assert!(pin_refresh_due(Duration::from_secs(61), 60));
+        assert!(!pin_refresh_due(Duration::from_secs(14), 15));
+        assert!(pin_refresh_due(Duration::from_secs(15), 15));
+    }
+
+    /// 配对码轮换描述/提示文案（两处 UI 说明 + 设置页提示行共用）：
+    /// 0 档必须明示「不会自动刷新」而不是显示「每 0 秒」。
+    #[test]
+    fn pin_rotation_desc_and_hint_cover_off_switch() {
+        assert_eq!(pin_rotation_desc(60), "每 60 秒自动刷新");
+        assert_eq!(pin_rotation_desc(15), "每 15 秒自动刷新");
+        assert_eq!(pin_rotation_desc(0), "不会自动刷新（可随时手动刷新）");
+        assert!(pin_hint_text(60).contains("每 60 秒"));
+        assert!(pin_hint_text(0).contains("已关闭自动轮换"));
+        assert!(pin_hint_text(0).contains("刷新配对码"));
+    }
+
     #[test]
     fn auth_lock_remaining_secs_math() {
         let now = std::time::Instant::now();
