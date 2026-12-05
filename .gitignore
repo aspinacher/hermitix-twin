@@ -3,6 +3,7 @@
 .idea/
 .vscode/
 /dist/
+.tmp/
 
 # gcc 生成的 C ABI 自检工具（scripts/cabi_probe.c 的构建产物）
 cabi_probe.exe
