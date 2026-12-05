@@ -553,15 +553,11 @@ pub fn try_console_reattach_for(user: &str) -> Result<TakeoverOutcome, String> {
                 // （UAC 一次、用完即弃）。非权限类失败（会话不存在等）不重试，
                 // 如实回报让用户改手动路径。
                 if tscon_needs_elevation(&why) {
+                    // 原始错误（常含 Windows 英文原文）只留主机日志，不进客户端回执。
+                    tracing::warn!("交还控制台直连失败（需管理员权限；原始错误仅日志可见）: {why}");
                     match elevated_takeover(target) {
-                        Ok(how) => done.push(format!(
-                            "{how}（已经管理员授权，控制台已交还）"
-                        )),
-                        Err(ewhy) => {
-                            return Err(format!(
-                                "{why}；改以管理员身份重试仍未交还控制台：{ewhy}"
-                            ));
-                        }
+                        Ok(how) => done.push(format!("{how}，经管理员授权")),
+                        Err(ewhy) => return Err(takeover_failure_receipt(&ewhy)),
                     }
                 } else {
                     // 接回失败：桌面没恢复，实话实说（注销占用方也无意义）。
@@ -769,19 +765,40 @@ pub fn parse_takeover_args(args: &[String]) -> Option<(u32, String)> {
     Some((session, result_path))
 }
 
+/// 接管提权重试的**客户端可见回执**（纯函数，单测覆盖——用户可见文本一律
+/// 人话 + 可执行下一步；原始 Windows 错误只进 tracing 日志，不进 UI）：
+/// 超时 → 引导到主机屏幕前点允许（远场 UAC 情形点不到，如实说明）；
+/// 授权被取消 → 重试指引；其他 → 中性兜底（详情指向主机日志）。
+pub fn takeover_failure_receipt(elevated_err: &str) -> String {
+    if elevated_err.contains("超时") {
+        return "交还控制台需要管理员权限：授权等待超时——请到主机屏幕前（或主机本机上）点「允许」后重试；若主机账户不是管理员，此恢复方式不可用，请改在主机本机登录".to_string();
+    }
+    if elevated_err.contains("UAC 被取消") || elevated_err.contains("系统拒绝") {
+        return "交还控制台需要管理员权限：授权被取消——请到主机屏幕前点「允许」后重试".to_string();
+    }
+    format!("交还控制台需要管理员权限，但提权重试未完成（{elevated_err}）；可重试或按引导卡手动处理（详情见主机日志）")
+}
+
 /// 提权子命令执行体（main() 分流调用；绝不建窗）：跑 tscon（10s 超时护栏）
 /// 并把结论写入父进程指定的结果文件（"OK" / "ERR:<原因>"），返回退出码。
-/// 父/子用同一路径文件协议（v0.9.6 开机自启的教训：路径必须父定子写）。
+/// 父/子用同一路径文件协议（v0.9.6 开机自启的教训：路径必须父定子写）；
+/// **先写 .part 再 rename 原子替换**——父进程轮询 read_to_string 不能读到
+/// 半截内容（半截 OK:/ERR: 前缀会被误判成空结论或乱码）。
 #[cfg(windows)]
 pub fn run_takeover_command(session: u32, result_path: &str) -> i32 {
     let outcome = match tscon_to_console(session) {
-        Ok(how) => how,
-        Err(why) => {
-            let _ = std::fs::write(result_path, format!("ERR:{why}"));
-            return 4;
-        }
+        Ok(how) => format!("OK:{how}"),
+        Err(why) => format!("ERR:{why}"),
     };
-    let _ = std::fs::write(result_path, format!("OK:{outcome}"));
+    let part = format!("{result_path}.part");
+    if std::fs::write(&part, &outcome).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return 4;
+    }
+    if std::fs::rename(&part, result_path).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return 4;
+    }
     0
 }
 
@@ -818,6 +835,7 @@ fn elevated_takeover(session: u32) -> Result<String, String> {
         }
         if std::time::Instant::now() >= deadline {
             let _ = std::fs::remove_file(&result_path);
+            let _ = std::fs::remove_file(format!("{result_path}.part"));
             return Err(format!(
                 "等待管理员授权超时（{} 秒）——控制台未交还",
                 TAKEOVER_ELEVATE_TIMEOUT.as_secs()
@@ -1120,6 +1138,27 @@ mod tests {
         let plan = super::plan_console_takeover(2, 2, "hs", Some(&sessions));
         assert_eq!(plan.reattach, Some(1));
         assert_eq!(plan.kick, None);
+    }
+
+    /// v0.11.1 打磨：客户端可见回执人话化——三种提权失败各有可执行的
+    /// 下一步，且原始 Windows 英文错误不进 UI（该锁只校验生成侧；
+    /// 「不进 UI」由调用点只传 elevated_err 保证）。
+    #[test]
+    fn takeover_failure_receipt_is_actionable_and_clean() {
+        // 超时（远场 UAC 情形：主机无人值守或看不到授权窗）。
+        let timeout = super::takeover_failure_receipt(
+            "等待管理员授权超时（90 秒）——控制台未交还",
+        );
+        assert!(timeout.contains("需要管理员权限") && timeout.contains("不是管理员"));
+        assert!(!timeout.contains("sessionname"), "不得出现 Windows 原始错误: {timeout}");
+        // UAC 被取消。
+        let cancelled = super::takeover_failure_receipt(
+            "管理员授权未完成（UAC 被取消或系统拒绝）",
+        );
+        assert!(cancelled.contains("授权被取消"));
+        // 兜底（提权子进程 ERR 等）：中性 + 指向日志。
+        let other = super::takeover_failure_receipt("提权子进程返回了无法识别的结论: x");
+        assert!(other.contains("未完成") && other.contains("主机日志"));
     }
 
     /// 提权子命令参数行构建/解析往返（父/子文件协议的回归锁）：

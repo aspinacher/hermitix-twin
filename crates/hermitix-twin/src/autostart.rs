@@ -333,10 +333,11 @@ pub fn elevate_apply(args_suffix: &str) -> Result<(), BootStartError> {
         )
     };
     // ShellExecuteW 返回值是 HINSTANCE；<= 32 即失败（含用户拒 UAC）。
+    // 措辞保持中性（开机自启 / 交还控制台两条链共用本函数），场景由调用方补。
     let code = ret.0 as usize;
     if code <= 32 {
         return Err(BootStartError::new(
-            "管理员授权未完成（UAC 被取消或系统拒绝）——开机自启未开启",
+            "管理员授权未完成（UAC 被取消或系统拒绝）",
         ));
     }
     Ok(())
