@@ -751,6 +751,8 @@ struct App {
     guide_retry: Button,
     /// 「知道了」：仅当前会话收起卡片（主机状态未变，画面仍会持续告警）。
     guide_dismiss: Button,
+    /// v0.13.0：引导卡「立即抓取主机画面」——单机自测入口（锁屏时点它即见效果）。
+    guide_capture: Button,
     /// 设置页「配对码轮换周期」提示行弱引用（档位切换即刷新文案；
     /// 页面未构建 = None）。
     host_pointer_hint: RefCell<Option<Label>>,
@@ -1403,6 +1405,7 @@ pub fn build(app: &Application, config: Config) {
         guide_screen: gtk4::Picture::new(),
         guide_retry: Button::with_label("返回主机列表"),
         guide_dismiss: Button::with_label("知道了"),
+        guide_capture: Button::with_label("立即抓取主机画面"),
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
         pin_rotation_hint: Label::new(None),
@@ -4493,6 +4496,7 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
     app.guide_dismiss.set_tooltip_text(Some("仅本次连接收起；主机状态未变，画面恢复后自动重出"));
     app.guide_retry.set_css_classes(&["suggested-action"]);
     app.guide_retry.set_tooltip_text(Some("结束本次连接并回到主机列表；主机恢复后重新连接"));
+        card_btns.append(&app.guide_capture);
     card_btns.append(&app.guide_dismiss);
     card_btns.append(&app.guide_retry);
     card.append(&card_btns);
@@ -4624,6 +4628,37 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
         let app = app.clone();
         let retry = app.guide_retry.clone();
         retry.connect_clicked(move |_| app.stop_session());
+    }
+    // v0.13.0：单机自测按钮——锁屏时点它即抓一张，不需要第二台机器/RDP。
+    {
+        let app = app.clone();
+        let cap = app.guide_capture.clone();
+        cap.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let tx = app.tx.borrow().clone();
+            let dir = crate::secure_desktop::shot_dir();
+            let id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let out = dir.join(format!("secure-{id}.jpg"));
+            let tx2 = tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("secure-shot-btn".into())
+                .spawn(move || {
+                    let msg = match crate::secure_desktop::capture_to_jpeg(&out) {
+                        Ok(_) => UiMessage::SecureShot(out.display().to_string()),
+                        Err(e) => UiMessage::Status(format!("抓取失败：{e}（锁屏抓取需管理员权限，请先授权）")),
+                    };
+                    if let Some(tx2) = tx2 { let _ = tx2.send_blocking(msg); }
+                });
+            // 2 秒后恢复按钮（无论成败都可再试）。
+            let b2 = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                b2.set_sensitive(true);
+                glib::ControlFlow::Break
+            });
+        });
     }
     {
         let app = app.clone();
