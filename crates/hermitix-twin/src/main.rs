@@ -54,6 +54,17 @@ fn main() -> glib::ExitCode {
     }
 
 
+    // v0.13.0：进程内安全桌面抓取探针（验证用，非 GUI）：
+    // `hermitix-twin.exe --secure-capture-probe <out-path>` → 打印结果即退出。
+    // 无窗口、无单实例、无外部进程——与 UI 按钮走同一 capture_to_jpeg。
+    if argv.get(1).map(String::as_str) == Some("--secure-capture-probe") {
+        let out = std::path::PathBuf::from(argv.get(2).map(String::as_str).unwrap_or("secure-probe.jpg"));
+        match secure_desktop::capture_to_jpeg(&out) {
+            Ok(how) => { println!("OK: {how} -> {}", out.display()); std::process::exit(0); }
+            Err(e) => { eprintln!("ERR: {e}"); std::process::exit(1); }
+        }
+    }
+
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。
     // 两层共用同一 EnvFilter；面板消费与 RUST_LOG 过滤一致的行。
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
