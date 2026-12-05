@@ -142,6 +142,10 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
+**v0.13.0 已上线（Gitee Release id 1411839，tag v0.13.0）**：单进程锁屏抓屏 + 引导卡单机自测按钮；**重要：RDP 连接中进程内抓屏抓的是当前 RDP 会话桌面，抓不到主机物理控制台锁屏**——实测证据见 `docs/研发实施/交接-锁屏抓屏会话隔离实证-v0.13.0.md`，方案 A/B/C 待用户裁决。制品：zip `dist/hermitix-twin-v0.13.0-win64-portable.zip`（26,748,301 B，sha256 `790e7628edd9cb8d4f30bbf54ed6b62c89a749f6bcba728597b34eb77b98042a`）；MSI `dist/hermitix-twin-v0.13.0-x64.msi`（21,054,240 B，sha256 `b08f2bc4f058fa49153bbc42a311b8725e9667751d5ac2582a10398cc07407a9`，ProductCode `{AD1B3EAF-E046-44F7-A97E-280228AB8811}`）。门禁：全 workspace **355 passed / 0 failed**；clippy 零告警。
+
+
+
 **v0.11.0 已上线（Gitee Release id 1410352，当前唯一在线 Release；tag v0.11.0，manifest latest=0.11.0）**：两件正事——① **「复制」显示模式**（R6 P2 收官：设置页新增档位；主机恒推主屏 + FrameMeta mirror 标记，客户端画面铺满、输入坐标映射同步切换；退出/断线还原等比显示）；② **凭证登录「交还控制台」报障修复**（根因：非管理员进程执行 tscon 恒被拒——直连失败自动提权重试，主机屏幕一次 UAC、允许后交还控制台）。附**工具链切换**：WinGet gvsbuild GTK 包损坏（幽灵目录 + GitHub 下载阻断）→ 改用 MSYS2 ucrt64 同源 GTK4 4.24.2（构建脚本已加候选链；MSI 链自动跟随）。
 
 验证：全 workspace **381 passed / 0 failed / 2 ignored**（新增 5 单测）；clippy 零告警；新代码 rustfmt 零漂移。制品：`dist/hermitix-twin-v0.11.0-win64-portable.zip`（26,518,194 字节，sha256 `70af452105fab5a5e9d35a72e0b71dcd38800f5c8b0e7aeaccdc202eb0f8570b`）+`dist/hermitix-twin-v0.11.0-x64.msi`（20,841,248 字节，sha256 `b0a937263f3964e2ae41e1d82c6383b511e8e6b6589159f5c84e27a530134eee`，per-user、可选安装位置、未签名 RK-05 待证书；ProductCode {42C8A90F-FEBA-4108-AAF4-A23E695208ED} 存证 packaging/windows/product_code.txt），zip + MSI 双附件匿名下载复核 sha 均与本地一致；manifest latest=0.11.0。按「只保留最新版制品」策略，v0.10.1 Release（id 1409788）已移除（tag 保留）。已知限制：复制模式三态与 UAC 授权链路待真人（批次 ⑳）；MSYS2 bundle 实机启动冒烟待补（缺 VC 运行时分发 DLL 与 immodules 的取舍见交接文档）。
