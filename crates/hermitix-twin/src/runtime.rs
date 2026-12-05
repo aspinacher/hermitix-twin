@@ -331,6 +331,30 @@ fn bind_port() -> u16 {
     consts::DEFAULT_PORT
 }
 
+/// 客户端输入/凭证/指令/回显通道的**对端端口**（v0.9.7 报障修复）：
+/// 0（未指定/缺省）= 回落协议默认端口；静态主机（F-DIS-003）自定义端口
+/// 原样透传。历史上这里硬编码默认端口——自定义端口主机的画面虽正常
+/// （握手走自定义端口），但键鼠/keepalive/凭证登录/重启指令全部发往无人
+/// 监听的 48010：键鼠失效、8s 后被主机存活判定拆断、登录永远等不到回执。
+pub(crate) fn session_peer_port(host_port: u16) -> u16 {
+    if host_port == 0 {
+        bind_port()
+    } else {
+        host_port
+    }
+}
+
+/// 主机监听端口（v0.9.7 报障修复）：设备宣告端口（config.port）优先——
+/// 对端（发现主机/静态主机/NAT 转发）按宣告端口连接，监听必须同口；
+/// 宣告恰为默认端口时保留测试钩子（HT_TEST_PORT）。
+pub(crate) fn host_listen_port(device_port: u16) -> u16 {
+    if device_port == 0 || device_port == consts::DEFAULT_PORT {
+        bind_port()
+    } else {
+        device_port
+    }
+}
+
 /// 客户端视频看门狗：区分“从未出首帧”和“播放中断”，避免观看页无限等待。
 /// `first_frame_grace` 为首帧宽限（常规 10s；主机桌面不可见的登录窗口放宽，
 /// 见 GUIDE_FIRST_FRAME_GRACE）——两者都有界，超限同样拆会话。
@@ -672,12 +696,16 @@ impl Runtime {
                 // 会话循环：一个主机进程服务先后多个客户端——客户端断开/超时后
                 // 回到 accept，后续客户端免重启直连（v0.2.4 修复第二客户端连不上）。
                 let result = (|| -> Result<()> {
-                    let socket = Arc::new(
-                        UdpSocket::bind(format!("0.0.0.0:{}", bind_port()))
-                            .map_err(|e| {
-                                HermitixError::Network(format!("绑定 {} 失败: {e}", bind_port()))
-                            })?,
-                    );
+                    // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
+                    // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
+                    // 自定义端口下「宣告 X 却听 48010」，对端全部连不上。
+                    // 默认端口（48010）时保留测试钩子（HT_TEST_PORT：本机 48010
+                    // 被 Sunshine 等占用时 e2e/集成测试仍可跑空闲端口）。
+                    let listen_port = host_listen_port(device.port);
+                    let socket =
+                        Arc::new(UdpSocket::bind(format!("0.0.0.0:{listen_port}")).map_err(
+                            |e| HermitixError::Network(format!("绑定 {listen_port} 失败: {e}")),
+                        )?);
                     tune_udp_buffers(socket.as_ref());
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
                     // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
@@ -971,7 +999,7 @@ let input_handle = self.input_handle.clone();
                     // accept 循环免重启接受新握手（v0.2.4 起闭环，全链已实现）。
                     // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
                     // connect_once 内部闭包作用域遮挡。host_port=0 → 协议默认端口。
-                    let port = if host_port == 0 { bind_port() } else { host_port };
+                    let port = session_peer_port(host_port);
                     let hs_target = format!("{}:{}", host, port);
                     let connect_once = |tx: &async_channel::Sender<UiMessage>| -> Result<(UdpSocket, SessionContext, HostSessionState, u8)> {
                         // 同机回环目标（同机双实例 / 集成测试 / 本机自连）不能用
@@ -1134,11 +1162,15 @@ let input_handle = self.input_handle.clone();
                                 ctx.clone(),
                                 CommandFlow::Command,
                             ));
+                        // 输入/凭证/指令/回执通道的对端地址 = 本次握手的
+                        // 真实端口（静态主机可自定义端口，F-DIS-003）——
+                        // 不得回退默认端口：那会让自定义端口主机的输入、keepalive
+                        // 与凭证登录包全部发往无人监听的端口（v0.9.7 报障：
+                        // 画面正常但键鼠失效、数秒后断、登录永远等不到回执）。
                         *input_target_for_client.lock().unwrap() =
-                            format!("{}:{}", host, bind_port());
+                            format!("{}:{}", host, port);
                         let _ = tx_recv.send_blocking(UiMessage::Status(format!(
-                            "输入回传已就绪 → {host}:{}",
-                            bind_port()
+                            "输入回传已就绪 → {host}:{port}"
                         )));
 
                         // 音频播放线程（常驻；开关由 audio_on 热门控，关闭期间写静音保时钟连续）。
@@ -3950,6 +3982,27 @@ mod tests {
         // 非采集类错误：即使宽限内也不重试。
         assert!(!capture_failure_retryable(&network, Duration::from_secs(0)));
         assert!(!capture_failure_retryable(&protocol, Duration::from_secs(0)));
+    }
+
+    /// 对端端口裁决（v0.9.7 报障的回归锁）：0 = 回落默认端口（与
+    /// bind_port 同源，测试可能被 HT_TEST_PORT 改道）；自定义端口原样
+    /// 透传——自定义端口主机的输入/凭证/keepalive 必须落在同一端口。
+    #[test]
+    fn session_peer_port_falls_back_only_on_zero() {
+        assert_eq!(session_peer_port(0), bind_port());
+        assert_eq!(session_peer_port(48011), 48011);
+        assert_eq!(session_peer_port(65535), 65535);
+        assert_ne!(session_peer_port(0), 0, "对端端口不得为 0");
+    }
+
+    /// 主机监听端口裁决（自定义端口主机曾「宣告 X 听 48010」的回归锁）：
+    /// 自定义宣告端口原样监听；恰为默认端口时落在 bind_port（测试钩子）。
+    #[test]
+    fn host_listen_port_honors_custom_announcement() {
+        assert_eq!(host_listen_port(48011), 48011);
+        assert_eq!(host_listen_port(48010), bind_port());
+        // 0（未宣告/非法）同样落默认——绝不绑临时端口让对端找不着。
+        assert_eq!(host_listen_port(0), bind_port(), "0 非合法端口，落默认钩子");
     }
 
     #[test]

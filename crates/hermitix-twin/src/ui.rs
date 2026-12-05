@@ -3253,7 +3253,11 @@ fn start_auth_report_countdown(self: &AppRef) {
                 *self.runtime.borrow_mut() = Some(runtime);
                 *self.input_handle.borrow_mut() =
                     Some(self.runtime.borrow().as_ref().unwrap().input_handle());
-                *self.input_target.borrow_mut() = format!("{}:{}", host_addr, consts::DEFAULT_PORT);
+                // 凭证/指令/输入回传的对端端口 = 本次连接的握手端口
+                // （静态主机可自定义端口；0 = 协议默认端口）——曾硬编码默认
+                // 端口导致自定义端口主机登录/输入全部不可达（v0.9.7 修复）。
+                let peer_port = crate::runtime::session_peer_port(host_port);
+                *self.input_target.borrow_mut() = format!("{host_addr}:{peer_port}");
                 // M4-D：记住本次连接的目标设备名（授权记录的 key）。
                 *self.auth_target.borrow_mut() = host_name.to_string();
             }
