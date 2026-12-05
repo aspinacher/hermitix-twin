@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// 安全桌面截图的临时目录（应用 tmp 目录下；随会话清理）。
 pub fn shot_dir() -> PathBuf {
     hermitix_core::paths::tmp_dir()
-        .unwrap_or_else(|| std::env::temp_dir())
+        .unwrap_or_else(std::env::temp_dir)
         .join("secure-shot")
 }
 
