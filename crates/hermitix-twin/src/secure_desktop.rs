@@ -1,0 +1,150 @@
+//! 安全桌面（Winlogon 登录/锁屏画面）截图（v0.12.0）。
+//!
+//! 用户裁决（Sunshine 模型）：「登录的时候先看到 Windows 的登录画面，然后在这
+//! 个界面输入用户名密码」。登录/锁屏态下控制台会话的输入桌面是 Winlogon 安全
+//! 桌面，普通权限进程既看不到也抓不到（本产品的 DXGI 采集路径在 RDP 会话里时
+//! 抓的甚至是 RDP 虚拟屏——用户报障「抓错屏幕」的根因）。
+//!
+//! 唯一可行通道：会话助手（SYSTEM /RL HIGHEST 计划任务）用 GDI 抓安全桌面：
+//! SetThreadDesktop 切入当前输入桌面（登录态即 Winlogon）→ BitBlt 屏幕 DC →
+//! GetDIBits 取帧 → JPEG 落盘，由应用经文件协议取给 UI（本次为单帧；连续帧
+//! 流化为后续增量，协议已预留 secure_shot 位）。
+//!
+//! 诚实边界：GDI 截图无法覆盖硬件叠加层（视频/全屏 DirectX 应用的画面可能
+//! 缺失），登录界面本身不受影响；DXGI 在高权限下能否跨会话抓 Winlogon 未在本机
+//! 验证——故取 GDI 这条已被广泛使用的路径。
+
+use std::path::Path;
+
+/// 抓一张当前输入桌面（登录/锁屏态即 Winlogon 安全桌面）的 JPEG。
+/// 成功返回画面尺寸文案（供回执）；失败返回可读原因。
+#[cfg(windows)]
+pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
+    use windows::Win32::Foundation::GetLastError;
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, GetThreadDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+
+    let thread = unsafe { GetCurrentThreadId() };
+    // GetThreadDesktop 返回 Result<HDESK>：拿不到原桌面就不切（避免回不去）。
+    let orig =
+        unsafe { GetThreadDesktop(thread) }.map_err(|e| format!("读取当前线程桌面失败（{e}）"))?;
+    // GENERIC_ALL（0x10000000）：读屏 + SetThreadDesktop 所需的最大权限。
+    let desk = unsafe {
+        OpenInputDesktop(
+            windows::Win32::System::StationsAndDesktops::DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x1000_0000), // GENERIC_ALL
+        )
+    }
+    .map_err(|e| format!("打开输入桌面失败（{e}）——可能不在登录/锁屏态"))?;
+    if unsafe { SetThreadDesktop(desk) }.is_err() {
+        let err = unsafe { GetLastError() };
+        unsafe {
+            let _ = CloseDesktop(desk);
+        }
+        return Err(format!("切入输入桌面失败（{err:?}）"));
+    }
+    let capture = grab_screen();
+    let _ = unsafe { SetThreadDesktop(orig) };
+    unsafe {
+        let _ = CloseDesktop(desk);
+    }
+    let (w, h, bgra) = capture?;
+    encode_jpeg(out, w, h, &bgra)?;
+    Ok(format!("安全桌面截图 {w}x{h}"))
+}
+
+/// BitBlt 当前线程桌面的整屏（32bpp BGRA）。
+#[cfg(windows)]
+fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    if w <= 0 || h <= 0 {
+        return Err("屏幕尺寸探测失败".into());
+    }
+    let screen = unsafe { GetDC(None) };
+    if screen.is_invalid() {
+        return Err("获取桌面 DC 失败".into());
+    }
+    let mem = unsafe { CreateCompatibleDC(screen) };
+    let bmp = unsafe { CreateCompatibleBitmap(screen, w, h) };
+    if mem.is_invalid() || bmp.is_invalid() {
+        unsafe {
+            let _ = DeleteObject(bmp);
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+        }
+        return Err("创建兼容 DC/位图失败".into());
+    }
+    let old = unsafe { SelectObject(mem, bmp) };
+    let blitted = unsafe { BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY) };
+    if blitted.is_err() {
+        unsafe {
+            let _ = SelectObject(mem, old);
+            let _ = DeleteObject(bmp);
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+        }
+        return Err("BitBlt 抓屏失败".into());
+    }
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let got = unsafe {
+        GetDIBits(
+            mem,
+            bmp,
+            0,
+            h as u32,
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut info,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe {
+        let _ = SelectObject(mem, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+    }
+    if got == 0 {
+        return Err("GetDIBits 读帧失败".into());
+    }
+    Ok((w, h, buf))
+}
+
+/// BGRA 转 RGB，JPEG 落盘（image crate）。
+#[cfg(windows)]
+fn encode_jpeg(out: &Path, w: i32, h: i32, bgra: &[u8]) -> Result<(), String> {
+    let mut rgb = image::RgbImage::new(w as u32, h as u32);
+    for (dst, src) in rgb.pixels_mut().zip(bgra.as_chunks::<4>().0) {
+        *dst = image::Rgb([src[2], src[1], src[0]]);
+    }
+    image::DynamicImage::ImageRgb8(rgb)
+        .save(out)
+        .map_err(|e| format!("JPEG 编码失败（{e}）"))
+}
+
+/// 非 Windows：无 Winlogon 概念，明确报不可用。
+#[cfg(not(windows))]
+pub fn capture_to_jpeg(_out: &Path) -> Result<String, String> {
+    Err("安全桌面截图仅支持 Windows".into())
+}

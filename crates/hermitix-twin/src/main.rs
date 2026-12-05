@@ -18,6 +18,8 @@ mod display;
 mod i18n;
 mod hostcmd;
 mod runtime;
+mod secure_desktop;
+mod session_helper;
 mod single_instance;
 mod theme;
 mod tray;
@@ -52,15 +54,35 @@ fn main() -> glib::ExitCode {
         ));
     }
 
-    // R3 交还控制台提权子命令（v0.11.0 报障修复）：非管理员进程执行 tscon 恒
-    // 失败（错误代码 5），父进程直连失败即按需提权——拉起本 exe 的
-    // `--takeover-console <会话号> "<结果文件>"` 子命令执行 tscon 并把结论
-    // 写进结果文件（父进程轮询回收）。干完活即退出，绝不建窗/不触发单实例。
-    // 结果文件路径由父进程生成并经此传入（父/子不得各自用 pid 推路径）。
-    if let Some((session, result_path)) =
-        winsession::parse_takeover_args(argv.get(1..).unwrap_or(&[]))
-    {
-        std::process::exit(winsession::run_takeover_command(session, &result_path));
+    // 会话助手两个子命令（v0.12.0 向日葵/Sunshine 模型）：
+    // `--install-session-helper`：注册 SYSTEM 计划任务（**全程唯一一次 UAC**
+    // 就在拉起本子命令这一步），写完即退；`--session-helper`：常驻循环
+    // （计划任务开机触发），零窗口、零单实例，直到进程被杀。
+    match argv.get(1).map(String::as_str) {
+        Some(session_helper::ARG_INSTALL) => {
+            let detail = if cfg!(windows) {
+                session_helper::register_helper()
+            } else {
+                Err("会话助手仅支持 Windows".into())
+            };
+            match detail {
+                Ok(how) => {
+                    println!("{how}");
+                    std::process::exit(0);
+                }
+                Err(why) => {
+                    eprintln!("会话助手注册失败：{why}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Some(session_helper::ARG_RUN) => {
+            #[cfg(windows)]
+            session_helper::run_helper();
+            #[cfg(not(windows))]
+            std::process::exit(61);
+        }
+        _ => {}
     }
 
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。

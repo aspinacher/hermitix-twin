@@ -43,10 +43,7 @@ use gtk4::{
     StackTransitionType, Switch, TextView, Window, gio, glib,
     style_context_add_provider_for_display, PolicyType,
 };
-use hermitix_core::{
-    Config, DeviceInfo, DisplayMode, DisplayReport, HostCommand, HostCommandOutcome,
-    HostCredential, LoginOutcome, LoginReport, ModState, Mods, ThemeChoice, consts,
-};
+use hermitix_core::{Config, DeviceInfo, DisplayMode, DisplayReport, HostCommand, HostCommandOutcome, ModState, Mods, ThemeChoice, consts};
 use hermitix_crypto::random_pin6;
 use hermitix_discovery::{Advertiser, Discoverer, local_ip};
 use hermitix_session::{HostSessionState, TrustLevel, TrustStore, ACK_INPUT_CAP_FLAG_NO_WIN};
@@ -747,20 +744,13 @@ struct App {
     guide_reason: Label,
     /// 恢复步骤（guide_content 纯函数产物）。
     guide_steps: Label,
+    /// v0.12.0：引导卡内的主机画面（安全桌面截图；向日葵/Sunshine 式「先看到
+    /// 锁屏/登录画面」）。无截图时不显示。
+    guide_screen: gtk4::Picture,
     /// 「返回主机列表」：结束本次连接回主机库，恢复后重连。
     guide_retry: Button,
     /// 「知道了」：仅当前会话收起卡片（主机状态未变，画面仍会持续告警）。
     guide_dismiss: Button,
-
-    // ---- M4-C 凭证登录表单（v0.3.6：引导卡内输入主机账号口令 → 主机校验）----
-    /// 主机账号（Entry；Moonlight 式凭证登录的用户名）。
-    guide_login_user: Entry,
-    /// 主机口令（Entry；不回显、仅经加密通道发送，不落客户端盘）。
-    guide_login_pass: Entry,
-    /// 「发送凭证登录」：账号+口令均非空才可用。
-    guide_login_btn: Button,
-    /// 表单状态行：默认说明 + 校验结果回执（LoginReport.detail）。
-    guide_login_status: Label,
     /// 设置页「配对码轮换周期」提示行弱引用（档位切换即刷新文案；
     /// 页面未构建 = None）。
     host_pointer_hint: RefCell<Option<Label>>,
@@ -773,26 +763,6 @@ struct App {
     mirror_hint: Label,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
-    /// 密码可见切换按钮：「显示/隐藏」在 guide_login_pass 明文之间切换。
-    guide_login_peek: Button,
-    /// 「记住密码」勾选框：勾选后凭证**仅存进程内存**（用于断开重连后一键重发），
-    /// 不写配置、不落盘；断开连接即丢弃（安全约束：禁止明文持久化）。
-    guide_login_remember: CheckButton,
-    /// 「用上次口令重试」按钮：auth_remembered 有值且账号仍匹配时可用。
-    guide_login_resend: Button,
-    /// M4-D：本次连接内已消耗的登录尝试次数（发送即计数；断开复位）。
-    auth_attempts: Cell<u32>,
-    /// M4-D：登录锁定截止时刻（连续失败 AUTH_MAX_ATTEMPTS 次后锁定）。
-    auth_locked_until: RefCell<Option<std::time::Instant>>,
-    /// M4-D：勾选「记住密码」后暂存的凭证——**仅进程内存**，禁止落盘/写日志。
-    auth_remembered: RefCell<Option<HostCredential>>,
-    /// M4-D：本次连接的目标设备名（授权记录 key；连接建立时写入）。
-    auth_target: RefCell<String>,
-    /// M4-D：最近一次提交登录的账号（授权记录与「重试」按钮的匹配依据）。
-    auth_last_user: RefCell<String>,
-    /// v0.7.1 远程登录卡死修复：凭证回执等待截止时刻（Some = 有在途登录）。
-    /// 倒计时定时器每秒刷新状态行；回执到达/断开复位即清零（定时器自行退出）。
-    auth_wait_until: RefCell<Option<std::time::Instant>>,
 
     // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
     header_status: Label,
@@ -1168,42 +1138,6 @@ const LOG_AREA_EXTRA_PX: i32 = 48;
 /// 设备、无法重新连接」的根因。见 Discoverer::requery。
 const REQUERY_EVERY_POLLS: u32 = 5;
 
-/// M4-D 登录认证安全约束：连续失败次数上限（达到后锁定 AUTH_LOCK_SECS 秒）。
-const AUTH_MAX_ATTEMPTS: u32 = 3;
-/// M4-D 登录锁定时长（秒）：冷却期内拒绝再次发送凭证（防在线爆破）。
-const AUTH_LOCK_SECS: u64 = 30;
-/// v0.7.1 远程登录卡死修复：凭证回执等待上限（秒）——主机 LogonUserW +
-/// tscon 可耗时数秒，超过该时长未回执即提示用户可重发（防止引导卡状态行
-/// 永远停在「正在主机本地校验…」，用户无从判断是卡死还是慢）。
-const AUTH_REPORT_TIMEOUT_SECS: u64 = 30;
-
-/// 登录锁定剩余秒数（未锁定返回 None）。纯函数，便于单测。
-fn auth_lock_remaining_secs(
-    locked_until: Option<std::time::Instant>,
-    now: std::time::Instant,
-) -> Option<u64> {
-    locked_until.and_then(|until| {
-        if until > now {
-            Some((until - now).as_secs() + 1)
-        } else {
-            None
-        }
-    })
-}
-
-/// 一次失败后的状态行文案：剩余次数用尽即预告锁定。纯函数，便于单测。
-fn auth_fail_text(attempts: u32) -> String {
-    let left = AUTH_MAX_ATTEMPTS.saturating_sub(attempts);
-    if left == 0 {
-        format!(
-            "连续 {AUTH_MAX_ATTEMPTS} 次失败，登录已锁定 {AUTH_LOCK_SECS} 秒——冷却结束后可重试。"
-        )
-    } else {
-        format!(
-            "用户名或密码不正确（还可尝试 {left} 次）；连续失败 {AUTH_MAX_ATTEMPTS} 次将锁定 {AUTH_LOCK_SECS} 秒。"
-        )
-    }
-}
 
 /// M4-E：下拉选中标签 → 显示模式（纯函数，单测覆盖四种模式往返）。
 fn display_mode_by_label(label: &str) -> Option<DisplayMode> {
@@ -1466,26 +1400,14 @@ pub fn build(app: &Application, config: Config) {
         guide_title: Label::new(None),
         guide_reason: Label::new(None),
         guide_steps: Label::new(None),
+        guide_screen: gtk4::Picture::new(),
         guide_retry: Button::with_label("返回主机列表"),
         guide_dismiss: Button::with_label("知道了"),
-        guide_login_user: Entry::new(),
-        guide_login_pass: Entry::new(),
-        guide_login_btn: Button::with_label("发送凭证登录"),
-        guide_login_status: Label::new(None),
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
         pin_rotation_hint: Label::new(None),
         mirror_fill: std::cell::Cell::new(false),
         mirror_hint: Label::new(None),
-        guide_login_peek: Button::with_label("显示"),
-        guide_login_remember: CheckButton::with_label("记住密码"),
-        guide_login_resend: Button::with_label("用上次口令重试"),
-        auth_attempts: Cell::new(0),
-        auth_locked_until: RefCell::new(None),
-        auth_remembered: RefCell::new(None),
-        auth_target: RefCell::new(String::new()),
-        auth_last_user: RefCell::new(String::new()),
-        auth_wait_until: RefCell::new(None),
 
         header_status: Label::new(None),
         host_stats: Label::new(None),
@@ -1605,16 +1527,6 @@ pub fn build(app: &Application, config: Config) {
         app.tr_text(move || b.set_label(&tr!("btn.back_hosts")));
         let b = app.guide_dismiss.clone();
         app.tr_text(move || b.set_label(&tr!("btn.got_it")));
-        let b = app.guide_login_btn.clone();
-        app.tr_text(move || b.set_label(&tr!("btn.send_login")));
-        // peek 按钮：初始「显示」，点击后由回调在 显示/隐藏 间切换
-        // （回调内同样走词条表——语言切换后新点击的标签跟随当前语言）。
-        let b = app.guide_login_peek.clone();
-        app.tr_text(move || b.set_label(&tr!("btn.show")));
-        let b = app.guide_login_resend.clone();
-        app.tr_text(move || b.set_label(&tr!("btn.retry_last")));
-        let c = app.guide_login_remember.clone();
-        app.tr_text(move || c.set_label(Some(&tr!("chk.remember"))));
         let c = app.client_audio.clone();
         app.tr_text(move || c.set_label(Some(&tr!("chk.play_audio"))));
     }
@@ -2419,12 +2331,28 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         self.guide_steps.set_text(steps);
         self.guide_card.set_visible(true);
         *self.guide_state.borrow_mut() = Some(state);
-        // M4-D：已授权设备预填主机账号（授权记录只含账号；口令绝不预填，
-        // 必须用户主动输入或点「用上次口令重试」发送）。
-        let device = self.auth_target.borrow().clone();
-        if self.guide_login_user.text().trim().is_empty() {
-            if let Some(user) = self.config.borrow().trusted_user_for(&device) {
-                self.guide_login_user.set_text(user);
+        // v0.12.0：桌面不可见时拉一张安全桌面截图（助手在线才拉；不在线
+        // 由引导步骤文字说明，不阻断）。
+        if matches!(
+            state,
+            HostSessionState::RdpRemote | HostSessionState::SecureDesktop
+        ) {
+            // 经既有消息泵回流（tx = runtime→UI 无界队列；与帧合并同一入口），
+            // 避免在 &self 上直接调 AppRef 方法（E0599 教训）。
+            let tx = self.tx.borrow().clone();
+            if let Some(tx) = tx {
+                let _ = std::thread::Builder::new()
+                    .name("secure-shot".into())
+                    .spawn(move || {
+                        let msg = match crate::session_helper::request_secure_shot() {
+                            Ok(p) => UiMessage::SecureShot(p.display().to_string()),
+                            Err(e) => UiMessage::Status(format!(
+                                "获取主机画面失败：{}",
+                                crate::session_helper::helper_failure_receipt(&e)
+                            )),
+                        };
+                        let _ = tx.send_blocking(msg);
+                    });
             }
         }
         logsink::push_ui(
@@ -2439,203 +2367,6 @@ fn set_log_area_visible(self: &AppRef, visible: bool) {
         *self.guide_state.borrow_mut() = None;
     }
 
-    /// M4-C：引导卡「发送凭证登录」——把主机账号口令经加密通道发往主机校验。
-    /// 口令只在 UI 输入与会话发送链路上存在：发送后立即清空输入框，
-    /// 不写配置、不进日志（日志只留账号）。
-    /// v0.7.1 远程登录卡死修复：发送成功即启动回执倒计时——主机校验
-    /// （LogonUserW + tscon）可耗时数秒，超过 AUTH_REPORT_TIMEOUT_SECS
-    /// 未回执时提示可重发，避免状态行永远停在「正在校验…」无从判断。
-    fn send_credential_login(self: &AppRef) {
-        // 锁定中：直接拒绝发送（状态行给剩余秒数；倒计时定时器负责恢复）。
-        let now = std::time::Instant::now();
-        if let Some(left) = auth_lock_remaining_secs(*self.auth_locked_until.borrow(), now) {
-            self.guide_login_status.set_text(&format!(
-                "连续失败次数已达上限，登录已锁定——请 {left} 秒后重试。"
-            ));
-            return;
-        }
-        let user = self.guide_login_user.text().trim().to_string();
-        let password = self.guide_login_pass.text().to_string();
-        if user.is_empty() || password.is_empty() {
-            self.guide_login_status.set_text("请填写主机账号与口令后再发送。");
-            return;
-        }
-        let cred = HostCredential {
-            user: user.clone(),
-            password,
-        };
-        let target = self.input_target.borrow().clone();
-        let result = match self.runtime.borrow().as_ref() {
-            Some(rt) => rt.send_credential(&cred, &target),
-            None => Err(hermitix_core::HermitixError::Protocol(
-                "会话未建立，凭证通道不可用——请先连接主机".into(),
-            )),
-        };
-        match result {
-            Ok(()) => {
-                // 发送成功 = 消耗一次尝试机会（防在线爆破：主机回执前即计数）。
-                let attempts = self.auth_attempts.get() + 1;
-                self.auth_attempts.set(attempts);
-                *self.auth_last_user.borrow_mut() = user.clone();
-                // 「记住密码」仅进程内存：勾选才暂存，供断开重连后一键重发；
-                // 不写配置、不落盘、不进日志。
-                if self.guide_login_remember.is_active() {
-                    *self.auth_remembered.borrow_mut() = Some(cred);
-                } else {
-                    *self.auth_remembered.borrow_mut() = None;
-                }
-                self.guide_login_resend
-                    .set_sensitive(self.auth_remembered.borrow().is_some());
-                // 口令不滞留界面：发完即清（主机侧只在校验调用栈内使用）。
-                self.guide_login_pass.set_text("");
-                // v0.7.1：回执等待倒计时（每秒刷新状态行；回执到达即停）。
-                self.start_auth_report_countdown();
-                self.guide_login_status.set_text(&format!(
-                    "凭证已加密发出，正在主机本地校验…（第 {attempts}/{AUTH_MAX_ATTEMPTS} 次尝试）"
-                ));
-                logsink::push_ui(
-                    LogLevel::Info,
-                    &format!("凭证登录请求已发送（主机账号 {user}；口令不记录）"),
-                );
-            }
-            Err(e) => {
-                // 未送达 = 主机未校验，不消耗尝试次数。
-                self.guide_login_status
-                    .set_text(&format!("发送失败：{e}——请确认连接仍在观看页。"));
-            }
-        }
-    }
-
-    /// v0.7.1 远程登录卡死修复：凭证回执等待倒计时（每秒刷新状态行）。
-/// 回执到达（`on_login_report` 清零 `auth_wait_until`）、断开复位
-/// （`reset_auth_flow`）或新的发送都会让本定时器在下一次 tick 自行退出，
-/// 不覆盖回执/错误等后续状态行文案。
-fn start_auth_report_countdown(self: &AppRef) {
-    *self.auth_wait_until.borrow_mut() = Some(
-        std::time::Instant::now() + std::time::Duration::from_secs(AUTH_REPORT_TIMEOUT_SECS),
-    );
-    let app = self.clone();
-    glib::timeout_add_local(Duration::from_secs(1), move || match *app.auth_wait_until.borrow() {
-        Some(until) => {
-            let now = std::time::Instant::now();
-            if until > now {
-                let left = (until - now).as_secs() + 1;
-                app.guide_login_status.set_text(&format!(
-                    "凭证已加密发出，正在主机本地校验…（约 {left} 秒后仍未回执可重发）"
-                ));
-                glib::ControlFlow::Continue
-            } else {
-                *app.auth_wait_until.borrow_mut() = None;
-                app.guide_login_status.set_text(&format!(
-                    "主机 {AUTH_REPORT_TIMEOUT_SECS} 秒未回执——可能主机正忙、或主机屏幕正在等待「用户账户控制」授权（交还控制台需管理员权限，请到主机前点允许）；\
-                     也可打开主机「设置 → 显示日志区域」看是否有「收到凭证登录请求」；\
-                     可点「用上次口令重试」重发（需勾选过记住密码），或「返回主机列表」后重连。"
-                ));
-                app.guide_login_btn.set_sensitive(true);
-                glib::ControlFlow::Break
-            }
-        }
-        None => glib::ControlFlow::Break,
-    });
-}
-
-/// M4-D：进入登录锁定（连续失败上限），启动每秒倒计时。
-    fn lock_auth_flow(self: &AppRef) {
-        *self.auth_locked_until.borrow_mut() =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(AUTH_LOCK_SECS));
-        self.guide_login_btn.set_sensitive(false);
-        // 每秒刷新一次状态行；锁定期满后定时器自行退出（返回 Break）。
-        let app = self.clone();
-        glib::timeout_add_local(Duration::from_secs(1), move || {
-            let left = auth_lock_remaining_secs(
-                *app.auth_locked_until.borrow(),
-                std::time::Instant::now(),
-            );
-            match left {
-                Some(l) => app.guide_login_status.set_text(&format!(
-                    "登录已锁定——请 {l} 秒后重试（连续失败 {AUTH_MAX_ATTEMPTS} 次后的安全冷却）。"
-                )),
-                None => {
-                    *app.auth_locked_until.borrow_mut() = None;
-                    app.auth_attempts.set(0);
-                    app.guide_login_status
-                        .set_text("冷却结束，可重新发送凭证登录。");
-                    app.guide_login_btn.set_sensitive(true);
-                    return glib::ControlFlow::Break;
-                }
-            }
-            glib::ControlFlow::Continue
-        });
-    }
-
-    /// M4-D：凭证校验回执落位（重试计数 / 锁定 / 授权记录）。
-    fn on_login_report(self: &AppRef, report: &LoginReport) {
-        // v0.7.1：回执到达即停等待倒计时（定时器下次 tick 见 None 自行退出）。
-        *self.auth_wait_until.borrow_mut() = None;
-        match report.outcome {
-            LoginOutcome::Accepted => {
-                // 验证成功：清零重试状态，记录授权状态（仅设备+账号+时间）。
-                self.auth_attempts.set(0);
-                *self.auth_locked_until.borrow_mut() = None;
-                let device = self.auth_target.borrow().clone();
-                let user = self.auth_last_user.borrow().clone();
-                if !device.is_empty() && !user.is_empty() {
-                    self.config
-                        .borrow_mut()
-                        .record_trusted_auth(&device, &user, updater::unix_now());
-                    if let Err(e) = self.config.borrow().save() {
-                        logsink::push_ui(
-                            LogLevel::Warn,
-                            &format!("授权记录写入失败（不影响连接）：{e}"),
-                        );
-                    }
-                }
-                self.guide_login_btn.set_sensitive(true);
-                self.guide_login_status.set_text(&format!(
-                    "{}：{}——授权状态已记录（设备与账号，不含口令）。",
-                    report.outcome.label(),
-                    report.detail
-                ));
-            }
-            LoginOutcome::WrongCredential => {
-                let attempts = self.auth_attempts.get();
-                if attempts >= AUTH_MAX_ATTEMPTS {
-                    Self::lock_auth_flow(self);
-                    self.guide_login_status
-                        .set_text(&format!("{}：{}", report.outcome.label(), auth_fail_text(attempts)));
-                } else {
-                    self.guide_login_status.set_text(&format!(
-                        "{}：{}",
-                        report.outcome.label(),
-                        auth_fail_text(attempts)
-                    ));
-                }
-            }
-            LoginOutcome::Unsupported => {
-                // 主机无法执行（非 Windows/无权限等）：不算口令错误，退还尝试次数。
-                let refunded = self.auth_attempts.get().saturating_sub(1);
-                self.auth_attempts.set(refunded);
-                self.guide_login_status.set_text(&format!(
-                    "{}：{}（不计入失败次数）",
-                    report.outcome.label(),
-                    report.detail
-                ));
-            }
-        }
-    }
-
-    /// M4-D：重置本次连接的登录认证状态（断开/换目标时调用）。
-    fn reset_auth_flow(&self) {
-        self.auth_attempts.set(0);
-        *self.auth_locked_until.borrow_mut() = None;
-        // v0.7.1：断开即停回执等待倒计时（定时器下次 tick 见 None 自行退出）。
-        *self.auth_wait_until.borrow_mut() = None;
-        // 安全约束：断开即丢弃内存中的暂存口令。
-        *self.auth_remembered.borrow_mut() = None;
-        *self.auth_last_user.borrow_mut() = String::new();
-        self.guide_login_btn.set_sensitive(false);
-        self.guide_login_resend.set_sensitive(false);
-    }
 
     /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：
     /// 模式记录为全屏但窗口已不在全屏 → 回落到常规（chrome 一并还原）。
@@ -3064,13 +2795,6 @@ fn start_auth_report_countdown(self: &AppRef) {
         self.hide_guide_card();
         // v0.4.0：配对码自动轮换锚点复位——下轮共享从新码起算，绝不复用旧码。
         self.pin_refresh_anchor.set(None);
-        // M4-C：凭证表单复位——口令久留界面是负担，断开即清空。
-        self.guide_login_user.set_text("");
-        self.guide_login_pass.set_text("");
-        self.guide_login_status
-            .set_text("口令经加密通道直达主机校验，不写入本机磁盘。");
-        // M4-D：重置登录认证状态（重试计数/锁定/暂存口令/授权匹配）。
-        self.reset_auth_flow();
         // M4-E：显示模式区复位（断开后下拉禁用、状态行清空）。
         self.display_current.set(None);
         self.watch_display_combo.set_sensitive(false);
@@ -3349,8 +3073,6 @@ fn start_auth_report_countdown(self: &AppRef) {
                 // 端口导致自定义端口主机登录/输入全部不可达（v0.9.7 修复）。
                 let peer_port = crate::runtime::session_peer_port(host_port);
                 *self.input_target.borrow_mut() = format!("{host_addr}:{peer_port}");
-                // M4-D：记住本次连接的目标设备名（授权记录的 key）。
-                *self.auth_target.borrow_mut() = host_name.to_string();
             }
             Err(e) => {
                 let (kind, msg) = classify_failure_public(&e);
@@ -3709,37 +3431,14 @@ fn spawn_update_thread(&self) {
                     },
                 );
             }
-            UiMessage::LoginReport(report) => {
-                // M4-C/D：主机凭证校验结论（回执经 av_key 加密通道回传）。
-                // 观看页：落到引导卡状态行（卡片被收起时按原状态重弹——结果必须可见）；
-                // 主机页：仅留痕（凭证流程发生在客户端引导卡内）。
-                logsink::push_ui(
-                    match report.outcome {
-                        LoginOutcome::Accepted => LogLevel::Info,
-                        LoginOutcome::WrongCredential | LoginOutcome::Unsupported => LogLevel::Warn,
-                    },
-                    &format!("凭证登录结果：{} — {}", report.outcome.label(), report.detail),
-                );
-                // 回执可见性不依赖页判（v0.9.4 报障「没有看到明确的回执显示」
-                // 的收尾）：卡片随 HostState 引导出现后，页面可能已因断线回落，
-                // 旧实现只把结果写进日志 = 用户侧什么都看不到。只要有本次连接的
-                // 引导上下文（guide_state 在），就重弹卡片把结果摆到人眼前。
-                if let Some(state) = *self.guide_state.borrow() {
-                    if !self.guide_card.is_visible() {
-                        self.show_guide_card(state);
-                    }
+            UiMessage::SecureShot(path) => {
+                // v0.12.0：会话助手抓到的安全桌面截图 → 引导卡展示。
+                let file = gio::File::for_path(&path);
+                if file.query_exists(None::<&gio::Cancellable>) {
+                    self.guide_screen.set_file(Some(&file));
+                    self.guide_screen.set_visible(true);
+                    logsink::push_ui(LogLevel::Info, "已获取主机当前画面（锁屏/登录界面）");
                 }
-                // 观看页：结果同步到观看页统计行（卡片被「知道了」收走后仍有
-                // 一个显眼落点）；主机页仅日志留痕（凭证流程在客户端引导卡内）。
-                if self.page.get() == PAGE_WATCH {
-                    self.watch_stats.set_text(&format!(
-                        "凭证登录{}：{}",
-                        report.outcome.label(),
-                        report.detail
-                    ));
-                }
-                // M4-D：重试计数/锁定/授权记录统一走这里（纯状态机 + UI 落位）。
-                self.on_login_report(&report);
             }
             UiMessage::HostCommandReport(report) => {
                 // R3 一键重启回执（Host 受理后回传 / 主机侧自身留痕）：
@@ -4759,56 +4458,15 @@ fn build_watch_page(app: &AppRef) -> Box {
     app.guide_steps.set_max_width_chars(52);
 app.guide_steps.set_css_classes(&["guide-steps"]);
 card.append(&app.guide_steps);
-// M4-C 凭证登录表单（v0.3.6）：知道主机账号口令时，经加密通道送往主机校验，
-// 校验通过后主机自动尝试把会话交还控制台——不落客户端盘、不进日志。
-let login_box = Box::new(Orientation::Vertical, 8);
-login_box.set_margin_top(6);
-// v0.7.1 登录页布局：账号与口令从「单行并排」改为常见上下堆叠——
-// 第一行主机账号（满宽），第二行口令 + 可见性切换 + 发送按钮。
-// 间距/控件/圆角令牌不变，视觉语言与其余表单一致。
-let login_user_row = Box::new(Orientation::Horizontal, 8);
-let login_pass_row = Box::new(Orientation::Horizontal, 8);
-app.guide_login_user.set_placeholder_text(Some(r"主机账号（.\用户名 或 主机名\用户）"));
-app.guide_login_user.set_hexpand(true);
-app.guide_login_user.set_tooltip_text(Some("主机本地账号；支持 .\\用户 / 主机\\用户 / user@domain"));
-app.guide_login_pass.set_placeholder_text(Some("主机口令"));
-app.guide_login_pass.set_visibility(false);
-app.guide_login_pass.set_hexpand(true);
-app.guide_login_pass
-    .set_tooltip_text(Some("口令不回显、不写盘，仅经 AEAD 加密通道发往主机校验"));
-app.guide_login_peek.set_css_classes(&["flat"]);
-app.guide_login_peek
-    .set_tooltip_text(Some("临时显示/隐藏口令输入（仅界面层，不影响加密传输）"));
-app.guide_login_btn.set_sensitive(false);
-app.guide_login_btn
-    .set_tooltip_text(Some("主机校验口令（LogonUserW）通过后，自动尝试 tscon 回控制台"));
-login_user_row.append(&app.guide_login_user);
-login_pass_row.append(&app.guide_login_pass);
-login_pass_row.append(&app.guide_login_peek);
-login_pass_row.append(&app.guide_login_btn);
-login_box.append(&login_user_row);
-login_box.append(&login_pass_row);
-let login_opts = Box::new(Orientation::Horizontal, 8);
-app.guide_login_remember.set_tooltip_text(Some(
-    "勾选后口令仅保存在本次运行内存中（断开即丢弃，不写入磁盘）；重连后可用「用上次口令重试」一键重发",
-));
-app.guide_login_resend
-    .set_tooltip_text(Some("用本次运行内暂存的上次口令重试（不重新输入）"));
-app.guide_login_resend.set_sensitive(false);
-app.guide_login_resend.set_css_classes(&["flat"]);
-login_opts.append(&app.guide_login_remember);
-login_opts.append(&app.guide_login_resend);
-login_box.append(&login_opts);
-app.guide_login_status.set_xalign(0.0);
-app.guide_login_status.set_wrap(true);
-app.guide_login_status.set_max_width_chars(52);
-app.guide_login_status.set_css_classes(&["guide-steps"]);
-app.guide_login_status
-    .set_text(&format!(
-        "口令经加密通道直达主机校验，不写入本机磁盘。连续失败 {AUTH_MAX_ATTEMPTS} 次将锁定 {AUTH_LOCK_SECS} 秒。"
-    ));
-login_box.append(&app.guide_login_status);
-card.append(&login_box);
+// v0.12.0：主机画面（锁屏/登录界面截图，来自会话助手）——
+// 凭证登录移除后的替代展示：用户先看到主机本机当前画面。
+app.guide_screen.set_can_shrink(true);
+app.guide_screen.set_halign(Align::Center);
+app.guide_screen.set_visible(false);
+card.append(&app.guide_screen);
+// v0.12.0：凭证登录表单已整体移除（用户裁决）。RDP 占用/登录界面场景改为
+// 「看到主机本机锁屏画面」——由会话助手（SYSTEM）抓安全桌面，经 UiMessage
+// 送到 guide_screen（Picture 控件）展示；引导卡只留原因/步骤/按钮。
 let card_btns = Box::new(Orientation::Horizontal, 8);
     card_btns.set_halign(Align::End);
     app.guide_dismiss.set_css_classes(&["flat"]);
@@ -4947,88 +4605,6 @@ let card_btns = Box::new(Orientation::Horizontal, 8);
         let retry = app.guide_retry.clone();
         retry.connect_clicked(move |_| app.stop_session());
     }
-    // M4-C 凭证登录：点击发送 / 口令框回车发送 / 两个输入框联动按钮可用性。
-    {
-        let app = app.clone();
-        let login_btn = app.guide_login_btn.clone();
-        login_btn.connect_clicked(move |_| app.send_credential_login());
-    }
-    {
-        let app = app.clone();
-        let pass = app.guide_login_pass.clone();
-        pass.connect_activate(move |_| app.send_credential_login());
-    }
-    {
-        let user = app.guide_login_user.clone();
-        let pass = app.guide_login_pass.clone();
-        let btn = app.guide_login_btn.clone();
-        let sync = move || {
-            let ready = !user.text().trim().is_empty() && !pass.text().is_empty();
-            btn.set_sensitive(ready);
-        };
-        {
-            let sync = sync.clone();
-            app.guide_login_user.connect_changed(move |_| sync());
-        }
-        app.guide_login_pass.connect_changed(move |_| sync());
-    }
-    // M4-D：密码可见切换（界面层临时显示；不改动加密传输语义）。
-    {
-        let app = app.clone();
-        let peek = app.guide_login_peek.clone();
-        let pass = app.guide_login_pass.clone();
-        peek.connect_clicked(move |b| {
-            let show = !gtk4::prelude::WidgetExt::is_visible(&pass);
-            pass.set_visibility(show);
-            let peek_label = if show { tr!("btn.hide") } else { tr!("btn.show") };
-            b.set_label(&peek_label);
-        });
-    }
-    // M4-D：「用上次口令重发」——仅进程内存暂存（勾选过记住密码）；
-    // 账号与暂存不一致时要求先在账号框改回原账号（避免发错账号锁死次数）。
-    {
-        let app = app.clone();
-        let resend = app.guide_login_resend.clone();
-        resend.connect_clicked(move |_| {
-            let remembered = app.auth_remembered.borrow().clone();
-            let current = app.guide_login_user.text().trim().to_string();
-            match remembered {
-                Some(cred) => {
-                    if cred.user != current {
-                        app.guide_login_status.set_text(&format!(
-                            "与上次登录的账号不一致（上次登录：{}）——请改回该账号后再重试。",
-                            cred.user
-                        ));
-                        return;
-                    }
-                    // 口令已在内存：直接走发送链路（ar 上不再回显明文）。
-                    let target = app.input_target.borrow().clone();
-                    match app.runtime.borrow().as_ref() {
-                        Some(rt) => match rt.send_credential(&cred, &target) {
-                            Ok(()) => {
-                                let attempts = app.auth_attempts.get() + 1;
-                                app.auth_attempts.set(attempts);
-                                // v0.7.1：重发同样进入回执等待倒计时。
-                                app.start_auth_report_countdown();
-                                app.guide_login_status.set_text(&format!(
-                                    "已用上次口令重发（第 {attempts}/{AUTH_MAX_ATTEMPTS} 次尝试）…"
-                                ));
-                            }
-                            Err(e) => app.guide_login_status.set_text(&format!(
-                                "发送失败：{e}——请确认连接仍在观看页。"
-                            )),
-                        },
-                        None => app
-                            .guide_login_status
-                            .set_text("会话未建立，凭证通道不可用——请先连接主机。"),
-                    }
-                }
-                None => app
-                    .guide_login_status
-                    .set_text("本次运行没有暂存口令——请手动输入后发送。"),
-            }
-        });
-    }
     {
         let app = app.clone();
         let vol = app.volume_scale.clone();
@@ -5086,16 +4662,16 @@ pub fn guide_content(state: HostSessionState) -> (&'static str, &'static str, &'
         HostSessionState::RdpRemote => (
             "主机桌面当前不可用",
             HostSessionState::RdpRemote.reason(),
-            "1. 让主机方把远控窗口恢复显示（勿最小化），或直接断开 RDP；\n\
-             2. 知道主机账号口令？在下方填写「发送凭证登录」——主机校验通过后会**把占用控制台的远程会话注销（踢出登录状态）**，并把主机本机桌面接回控制台；权限不足时至少断开该远程会话；\n\
+            "1. 上方画面即主机本机当前锁屏/占用画面（由会话助手抓取，需首次运行时的一次管理员授权）；\n\
+             2. 让主机方把远控窗口恢复显示（勿最小化），或直接断开 RDP；\n\
              3. 主机无人值守时：也可在主控端按 Ctrl+Alt+End →「注销」回到主机本地桌面；\n\
              4. 主机桌面恢复后，点「返回主机列表」重新连接即可续看。",
         ),
         HostSessionState::SecureDesktop => (
             "主机桌面当前不可用",
             HostSessionState::SecureDesktop.reason(),
-            "1. 知道主机账号口令？在下方填写「发送凭证登录」——主机校验通过后会**注销占用控制台的远程会话（踢出登录状态）**，并把主机本机桌面接回控制台（主机停在登录界面时尤其有效）；\n\
-             2. 若主机是真锁屏（没有任何可接回的会话）：请让主机方在本机输入口令解除锁屏——登录界面上桌面不输出真实内容，且 Windows 禁止代为向安全桌面注入输入；\n\
+            "1. 上方画面即主机 Windows 登录/锁屏界面（安全桌面抓取，需首次运行时的一次管理员授权）——先看到画面，再决定下一步；\n\
+             2. 若主机是真锁屏（没有任何可接回的会话）：请让主机方在本机输入口令解除锁屏；\n\
              3. 若主机正在弹 UAC：安全桌面在确认后数秒自动消失，稍候画面即恢复；\n\
              4. 恢复后点「返回主机列表」重新连接；仍异常可让对方在「设置」页运行「诊断」自检。",
         ),
@@ -8751,29 +8327,8 @@ mod tests {
         assert!(rdp_steps.contains("RDP"));
         let (_, _, lock_steps) = guide_content(hermitix_session::HostSessionState::SecureDesktop);
         assert!(lock_steps.contains("登录"));
-        // M4-C（v0.3.6）：RDP/锁屏两态须提示引导卡内的凭证登录入口——
-        // 「知道主机账号口令即可让主机校验并自动恢复」是凭证登录的可发现性保证。
-        assert!(
-            rdp_steps.contains("发送凭证登录"),
-            "RDP 步骤未提示凭证登录：{rdp_steps}"
-        );
-        assert!(
-            lock_steps.contains("发送凭证登录"),
-            "锁屏步骤未提示凭证登录：{lock_steps}"
-        );
     }
 
-    /// M4-D 登录认证：3 次失败后状态行预告锁定，口令错误文案给出剩余次数。
-    #[test]
-    fn auth_fail_text_counts_down_and_locks() {
-        let first = auth_fail_text(1);
-        assert!(first.contains("还可尝试 2 次"), "应给出剩余次数：{first}");
-        assert!(first.contains("用户名或密码不正确"));
-        // 第 3 次失败：文案切换为「已锁定」语义。
-        let locked = auth_fail_text(AUTH_MAX_ATTEMPTS);
-        assert!(locked.contains("已锁定"), "用尽后应预告锁定：{locked}");
-        assert!(locked.contains(&format!("{AUTH_LOCK_SECS} 秒")));
-    }
 
     /// 鼠标漂移修复：控件坐标→帧归一化坐标须按 GtkPicture CONTAIN letterbox
     /// 语义（scale=min(cw/fw,ch/fh) 居中留边），边界 clamp 到 [0,1]。
@@ -8880,23 +8435,6 @@ mod tests {
         assert!(pin_hint_text(0).contains("刷新配对码"));
     }
 
-    #[test]
-    fn auth_lock_remaining_secs_math() {
-        let now = std::time::Instant::now();
-        assert_eq!(auth_lock_remaining_secs(None, now), None);
-        assert_eq!(
-            auth_lock_remaining_secs(Some(now + std::time::Duration::from_millis(500)), now),
-            Some(1)
-        );
-        assert_eq!(
-            auth_lock_remaining_secs(Some(now + std::time::Duration::from_secs(29)), now),
-            Some(30)
-        );
-        assert_eq!(
-            auth_lock_remaining_secs(Some(now - std::time::Duration::from_secs(1)), now),
-            None
-        );
-    }
 
     /// v0.7.1 输出分辨率下拉 → 宽高：与保存链同一映射（纯函数单测锁死，
     /// 防止指引行与持久化值对不上）。

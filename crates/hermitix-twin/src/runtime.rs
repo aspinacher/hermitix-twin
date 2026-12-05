@@ -20,8 +20,8 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use hermitix_core::{
     CaptureBackend, ColorDepth, ColorSpace, Config, DeviceInfo, DisplayMode, DisplayReport,
-    FrameMeta, HermitixError, HostCommand, HostCommandOutcome, HostCommandReport, HostCredential,
-    InputEvent, LoginOutcome, LoginReport, MediaKind,
+    FrameMeta, HermitixError, HostCommand, HostCommandOutcome, HostCommandReport,
+    InputEvent, MediaKind,
     Result, ScreenMode, VideoDecoderChoice, VideoEncoderChoice, append_frame_meta, consts,
     tag_payload, strip_frame_meta, unpack_payload,
 };
@@ -34,9 +34,9 @@ use hermitix_session::{
     TrustCheck, TrustStore, ACK_INPUT_CAP_FLAG_NO_WIN, HELLO_CAP_FLAG_HEVC,
 };
 use hermitix_transport::secure::{
-    CredFlow, CredPacket, CommandFlow, CommandPacket, DisplayFlow, DisplayPacket,
+    CommandFlow, CommandPacket, DisplayFlow, DisplayPacket,
     SecureAudioReceiver, SecureAudioSender, SecureCommandReceiver, SecureCommandSender,
-    SecureCredentialReceiver, SecureCredentialSender, SecureDisplayReceiver, SecureDisplaySender,
+    SecureDisplayReceiver, SecureDisplaySender,
     SecureFrameReceiver, SecureFrameSender, SecureInputReceiver, SecureInputSender, SecureNackReceiver,
     SecureNackSender, StreamKind, stream_kind,
 };
@@ -112,11 +112,6 @@ const GUIDE_FIRST_FRAME_GRACE: Duration = Duration::from_secs(120);
 /// 桌面被远控占用时截屏被拒属环境性失败——凭证登录与桌面交还的恢复窗口
 /// 内保持会话不拆，桌面恢复后重建采集管线自然续推。有界，超限终断。
 const CAPTURE_GRACE: Duration = GUIDE_FIRST_FRAME_GRACE;
-/// v0.7.1 远程登录卡死修复：凭证登录在途（主机 LogonUserW + tscon 交还控制台，
-/// 桌面切换期间采集暂停超过 10s/12s 属预期）时，看门狗暂停拆会话的宽限上限；
-/// 超限仍无帧照常拆，防止主机真死时无限等待。
-const AUTH_STALL_GRACE: Duration = Duration::from_secs(45);
-
 /// 当前 Unix 毫秒（对端存活时钟用）。
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -163,9 +158,6 @@ pub enum UiMessage {
     /// UI 依此把组合工具条中依赖 WIN 的按钮置灰预提示（不静默丢失点击）；
     /// 旧主机（44/43/42/41 字节 ACK）恒 0，行为与接线前一致。
     HostInputCaps(u8),
-    /// M4-C 凭证登录结果（Host 校验后回传 / 主机侧自身留痕）：
-    /// 客户端据此更新引导卡片状态行与下一步动作。
-    LoginReport(LoginReport),
     /// M4-E 显示模式回执（Host 执行切换/会话建立时的拓扑快照）：
     /// 客户端据此更新观看页显示模式下拉与状态行（含拒绝/回退原因）。
     DisplayReport(DisplayReport),
@@ -174,6 +166,9 @@ pub enum UiMessage {
     /// 语义）+ 输入坐标映射同步切铺满算法；仅在标记变化时发送（防每帧
     /// UI 刷屏）。
     MirrorView(bool),
+    /// v0.12.0：安全桌面截图路径（会话助手抓的本机锁屏/登录画面，JPEG）。
+    /// 客户端引导卡据此展示「主机当前画面」——替代已移除的凭证登录。
+    SecureShot(String),
     /// R3 主机指令回执（Host 受理/失败后回传 / 主机侧自身留痕）：
     /// 客户端据此在观看页提示「主机正在重启，几秒后断开，将自动重连」。
     HostCommandReport(HostCommandReport),
@@ -382,13 +377,6 @@ fn video_stall_reason(
     }
 }
 
-/// v0.7.1 远程登录卡死修复：凭证登录在途且未超宽限时，视频看门狗暂停拆会话。
-/// 主机侧 LogonUserW + tscon 交还控制台期间桌面切换、采集暂停属预期流程，
-/// 不应误判为流中断；宽限上限（AUTH_STALL_GRACE）外恢复看门狗常规行为。
-fn stall_watchdog_paused(auth_pending: bool, auth_elapsed: Option<Duration>) -> bool {
-    auth_pending && auth_elapsed.is_some_and(|e| e < AUTH_STALL_GRACE)
-}
-
 /// 每秒流统计快照：Host 填推送侧字段，Client 填接收侧 + 音频字段。
 #[derive(Debug, Clone, Default)]
 pub struct StreamStats {
@@ -475,12 +463,9 @@ impl From<&Config> for VideoSettings {
 /// UI 侧发送输入事件的共享句柄。
 pub type InputHandle = Arc<Mutex<Option<SecureInputSender>>>;
 
-/// M4-C：客户端发送主机凭证的共享句柄（Client → Host，input_key 域）。
-/// 与 InputHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
-pub type CredHandle = Arc<Mutex<Option<SecureCredentialSender>>>;
 
 /// M4-E：客户端发送显示模式请求的共享句柄（Client → Host，input_key 域）。
-/// 与 CredHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
+/// 与 InputHandle 同生命周期：握手成功后写入，会话结束/断开后清空。
 pub type DisplayHandle = Arc<Mutex<Option<SecureDisplaySender>>>;
 
 /// R3：客户端发送主机指令的共享句柄（Client → Host，input_key 域）。
@@ -493,9 +478,6 @@ pub struct Runtime {
     handles: Vec<std::thread::JoinHandle<()>>,
     /// Client 握手成功后填入，UI 通过 send_input 发送事件。
     input_handle: InputHandle,
-    /// M4-C：Client 握手成功后填入，UI 通过 send_credential 发送主机凭证
-    /// （凭证登录；仅在引导卡片可见的会话内有效）。
-    cred_handle: CredHandle,
     /// M4-E：Client 握手成功后填入，UI 通过 send_display_mode 切换对方显示模式。
     display_handle: DisplayHandle,
     /// R3：Client 握手成功后填入，UI 通过 send_host_command 发送主机指令。
@@ -514,11 +496,6 @@ pub struct Runtime {
     /// UI 刷新/自动轮换写这里——下一个客户端即时用上新码，在途会话不受影响。
     /// 值恒为 6 位数字（normalize_pin6 校验后写入）。
     host_pin: Arc<Mutex<String>>,
-    /// v0.7.1 远程登录卡死修复：凭证登录在途标志（Client）。
-    /// UI 发送凭证成功即置位；主机回执到达、会话结束或停机时清零。
-    /// 置位期间客户端视频看门狗（首帧/间断）暂停拆会话——主机正在
-    /// LogonUserW + tscon 切换桌面，采集暂停是预期流程而非故障。
-    auth_pending: Arc<AtomicBool>,
 }
 
 impl Runtime {
@@ -527,8 +504,7 @@ impl Runtime {
             stop: Arc::new(AtomicBool::new(false)),
             handles: Vec::new(),
             input_handle: Arc::new(Mutex::new(None)),
-            cred_handle: Arc::new(Mutex::new(None)),
-            display_handle: Arc::new(Mutex::new(None)),
+                display_handle: Arc::new(Mutex::new(None)),
             command_handle: Arc::new(Mutex::new(None)),
             audio_volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             audio_on: Arc::new(AtomicBool::new(true)),
@@ -536,8 +512,7 @@ impl Runtime {
             video_settings: Arc::new(Mutex::new(VideoSettings::default())),
             audio_jitter_frames: Arc::new(AtomicU32::new(3)),
             host_pin: Arc::new(Mutex::new(String::new())),
-            auth_pending: Arc::new(AtomicBool::new(false)),
-        }
+            }
     }
 
     /// 供 UI 获取输入发送句柄。
@@ -615,33 +590,7 @@ impl Runtime {
         }
     }
 
-    /// M4-C：发送主机凭证（Client → Host，AEAD 加密通道；不落客户端盘）。
-    /// UI 在引导卡片点击「发送凭证登录」时调用；凭证经 input_key 域发出，
-    /// 主机校验后经 av_key 域回传 `LoginReport`。
-    /// v0.7.1 远程登录卡死修复：发送成功即置 auth_pending——主机校验与
-    /// tscon 切换桌面期间客户端看门狗不拆会话（宽限上限内）。
-    pub fn send_credential(&self, cred: &HostCredential, target: &str) -> Result<()> {
-        let mut guard = self
-            .cred_handle
-            .lock()
-            .map_err(|_| HermitixError::Protocol("凭证句柄锁被污染".into()))?;
-        match guard.as_mut() {
-            Some(sender) => {
-                sender.send_credential(cred, target)?;
-                self.auth_pending.store(true, Ordering::Relaxed);
-                Ok(())
-            }
-            None => Err(HermitixError::Protocol(
-                "会话未建立，凭证通道不可用——请先连接主机".into(),
-            )),
-        }
-    }
 
-    /// v0.7.1：凭证登录是否在途（客户端看门狗抑制与诊断查询用）。
-    #[allow(dead_code)]
-    pub fn auth_pending(&self) -> bool {
-        self.auth_pending.load(Ordering::Relaxed)
-    }
 
     /// M4-E：发送显示模式切换请求（Client → Host，AEAD 加密通道）。
     /// UI 在观看页选择「复制/仅第二屏幕/扩展/仅电脑屏幕」时调用；
@@ -982,12 +931,8 @@ impl Runtime {
                 .ok_or_else(|| HermitixError::Protocol("配对码必须是 6 位数字".into()))?
         };
 let input_handle = self.input_handle.clone();
-    let cred_handle = self.cred_handle.clone();
     let display_handle = self.display_handle.clone();
     let command_handle = self.command_handle.clone();
-    // v0.7.1 远程登录卡死修复：凭证在途标志与客户端线程共享（发送置位于
-    // Runtime::send_credential，回执/停机会话内清零）。
-    let auth_pending_flag = self.auth_pending.clone();
     let input_target_for_client = self.input_target.clone();
         let audio_volume = self.audio_volume.clone();
         let audio_on = self.audio_on.clone();
@@ -1146,14 +1091,6 @@ let input_handle = self.input_handle.clone();
                         let sock = Arc::new(socket);
                         let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
                         *input_handle.lock().unwrap() = Some(sender);
-                        // M4-C：凭证登录发送器（Client → Host，input_key 域）。
-                        // 引导卡片内输入的主机账号口令经此加密发出，不落盘。
-                        *cred_handle.lock().unwrap() =
-                            Some(SecureCredentialSender::shared(
-                                sock.clone(),
-                                ctx.clone(),
-                                CredFlow::Credential,
-                            ));
                         // M4-E：显示模式切换发送器（Client → Host，input_key 域）。
                         // 观看页选择「复制/仅第二屏幕/扩展/仅电脑屏幕」时经此加密发出。
                         *display_handle.lock().unwrap() =
@@ -1267,9 +1204,6 @@ let input_handle = self.input_handle.clone();
                             Some((jitter, audio_on_flag)),
                             // R4：解码器档位随会话启动读取一次（会话内改设置下次连接生效）。
                             Config::load().video_decoder,
-                            // v0.7.1 远程登录卡死修复：凭证在途看门狗抑制 +
-                            // 主机桌面不可见首帧宽限（均有界）。
-                            auth_pending_flag.clone(),
                             host_guidance,
                         );
                         session_done.store(true, Ordering::Relaxed);
@@ -1279,9 +1213,6 @@ let input_handle = self.input_handle.clone();
                         for kt in keepalive_handles {
                             let _ = kt.join();
                         }
-                        // v0.7.1：会话结束即清算在途登录标志——下一次重连
-                        // （含看门狗宽限语义）从干净态起算。
-                        auth_pending_flag.store(false, Ordering::Relaxed);
                         r
                     };
 
@@ -1346,9 +1277,6 @@ let input_handle = self.input_handle.clone();
                         // 会话线程已结束：立即释放输入句柄（keepalive 线程据此退出），
                         // 每轮重连都会重建输入发送器/音频线程/抖动缓冲。
                         *input_handle.lock().unwrap() = None;
-                        // M4-C：凭证句柄同步释放——断开后引导卡片随之隐藏，
-                        // 残留句柄不可再发（发送报「会话未建立」）。
-                        *cred_handle.lock().unwrap() = None;
                         // M4-E：显示模式句柄同步释放；重连后重建（主机回报新拓扑）。
                         *display_handle.lock().unwrap() = None;
                         // R3：主机指令句柄同步释放；重连后重建。
@@ -1382,12 +1310,9 @@ let input_handle = self.input_handle.clone();
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         *self.input_handle.lock().unwrap() = None;
-        *self.cred_handle.lock().unwrap() = None;
         *self.display_handle.lock().unwrap() = None;
         // R3：主机指令句柄同步释放。
         *self.command_handle.lock().unwrap() = None;
-        // v0.7.1 远程登录卡死修复：停机即清算在途凭证登录（重连从干净态起算）。
-        self.auth_pending.store(false, Ordering::Relaxed);
         // v0.4.0：配对码随会话清空（下次启动必是新码，绝不复用旧码）。
         self.host_pin
             .lock()
@@ -2991,16 +2916,12 @@ fn run_client_frames(
     tx: &async_channel::Sender<UiMessage>,
     jitter: Option<(Arc<Mutex<AudioJitterBuffer>>, Arc<AtomicBool>)>,
     decoder_choice: VideoDecoderChoice,
-    // v0.7.1 远程登录卡死修复：凭证登录在途标志（与 Runtime 共享）。
-    auth_pending: Arc<AtomicBool>,
     // v0.7.1 远程登录卡死修复：握手回报主机桌面不可见（needs_guidance）——
     // 用户在引导卡内完成登录前首帧不会来，首帧宽限放宽（有界）。
     host_guidance: bool,
 ) -> Result<()> {
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
     let mut audio_rx = jitter.as_ref().map(|_| SecureAudioReceiver::detached(ctx.clone()));
-    // M4-C：凭证登录结果回执（Host → Client，av_key 域）：主机校验结论直达观看页。
-    let mut cred_result_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Result);
     // M4-E：显示模式回执接收（Host → Client，av_key 域）。
     let mut display_result_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Result);
     // R3：主机指令回执接收（Host → Client，av_key 域）。
@@ -3033,8 +2954,6 @@ fn run_client_frames(
     let mut hdr_reported = false;
     let started = Instant::now();
     let mut last_decoded: Option<Instant> = None;
-    // v0.7.1 远程登录卡死修复：auth_pending 置位起点（回执到达即清零重算）。
-    let mut auth_started: Option<Instant> = None;
     // v0.7.1 远程登录卡死修复：主机桌面不可见的登录窗口，首帧宽限放宽（有界）。
     let first_frame_grace = if host_guidance {
         GUIDE_FIRST_FRAME_GRACE
@@ -3048,14 +2967,6 @@ fn run_client_frames(
     let mut decode_errors = 0u64;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        // v0.7.1 远程登录卡死修复：跟踪凭证登录在途窗口的起点。
-        if auth_pending.load(Ordering::Relaxed) {
-            if auth_started.is_none() {
-                auth_started = Some(now);
-            }
-        } else {
-            auth_started = None;
-        }
         let diagnostic = client_video_diagnostic(
             video_packets,
             decode_inputs,
@@ -3067,17 +2978,8 @@ fn run_client_frames(
             let _ = tx.send_blocking(UiMessage::Status(diagnostic.clone()));
             last_diag = now;
         }
-        // v0.7.1：登录在途（宽限内）时看门狗暂停——主机 LogonUserW + tscon
-        // 切换桌面期间采集暂停属预期，不应误拆正在登录的会话。
-        let watchdog_paused = stall_watchdog_paused(
-            auth_pending.load(Ordering::Relaxed),
-            auth_started.map(|t| now.duration_since(t)),
-        );
-        if !watchdog_paused {
-            if let Some(reason) = video_stall_reason(started, last_decoded, now, first_frame_grace)
-            {
-                return Err(HermitixError::Network(format!("{reason}；{diagnostic}")));
-            }
+        if let Some(reason) = video_stall_reason(started, last_decoded, now, first_frame_grace) {
+            return Err(HermitixError::Network(format!("{reason}；{diagnostic}")));
         }
         let (n, _) = match socket.recv_from(&mut buf) {
             Ok(v) => v,
@@ -3094,17 +2996,6 @@ fn run_client_frames(
             video_packets += 1;
         }
         // 音频分流：解密 → 抖动缓冲（seq = 音频帧号，晚到/空洞由缓冲处理）。
-        // M4-C 凭证回执分流：主机校验结论 → UI 引导卡片状态行（与音视频互不干扰）。
-        if packet_kind == StreamKind::CredResult {
-            if let Some(CredPacket::Report(report)) = cred_result_rx.feed_packet(&buf[..n]) {
-                // v0.7.1 远程登录卡死修复：回执到达 = 登录窗口结束，看门狗
-                // 立即恢复常规（桌面已切换/登录已终结，不再有宽限语义）。
-                auth_pending.store(false, Ordering::Relaxed);
-                auth_started = None;
-                let _ = tx.send_blocking(UiMessage::LoginReport(report));
-            }
-            continue;
-        }
         // M4-E 显示模式回执分流：主机执行结论 → UI 观看页显示模式区。
         if packet_kind == StreamKind::DisplayResult {
             if let Some(DisplayPacket::Report(report)) =
@@ -3322,18 +3213,6 @@ fn run_host_input(
         .parse::<std::net::SocketAddr>()
         .map_err(|e| HermitixError::Protocol(format!("非法对端地址 {peer}: {e}")))?;
     let mut receiver = SecureInputReceiver::detached(ctx.clone());
-    // M4-C：凭证登录通道（Client → Host 凭证 / Host → Client 回执），
-    // 与输入分发循环共用同一 socket，方向密钥域天然隔离。
-    let mut cred_rx = SecureCredentialReceiver::detached(ctx.clone(), CredFlow::Credential);
-    // v0.7.1 远程登录卡死修复：回执发送器入 Arc<Mutex>——登录校验改短命线程
-    // 异步执行（LogonUserW + tscon 可达数秒，同步执行会阻塞输入分发循环超过
-    // PEER_STALE_MS，存活时钟停刷新，被对端存活检测误判掉线而拆掉正在登录的
-    // 会话）；校验线程与本循环共用这把锁，seq 严格递增语义不变。
-    let result_tx = Arc::new(std::sync::Mutex::new(SecureCredentialSender::shared(
-        socket.clone(),
-        ctx.clone(),
-        CredFlow::Result,
-    )));
     // M4-E：显示模式切换通道（Client → Host 请求 / Host → Client 回执）。
     let mut disp_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Mode);
     let mut disp_result_tx =
@@ -3380,68 +3259,6 @@ fn run_host_input(
         // 其他来源的噪声包不能阻止超时回收。
         if from != expected_peer {
             continue;
-        }
-        // M4-C：凭证包优先于输入包判定（AEAD 认证 + seq 严格递增；
-        // 非本报文方向的包在 feed_packet 内即被拒绝，喂错方向无害）。
-        if let Some(pkt) = cred_rx.feed_packet(&buf[..n]) {
-            last_seen.store(now_millis(), Ordering::Relaxed);
-            if let CredPacket::Credential(cred) = pkt {
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "收到凭证登录请求（{}），正在主机本地校验…",
-                    cred.user
-                )));
-                // v0.7.1 远程登录卡死修复：LogonUserW + tscon 可能耗时数秒
-                // （域控解析/会话切换）——同步执行会阻塞本分发循环超过
-                // PEER_STALE_MS（8s），存活时钟停刷新，被对端存活检测误判
-                // 掉线而拆掉正在登录的会话（用户观感即「远程登录卡死」）。
-                // 改短命线程执行：输入循环继续收发（keepalive/鼠标事件
-                // 不卡），凭证仅在线程栈内存留存，不落盘。
-                let tx_login = tx.clone();
-                let peer_login = peer.to_string();
-                let result_tx_login = result_tx.clone();
-                match std::thread::Builder::new()
-                    .name("host-auth".into())
-                    .spawn(move || {
-                        let report = crate::winsession::attempt_host_login(&cred);
-                        let _ = tx_login.send_blocking(UiMessage::Status(format!(
-                            "凭证{}：{}",
-                            report.outcome.label(),
-                            report.detail
-                        )));
-                        // 主机侧同样落一条结构化日志（诊断可查），并回执客户端。
-                        let _ = tx_login.send_blocking(UiMessage::LoginReport(report.clone()));
-                        let mut sender = result_tx_login
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if let Err(e) = sender.send_report(&report, &peer_login) {
-                            let _ = tx_login.send_blocking(UiMessage::Error(format!(
-                                "凭证回执发送失败: {e}"
-                            )));
-                        }
-                    }) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        // 线程启动失败：不同步阻塞重试，直接以 Unsupported 回执
-                        // 告知客户端（UI 侧不计口令错误，退还尝试次数）。
-                        let report = LoginReport::new(
-                            LoginOutcome::Unsupported,
-                            format!("主机校验线程启动失败（{e}）——请重新发送凭证登录"),
-                        );
-                        let _ = tx.send_blocking(UiMessage::Error(format!(
-                            "凭证校验线程启动失败: {e}"
-                        )));
-                        let mut sender = result_tx
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if let Err(e) = sender.send_report(&report, peer) {
-                            let _ = tx.send_blocking(UiMessage::Error(format!(
-                                "凭证回执发送失败: {e}"
-                            )));
-                        }
-                    }
-                }
-            }
-            continue; // 凭证/回执包不算输入事件
         }
         // M4-E：显示模式切换请求（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
         if let Some(pkt) = disp_rx.feed_packet(&buf[..n]) {
@@ -4079,18 +3896,6 @@ mod tests {
         assert_eq!(host_listen_port(0), bind_port(), "0 非合法端口，落默认钩子");
     }
 
-    #[test]
-    fn stall_watchdog_paused_only_within_auth_grace() {
-        // 无凭证在途：任何时刻都不暂停（常规看门狗行为）。
-        assert!(!stall_watchdog_paused(false, None));
-        assert!(!stall_watchdog_paused(false, Some(Duration::from_secs(0))));
-        // 凭证在途且宽限内：暂停（主机 tscon 切换桌面期间采集暂停属预期）。
-        assert!(stall_watchdog_paused(true, Some(Duration::from_secs(0))));
-        assert!(stall_watchdog_paused(true, Some(AUTH_STALL_GRACE - Duration::from_secs(1))));
-        // 宽限外：恢复看门狗（防主机真死时无限等待）。
-        assert!(!stall_watchdog_paused(true, Some(AUTH_STALL_GRACE)));
-        assert!(!stall_watchdog_paused(true, Some(AUTH_STALL_GRACE + Duration::from_secs(30))));
-    }
 
     #[test]
     fn target_sizes_cover_native_scaled_custom_and_even_alignment() {
