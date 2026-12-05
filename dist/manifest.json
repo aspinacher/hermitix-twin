@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.11.1",
-  "min_supported": "0.11.1",
-  "published_at": "2026-12-05T14:40:28+08:00",
+  "latest": "0.12.0",
+  "min_supported": "0.12.0",
+  "published_at": "2026-12-05T18:04:27+08:00",
   "channel": "stable",
-  "notes": "# v0.11.1 发布说明\n\n> **本版内容**：凭证登录「接管恢复」文案与协议打磨（v0.11.0 报障修复的收尾）——① 客户端可见回执人话化：超时/UAC 被取消各有可执行的下一步，原始 Windows 英文错误只进主机日志、不再倒给终端用户；② 提权子命令结果文件改**原子写**（.part + rename），父进程轮询不会读到半截结论；③ 提权失败时直连原始错误落 tracing 日志。纯报文/健壮性打磨，功能面与 v0.11.0 完全一致，可放心覆盖升级。\n>\n> 编写日期：2026-12-05\n>\n> 门禁基线：`cargo test --workspace --all-targets -- --test-threads=1` **382 passed / 0 failed / 2 ignored**；clippy 零告警。\n\n## 打磨\n\n### 接管恢复回执（引导卡直出的文案）\n\n- **超时**：「交还控制台需要管理员权限：授权等待超时——请到主机屏幕前（或主机本机上）点「允许」后重试；若主机账户不是管理员，此恢复方式不可用，请改在主机本机登录」——如实说明远场无人值守情形（UAC 窗在主机物理屏，RDP 会话里看不到）。\n- **授权被取消**：「……授权被取消——请到主机屏幕前点「允许」后重试」。\n- **其他**（子进程异常等）：「……提权重试未完成（…）；可重试或按引导卡手动处理（详情见主机日志）」。\n- 成功态去重：旧文「已执行 tscon…（会话交还控制台）（已经管理员授权，控制台已交还）」→「已执行 tscon…（会话交还控制台），经管理员授权」。\n- **原始错误只进日志**：直连失败原文（常含 `sessionname console, Error code 5` 之类 Windows 英文）改走 `tracing::warn!`（设置 → 显示日志区域可见），不再混进用户回执。\n\n### 父/子结果文件协议\n\n- 提权子命令先写 `<结果>.part` 再 `rename` 原子替换——父进程 500ms 轮询的 `read_to_string` 不再可能读到半截 `OK:/`ERR:`（旧实现直写，理论上有误判空结论/乱码的窗口）。\n- 超时路径连带清理 .part 残留。\n\n## 质量\n\n- 门禁：全 workspace **382 passed / 0 failed / 2 ignored**（新增 1 单测：回执三态锁——人话、可执行、无 Windows 原文）；clippy 零告警；新代码 rustfmt 零漂移（逐文件与 HEAD 基线比对）。\n- 待真人验收：UI 验收清单追加批次 ㉑（接管失败三态回执的实际展示）。",
+  "notes": "# v0.12.0 发布说明\n\n> **本版是一次架构方向修正**（用户两次裁决的直接产物）：**凭证登录功能整体移除**，被控端改走 **向日葵 / Moonlight-Sunshine 的特权架构**——首次运行一次管理员授权，安装 SYSTEM 级常驻「会话助手」，此后 RDP 占用/锁屏场景由助手抓取**主机本机的安全桌面画面**给远端看，运行期零 UAC。同时修复自动更新会删掉用户自定义翻译目录的问题。\n>\n> 编写日期：2026-12-05\n>\n> 门禁基线：cargo test --workspace --all-targets -- --test-threads=1 **358 passed / 0 failed**；clippy 零告警。\n\n## 为什么移除凭证登录（诚实交代）\n\n- 2026-12-05 用户报障「登录还是失败」，本机实测证明：**非管理员进程执行 tscon 恒返回 ERROR_ACCESS_DENIED（错误代码 5）**——那是 Windows 安全边界，任何软件都不能绕过。\n- 旧链路把授权推迟到「用时才提权」，与向日葵/Sunshine「安装时一次性授权、特权常驻组件 + 普通权限 UI 壳」的成熟架构相反；远场无人值守时授权窗根本没人点。\n- v0.11.0/v0.11.1 两轮在该错误方向上的修补（按需提权 + 回执文案打磨）已一并随本次移除清退。\n\n## 本版内容\n\n### 移除（-624 行）\n\n- UI 引导卡凭证表单（账号/口令/显示/记住密码/重试）、回执倒计时、重试锁定状态机；\n- 传输层凭证流（stream 3/4 的 CredFlow/CredPacket 收发器与测试）、模型层 HostCredential/LoginOutcome/LoginReport；\n- winsession 的 LogonUserW 校验、tscon 接管链、授权记录（trusted_auth）及设置页「登录授权记录」卡片；\n- 设备页「凭证授权」指纹行、双语词条表中全部登录词条。\n\n### 新增（向日葵/Sunshine 模型）\n\n- **会话助手**：--install-session-helper（注册 schtasks /RU SYSTEM /RL HIGHEST 开机任务并立即启动）+ --session-helper（零窗口常驻轮询）。**全程只有安装这一刻弹一次 UAC**。\n- **安全桌面截图**：助手以 SYSTEM 用 GDI 抓 Winlogon 桌面（SetThreadDesktop + BitBlt → JPEG），经文件协议回给应用；客户端引导卡展示「主机当前画面」——RDP 占用/锁屏时先看到主机本机画面，而不是静默纯色或一个登录框。\n- **设置页 → 通用 →「安装会话助手（一次管理员授权）」** + 状态行（运行中 / 未安装）。\n- 协议流号因移除 3/4 而顺延封闭缺口（显示 5→3、输入回执 7→5、指令 8→6、指令回执 9→7）；收发两端同版本发布，无跨版本兼容问题。\n\n### 修复\n\n- **自动更新保护用户翻译**：robocopy /MIR 的排除表加入 locales——此前用户自制的 locales/*.json 会在每次更新时被镜像删除。\n\n## 已知边界（不谎报）\n\n- 安全桌面目前是**单帧截图**（引导卡展示一张）；**连续帧流化**与「在画面里直接输入账号密码」（助手侧 SendInput 注入）是后续增量，请求协议已预留 secure_shot 位。\n- 助手未安装时引导卡只显示文字步骤，不展示画面（设置页状态行会说明未安装）。\n- 本机进程沙屏无法跑 GUI 冒烟，全部交互效果待真人验收（UI 验收清单批次 ㉒）。\n\n## 升级注意\n\n- **配对端必须同版本**：协议流号已调整，两端都请用 v0.12.0。\n- 配置兼容：旧 config.json 里的 trusted_auth 字段按未知字段忽略，不报错。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.11.1-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.11.1/hermitix-twin-v0.11.1-win64-portable.zip",
-      "sha256": "651a13c3340f8a03784046e3973fb0e1b6999f398f8948950701d74d58585c0d",
-      "size_bytes": 26515171
+      "name": "hermitix-twin-v0.12.0-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.12.0/hermitix-twin-v0.12.0-win64-portable.zip",
+      "sha256": "19d83ed70a3b378dc2828efe94d837642d65134da340e8c9aed6ab4b3ebaaacf",
+      "size_bytes": 26754658
     }
   ]
 }
