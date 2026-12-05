@@ -76,6 +76,21 @@ fn pin_refresh_due(anchor_elapsed: std::time::Duration, secs: u64) -> bool {
     secs > 0 && anchor_elapsed >= std::time::Duration::from_secs(secs)
 }
 
+/// 配对码「下次轮换倒计时」文案（纯函数，单测覆盖；v0.10.1 打磨：
+/// 轮换周期可预期化——用户看得见还要等几秒才换码，不在输码中途被偷换）：
+/// `secs = 0` = 已关闭自动轮换；否则按锚点已过时间算剩余秒（向上取整）。
+fn pin_next_rotation_text(secs: u64, elapsed: std::time::Duration) -> String {
+    if secs == 0 {
+        return "配对码不会自动更换（可随时手动刷新）".to_string();
+    }
+    let remaining = secs.saturating_sub(elapsed.as_secs());
+    if remaining == 0 {
+        "配对码即将自动更换…".to_string()
+    } else {
+        format!("配对码 {remaining} 秒后自动更换")
+    }
+}
+
 /// 设置页「配对码轮换周期」提示行文案（档位切换即时刷新）：说明当前
 /// 档位语义与在途影响（改档只影响下一次到期，已展示码不变）。
 fn pin_hint_text(secs: u64) -> String {
@@ -749,6 +764,8 @@ struct App {
     /// 设置页「配对码轮换周期」提示行弱引用（档位切换即刷新文案；
     /// 页面未构建 = None）。
     host_pointer_hint: RefCell<Option<Label>>,
+    /// 远程协助页「配对码下次轮换倒计时」标签（v0.10.1：轮换可预期化）。
+    pin_rotation_hint: Label,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
     /// 密码可见切换按钮：「显示/隐藏」在 guide_login_pass 明文之间切换。
@@ -1452,6 +1469,7 @@ pub fn build(app: &Application, config: Config) {
         guide_login_status: Label::new(None),
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
+        pin_rotation_hint: Label::new(None),
         guide_login_peek: Button::with_label("显示"),
         guide_login_remember: CheckButton::with_label("记住密码"),
         guide_login_resend: Button::with_label("用上次口令重试"),
@@ -1958,6 +1976,7 @@ let header = app.header.clone();
             if !app_pin.host_mode.get() {
                 // 共享未开：清锚点（下次开启从新码起算），顺带停掉过期提示。
                 app_pin.pin_refresh_anchor.set(None);
+                app_pin.pin_rotation_hint.set_text("");
                 return glib::ControlFlow::Continue;
             }
             let Some(anchor) = app_pin.pin_refresh_anchor.get() else {
@@ -1967,6 +1986,21 @@ let header = app.header.clone();
             };
             if let Ok(cfg) = app_pin.config.try_borrow() {
                 last_secs = cfg.pin_refresh_secs;
+            }
+            // v0.10.1：倒计时文案与轮换判定同源同 tick（周期档位/剩余秒数
+            // 用户随时可见——「码被偷换」的预期管理）。调试暂停开关下明示。
+            #[cfg(debug_assertions)]
+            let static_paused = std::env::var_os("HT_PIN_STATIC").is_some();
+            #[cfg(not(debug_assertions))]
+            let static_paused = false;
+            if static_paused {
+                app_pin
+                    .pin_rotation_hint
+                    .set_text("自动轮换已暂停（调试开关 HT_PIN_STATIC）");
+            } else {
+                app_pin
+                    .pin_rotation_hint
+                    .set_text(&pin_next_rotation_text(last_secs, anchor.elapsed()));
             }
             // 周期变更不追溯：锚点恒为「最后一次手动/自动刷新」，改档位只
             // 影响下一次到期判定（不会立刻换码，也不会少算已过时间）。
@@ -4197,6 +4231,13 @@ fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     note.set_justify(gtk4::Justification::Center);
     note.set_wrap(true);
     code_box.append(&note);
+    // 配对码下次轮换倒计时（v0.10.1 打磨：轮换可预期化）——1s ticker 驱动，
+    // 与周期设置同源；关闭轮换档位下明示「不会自动更换」。
+    app.pin_rotation_hint.set_css_classes(&["muted"]);
+    app.pin_rotation_hint
+        .set_justify(gtk4::Justification::Center);
+    app.pin_rotation_hint.set_wrap(true);
+    code_box.append(&app.pin_rotation_hint);
     let code_btn_row = Box::new(Orientation::Horizontal, 8);
     code_btn_row.set_halign(Align::Center);
     // v0.4.0「刷新配对码」：立即换新码（下一个客户端生效；在途会话不受影响）。
@@ -8718,6 +8759,35 @@ mod tests {
         assert!(pin_refresh_due(Duration::from_secs(61), 60));
         assert!(!pin_refresh_due(Duration::from_secs(14), 15));
         assert!(pin_refresh_due(Duration::from_secs(15), 15));
+    }
+
+    /// 配对码下次轮换倒计时文案（v0.10.1 打磨的纯函数锁）：0 档明示
+    /// 不自动更换；剩余秒数向上取整语义（锚点已过 59.9s → 还剩 1 秒）；
+    /// 到期瞬间显示「即将自动更换」。
+    #[test]
+    fn pin_next_rotation_text_counts_down_and_covers_off_switch() {
+        use std::time::Duration;
+        assert_eq!(
+            pin_next_rotation_text(0, Duration::from_secs(999)),
+            "配对码不会自动更换（可随时手动刷新）"
+        );
+        assert_eq!(
+            pin_next_rotation_text(60, Duration::from_secs(0)),
+            "配对码 60 秒后自动更换"
+        );
+        assert_eq!(
+            pin_next_rotation_text(60, Duration::from_secs(59)),
+            "配对码 1 秒后自动更换"
+        );
+        assert_eq!(
+            pin_next_rotation_text(60, Duration::from_secs(60)),
+            "配对码即将自动更换…"
+        );
+        assert_eq!(
+            pin_next_rotation_text(15, Duration::from_secs(90)),
+            "配对码即将自动更换…",
+            "超过周期未刷（极端路径）不得出现负数/ panic"
+        );
     }
 
     /// 配对码轮换描述/提示文案（两处 UI 说明 + 设置页提示行共用）：
