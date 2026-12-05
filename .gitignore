@@ -15,3 +15,4 @@ cabi_probe.exe
 # Agent 调查取证截图与 e2e 隔离包（42MB 解包制品，非仓库材料；launch.py 按需强加）
 .workbuddy/*.png
 .workbuddy/update-e2e/
+.driver/
