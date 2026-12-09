@@ -8,6 +8,7 @@ use self::host_cpu::*;
 use self::host_gpu::*;
 use self::io::*;
 use self::pipe::*;
+use self::router::*;
 use self::types::*;
 
 impl Runtime {
@@ -255,6 +256,10 @@ impl Runtime {
                     host_actual.store(listen_port as u32, Ordering::Relaxed);
                     let socket = Arc::new(bound.socket);
                     tune_udp_buffers(socket.as_ref());
+                    // D-01（S1.1/S1.2）：收包泵是主机 socket 的**唯一**读者 ✓。
+                    // 握手与会话都从路由表取包 ✓ → 新客户端的 HELLO 不会被会话线程抢读 ✓。
+                    let router = Arc::new(SessionRouter::new());
+                    let _pump = HostPacketPump::start(socket.clone(), router.clone());
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
                     // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
                     tracing::info!("运行环境：{}", crate::winsession::session_kind());
@@ -370,10 +375,9 @@ impl Runtime {
                             if stop_cap.load(Ordering::Relaxed) {
                                 return Ok(());
                             }
-                            socket
-                                .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
-                                .map_err(|e| HermitixError::Network(e.to_string()))?;
-                            match responder.accept(&socket) {
+                            // S1.2：握手从**路由表**取包 ✓（不再自己读 socket ✓）。
+                            let mut src = RouterSource::new(router.clone(), socket.clone());
+                            match responder.accept_from(&mut src) {
                                 Ok(v) => break v,
                                 Err(HermitixError::Protocol(m)) if m.contains("非法 HELLO") => {
                                     continue; // 残留包（旧会话尾巴）
@@ -508,6 +512,25 @@ impl Runtime {
                             let eff = resolve_effective_monitor(&settings, &tx_cap);
                             hermitix_capture::monitor_rect(eff)
                         };
+                        // S2：为该会话建独立收包队列并登记到路由表 ✓
+                        // （之后该客户端的包只进这个队列 ✓ → 两个会话互不串台 ✓）。
+                        let peer_addr: std::net::SocketAddr = peer.parse().map_err(|e| {
+                            HermitixError::Protocol(format!("非法对端地址 {peer}: {e}"))
+                        })?;
+                        let (session_tx, session_rx) =
+                            std::sync::mpsc::sync_channel(SESSION_QUEUE_LIMIT);
+                        router.register(peer_addr, session_tx.clone());
+                        // 登记前到达的包（客户端握手完就发首个包 ✓）→ 排空进本会话队列 ✓，
+                        // 否则这些包会留在待握手队列里**丢失** ✓（表现为指令无回执 ✓）。
+                        for payload in router.drain_pending_for(peer_addr) {
+                            let _ = session_tx.try_send(payload);
+                        }
+                        drop(session_tx);
+                        tracing::info!(
+                            sessions = router.session_count(),
+                            pending = router.pending_len(),
+                            "已登记会话路由（D-01 多客户端调度 ✓）"
+                        );
                         let ctx_in = ctx.clone();
                         let stop_in = stop_cap.clone();
                         let sess_in = session_stop.clone();
@@ -520,9 +543,8 @@ impl Runtime {
                             .name("host-input".into())
                             .spawn(move || {
                                 let result = run_host_input(
-                                    stop_in, sess_in, seen_in, sock_in, ctx_in, &peer_in, &tx_in,
-                                    inject_rect,
-                                    video_settings_in,
+                                    stop_in, sess_in, seen_in, sock_in, session_rx, ctx_in, &peer_in,
+                                    &tx_in, inject_rect, video_settings_in,
                                 );
                                 // 输入通道异常也意味着本会话不可用，主动结束捕获/音频，避免空推 8 秒。
                                 sess_done.store(true, Ordering::Relaxed);
@@ -568,6 +590,16 @@ impl Runtime {
                         // 无论正常超时还是捕获/网络错误，都先唤醒本 session 的输入与音频线程；
                         // 否则 join 会永久等待，主机无法回到 accept。
                         session_stop.store(true, Ordering::Relaxed);
+                        // S2：注销会话路由 ✓（此后该来源的包不再投递给已死会话 ✓）
+                        // 并清掉该来源残留的待握手包 ✓（如中断的校验往返 ✓）。
+                        router.unregister(peer_addr);
+                        let stale = router.clear_pending_for(peer_addr);
+                        tracing::info!(
+                            sessions = router.session_count(),
+                            stale_pending = stale,
+                            dropped_packets = router.dropped_packets(),
+                            "会话结束，已注销路由 ✓"
+                        );
                         let _ = it.join();
                         let _ = at.join();
 
@@ -654,7 +686,6 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
-#[allow(dead_code)] // S1.1 先落地地基 ✓；S1.2/S2 接线后取消（见 R-53 ✓）
 mod router;
 #[cfg(test)]
 mod tests_a;

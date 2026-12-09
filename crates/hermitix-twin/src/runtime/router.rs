@@ -21,6 +21,8 @@
 //! - S2：会话线程改为消费**自己的队列** ✓（不再直接读 socket ✓）；
 //! - S3：握手与推流解耦 ✓ → 放开 `tests_control_e2e` ✓。
 
+use hermitix_core::Result;
+use hermitix_session::PacketSource;
 use std::collections::{HashMap, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -153,6 +155,26 @@ impl SessionRouter {
         guard.pending.pop_front()
     }
 
+    /// 把某来源在**登记前**积压的待握手包取出来 ✓（按到达顺序 ✓）。
+    ///
+    /// 为什么需要：客户端在握手完成瞬间就可能发首个会话包 ✓，而主机登记
+    /// 路由发生在握手返回之后 ✓ → 这段窗口内的包会落进「待握手队列」✓。
+    /// 登记后立刻排空 ✓ → 这些包不会丢 ✓（否则表现为「客户端发了指令，主机没回执」✓）。
+    pub(crate) fn drain_pending_for(&self, peer: SocketAddr) -> Vec<Vec<u8>> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut drained = Vec::new();
+        let mut rest = VecDeque::new();
+        while let Some(pkt) = guard.pending.pop_front() {
+            if pkt.from == peer {
+                drained.push(pkt.payload);
+            } else {
+                rest.push_back(pkt);
+            }
+        }
+        guard.pending = rest;
+        drained
+    }
+
     /// 丢弃某来源的全部待握手包 ✓（握手失败/放弃时清理 ✓）。
     pub(crate) fn clear_pending_for(&self, peer: SocketAddr) -> usize {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,6 +250,70 @@ fn pump_loop(socket: Arc<UdpSocket>, router: Arc<SessionRouter>, stop: Arc<Atomi
     }
 }
 
+/// 主机侧基于**路由表**的收包来源 ✓（S1.2 接线端 ✓）。
+///
+/// 握手从这里取包 ✓ —— 而不是自己 `recv_from` ✓：否则会与已建立会话的线程
+/// **抢读**同一个 socket ✓（D-01 的直接成因 ✓）。
+#[derive(Debug)]
+pub(crate) struct RouterSource {
+    router: Arc<SessionRouter>,
+    socket: Arc<UdpSocket>,
+    wait_limit: Duration,
+}
+
+impl RouterSource {
+    /// 绑定路由表与主机 socket ✓。
+    pub(crate) fn new(router: Arc<SessionRouter>, socket: Arc<UdpSocket>) -> Self {
+        Self {
+            router,
+            socket,
+            wait_limit: Duration::from_millis(200),
+        }
+    }
+}
+
+impl PacketSource for RouterSource {
+    fn recv(&mut self) -> Result<(Vec<u8>, SocketAddr)> {
+        let deadline = std::time::Instant::now() + self.wait_limit;
+        loop {
+            if let Some(pkt) = self.router.take_pending_any() {
+                return Ok((pkt.payload, pkt.from));
+            }
+            if std::time::Instant::now() >= deadline {
+                // 文案带「超时」✓ → 主机 accept 循环据此「继续等待」而非终止 ✓。
+                return Err(hermitix_core::HermitixError::Network(
+                    "等待握手包超时（主机正在处理其他会话或暂无新客户端）".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn recv_from_peer(&mut self, peer: SocketAddr) -> Result<(Vec<u8>, SocketAddr)> {
+        let deadline = std::time::Instant::now() + self.wait_limit;
+        loop {
+            if let Some(payload) = self.router.take_pending_for(peer) {
+                return Ok((payload, peer));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(hermitix_core::HermitixError::Network(
+                    "等待握手包超时（对端未在时限内回应）".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn set_wait_limit(&mut self, limit: Duration) {
+        self.wait_limit = limit;
+    }
+
+    fn send(&self, data: &[u8], to: SocketAddr) -> Result<usize> {
+        self.socket
+            .send_to(data, to)
+            .map_err(|e| hermitix_core::HermitixError::Network(format!("发送握手包失败: {e}")))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +485,66 @@ mod tests {
         assert!(found_b, "B 的包必须进待握手队列 ✓（不得被 A 吞掉 ✓）");
 
         pump.stop();
+    }
+    /// 正例：`RouterSource` 从待握手队列取包 ✓；按来源取时**不动**别人的包 ✓。
+    #[test]
+    fn router_source_takes_pending_and_keeps_other_peers() {
+        let router = Arc::new(SessionRouter::new());
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("绑定 socket 失败"));
+        let mut src = RouterSource::new(router.clone(), socket.clone());
+        router.dispatch(addr(1001), b"hello-a".to_vec());
+        router.dispatch(addr(2002), b"hello-b".to_vec());
+
+        let (payload, from) = src.recv().expect("应取到待握手包 ✓");
+        assert_eq!(payload, b"hello-a".to_vec());
+        assert_eq!(from, addr(1001));
+
+        // 按来源取：B 的包还在 ✓（不被 A 的握手消费 ✓）。
+        let (payload_b, from_b) = src.recv_from_peer(addr(2002)).expect("应取到 B 的包 ✓");
+        assert_eq!(payload_b, b"hello-b".to_vec());
+        assert_eq!(from_b, addr(2002));
+    }
+
+    /// 反例：没有待握手包 → **超时**（含「超时」二字 ✓ → 主机据此继续等待 ✓）。
+    #[test]
+    fn router_source_times_out_when_nothing_pending() {
+        let router = Arc::new(SessionRouter::new());
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("绑定 socket 失败"));
+        let mut src = RouterSource::new(router, socket);
+        src.set_wait_limit(Duration::from_millis(60));
+        let err = src.recv().expect_err("无包时必须超时 ✓");
+        assert!(
+            err.to_string().contains("超时"),
+            "错误文案须含「超时」: {err}"
+        );
+    }
+    /// 正例：**登记前**到达的包在登记后排空进会话队列 ✓（不得丢失 ✓）。
+    #[test]
+    fn drain_pending_for_keeps_pre_registration_packets() {
+        let router = SessionRouter::new();
+        let (tx_a, rx_a) = sync_channel(SESSION_QUEUE_LIMIT);
+        // 登记前：该来源的包先落进待握手队列 ✓。
+        router.dispatch(addr(1001), b"early-1".to_vec());
+        router.dispatch(addr(1001), b"early-2".to_vec());
+        router.dispatch(addr(2002), b"other-peer".to_vec());
+
+        router.register(addr(1001), tx_a.clone());
+        let drained = router.drain_pending_for(addr(1001));
+        // 调用方负责把排空的包送进会话队列 ✓（主机侧同一口径 ✓）。
+        for payload in &drained {
+            tx_a.try_send(payload.clone()).expect("排空的包应入队 ✓");
+        }
+        assert_eq!(drained.len(), 2, "登记前的包必须排空 ✓");
+        assert_eq!(drained[0], b"early-1".to_vec(), "排空须保序 ✓");
+        assert_eq!(
+            rx_a.recv().expect("A 应收到排空的包 ✓"),
+            b"early-1".to_vec()
+        );
+        assert_eq!(
+            rx_a.recv().expect("A 应收到排空的包 ✓"),
+            b"early-2".to_vec()
+        );
+        // 别的来源的包**不得**被排空带走 ✓。
+        assert_eq!(router.pending_len(), 1, "他源包必须留在待握手队列 ✓");
     }
 }

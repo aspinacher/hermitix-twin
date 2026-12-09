@@ -10,6 +10,8 @@ pub(crate) fn run_host_input(
     session_stop: Arc<AtomicBool>,
     last_seen: Arc<AtomicU64>,
     socket: Arc<UdpSocket>,
+    // S2：本会话的收包队列 ✓（由收包泵按源地址投递 ✓ —— 本线程**不再读 socket** ✓）。
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
     ctx: SessionContext,
     peer: &str,
     tx: &async_channel::Sender<UiMessage>,
@@ -22,9 +24,7 @@ pub(crate) fn run_host_input(
     // v0.7.1 鼠标卡顿修复：输入线程最高优先——主机采集/编码吃满 CPU 时，
     // 调度抖动不再表现为鼠标迟滞（本线程绝大多数时间阻塞在收包上）。
     raise_thread_priority(ThreadPriority::Input);
-    let expected_peer = peer
-        .parse::<std::net::SocketAddr>()
-        .map_err(|e| HermitixError::Protocol(format!("非法对端地址 {peer}: {e}")))?;
+
     let mut receiver = SecureInputReceiver::detached(ctx.clone());
     // M4-E：显示模式切换通道（Client → Host 请求 / Host → Client 回执）。
     let mut disp_rx = SecureDisplayReceiver::detached(ctx.clone(), DisplayFlow::Mode);
@@ -76,9 +76,7 @@ pub(crate) fn run_host_input(
             "输入映射基准：采集显示器矩形 ({x}, {y}) {w}×{h}"
         )));
     }
-    socket
-        .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
-        .map_err(|e| HermitixError::Network(e.to_string()))?;
+    // S2：读超时由队列等待承担 ✓（socket 的读权归收包泵 ✓ —— 本线程不再读 socket ✓）。
     let _ = tx.send_blocking(UiMessage::Status("输入注入已就绪（单端口）".into()));
     // M4-E：会话建立即回报当前显示模式与显示器清单（客户端下拉初始值）。
     let init_report = crate::display::current_display_report();
@@ -86,26 +84,19 @@ pub(crate) fn run_host_input(
     if let Err(e) = disp_result_tx.send_report(&init_report, peer) {
         let _ = tx.send_blocking(UiMessage::Error(format!("显示模式快照回报失败: {e}")));
     }
-    let mut buf = vec![0u8; 8192];
+    // S2：包由收包泵按源地址投递 ✓（队列里只有本会话的包 ✓）。
     // R-13：拒收计数与 Nack 节流时钟（首个拒收立即回执，之后每秒最多一条）。
     let mut denied_input_events: u64 = 0;
     let mut last_denied_nack = std::time::Instant::now() - Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
-        let (n, from) = match socket.recv_from(&mut buf) {
-            Ok(v) => v,
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(e) => return Err(HermitixError::Network(format!("接收加密输入失败: {e}"))),
+        // 取本会话的下一个包 ✓（超时=继续轮询 ✓；通道断开=会话结束 ✓）。
+        let payload = match rx.recv_timeout(Duration::from_millis(DISPATCH_TIMEOUT_MS)) {
+            Ok(p) => p,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        // 仅当前对端且 AEAD 认证通过的输入包刷新存活时钟；旧会话尾巴、
-        // 其他来源的噪声包不能阻止超时回收。
-        if from != expected_peer {
-            continue;
-        }
+        let n = payload.len();
+        let buf = payload.as_slice();
         // M4-E：显示模式切换请求（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
         if let Some(pkt) = disp_rx.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
