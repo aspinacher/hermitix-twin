@@ -10,7 +10,6 @@
 mod windows_only {
     use crate::runtime::*;
     use hermitix_session::HandshakeInitiator;
-    use hermitix_session::TrustStore;
     use hermitix_transport::secure::{SecureInputSender, SecureNackReceiver};
     use std::net::UdpSocket;
     use std::sync::Arc;
