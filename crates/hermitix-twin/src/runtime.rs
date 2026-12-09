@@ -661,11 +661,15 @@ mod tests_admin_permission;
 #[cfg(test)]
 mod tests_audio_permission;
 #[cfg(test)]
+mod tests_auth_switch;
+#[cfg(test)]
 mod tests_b;
 #[cfg(test)]
 mod tests_c;
 #[cfg(test)]
 mod tests_control;
+#[cfg(test)]
+mod tests_control_e2e;
 #[cfg(test)]
 mod tests_host_clients;
 #[cfg(test)]

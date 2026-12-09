@@ -131,6 +131,17 @@ pub(crate) fn resolve_takeover(
     Some(pending.fingerprint)
 }
 
+/// 测试复位口（仅测试构建 ✓）：控制权是进程级全局 ✓ → 用例之间必须复位 ✓，
+/// 否则「谁是控制器」会随用例执行顺序漂移 ✓（顺序依赖型偶发失败 ✓）。
+#[cfg(test)]
+pub(crate) fn reset_control_state_for_tests() {
+    let mut guard = CONTROL_STATE
+        .get_or_init(|| Mutex::new(ControlState::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = ControlState::default();
+}
+
 /// 进程级共享的控制权状态。
 ///
 /// 为什么是全局单例：一台主机进程只服务一个主机身份（R-14 的已连接客户端表也是

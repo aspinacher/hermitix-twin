@@ -362,10 +362,13 @@ pub(crate) fn classify_failure(e: &HermitixError) -> (FailKind, String) {
         ),
         // v0.4.3：互信被对端撤销 / 配对码已轮换——「重新配对」而非「核对当前码」。
         HermitixError::TrustRevoked(m) => (FailKind::RePair, m.clone()),
+        // 超时的常见成因有两个 ✓（2026-12-10 实测：主机当前是**单会话串行** ✓——
+        // 上一位客户端的会话还在推流时，新客户端的 HELLO 无人应答 ✓ → 等 ACK 超时 ✓）。
+        // 文案必须把两个方向都点出来 ✓，否则用户只会反复点「连接」✓。
         HermitixError::Network(m) if is_timeout_message(m) => (
             FailKind::Timeout,
             format!(
-                "连接超时：{m}。请确认主机已开启共享；首次使用请检查防火墙是否放行 Hermitix Twin"
+                "连接超时：{m}。请确认主机已开启共享；主机若正为上一位客户端推流，需先断开那一位再连；首次使用请检查防火墙是否放行 Hermitix Twin"
             ),
         ),
         other => (FailKind::Other, format!("{other}")),
