@@ -19,13 +19,13 @@ use windows::{
     core::Interface,
     Win32::Foundation::RECT,
     Win32::Graphics::Direct3D11::{
-        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
         ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, ID3D11VideoContext,
-        ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-        ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+        ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
+        ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
+        ID3D11VideoProcessorOutputView, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE,
+        D3D11_MAP_READ, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
-        D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-        D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
     },
     Win32::Graphics::Dxgi::Common::{
@@ -126,10 +126,16 @@ impl GpuConverter {
                 .map_err(|e| HermitixError::Media(format!("获取 ID3D11VideoContext 失败: {e}")))?;
             let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                InputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+                InputFrameRate: DXGI_RATIONAL {
+                    Numerator: 60,
+                    Denominator: 1,
+                },
                 InputWidth: in_w,
                 InputHeight: in_h,
-                OutputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+                OutputFrameRate: DXGI_RATIONAL {
+                    Numerator: 60,
+                    Denominator: 1,
+                },
                 OutputWidth: out_w,
                 OutputHeight: out_h,
                 Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
@@ -145,7 +151,11 @@ impl GpuConverter {
                 .CheckVideoProcessorFormat(output_format)
                 .map_err(|e| HermitixError::Media(format!("查询输出格式支持失败: {e}")))?;
             if in_ok == 0 || out_ok == 0 {
-                let pair = if hdr { "R10G10B10A2→P010" } else { "BGRA→NV12" };
+                let pair = if hdr {
+                    "R10G10B10A2→P010"
+                } else {
+                    "BGRA→NV12"
+                };
                 return Err(HermitixError::Media(format!(
                     "视频处理器不支持 {pair}（设备过于古老？）"
                 )));
@@ -157,9 +167,9 @@ impl GpuConverter {
             // 不解释 PQ/BT.2020——必须在 Blt 前显式配置输入（RGB 全范围 PQ
             // BT.2020）与输出（BT.2020 PQ limited range，编码器期望）。
             if hdr {
-                let vcontext1: ID3D11VideoContext1 = vcontext
-                    .cast()
-                    .map_err(|e| HermitixError::Media(format!("获取 ID3D11VideoContext1 失败: {e}")))?;
+                let vcontext1: ID3D11VideoContext1 = vcontext.cast().map_err(|e| {
+                    HermitixError::Media(format!("获取 ID3D11VideoContext1 失败: {e}"))
+                })?;
                 // windows 0.58 色彩空间设置为 void 返回（D3D11 语义：无效
                 // 颜色空间值被忽略而非报错），此处用枚举常量保证取值合法。
                 vcontext1.VideoProcessorSetStreamColorSpace1(
@@ -181,13 +191,14 @@ impl GpuConverter {
                     ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
                     ..Default::default()
                 };
-                vdevice.CreateVideoProcessorOutputView(
-                    &tex,
-                    &enumerator,
-                    std::ptr::addr_of!(out_desc),
-                    Some(&mut out_view),
-                )
-                .map_err(|e| HermitixError::Media(format!("输出视图创建失败: {e}")))?;
+                vdevice
+                    .CreateVideoProcessorOutputView(
+                        &tex,
+                        &enumerator,
+                        std::ptr::addr_of!(out_desc),
+                        Some(&mut out_view),
+                    )
+                    .map_err(|e| HermitixError::Media(format!("输出视图创建失败: {e}")))?;
                 let view = out_view.ok_or_else(|| HermitixError::Media("输出视图为空".into()))?;
                 outputs.push((tex, view));
             }
@@ -224,7 +235,12 @@ impl GpuConverter {
             };
             let mut in_view: Option<ID3D11VideoProcessorInputView> = None;
             self.device
-                .CreateVideoProcessorInputView(src, &self.enumerator, std::ptr::addr_of!(in_desc), Some(&mut in_view))
+                .CreateVideoProcessorInputView(
+                    src,
+                    &self.enumerator,
+                    std::ptr::addr_of!(in_desc),
+                    Some(&mut in_view),
+                )
                 .map_err(|e| HermitixError::Media(format!("输入视图创建失败: {e}")))?;
             let in_view = in_view.ok_or_else(|| HermitixError::Media("输入视图为空".into()))?;
             // 流描述：源全图 → 目标全图（缩放由 VideoProcessor 硬件完成）。
@@ -292,8 +308,9 @@ impl GpuConverter {
             OUTPUT_FORMAT_SDR
         };
         if rw != self.out_w || rh != self.out_h {
-            let tex =
-                unsafe { make_output_staging(&self.raw_device, self.out_w, self.out_h, output_format) }?;
+            let tex = unsafe {
+                make_output_staging(&self.raw_device, self.out_w, self.out_h, output_format)
+            }?;
             self.readback = Some((tex, self.out_w, self.out_h));
         }
         let staging = &self.readback.as_ref().unwrap().0;
@@ -358,7 +375,10 @@ unsafe fn make_output_tex(
         MipLevels: 1,
         ArraySize: 1,
         Format: format,
-        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_FLAG(32).0 as u32, // RENDER_TARGET（VP 输出视图必需）
         CPUAccessFlags: 0,
@@ -378,16 +398,17 @@ unsafe fn make_output_staging(
     h: u32,
     format: DXGI_FORMAT,
 ) -> Result<ID3D11Texture2D> {
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    };
+    use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
         MipLevels: 1,
         ArraySize: 1,
         Format: format,
-        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: D3D11_USAGE_STAGING,
         BindFlags: 0,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,

@@ -35,6 +35,10 @@ sha2 = "0.11"
 # 暂存解压（发布 zip 为 deflate；zip crate 是 Rust 生态标准解压件，std 无内建 zip 支持）。
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+# 虚拟鼠标 HID 后端（ Sunshine ZakoVirtualMouse 同款：VID 0x1ACE / PID 0x0002，
+# 8 字节输出报告，2ms 聚合刷写）。只用它的探测与读写；驱动安装走 vdd_control 同源路径。
+hermitix-vmouse-client = { path = "D:/WorkSpace/hermitix-vmouse/client" }
+hermitix-vmouse-protocol = { path = "D:/WorkSpace/hermitix-vmouse/protocol" }
 [build-dependencies]
 # Windows 资源嵌入（图标/版本信息），见 build.rs。
 winresource = "0.1"
@@ -43,15 +47,28 @@ winresource = "0.1"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Threading",
     "Win32_System_LibraryLoader",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Shutdown",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Devices_Display",
+    # ZakoVDD 控制通道（驱动调试）：SetupAPI 枚举 + DeviceIoControl。
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_System_IO",
+    # CreateFileW / FILE_SHARE_* / OPEN_EXISTING。
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Globalization",
 ] }

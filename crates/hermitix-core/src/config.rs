@@ -1,6 +1,10 @@
 //! 本地配置：设备名、端口、角色、画质偏好。
 
+use crate::cipher_policy::CipherChoice;
+use crate::coupled_params::{sync_coupled_params, SyncReport, SyncSource};
+use crate::display_profile::{ClientDisplay, HostDisplay};
 use crate::keybinding::{migrate_legacy_keymap, KeyBinding};
+use crate::port_policy::PortMode;
 use crate::{Result, RoleMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -215,11 +219,13 @@ pub struct Config {
     /// 上次成功检查更新的 Unix  epoch 秒（0 = 从未检查；启动据此判定周期是否到期）。
     #[serde(default)]
     pub last_update_check: u64,
-    /// 观看连接成功后的沉浸模式（v0.3.5）："windowed"（默认，常规窗口）/
-    /// "fullscreen"（全屏）/ "borderless"（无边框窗口）。仅作「自动进入」默认值，
-    /// 会话中仍可随时用 F11/ESC/☰ 菜单切换；切换不写回本字段。
-    #[serde(default = "default_immersive_on_connect")]
-    pub immersive_on_connect: String,
+    /// 【已废弃，只读兼容】v0.3.5 的旧沉浸模式字符串。
+    ///
+    /// 正确存储在 `client_display.window_mode`（设计文档 §4.3 的类型化字段）。
+    /// 本字段仅用于一次性迁移：`Config::load` 读到旧配置里的它时写入 window_mode，
+    /// `skip_serializing` 保证此后保存**不再写回**这个键（消除重复存储）。
+    #[serde(default, skip_serializing)]
+    pub immersive_on_connect: Option<String>,
     /// 已授权登录的目标设备列表（M4-D）：凭证校验通过后写入。
     /// 显式选定某主题时，亮暗仍跟随系统、仅切换色相。
     #[serde(default)]
@@ -276,6 +282,53 @@ pub struct Config {
     /// （v0.8.0 之前的固定行为）。
     #[serde(default = "default_pin_refresh_secs")]
     pub pin_refresh_secs: u64,
+    /// 服务端显示配置（v0.14.0）：分辨率/帧率/HDR/屏幕 + 关屏开关。
+    ///
+    /// **按方向独立**：本字段只影响「本机作为服务端推流时」的行为，
+    /// 与 `client_display` 完全隔离。`RoleMode::Dual`（默认）下同一进程
+    /// 可同时推流与观看，两套参数互不覆盖。
+    #[serde(default)]
+    pub host_display: HostDisplay,
+    /// 客户端显示配置（v0.14.0）：分辨率/帧率/HDR/屏幕选择。
+    ///
+    /// **按方向独立**：本字段只影响「本机作为客户端观看时」的行为。
+    /// 客户端可多选屏幕（`ScreenSelection::Multiple`），服务端恒单屏。
+    #[serde(default)]
+    pub client_display: ClientDisplay,
+    /// 端口策略（v0.14.0）：自动选择空闲端口 / 固定端口。
+    ///
+    /// `Auto` 从 `port` 起找第一个空闲端口；退避后的**实际**端口由
+    /// `Runtime::host_actual_port()` 暴露（运行时值，不落盘），并通过 mDNS
+    /// 重新广播——已互信客户端据此自动更新地址，**无需重新配对**。
+    #[serde(default)]
+    pub port_mode: PortMode,
+    /// 加密算法策略（v0.14.0）：自动 / 强制 AES-256-GCM / 强制 ChaCha20。
+    ///
+    /// 强制档只在**对端也支持**时生效；无共同算法则拒绝连接，
+    /// **绝不降级到明文**（加密是安全边界）。
+    #[serde(default)]
+    pub cipher_choice: CipherChoice,
+    /// 游戏模式（v0.14.0）：会话期间屏蔽 Win 键与系统组合键，防止客户端
+    /// 按键泄漏到主机桌面。仅作「下次会话是否启用」的默认值——钩子安装
+    /// 在会话建立时进行，失败会明确告知而不静默。
+    #[serde(default)]
+    pub game_mode: bool,
+    /// 游戏模式退出组合键（可自定义，如 "ctrl+alt+shift+q"）。
+    ///
+    /// 空 = 用模块默认值。解析规则见 `hermitix_twin::game_mode::parse_exit_combo`
+    /// （至少一个修饰键 + 恰好一个主键，且不接受 Win 修饰）。
+    #[serde(default)]
+    pub game_exit_combo: String,
+    /// 虚拟显示后端偏好（v0.18.0 双驱动一键切换）：
+    /// auto / zako / mtt。解析规则见
+    /// `hermitix_twin::vdd_backend::VddBackendKind::parse`。
+    ///
+    /// **重要边界**：只有 ZakoVDD 能提供锁屏画面（命名共享纹理读帧，
+    /// 与桌面锁定无关）；MttVDD 走 DXGI 桌面复制，锁屏下抓不到。
+    /// 因此选了 mtt 时锁屏捕获会退回普通路径（黑屏/无输出），
+    /// 这不是 bug 而是该驱动的固有能力边界。
+    #[serde(default)]
+    pub vdd_backend: String,
 }
 
 /// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
@@ -375,10 +428,6 @@ fn default_show_stats() -> bool {
 fn default_keep_display_awake() -> bool {
     true
 }
-fn default_immersive_on_connect() -> String {
-    "windowed".into()
-}
-
 /// 界面语言默认 zh-CN（R2 P1）：产品主要面向中文用户，英文为显式选择项；
 /// 旧配置 JSON 缺字段经 serde default 自动获得，无需迁移。
 fn default_language() -> String {
@@ -400,9 +449,9 @@ pub fn parse_static_host(input: &str) -> Result<StaticHost> {
     // 无端口 IPv6 裸地址不含冒号歧义时整体作为主机名处理）。
     let (addr_part, port) = match input.rsplit_once(':') {
         Some((a, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
-            let port: u16 = p.parse().map_err(|_| {
-                HermitixError::Config(format!("端口「{p}」超出 1–65535 范围"))
-            })?;
+            let port: u16 = p
+                .parse()
+                .map_err(|_| HermitixError::Config(format!("端口「{p}」超出 1–65535 范围")))?;
             if port == 0 {
                 return Err(HermitixError::Config("端口不能为 0".into()));
             }
@@ -465,8 +514,8 @@ impl Default for Config {
             auto_apply: false,
             update_channel: default_update_channel(),
             last_update_check: 0,
-            immersive_on_connect: default_immersive_on_connect(),
-                    theme: ThemeChoice::Auto,
+            immersive_on_connect: None,
+            theme: ThemeChoice::Auto,
             show_stats: default_show_stats(),
             keep_display_awake: default_keep_display_awake(),
             video_encoder: VideoEncoderChoice::Auto,
@@ -477,10 +526,41 @@ impl Default for Config {
             allow_reboot_host: false,
             auto_boot_start: false,
             pin_refresh_secs: default_pin_refresh_secs(),
+            host_display: HostDisplay::default(),
+            client_display: ClientDisplay::default(),
+            port_mode: PortMode::Auto,
+            cipher_choice: CipherChoice::Auto,
+            game_mode: false,
+            game_exit_combo: String::new(),
+            vdd_backend: "auto".to_string(),
         }
     }
 }
 
+/// 迁移旧沉浸模式字段 → `client_display.window_mode`（v0.44.0 重构；设计 §4.3）。
+///
+/// ## 为什么需要迁移
+///
+/// v0.3.5 起「连接后自动进入的窗口模式」存在顶级字符串字段 `immersive_on_connect`；
+/// 设计文档 §4.3 要求它作为**类型化**字段 `ClientDisplay.window_mode` 存在。
+/// 直接删旧字段会让老用户的设置**静默丢失**——那是静默失败，不做。
+///
+/// ## 语义
+///
+/// - 旧字段有值 → 映射成 window_mode（未知字符串回落 `Window`，不报错也不猜）；
+/// - 迁移后把旧字段清空（`skip_serializing` 保证下次保存不再写回，重复加载幂等）；
+/// - 旧字段无值 → 什么都不做（新配置本来就没有它）。
+pub fn migrate_immersive_on_connect(cfg: &mut Config) {
+    let Some(legacy) = cfg.immersive_on_connect.take() else {
+        return;
+    };
+    cfg.client_display.window_mode = match legacy.trim() {
+        "fullscreen" => crate::WindowMode::Fullscreen,
+        "borderless" => crate::WindowMode::Borderless,
+        // "windowed" 与一切未知值都回落常规窗口（与旧 ImmersiveMode::from_config 一致）。
+        _ => crate::WindowMode::Window,
+    };
+}
 impl Config {
     /// 配置文件路径：应用自身目录 `config.json`（v0.3.2 起统一由 paths 总闸解析，
     /// 严禁 %TEMP% / 用户主目录；旧 `~/.config/hermitix-twin/` 由启动迁移接管）。
@@ -493,13 +573,11 @@ impl Config {
     /// （迁移兜底：启动时 `paths::migrate_legacy_files` 已尽力复制，这里兜底读）。
     pub fn load() -> Self {
         let path = Self::path();
-        let text = std::fs::read_to_string(&path).or_else(|_| {
-            std::fs::read_to_string(crate::paths::legacy_config_path())
-        });
+        let text = std::fs::read_to_string(&path)
+            .or_else(|_| std::fs::read_to_string(crate::paths::legacy_config_path()));
         match text {
             Ok(text) => {
-                let mut cfg: Config =
-                    serde_json::from_str(&text).unwrap_or_default();
+                let mut cfg: Config = serde_json::from_str(&text).unwrap_or_default();
                 let has_explicit_screen_mode = serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
                     .and_then(|v| v.get("screen_mode").map(|_| ()))
@@ -509,12 +587,34 @@ impl Config {
                 // 配对码轮换周期野值归一（手改配置/旧版本写入的越界值）：
                 // 0=关闭轮换合法保留，越界回落默认 60。
                 cfg.pin_refresh_secs = clamp_pin_refresh_secs(cfg.pin_refresh_secs);
+                // v0.44.0：旧 immersive_on_connect → client_display.window_mode（设计 §4.3）。
+                migrate_immersive_on_connect(&mut cfg);
                 cfg
             }
             Err(_) => Self::default(),
         }
     }
 
+    /// 保存前同步双端耦合显示参数（R3）。
+    ///
+    /// ## 为什么在保存前做
+    ///
+    /// 本软件默认同时可作服务端与客户端（`RoleMode::Dual`），双端显示配置
+    /// 分存两个独立键。但分辨率/帧率/HDR 这类参数在语义上是**一份约定**：
+    /// 客户端要 60fps 而服务端按 30 编码，要么浪费带宽要么卡顿。因此用户
+    /// 在任一侧改这些参数后，保存时必须让另一侧跟随。
+    ///
+    /// 非耦合参数（客户端多屏选择、服务端关屏）**不同步**——同步反而是错的。
+    ///
+    /// # 参数
+    /// - `source`：用户刚在哪一侧改的。由 UI 依用户最后操作的面板传入；
+    ///   无法判定时应传 [`SyncSource::Host`]（主机是编码方，语义上更像源头）。
+    ///
+    /// # 返回
+    /// 实际同步了哪些参数，UI 可展示为「已同步：帧率」。两侧已一致时为空。
+    pub fn sync_display_profiles(&mut self, source: SyncSource) -> SyncReport {
+        sync_coupled_params(&mut self.host_display, &mut self.client_display, source)
+    }
     /// 保存配置。
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
@@ -565,405 +665,6 @@ impl Config {
     }
 }
 
+// 测试按规则 22（单代码文件 ≤800 行）拆到同目录子模块；`use super::*` 保持可见性不变。
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_config_gets_safe_video_and_keymap_defaults() {
-        let cfg: Config = serde_json::from_str(
-            r#"{"device_name":"legacy","port":48010,"role":"Dual","fps":20,"jpeg_quality":72}"#,
-        )
-        .unwrap();
-        assert_eq!(cfg.capture_backend, CaptureBackend::Cpu);
-        assert_eq!(cfg.capture_monitor, 0);
-        // v0.4.0.1：缺省流宽从 1280 改为 0（原生分辨率）——旧配置（JSON 里
-        // 没有 stream_width 字段）升级后自动获得原生清晰度，无需手动改设置。
-        assert_eq!(cfg.stream_width, 0);
-        assert_eq!(cfg.stream_height, 0);
-        assert_eq!(cfg.bitrate_kbps, 0);
-        assert!(cfg.minimize_on_close);
-        // 托盘最小化同样向后兼容：旧配置缺省即启用（关闭按钮最小化到通知区域）。
-        assert!(cfg.minimize_to_tray);
-        assert!(cfg.keymap.is_empty());
-        // 日志面板高度同样向后兼容：旧配置缺省即取默认 240px（v0.2.9 起可拖拽持久化）。
-        assert_eq!(cfg.log_panel_height, 240);
-        // 日志区域可见性向后兼容：旧配置缺省 = 完全隐藏（v0.3.1 起 ☰ 菜单控制，
-        // 不再默认折叠成底部残条）。
-        assert!(!cfg.log_area_visible);
-        // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 360 分钟/手动下载/
-        // 不自动应用/stable）；旧版 JSON 中的 update_interval_hours 为未知字段被忽略，
-        // 属「不兼容旧代码」纪律下的有意丢弃（小时粒度字段已在 v0.5.0 移除）。
-        assert_eq!(cfg.update_interval_min, 360);
-        assert!(!cfg.auto_download);
-        assert!(!cfg.auto_apply);
-        assert_eq!(cfg.update_channel, "stable");
-        assert_eq!(cfg.last_update_check, 0);
-        // roundtrip 保持 last_update_check（设置页“上次检查”的数据源）。
-        let mut cfg2 = cfg.clone();
-        cfg2.last_update_check = 1_700_000_000;
-        let json = serde_json::to_string(&cfg2).unwrap();
-        let back: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.last_update_check, 1_700_000_000);
-    }
-
-    #[test]
-    fn keybindings_structured_roundtrip_and_legacy_keymap_upgrade() {
-        // 新结构：组合 → 组合 roundtrip（P3 KeyBinding）
-        let mut cfg = Config::default();
-        cfg.keybindings.push(crate::keybinding::KeyBinding {
-            from: crate::keybinding::KeyCombo::parse_text("f1").unwrap(),
-            to: crate::keybinding::KeyCombo::parse_text("home").unwrap(),
-        });
-        cfg.keybindings.push(crate::keybinding::KeyBinding {
-            from: crate::keybinding::KeyCombo::parse_text("ctrl+alt+f1").unwrap(),
-            to: crate::keybinding::KeyCombo::parse_text("ctrl+alt+delete").unwrap(),
-        });
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.keybindings.len(), 2);
-        assert_eq!(decoded.keybindings[1].to.key.as_deref(), Some("delete"));
-
-        // 旧格式 config.json：keymap 单键表读取时自动升级进 keybindings（D5）。
-        // serde 反序列化不含迁移逻辑（迁移在 load() 内执行）；此处对反序列化
-        // 产物调用与 load() 相同的迁移函数（不写盘，符合单测落盘纪律）。
-        let legacy = r#"{
-            "device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,
-            "keymap": {"f12":"delete","f1":"home","bad":"enter"}
-        }"#;
-        let mut up: Config = serde_json::from_str(legacy).unwrap();
-        let skipped = migrate_legacy_keybindings(&mut up);
-        assert_eq!(skipped, 1, "坏行 bad=enter 应跳过 1 条");
-        assert_eq!(up.keybindings.len(), 2);
-        assert!(
-            up.keymap.is_empty(),
-            "迁移后旧字段清空（下次 save 不回写）"
-        );
-        let f12 = up
-            .keybindings
-            .iter()
-            .find(|b| b.from.key.as_deref() == Some("f12"))
-            .expect("f12=delete 应升级成功");
-        assert_eq!(f12.to.key.as_deref(), Some("delete"));
-        // 升级结果 roundtrip：结构化表稳定持久化
-        let json = serde_json::to_string(&up).unwrap();
-        let again: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(again.keybindings, up.keybindings);
-        assert!(again.keymap.is_empty());
-    }
-
-    #[test]
-    fn log_panel_height_roundtrip_preserves_dragged_size() {
-        let cfg = Config { log_panel_height: 320, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.log_panel_height, 320);
-    }
-
-    #[test]
-    fn show_stats_roundtrip_and_default_visible() {
-        // v0.5.4：统计行默认显示（远控排查的第一现场证据）；关闭可持久化。
-        assert!(Config::default().show_stats);
-        let cfg = Config { show_stats: false, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert!(!decoded.show_stats);
-        // 旧配置 JSON 缺字段 → serde default 补默认显示。
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert!(decoded.show_stats);
-    }
-
-    #[test]
-    fn keep_display_awake_roundtrip_and_default_on() {
-        // R5：默认开启（远控会话中锁屏 = DXGI 黑屏事故）；关闭可持久化；
-        // 旧配置 JSON 缺字段 → serde default 补默认开启。
-        assert!(Config::default().keep_display_awake);
-        let cfg = Config { keep_display_awake: false, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert!(!decoded.keep_display_awake);
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert!(decoded.keep_display_awake);
-    }
-
-    #[test]
-    fn video_encoder_decoder_roundtrip_and_legacy_default_auto() {
-        // R4：默认 Auto（= v0.5.x 及以前的探测-回退行为）；显式档位可持久化；
-        // 旧配置 JSON 缺字段 → serde default 补 Auto。
-        assert_eq!(Config::default().video_encoder, VideoEncoderChoice::Auto);
-        assert_eq!(Config::default().video_decoder, VideoDecoderChoice::Auto);
-        let cfg = Config {
-            video_encoder: VideoEncoderChoice::JpegSw,
-            video_decoder: VideoDecoderChoice::H264Hw,
-            ..Default::default()
-        };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.video_encoder, VideoEncoderChoice::JpegSw);
-        assert_eq!(decoded.video_decoder, VideoDecoderChoice::H264Hw);
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.video_encoder, VideoEncoderChoice::Auto);
-        assert_eq!(decoded.video_decoder, VideoDecoderChoice::Auto);
-    }
-
-    #[test]
-    fn screen_mode_roundtrip_and_legacy_migration() {
-        // R6 P1：默认仅电脑屏幕；显式档位可持久化；旧 JSON 缺字段 → serde 补默认。
-        assert_eq!(Config::default().screen_mode, ScreenMode::PrimaryOnly);
-        let cfg = Config {
-            screen_mode: ScreenMode::SecondaryOnly,
-            capture_monitor: 2,
-            ..Default::default()
-        };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.screen_mode, ScreenMode::SecondaryOnly);
-        assert_eq!(decoded.capture_monitor, 2);
-        // R6 P2（v0.11）：复制模式可持久化（snake_case = "mirror"）。
-        let cfg = Config {
-            screen_mode: ScreenMode::Mirror,
-            ..Default::default()
-        };
-        let json = serde_json::to_string(&cfg).unwrap();
-        assert!(
-            json.contains("\"screen_mode\":\"mirror\""),
-            "复制模式序列化值: {json}"
-        );
-        let decoded: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded.screen_mode, ScreenMode::Mirror);
-
-        // 迁移纯函数：旧配置（无字段）+ 推副屏 → 仅第二屏（保行为）；
-        // 旧配置 + 主屏 → 保持默认；显式字段 → 尊重显式值。
-        let mut cfg = Config { capture_monitor: 3, ..Default::default() };
-        migrate_screen_mode(&mut cfg, true);
-        assert_eq!(cfg.screen_mode, ScreenMode::SecondaryOnly);
-        let mut cfg = Config::default();
-        migrate_screen_mode(&mut cfg, true);
-        assert_eq!(cfg.screen_mode, ScreenMode::PrimaryOnly);
-        let mut cfg = Config { capture_monitor: 3, screen_mode: ScreenMode::PrimaryOnly, ..Default::default() };
-        migrate_screen_mode(&mut cfg, false);
-        assert_eq!(cfg.screen_mode, ScreenMode::PrimaryOnly);
-    }
-
-    #[test]
-    fn log_area_visibility_roundtrip_and_default_hidden() {
-        // 默认完全隐藏：☰ 菜单打开前窗口底部没有任何日志残条。
-        assert!(!Config::default().log_area_visible);
-        let cfg = Config { log_area_visible: true, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert!(decoded.log_area_visible);
-    }
-
-    /// 配对码轮换周期钳制（v0.8.0 可配置化的纯函数锁）：0=关闭轮换
-    /// 合法保留；10..=3600 透传；小于 10（「每码一换」竞速）与越界值
-    /// 回落默认 60——手改配置的野值不得把轮换变成没锁的门。
-    #[test]
-    fn clamp_pin_refresh_secs_locks_presets_and_rebounds_wilds() {
-        assert_eq!(clamp_pin_refresh_secs(0), 0, "关闭轮换是合法档位");
-        assert_eq!(clamp_pin_refresh_secs(60), 60);
-        assert_eq!(clamp_pin_refresh_secs(15), 15);
-        assert_eq!(clamp_pin_refresh_secs(300), 300);
-        assert_eq!(clamp_pin_refresh_secs(10), 10, "10s 下限含");
-        assert_eq!(clamp_pin_refresh_secs(3600), 3600, "3600s 上限含");
-        assert_eq!(
-            clamp_pin_refresh_secs(1),
-            PIN_REFRESH_DEFAULT_SECS,
-            "1s 竞速档回落"
-        );
-        assert_eq!(clamp_pin_refresh_secs(9), PIN_REFRESH_DEFAULT_SECS);
-        assert_eq!(
-            clamp_pin_refresh_secs(3601),
-            PIN_REFRESH_DEFAULT_SECS,
-            "越界回落"
-        );
-        assert_eq!(clamp_pin_refresh_secs(999_999), PIN_REFRESH_DEFAULT_SECS);
-    }
-
-    /// 配对码轮换周期序列化往返与旧配置兼容（v0.8.0 前固定 60s）：
-    /// 旧 JSON 缺字段经 serde default 得 60，行为与 v0.8.0 前一致。
-    #[test]
-    fn pin_refresh_secs_roundtrip_and_legacy_defaults_60() {
-        assert_eq!(Config::default().pin_refresh_secs, PIN_REFRESH_DEFAULT_SECS);
-        let cfg = Config {
-            pin_refresh_secs: 0,
-            ..Default::default()
-        };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.pin_refresh_secs, 0, "关闭轮换可序列化保持");
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.pin_refresh_secs, 60, "旧配置缺字段 = 历史固定行为");
-        // load() 对野值归一（不走磁盘，直接复用 load 的归一表达式语义）。
-        let wild: Config = serde_json::from_str(
-            r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,"pin_refresh_secs":3}"#,
-        )
-        .unwrap();
-        assert_eq!(clamp_pin_refresh_secs(wild.pin_refresh_secs), 60);
-    }
-
-    #[test]
-    fn keyframe_secs_roundtrip_and_default_one_second() {
-        // v0.4.2：GOP 默认约 1 秒；旧配置 JSON 缺字段经 serde default 自动获得。
-        assert_eq!(Config::default().keyframe_secs, 1);
-        let cfg = Config { keyframe_secs: 0, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.keyframe_secs, 0, "0 = 每帧 IDR（旧行为）可显式保留");
-        // 无 keyframe_secs 字段的旧 JSON → 反序列化得到默认 1。
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.keyframe_secs, 1);
-    }
-    #[test]
-    fn theme_default_auto_and_roundtrip() {
-        // v0.4.8：旧配置 JSON 无 theme 字段 → serde 缺省 Auto（跟随系统亮暗）。
-        assert_eq!(Config::default().theme, ThemeChoice::Auto);
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.theme, ThemeChoice::Auto);
-        // 显式选主题后 roundtrip 保持（设置页主题选择器数据源）。
-        let cfg = Config { theme: ThemeChoice::Brand, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.theme, ThemeChoice::Brand);
-        // 小写序列化（与其它枚举字段口径一致）。
-        let json = serde_json::to_string(&cfg).unwrap();
-        assert!(json.contains(r#""theme":"brand""#), "theme 应小写序列化: {json}");
-    }
-
-    #[test]
-    fn update_interval_min_clamp_and_default() {
-        // 默认 360 分钟（6 小时）：分钟粒度替代 v0.5.0 前的 update_interval_hours。
-        assert_eq!(Config::default().update_interval_min, 360);
-        // 0 = 仅手动检查：钳制必须原样保留这个语义值，不能抬到 1。
-        assert_eq!(clamp_update_interval_min(0), 0);
-        // 最低间隔 1 分钟（用户规格下限）。
-        assert_eq!(clamp_update_interval_min(1), 1);
-        // 常规值透传。
-        assert_eq!(clamp_update_interval_min(5), 5);
-        assert_eq!(clamp_update_interval_min(1440), 1440);
-        // 越界大值钳到 1 年（525600 分钟），防打爆轮询。
-        assert_eq!(clamp_update_interval_min(4_000_000_000), 525_600);
-        // roundtrip 保留分钟粒度（设置页周期下拉的数据源）。
-        let cfg = Config { update_interval_min: 15, ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.update_interval_min, 15);
-    }
-
-    #[test]
-    fn language_roundtrip_and_legacy_default() {
-        // R2 P1：默认 zh-CN；旧配置 JSON 无 language 字段 → serde 缺省 zh-CN。
-        assert_eq!(Config::default().language, "zh-CN");
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.language, "zh-CN");
-        // 显式选英文后 roundtrip 保持（设置页语言下拉的数据源）。
-        let cfg = Config { language: "en".into(), ..Default::default() };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.language, "en");
-    }
-
-    #[test]
-    fn static_hosts_roundtrip_and_legacy_default_empty() {
-        // F-DIS-003：默认空列表；旧配置 JSON 缺字段 → serde 缺省空。
-        assert!(Config::default().static_hosts.is_empty());
-        let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
-        let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert!(decoded.static_hosts.is_empty());
-        // 显式条目 roundtrip 保持（设置页静态主机列表数据源）。
-        let cfg = Config {
-            static_hosts: vec![StaticHost {
-                name: "书房主机".into(),
-                addr: "10.8.0.2".into(),
-                port: 48010,
-            }],
-            ..Default::default()
-        };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.static_hosts.len(), 1);
-        assert_eq!(decoded.static_hosts[0].name, "书房主机");
-        assert_eq!(decoded.static_hosts[0].addr, "10.8.0.2");
-        assert_eq!(decoded.static_hosts[0].port, 48010);
-    }
-
-    #[test]
-    fn parse_static_host_accepts_ip_domain_with_optional_port() {
-        use crate::consts::DEFAULT_PORT;
-        // 裸 IPv4：端口缺省 = 协议默认端口，名称 = 地址本身。
-        let h = parse_static_host("10.8.0.2").unwrap();
-        assert_eq!(h.addr, "10.8.0.2");
-        assert_eq!(h.port, DEFAULT_PORT);
-        assert_eq!(h.name, "10.8.0.2");
-        // IPv4 + 自定义端口。
-        let h = parse_static_host(" 192.168.31.7:5900 ").unwrap();
-        assert_eq!(h.addr, "192.168.31.7");
-        assert_eq!(h.port, 5900);
-        // 域名（Tailscale/WireGuard 主机名场景）+ 端口。
-        let h = parse_static_host("host.tailnet.ts.net:48010").unwrap();
-        assert_eq!(h.addr, "host.tailnet.ts.net");
-        assert_eq!(h.port, 48010);
-        // 裸域名。
-        let h = parse_static_host("living-pc").unwrap();
-        assert_eq!(h.port, DEFAULT_PORT);
-        // IPv6 字面量（含端口按最后一个冒号拆）。
-        let h = parse_static_host("[::1]:6000").unwrap();
-        assert_eq!(h.addr, "[::1]");
-        assert_eq!(h.port, 6000);
-    }
-
-    #[test]
-    fn parse_static_host_rejects_invalid_input() {
-        // 空输入。
-        assert!(parse_static_host("").is_err());
-        assert!(parse_static_host("   ").is_err());
-        // 只有端口段、地址为空。
-        assert!(parse_static_host(":48010").is_err());
-        // 端口超范围。
-        assert!(parse_static_host("1.2.3.4:99999").is_err());
-        assert!(parse_static_host("1.2.3.4:0").is_err());
-        // URL / 路径 / 空格等非法字符。
-        assert!(parse_static_host("http://1.2.3.4").is_err());
-        assert!(parse_static_host("1.2.3.4/home").is_err());
-        assert!(parse_static_host("my host").is_err());
-    }
-
-    #[test]
-    fn add_remove_static_host_dedup_and_cap() {
-        let mut cfg = Config::default();
-        cfg.add_static_host(StaticHost {
-            name: "书房".into(),
-            addr: "10.8.0.2".into(),
-            port: 48010,
-        })
-        .unwrap();
-        // 同 addr:port 再加 → 刷新名称（去重，不产生重复条目）。
-        cfg.add_static_host(StaticHost {
-            name: "书房主机".into(),
-            addr: "10.8.0.2".into(),
-            port: 48010,
-        })
-        .unwrap();
-        assert_eq!(cfg.static_hosts.len(), 1);
-        assert_eq!(cfg.static_hosts[0].name, "书房主机");
-        // 查找命中。
-        assert_eq!(cfg.static_host_for("10.8.0.2", 48010).unwrap().name, "书房主机");
-        assert!(cfg.static_host_for("10.8.0.2", 5900).is_none());
-        // 删除幂等。
-        cfg.remove_static_host("10.8.0.2", 48010);
-        cfg.remove_static_host("10.8.0.2", 48010);
-        assert!(cfg.static_hosts.is_empty());
-        // 超上限拒绝且不静默丢条目。
-        for i in 0..STATIC_HOSTS_MAX {
-            cfg.add_static_host(StaticHost {
-                name: format!("h{i}"),
-                addr: format!("10.0.0.{i}"),
-                port: 48010,
-            })
-            .unwrap();
-        }
-        assert_eq!(cfg.static_hosts.len(), STATIC_HOSTS_MAX);
-        assert!(cfg
-            .add_static_host(StaticHost {
-                name: "extra".into(),
-                addr: "10.0.0.99".into(),
-                port: 48010,
-            })
-            .is_err());
-        assert!(cfg.static_host_for("10.0.0.99", 48010).is_none());
-    }
-}
+mod config_tests;

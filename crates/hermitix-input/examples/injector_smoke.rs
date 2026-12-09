@@ -45,7 +45,10 @@ fn main() {
             .apply(&InputEvent::MouseMove { nx, ny })
             .expect("MouseMove 注入失败");
         thread::sleep(Duration::from_millis(120)); // 等系统生效
-        let (ex, ey) = ((nx * sw as f32).round() as i32, (ny * sh as f32).round() as i32);
+        let (ex, ey) = (
+            (nx * sw as f32).round() as i32,
+            (ny * sh as f32).round() as i32,
+        );
         match cursor_pos() {
             Some((cx, cy)) => {
                 let ok = (cx - ex).abs() <= 4 && (cy - ey).abs() <= 4;
@@ -53,7 +56,9 @@ fn main() {
                     "移动 → ({nx:.2}, {ny:.2}) 期望 ({ex},{ey})，读回 ({cx},{cy}) {}",
                     if ok { "OK" } else { "MISMATCH" }
                 );
-                if !ok { failures += 1; }
+                if !ok {
+                    failures += 1;
+                }
             }
             None => {
                 println!("移动 → ({nx:.2}, {ny:.2}) 期望 ({ex},{ey})，读回不可用（跳过）");

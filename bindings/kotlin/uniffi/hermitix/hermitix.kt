@@ -1579,15 +1579,16 @@ public object FfiConverterTypeDeviceEntry: FfiConverterRustBuffer<DeviceEntry> {
 
 
 /**
- * 跨 FFI 错误：`code` 为稳定 u16（家族划分见下），`message` 供日志与排障。
+ * 跨 FFI 错误：`code` 为稳定 u16（**高 4 位为域**），`message` 供日志与排障。
  * UDL `[Error] interface` 语义：每个成员方法 = 一个错误变体，参数 = 变体字段。
- * 家族码段对齐《系统架构/模块与接口》ErrorCode；待 hermitix-proto（M1-T01）
- * 落地后替换为共享枚举，届时本文件与 Rust 实现同步替换。
+ * 码值口径的唯一真相源是 `crates/hermitix-core/src/error_codes.rs`（R-12）：
+ * 具体条件复用权威登记码，泛化子系统错误用该域的泛化槽 0xX00F。
+ * **变体名 ↔ 域 ↔ 码三者必须一致**——壳层按变体分流、跨版本按码对齐。
  */
 sealed class HermitixFfiException: kotlin.Exception() {
     
     /**
-     * 无效参数（0x0002 段）：地址格式错误、PIN 长度/字符非法等。
+     * 无效参数（SYS 域泛化槽 0xA00F）：地址格式错误、PIN 长度/字符非法等。
      */
     class InvalidArgument(
         
@@ -1600,7 +1601,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 协议错误（0x2002 段）：握手/成帧/密钥协商失败。
+     * 协议错误（SES 域泛化槽 0x200F）：握手/成帧/密钥协商失败。
      */
     class Protocol(
         
@@ -1613,7 +1614,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 捕获错误（0x3001 段）：桌面捕获管线（Client 侧暂无，预留）。
+     * 捕获错误（HST 域泛化槽 0x300F）：桌面捕获管线（Client 侧暂无，预留）。
      */
     class Capture(
         
@@ -1626,7 +1627,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 编码错误（0x3002 段）。
+     * 编码错误（HST 域泛化槽 0x300F；与捕获同槽，靠变体名区分）。
      */
     class Encode(
         
@@ -1639,7 +1640,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 解码错误（0x3003 段）。
+     * 解码错误（CLI 域泛化槽 0x400F）。
      */
     class Decode(
         
@@ -1652,7 +1653,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 媒体子系统错误（0x3004 段）。
+     * 媒体子系统错误（VID 域泛化槽 0x700F；跨音视频的已知近似）。
      */
     class Media(
         
@@ -1665,7 +1666,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 配置错误（0x4001 段）。
+     * 配置错误（SYS 域，复用 CONFIG_INVALID 0xA001）。
      */
     class Config(
         
@@ -1678,7 +1679,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 设备发现错误（0x5001 段）：mDNS 守护/浏览失败。
+     * 设备发现错误（DIS 域泛化槽 0x100F）：mDNS 守护/浏览失败。
      */
     class Discovery(
         
@@ -1691,7 +1692,7 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 输入注入错误（0x6001 段）。
+     * 输入注入错误（INP 域泛化槽 0x500F）。
      */
     class Input(
         
@@ -1704,9 +1705,48 @@ sealed class HermitixFfiException: kotlin.Exception() {
     }
     
     /**
-     * 网络错误（0x8001 段）：socket 绑定失败、心跳超时、Host 不可达。
+     * 网络错误（NET 域泛化槽 0x800F）：socket 绑定失败、心跳超时、Host 不可达。
      */
     class Network(
+        
+        val `code`: kotlin.UShort, 
+        
+        val `message`: kotlin.String
+        ) : HermitixFfiException() {
+        override val message
+            get() = "code=${ `code` }, message=${ `message` }"
+    }
+    
+    /**
+     * 配对码不一致（DIS 域，PIN_MISMATCH 0x1003）：码错，可立即重试。
+     */
+    class PinMismatch(
+        
+        val `code`: kotlin.UShort, 
+        
+        val `message`: kotlin.String
+        ) : HermitixFfiException() {
+        override val message
+            get() = "code=${ `code` }, message=${ `message` }"
+    }
+    
+    /**
+     * 配对码错误次数过多已锁定（DIS 域，PIN_LOCKED 0x1004）：须等待剩余秒数。
+     */
+    class PinLocked(
+        
+        val `code`: kotlin.UShort, 
+        
+        val `message`: kotlin.String
+        ) : HermitixFfiException() {
+        override val message
+            get() = "code=${ `code` }, message=${ `message` }"
+    }
+    
+    /**
+     * 互信已撤销 / 配对码已轮换（SEC 域，DEVICE_REVOKED 0x9002）：须重新配对。
+     */
+    class TrustRevoked(
         
         val `code`: kotlin.UShort, 
         
@@ -1772,6 +1812,18 @@ public object FfiConverterTypeHermitixFfiError : FfiConverterRustBuffer<Hermitix
                 FfiConverterUShort.read(buf),
                 FfiConverterString.read(buf),
                 )
+            11 -> HermitixFfiException.PinMismatch(
+                FfiConverterUShort.read(buf),
+                FfiConverterString.read(buf),
+                )
+            12 -> HermitixFfiException.PinLocked(
+                FfiConverterUShort.read(buf),
+                FfiConverterString.read(buf),
+                )
+            13 -> HermitixFfiException.TrustRevoked(
+                FfiConverterUShort.read(buf),
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -1833,6 +1885,24 @@ public object FfiConverterTypeHermitixFfiError : FfiConverterRustBuffer<Hermitix
                 + FfiConverterString.allocationSize(value.`message`)
             )
             is HermitixFfiException.Network -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUShort.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+            is HermitixFfiException.PinMismatch -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUShort.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+            is HermitixFfiException.PinLocked -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterUShort.allocationSize(value.`code`)
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+            is HermitixFfiException.TrustRevoked -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterUShort.allocationSize(value.`code`)
@@ -1903,6 +1973,24 @@ public object FfiConverterTypeHermitixFfiError : FfiConverterRustBuffer<Hermitix
                 FfiConverterString.write(value.`message`, buf)
                 Unit
             }
+            is HermitixFfiException.PinMismatch -> {
+                buf.putInt(11)
+                FfiConverterUShort.write(value.`code`, buf)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is HermitixFfiException.PinLocked -> {
+                buf.putInt(12)
+                FfiConverterUShort.write(value.`code`, buf)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is HermitixFfiException.TrustRevoked -> {
+                buf.putInt(13)
+                FfiConverterUShort.write(value.`code`, buf)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
@@ -1938,7 +2026,8 @@ public object FfiConverterSequenceTypeDeviceEntry: FfiConverterRustBuffer<List<D
         /**
          * 与指定 Host 建立会话（X25519 + PIN 派生，端口默认 48010）。
          * `addr` 形如 "192.168.1.5:48010"；`pin` 为 6 位数字或空串（无 PIN 模式）。
-         * PIN 不一致时握手照常完成（密钥不同），首帧 AEAD 认证才会失败——与桌面端语义一致。
+         * PIN 不一致时在握手期即被校验往返拒绝（返回 PinMismatch code=0x1003）——
+         * 与桌面端 2026-11-28 升级后的 HXP1 语义一致。
          */
     @Throws(HermitixFfiException::class) fun `connect`(`addr`: kotlin.String, `pin`: kotlin.String): Session {
             return FfiConverterTypeSession.lift(

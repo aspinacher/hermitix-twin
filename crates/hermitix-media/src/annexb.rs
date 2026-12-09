@@ -5,16 +5,23 @@
 
 /// 4 字节大端长度前缀 → Annex-B 起始码。已是 Annex-B 则原样返回。
 pub fn lp_to_annexb(data: &[u8]) -> Vec<u8> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
     // 已是 Annex-B 起始码（3/4 字节）则不转换。
-    if starts_with_start_code(data) { return data.to_vec(); }
+    if starts_with_start_code(data) {
+        return data.to_vec();
+    }
 
     let mut out = Vec::with_capacity(data.len() + data.len() / 4);
     let mut pos = 0usize;
     while pos + 4 <= data.len() {
-        let len = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         pos += 4;
-        if len == 0 || pos + len > data.len() { break; }
+        if len == 0 || pos + len > data.len() {
+            break;
+        }
         out.extend_from_slice(&[0, 0, 0, 1]);
         out.extend_from_slice(&data[pos..pos + len]);
         pos += len;
@@ -24,7 +31,9 @@ pub fn lp_to_annexb(data: &[u8]) -> Vec<u8> {
 
 /// 是否以 Annex-B 起始码开头。
 pub fn starts_with_start_code(data: &[u8]) -> bool {
-    data.len() >= 4 && data[0] == 0 && data[1] == 0
+    data.len() >= 4
+        && data[0] == 0
+        && data[1] == 0
         && (data[2] == 1 || (data[2] == 0 && data[3] == 1))
 }
 
@@ -96,14 +105,18 @@ pub fn split_nals(data: &[u8]) -> Vec<(usize, usize)> {
         let is_sc4 = data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1;
         let is_sc3 = !is_sc4 && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1;
         if is_sc4 || is_sc3 {
-            if let Some(s) = cur_start.take() { ranges.push((s, i)); }
+            if let Some(s) = cur_start.take() {
+                ranges.push((s, i));
+            }
             cur_start = Some(i);
             i += if is_sc4 { 4 } else { 3 };
         } else {
             i += 1;
         }
     }
-    if let Some(s) = cur_start { ranges.push((s, data.len())); }
+    if let Some(s) = cur_start {
+        ranges.push((s, data.len()));
+    }
     ranges
 }
 
@@ -151,8 +164,8 @@ mod tests {
     fn extracts_sps_and_pps() {
         let annexb: Vec<u8> = vec![0, 0, 0, 1, 0x67, 0x42]
             .into_iter()
-            .chain(vec![0, 0, 1, 0x65, 0x99])  // IDR 帧
-            .chain(vec![0, 0, 1, 0x68, 0xce])  // PPS
+            .chain(vec![0, 0, 1, 0x65, 0x99]) // IDR 帧
+            .chain(vec![0, 0, 1, 0x68, 0xce]) // PPS
             .collect();
         let ps = extract_parameter_sets(&annexb);
         let ranges = split_nals(&ps);

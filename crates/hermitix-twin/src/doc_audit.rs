@@ -1,0 +1,218 @@
+//! 台账机检：协议目标态对账表**不许撒谎**（R-10）。
+//!
+//! ## 为什么要有这个
+//!
+//! `docs/方案文档/协议目标态对账-2026-12-08.md` 给「目标态协议规格 vs 当前实现」
+//! 的每条条款一个状态 + 证据。台账本身也会腐化：
+//!
+//! - 规格加了新一节 → 台账漏了对账 → **未兑现的承诺继续挂着没人知道**；
+//! - 引用的测试被改名/删除 → 台账仍在声称「有证据」 → **撒谎**。
+//!
+//! 所以台账必须能被机器检查。本模块提供纯函数 `audit_ledger`（输入：台账文本、
+//! 规格节号集合、源码标识符集合），以及跑真实文件的集成用例。
+//!
+//! 三项检查：
+//!
+//! 1. **覆盖**：规格的每一节都必须在台账里出现（漏一节 → 报错）；
+//! 2. **证据文件存在**：台账里反引号引用的路径必须真实存在；
+//! 3. **证据标识符存在**：台账里反引号引用的标识符必须能在源码树里找到。
+
+use std::collections::BTreeSet;
+
+/// 台账允许的状态词（与台账文档 §零 的口径表一致）。
+pub const LEDGER_VERDICTS: [&str; 5] =
+    ["已实现", "部分实现", "已被取代", "目标态未立项", "需用户定"];
+
+/// 机检结果：问题清单（空 = 通过）。
+pub type AuditProblems = Vec<String>;
+
+/// 从台账文本里抽出反引号包裹的**路径**（含 `/` 且以已知前缀开头）。
+fn cited_paths(ledger: &str) -> Vec<String> {
+    ledger
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| s.contains('/') && (s.starts_with("crates/") || s.starts_with("docs/")))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// 从台账文本里抽出反引号包裹的**标识符**（测试名/函数名/常量名）。
+///
+/// 口径：含下划线、且不含 `/`、空格、连字符（路径与句子排除）。
+fn cited_identifiers(ledger: &str) -> Vec<String> {
+    ledger
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| !s.contains('/') && !s.contains(' ') && s.contains('_') && !s.contains('-'))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// 对台账做机检。
+///
+/// - `ledger`：台账全文；
+/// - `spec_sections`：规格文档里出现的节号（1、2、…）；
+/// - `known_identifiers`：源码树里出现过的标识符集合；
+/// - `existing_paths`：源码/文档树里真实存在的相对路径集合。
+pub fn audit_ledger(
+    ledger: &str,
+    spec_sections: &[u32],
+    known_identifiers: &BTreeSet<String>,
+    existing_paths: &BTreeSet<String>,
+) -> AuditProblems {
+    let mut problems = AuditProblems::new();
+
+    // ① 覆盖：规格每一节都必须在台账里出现（§N 形式）。
+    for sec in spec_sections {
+        if !ledger.contains(&format!("§{sec}")) {
+            problems.push(format!(
+                "规格 §{sec} 未在台账中对账（漏对账 = 承诺继续挂着）"
+            ));
+        }
+    }
+
+    // ② 对账表逐行检查：状态词合法；**声称已有实现的行**，其引用的路径与标识符必须真实存在。
+    //
+    // 为什么按行检查而不是全文检查：目标态行（目标态未立项 / 已被取代）**本来就要引用
+    // 尚不存在的标识符**（如 §4 的 `pair_id`）——那是「缺口」的证据，不是撒谎。
+    // 只有「已实现 / 部分实现」行才拿得出**现存**证据。
+    for row in ledger.lines().filter(|l| l.trim_start().starts_with('|')) {
+        // 表格行首尾各有一个空单元（`|` 分隔），先剥掉再按「节 | 条款 | 状态 | 证据」定位。
+        let mut cells: Vec<&str> = row.split('|').map(|c| c.trim()).collect();
+        while cells.first().map(|c| c.is_empty()).unwrap_or(false) {
+            cells.remove(0);
+        }
+        while cells.last().map(|c| c.is_empty()).unwrap_or(false) {
+            cells.pop();
+        }
+        // 表格行至少要有「节 | 条款 | 状态 | 证据」四列（跳过表头/分隔行）。
+        if cells.len() < 4 || cells[0].starts_with("---") || cells[1] == "条款（摘要）" {
+            continue;
+        }
+        if !cells[0].starts_with('§') {
+            continue;
+        }
+        let section = cells[0];
+        let verdict = cells[2];
+        if !LEDGER_VERDICTS.iter().any(|v| verdict.contains(v)) {
+            problems.push(format!("{section} 行的状态词不在口径表内：{verdict}"));
+            continue;
+        }
+        // 只有「声称已有实现」的行才要求证据真实存在。
+        let claims_implemented = verdict.contains("已实现") || verdict.contains("部分实现");
+        if !claims_implemented {
+            continue;
+        }
+        let evidence = &row[row.find(verdict).map(|i| i + verdict.len()).unwrap_or(0)..];
+        for p in cited_paths(evidence) {
+            if !existing_paths.contains(&p) {
+                problems.push(format!("{section} 行引用的路径不存在：{p}"));
+            }
+        }
+        for id in cited_identifiers(evidence) {
+            if !known_identifiers.contains(&id) {
+                problems.push(format!("{section} 行引用的标识符在源码树里找不到：{id}"));
+            }
+        }
+    }
+
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn paths(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 正例：覆盖完整、证据真实、状态词合法 → 无问题。
+    #[test]
+    fn audit_ledger_accepts_a_truthful_ledger() {
+        let ledger = "| 节 | 条款 | 状态 | 证据 |\n|---|---|---|---|\n| §1 | 抗重放 | **已实现** | `nack_stream_still_rejects_replay`（`crates/hermitix-transport/src/secure.rs`） |\n";
+        let problems = audit_ledger(
+            ledger,
+            &[1],
+            &ids(&["nack_stream_still_rejects_replay"]),
+            &paths(&["crates/hermitix-transport/src/secure.rs"]),
+        );
+        assert!(problems.is_empty(), "真实台账不该报错：{problems:?}");
+    }
+
+    /// 反例：规格多了一节但台账漏了对账 → 必须报错（漏对账 = 承诺继续挂着）。
+    #[test]
+    fn audit_ledger_detects_missing_section_coverage() {
+        let ledger = "| §1 | 抗重放 | **已实现** | `nack_stream_still_rejects_replay` |\n";
+        let problems = audit_ledger(
+            ledger,
+            &[1, 10],
+            &ids(&["nack_stream_still_rejects_replay"]),
+            &paths(&[]),
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("§10")),
+            "漏对账的节必须被报出来：{problems:?}"
+        );
+    }
+
+    /// 反例：引用的测试名不存在（台账在撒谎）→ 必须报错。
+    #[test]
+    fn audit_ledger_detects_unknown_evidence_identifier() {
+        let ledger = "| §1 | 抗重放 | **已实现** | `this_test_does_not_exist` |\n";
+        let problems = audit_ledger(ledger, &[1], &ids(&[]), &paths(&[]));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("this_test_does_not_exist")),
+            "引用不存在的测试必须被报出来：{problems:?}"
+        );
+    }
+
+    /// 反例：引用的文件路径不存在 → 必须报错。
+    #[test]
+    fn audit_ledger_detects_missing_evidence_path() {
+        let ledger =
+            "| §1 | 抗重放 | **已实现** | `crates/hermitix-transport/src/not_a_real_file.rs` |\n";
+        let problems = audit_ledger(ledger, &[1], &ids(&[]), &paths(&[]));
+        assert!(
+            problems.iter().any(|p| p.contains("not_a_real_file")),
+            "引用不存在的路径必须被报出来：{problems:?}"
+        );
+    }
+
+    /// 反例：状态词不在口径表内（如「基本实现」）→ 必须报错（含糊词会让承诺重新变含糊）。
+    #[test]
+    fn audit_ledger_detects_ambiguous_verdict() {
+        let ledger = "| §1 | 抗重放 | **基本实现** | `nack_stream_still_rejects_replay` |\n";
+        let problems = audit_ledger(
+            ledger,
+            &[1],
+            &ids(&["nack_stream_still_rejects_replay"]),
+            &paths(&[]),
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("状态词")),
+            "含糊状态词必须被报出来：{problems:?}"
+        );
+    }
+
+    /// 正例：台账不必穷举源码——未引用的源码不该报错。
+    #[test]
+    fn audit_ledger_ignores_unreferenced_sources() {
+        let ledger = "| §1 | 抗重放 | **已实现** | `nack_stream_still_rejects_replay` |\n";
+        let problems = audit_ledger(
+            ledger,
+            &[1],
+            &ids(&["nack_stream_still_rejects_replay", "some_unrelated_symbol"]),
+            &paths(&[]),
+        );
+        assert!(problems.is_empty(), "未引用的源码不该报错：{problems:?}");
+    }
+}

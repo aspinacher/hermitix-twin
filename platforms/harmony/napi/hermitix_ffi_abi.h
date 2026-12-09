@@ -184,6 +184,9 @@ static inline const char *hx_error_family(int variant) {
         case HERMITIX_ERR_DISCOVERY:         return "Discovery";
         case HERMITIX_ERR_INPUT:             return "Input";
         case HERMITIX_ERR_NETWORK:           return "Network";
+        case HERMITIX_ERR_PIN_MISMATCH:      return "PinMismatch";
+        case HERMITIX_ERR_PIN_LOCKED:        return "PinLocked";
+        case HERMITIX_ERR_TRUST_REVOKED:     return "TrustRevoked";
         default:                             return "Unknown";
     }
 }

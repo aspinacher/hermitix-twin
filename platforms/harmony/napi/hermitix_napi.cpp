@@ -14,7 +14,7 @@
  *   - code==2（Unexpected/panic）：直接抛通用错误。
  *
  * 协议语义（2026-11-28 HXP1 升级）：PIN 不一致在握手期即被拒绝，
- * ArkTS 侧收到的错误为 Protocol 族 code=0x2003。
+ * ArkTS 侧收到的错误为 PinMismatch 族 code=0x1003（DIS 域）。
  */
 
 #include "napi/native_api.h"
@@ -68,6 +68,9 @@ const char *error_variant_name(int32_t variant) {
         case 8: return "Discovery";
         case 9: return "Input";
         case 10: return "Network";
+        case 11: return "PinMismatch";
+        case 12: return "PinLocked";
+        case 13: return "TrustRevoked";
         default: return "Unknown";
     }
 }
@@ -94,7 +97,7 @@ napi_value throw_ffi_error(napi_env env, const hermitix_RustBuffer &err_buf) {
     napi_value msg = nullptr, js_err = nullptr;
     napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &msg);
     napi_create_error(env, nullptr, msg, &js_err);
-    /* 附带结构化字段，便于 ArkTS 按 code 分流提示（如 0x2003=配对码错误）。 */
+    /* 附带结构化字段，便于 ArkTS 按 code 分流提示（如 0x1003=配对码错误、0x1004=已锁定）。 */
     napi_value code_val = nullptr, name_val = nullptr;
     napi_create_uint32(env, code, &code_val);
     napi_set_named_property(env, js_err, "code", code_val);

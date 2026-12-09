@@ -1,0 +1,448 @@
+//! ra_panel（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+//!
+//! 公开路径经母文件 `pub(crate) use` re-export 不变（调用方无需改路径）。
+
+use super::*;
+/// 远程协助首屏（参考向日葵「远程协助」页）：
+/// 区一「远程协助本机」= 共享开关 + 本机识别码 + 配对码大字 + 刷新配对码/自动轮换；
+/// 区二「远程协助他人」= 自动发现下拉选设备 + 配对码 + 连接（无手动输入字段）。
+/// v0.4.0：移除「远程桌面/远程文件」勾选（连接即远程桌面，单一语义）；
+/// 主机推流统计收在本机卡内（原投屏/副屏主机页已移除）。
+pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
+    let page = Box::new(Orientation::Vertical, 16);
+    page.set_margin_start(24);
+    page.set_margin_end(24);
+    page.set_margin_top(20);
+    page.set_margin_bottom(18);
+    page.append(&page_header(app, "ra.title", "ra.subtitle"));
+
+    // ---- v0.43.1 启动自检横幅：驱动未装/虚拟屏未开 → 首屏直接给授权入口 ----
+    // 用户要求「启动时检测驱动，没装就提示授权安装」；同时「默认配置要能看到
+    // RDP 锁屏界面」也落在同一处——显示驱动在但帧通道离线时，提示开虚拟屏
+    // （克隆镜像 + 驱动层读帧，锁屏画面才到得了客户端，见 §52 决策记录）。
+    #[cfg(windows)]
+    {
+        let check = crate::vdd_control::StartupCheck::probe();
+        if check.needs_prompt() {
+            let banner = Box::new(Orientation::Horizontal, 12);
+            banner.set_css_classes(&["guide-card"]);
+            let text_col = Box::new(Orientation::Vertical, 4);
+            let b_title = Label::new(Some(&check.prompt_title()));
+            b_title.set_xalign(0.0);
+            b_title.set_css_classes(&["guide-title"]);
+            let b_body = Label::new(Some(&check.prompt_body()));
+            b_body.set_xalign(0.0);
+            b_body.set_wrap(true);
+            b_body.set_css_classes(&["muted"]);
+            text_col.append(&b_title);
+            text_col.append(&b_body);
+            let btn_col = Box::new(Orientation::Horizontal, 8);
+            btn_col.set_valign(Align::Center);
+            let b_cta = Button::with_label(check.cta_label());
+            b_cta.set_css_classes(&["suggested-action"]);
+            let b_later = Button::with_label("稍后");
+            b_later.set_css_classes(&["flat"]);
+            btn_col.append(&b_cta);
+            btn_col.append(&b_later);
+            banner.append(&text_col);
+            banner.append(&btn_col);
+            // 「稍后」：本次启动不再显示（不写配置，下次启动仍会提示）。
+            {
+                let b = banner.clone();
+                b_later.connect_clicked(move |_| {
+                    b.set_visible(false);
+                });
+            }
+            // 一键执行：子线程按序跑 ops（每个 op 内部自行提权），完成后重探刷新。
+            {
+                let b_for_future = banner.clone();
+                let t_for_future = b_title.clone();
+                let body_for_future = b_body.clone();
+                let cta_for_future = b_cta.clone();
+                let ops_seq = check.ops();
+                b_cta.connect_clicked(move |btn| {
+                    if !btn.is_sensitive() {
+                        return;
+                    }
+                    btn.set_sensitive(false);
+                    body_for_future.set_text("正在执行，请留意 UAC 弹窗并点「是」…");
+                    let (tx, rx) = async_channel::unbounded::<(String, bool)>();
+                    let ops_for_thread = ops_seq.clone();
+                    std::thread::spawn(move || {
+                        let mut ok_all = true;
+                        let mut lines: Vec<String> = Vec::new();
+                        for op in ops_for_thread {
+                            let (text, ok) = match op {
+                                "vdd:install" | "vdd:config" => {
+                                    let sub = op.strip_prefix("vdd:").unwrap_or(op);
+                                    // v0.43.7：走带提权的包装——未提权时自己弹 UAC，
+                                    // 否则一键安装只会得到一句 NEED_ADMIN（真机实测缺口）。
+                                    crate::vdd_control::run_driver_op_elevated(sub)
+                                }
+                                "vmouse:install" => {
+                                    let sub = op.strip_prefix("vmouse:").unwrap_or(op);
+                                    crate::vmouse_bridge::run_elevated_op(sub)
+                                }
+                                other => (format!("未知操作：{other}"), false),
+                            };
+                            lines.push(format!("{op}：{text}"));
+                            if !ok {
+                                ok_all = false;
+                                break;
+                            }
+                        }
+                        let _ = tx.send_blocking((lines.join("\n"), ok_all));
+                    });
+                    let b2 = b_for_future.clone();
+                    let t2 = t_for_future.clone();
+                    let bd2 = body_for_future.clone();
+                    let cta2 = cta_for_future.clone();
+                    glib::spawn_future_local(async move {
+                        if let Ok((text, ok)) = rx.recv().await {
+                            if ok {
+                                let again = crate::vdd_control::StartupCheck::probe();
+                                if again.needs_prompt() {
+                                    t2.set_text(&again.prompt_title());
+                                    bd2.set_text(&format!("仍有未就绪项——{}", again.prompt_body()));
+                                    cta2.set_sensitive(true);
+                                } else {
+                                    b2.set_visible(false);
+                                }
+                            } else {
+                                t2.set_text("驱动操作未完成");
+                                bd2.set_text(&text);
+                                cta2.set_sensitive(true);
+                            }
+                        }
+                    });
+                });
+            }
+            page.append(&banner);
+        }
+    }
+
+    // ---- 区一：远程协助本机（v0.4.4：Frame → section_card，开关移卡片头右侧）----
+    let (my_card, my_head, my_box) = section_card(app, "sec.my");
+    // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，
+    // 配对码区在开关开启后才显现（与旧版行为完全一致）。
+    let sw_cap = Label::new(None);
+    app.tr_text({
+        let l = sw_cap.clone();
+        move || l.set_text(&tr!("lbl.share_screen"))
+    });
+    sw_cap.set_css_classes(&["muted"]);
+    sw_cap.set_valign(Align::Center);
+    my_head.append(&sw_cap);
+    my_head.append(&app.ra_host_switch);
+    app.ra_host_switch.set_valign(Align::Center);
+    app.ra_host_switch
+        .set_tooltip_text(Some("开启后本机进入主机模式，生成配对码等待对方连接"));
+    {
+        // 开关与设置页「投屏共享」共用同一事实源 host_mode；幂等由 toggle_host_mode 保证。
+        let app_sw = app.clone();
+        let sw = app.ra_host_switch.clone();
+        sw.connect_notify_local(Some("active"), move |sw, _| {
+            let on = sw.is_active();
+            if on == app_sw.host_mode.get() {
+                return;
+            }
+            app_sw.toggle_host_mode(on);
+        });
+    }
+
+    // 识别码/配对码卡：host_mode 开启后才可见（与向日葵「本机识别码」同构）。
+    let code_box = app.ra_host_code.clone();
+    code_box.set_visible(false);
+    let ident_row = Box::new(Orientation::Horizontal, 8);
+    ident_row.set_halign(Align::Center);
+    app.ra_host_ident.set_css_classes(&["pin-address"]);
+    app.ra_host_ident.set_selectable(true);
+    ident_row.append(&app.ra_host_ident);
+    app.ra_host_copy_ip.set_css_classes(&["flat"]);
+    ident_row.append(&app.ra_host_copy_ip);
+    code_box.append(&ident_row);
+    app.ra_host_pin.set_css_classes(&["pin-code-lg"]);
+    app.ra_host_pin.set_justify(gtk4::Justification::Center);
+    app.ra_host_pin.set_halign(Align::Center);
+    app.ra_host_pin.set_selectable(true);
+    code_box.append(&app.ra_host_pin);
+    let pin_secs = app
+        .config
+        .try_borrow()
+        .map(|c| c.pin_refresh_secs)
+        .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
+    let note = Label::new(Some(&format!(
+        "对方打开 Hermitix Twin → 在「远程协助他人」选择本机、输入这 6 位配对码即可连接；配对码{}",
+        pin_rotation_desc(pin_secs)
+    )));
+    note.set_css_classes(&["steps-hint"]);
+    note.set_justify(gtk4::Justification::Center);
+    note.set_wrap(true);
+    code_box.append(&note);
+    // 配对码下次轮换倒计时（v0.10.1 打磨：轮换可预期化）——1s ticker 驱动，
+    // 与周期设置同源；关闭轮换档位下明示「不会自动更换」。
+    app.pin_rotation_hint.set_css_classes(&["muted"]);
+    app.pin_rotation_hint
+        .set_justify(gtk4::Justification::Center);
+    app.pin_rotation_hint.set_wrap(true);
+    code_box.append(&app.pin_rotation_hint);
+    let code_btn_row = Box::new(Orientation::Horizontal, 8);
+    code_btn_row.set_halign(Align::Center);
+    // v0.4.0「刷新配对码」：立即换新码（下一个客户端生效；在途会话不受影响）。
+    app.ra_host_refresh_pin
+        .set_css_classes(&["suggested-action"]);
+    code_btn_row.append(&app.ra_host_refresh_pin);
+    app.ra_host_copy_pin.set_css_classes(&["flat"]);
+    code_btn_row.append(&app.ra_host_copy_pin);
+    app.ra_host_stop.set_css_classes(&["destructive-action"]);
+    code_btn_row.append(&app.ra_host_stop);
+    code_box.append(&code_btn_row);
+    // 协议 §12：接管请求提示（默认隐藏；收到请求时由 app_runtime 显示，5s 超时自动拒绝）。
+    app.takeover_label.set_wrap(true);
+    app.takeover_label.set_xalign(0.0);
+    app.takeover_label.set_css_classes(&["steps-hint"]);
+    let takeover_btn_row = Box::new(Orientation::Horizontal, 8);
+    app.takeover_allow.set_css_classes(&["suggested-action"]);
+    app.takeover_deny.set_css_classes(&["flat"]);
+    takeover_btn_row.append(&app.takeover_allow);
+    takeover_btn_row.append(&app.takeover_deny);
+    app.takeover_box.append(&app.takeover_label);
+    app.takeover_box.append(&takeover_btn_row);
+    app.takeover_box.set_visible(false);
+    code_box.append(&app.takeover_box); // 主机推流统计（原主机页控件）：连接后显示 ↑fps/码率。
+    app.host_stats.set_css_classes(&["stat-mono"]);
+    app.host_stats.set_justify(gtk4::Justification::Center);
+    app.host_stats.set_halign(Align::Center);
+    code_box.append(&app.host_stats);
+    my_box.append(&code_box);
+    app.ra_host_status.set_css_classes(&["muted"]);
+    app.ra_host_status.set_justify(gtk4::Justification::Center);
+    app.ra_host_status.set_wrap(true);
+    app.ra_host_status
+        .set_text("打开开关后，本机即可被局域网内的对方连接（配对码将自动生成）。");
+    my_box.append(&app.ra_host_status);
+    page.append(&my_card);
+
+    // ---- 区二：远程协助他人（v0.4.4：Frame → section_card；设备计数与
+    //      v0.4.9：原「查看设备」按钮按用户裁决移除（与侧边栏「设备」行重复，
+    //      且误触造成「开共享像跳设备页」的困惑），头右侧只留设备计数。----
+    let (peer_card, peer_head, peer_box) = section_card(app, "sec.peer");
+    // v0.4.9：设备计数右侧原「查看设备」按钮按用户裁决移除（设备页与远程协助页
+    // 同源，侧边栏「设备」行即入口；按钮误触还造成「开共享像跳页」的困惑）。
+    peer_head.append(&app.ra_dev_count);
+
+    // v0.4.0：设备选择改为下拉框——候选 = 局域网在线主机（mDNS 自动发现填充）
+    // + 互信设备（含未在线，仅作状态提示）。选中在线主机即就绪连接；
+    // 无手动输入兜底：主机只能来自自动发现，确认流程零配置。
+    let pick_row = Box::new(Orientation::Horizontal, 8);
+    let pick_cap = Label::new(Some("选择设备"));
+    pick_cap.set_css_classes(&["muted"]);
+    pick_cap.set_xalign(0.0);
+    pick_row.append(&pick_cap);
+    pick_row.append(&app.ra_device_combo);
+    app.ra_device_combo.set_hexpand(true);
+    peer_box.append(&pick_row);
+
+    // 发现状态行：发现中 / 无可用主机 / 已发现 N 台 / 发现失败（纯函数出文案）。
+    app.ra_disc_status.set_wrap(true);
+    app.ra_disc_status.set_max_width_chars(56);
+    app.ra_disc_status.set_xalign(0.0);
+    app.ra_disc_status.set_css_classes(&["muted"]);
+    peer_box.append(&app.ra_disc_status);
+
+    let input_row = Box::new(Orientation::Horizontal, 8);
+    app.ra_pin_entry.set_max_length(6);
+    app.ra_pin_entry.set_width_chars(10);
+    app.ra_pin_entry.set_css_classes(&["pin-code"]);
+    app.ra_pin_entry.set_placeholder_text(Some("——————"));
+    input_row.append(&app.ra_pin_entry);
+    app.connect_btn.set_css_classes(&["suggested-action"]);
+    // 未选中主机时不可点（点也只出提示）：避免用户对空选择反复误触。
+    app.connect_btn
+        .set_sensitive(app.selected_host.borrow().is_some());
+    input_row.append(&app.connect_btn);
+    input_row.append(&app.connect_spinner);
+    peer_box.append(&input_row);
+
+    let opt_row = Box::new(Orientation::Horizontal, 10);
+    let opt_spacer = Box::new(Orientation::Horizontal, 0);
+    opt_spacer.set_hexpand(true);
+    opt_row.append(&opt_spacer);
+    opt_row.append(&app.client_audio);
+    peer_box.append(&opt_row);
+
+    app.client_error.set_wrap(true);
+    app.client_error.set_css_classes(&["error-text"]);
+    peer_box.append(&app.client_error);
+
+    page.append(&peer_card);
+    // 「他人」卡占据剩余空间：首屏两卡按 1:1 视觉权重，他人卡随窗口拉伸。
+    peer_card.set_vexpand(true);
+
+    {
+        let app = app.clone();
+        let conn_btn = app.connect_btn.clone();
+        conn_btn.connect_clicked(move |_| app.start_client());
+    }
+    // 配对码回车即连接（设备选择来自自动发现下拉，无识别码输入行）。
+    {
+        let app = app.clone();
+        let pin = app.ra_pin_entry.clone();
+        pin.connect_activate(move |_| app.start_client());
+    }
+    // 下拉选设备：在线主机即就绪（选中可连接）；互信未在线仅提示等待。
+    {
+        let app = app.clone();
+        let combo = app.ra_device_combo.clone();
+        combo.clone().connect_changed(move |c| {
+            if app.dev_syncing.get() {
+                return; // 程序刷新下拉内容时不要触发选中副作用
+            }
+            let Some(id) = c.active_id() else { return };
+            if let Some(name) = id.strip_prefix(COMBO_TRUSTED_PREFIX) {
+                // 互信但当前离线：无手动 IP 兜底——提示等对方开启共享后自动出现。
+                *app.selected_host.borrow_mut() = None;
+                app.connect_btn.set_sensitive(false);
+                combo.set_tooltip_text(Some(&format!(
+                    "「{name}」当前离线——等对方开启共享后将自动出现在列表。"
+                )));
+                app.ra_pin_entry.grab_focus();
+                return;
+            }
+            // 静态主机（F-DIS-003）：id=static:addr:port，从配置回查登记条目，
+            // 装配 selected_host（port=登记值）后连接即就绪（与在线主机同链）。
+            if let Some((addr, port)) = parse_static_combo_id(&id) {
+                let found = app
+                    .config
+                    .borrow()
+                    .static_host_for(&addr, port)
+                    .cloned();
+                match found {
+                    Some(h) => {
+                        let name = h.name.clone();
+                        *app.selected_host.borrow_mut() = Some(DeviceInfo {
+                            id: static_combo_id(&h.addr, h.port),
+                            name: h.name,
+                            addr: h.addr,
+                            port: h.port,
+                            caps: "role=static".into(),
+                            last_seen: 0,
+                        });
+                        app.connect_btn.set_sensitive(true);
+                        combo.set_tooltip_text(Some(&format!(
+                            "已选静态主机：{name}（{addr}:{port}）——跨网段直连；连接失败请确认隧道/路由可达"
+                        )));
+                    }
+                    None => {
+                        // 配置已删但下拉尚未刷新（下一轮 3s 节拍重建会移除）。
+                        *app.selected_host.borrow_mut() = None;
+                        app.connect_btn.set_sensitive(false);
+                        combo.set_tooltip_text(None);
+                    }
+                }
+                app.ra_pin_entry.grab_focus();
+                return;
+            }
+            // 在线主机（id = 地址）：记住选中设备，连接即就绪。
+            let addr = id.to_string();
+            let found = app.devices.borrow().iter().find(|d| d.addr == addr).cloned();
+            match found {
+                Some(d) => {
+                    let name = d.name.clone();
+                    *app.selected_host.borrow_mut() = Some(d);
+                    app.connect_btn.set_sensitive(true);
+                    combo.set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
+                }
+                None => {
+                    *app.selected_host.borrow_mut() = None;
+                    app.connect_btn.set_sensitive(false);
+                    combo.set_tooltip_text(None);
+                }
+            }
+            app.ra_pin_entry.grab_focus();
+        });
+    }
+    // 客户端音频复选框：会话中实时生效。
+    {
+        let app = app.clone();
+        let ca = app.client_audio.clone();
+        ca.connect_toggled(move |b| {
+            let on = b.is_active();
+            app.config.borrow_mut().audio_enabled = on;
+            if let Some(rt) = app.runtime.borrow().as_ref() {
+                rt.set_audio_enabled(on);
+            }
+        });
+    }
+    // 协议 §12：接管请求的「允许/拒绝」按钮（5s 超时自动拒绝）。
+    {
+        let allow = app.takeover_allow.clone();
+        let deny = app.takeover_deny.clone();
+        let box_allow = app.takeover_box.clone();
+        let box_deny = app.takeover_box.clone();
+        allow.connect_clicked(move |_| {
+            crate::runtime::confirm_takeover(true);
+            box_allow.set_visible(false);
+        });
+        deny.connect_clicked(move |_| {
+            crate::runtime::confirm_takeover(false);
+            box_deny.set_visible(false);
+        });
+    }
+    // 停止共享（远程协助页）。
+    {
+        let app = app.clone();
+        let btn = app.ra_host_stop.clone();
+        btn.connect_clicked(move |_| app.stop_session());
+    }
+    // 「刷新配对码」（v0.4.0）：同一入口服务手动按钮与自动轮换 ticker。
+    {
+        let app = app.clone();
+        let btn = app.ra_host_refresh_pin.clone();
+        btn.connect_clicked(move |_| app.refresh_host_pin());
+    }
+    // 复制配对码 / 复制地址：复制后按钮文案短暂反馈「已复制」。
+    {
+        let app = app.clone();
+        let pin_label = app.ra_host_pin.clone();
+        let btn = app.ra_host_copy_pin.clone();
+        btn.connect_clicked(move |b| {
+            let text = pin_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label("已复制");
+            let btn_reset = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                btn_reset.set_label("复制配对码");
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    {
+        let app = app.clone();
+        let ident_label = app.ra_host_ident.clone();
+        let btn = app.ra_host_copy_ip.clone();
+        btn.connect_clicked(move |b| {
+            let text = ident_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label("已复制");
+            let btn_reset = b.clone();
+            glib::timeout_add_local(Duration::from_secs(2), move || {
+                btn_reset.set_label("复制地址");
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    // 整页可滚动：远程协助页合并了本机共享 + 协助他人两区，矮窗口下内容
+    // 超出视口必须可滚（否则下方「连接」一行会被挤出屏幕）。
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&page));
+    scroll.set_vexpand(true);
+    scroll.set_hexpand(true);
+    scroll.into()
+}

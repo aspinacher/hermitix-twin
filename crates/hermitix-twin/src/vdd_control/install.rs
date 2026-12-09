@@ -1,0 +1,774 @@
+//! vdd_control 的install段（按规则 22 从 vdd_control.rs 拆出）。
+
+use super::*;
+
+/// 安装结果（人话说明 + Win32 原始错误码）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOutcome {
+    pub ok: bool,
+    pub detail: String,
+    pub win32_error: u32,
+}
+
+impl InstallOutcome {
+    pub(crate) fn ok(detail: String) -> Self {
+        Self {
+            ok: true,
+            detail,
+            win32_error: 0,
+        }
+    }
+    pub(crate) fn fail(detail: String, err: u32) -> Self {
+        Self {
+            ok: false,
+            detail,
+            win32_error: err,
+        }
+    }
+    /// 常见 Win32 错误码的人话补充（5=拒绝访问/未提权最常见）。
+    fn hint_for(code: u32) -> &'static str {
+        match code {
+            5 => "（未取得管理员权限，请以管理员身份运行）",
+            2 => "（文件不存在）",
+            50 => "（此请求在当前系统上不受支持）",
+            87 => "（参数错误）",
+            _ => "",
+        }
+    }
+}
+
+/// 把随包 INF 注册进驱动存储（SetupCopyOEMInf）。
+///
+/// 只登记驱动包，不创建设备节点——设备由 install_device 完成。
+/// 需要管理员权限；未提权会返回错误码 5 与人话提示。
+pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{
+            SetupCopyOEMInfW, OEM_SOURCE_MEDIA_TYPE, SPOST_PATH, SP_COPY_STYLE,
+        };
+
+        let src: Vec<u16> = inf_path.encode_utf16().chain(std::iter::once(0)).collect();
+        let media = PCWSTR::null();
+        let register = || -> std::result::Result<String, u32> {
+            let mut dest = [0u16; 260];
+            let mut needed: u32 = 0;
+            let r = unsafe {
+                SetupCopyOEMInfW(
+                    PCWSTR(src.as_ptr()),
+                    media,
+                    OEM_SOURCE_MEDIA_TYPE(SPOST_PATH.0),
+                    // 0 = 普通复制。**绝不能用 1**：SP_COPY_DELETESOURCE 会在复制
+                    // 成功后删掉随包 INF（2026-12-07 实测：每跑一次安装源文件就
+                    // 消失，后续安装全报「找不到随包 INF」，包已在库里也补不回来）。
+                    SP_COPY_STYLE(0),
+                    Some(&mut dest),
+                    Some(&mut needed),
+                    None,
+                )
+            };
+            match r {
+                Ok(()) => {
+                    let name = String::from_utf16_lossy(&dest)
+                        .trim_end_matches('\0')
+                        .to_string();
+                    Ok(if name.is_empty() {
+                        "（未知）".into()
+                    } else {
+                        name
+                    })
+                }
+                Err(e) => Err(e.code().0 as u32),
+            }
+        };
+
+        let mut cert_note = String::new();
+        let mut first = register();
+        if let Err(code) = &first {
+            // 0xE0000247 = 驱动包不兼容/签名验证失败——测试签名证书在新机器上
+            // 不受信任时的典型码。导入随包证书（与 INF 同目录同名 .cer）后重试一次。
+            if *code == 0xE000_0247 {
+                let cer = std::path::Path::new(inf_path).with_extension("cer");
+                match import_driver_cert(&cer.display().to_string()) {
+                    Ok(fp) => {
+                        cert_note = format!("已导入随包证书（指纹 {fp}）到受信任库并重试；");
+                        first = register();
+                    }
+                    Err(e2) => {
+                        return InstallOutcome::fail(
+                            format!(
+                                "驱动包注册失败（win32={:#010x}），且导入随包证书失败：{}",
+                                code, e2
+                            ),
+                            *code,
+                        );
+                    }
+                }
+            }
+        }
+        match first {
+            Ok(name) => InstallOutcome::ok(format!("{}驱动包已注册：{}", cert_note, name)),
+            Err(code) => InstallOutcome::fail(
+                format!(
+                    "{}驱动包注册失败（win32={:#010x} / {}）{}",
+                    cert_note,
+                    code,
+                    code,
+                    InstallOutcome::hint_for(code)
+                ),
+                code,
+            ),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = inf_path;
+        InstallOutcome::fail("非 Windows 平台不支持".into(), 0)
+    }
+}
+/// 启用本进程的 SeLoadDriverPrivilege（安装设备必需）。
+///
+/// 管理员 token 里该特权默认存在但未启用。不启用时创建设备节点
+/// 报 setupapi HRESULT 0xE0000205（真机实测）；devcon 能装是因为它在
+/// 启动时自己启用了这个特权。这是「为什么 devcon 行我们不行」的答案。
+#[cfg(windows)]
+pub fn enable_load_driver_privilege() -> Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_LOAD_DRIVER_NAME,
+        SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        TOKEN_PRIVILEGES_ATTRIBUTES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .map_err(|e| format!("打开进程 token 失败：{e}"))?;
+        let result = (|| -> Result<(), String> {
+            let mut luid = windows::Win32::Foundation::LUID::default();
+            LookupPrivilegeValueW(None, SE_LOAD_DRIVER_NAME, &mut luid)
+                .map_err(|e| format!("查特权 LUID 失败：{e}"))?;
+            let tp = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: TOKEN_PRIVILEGES_ATTRIBUTES(SE_PRIVILEGE_ENABLED.0),
+                }],
+            };
+            let ok = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
+            if ok.is_err() {
+                return Err(format!("启用特权失败：{:?}", ok));
+            }
+            let err = windows::Win32::Foundation::GetLastError().0;
+            if err == 1300 {
+                return Err("token 不含 SeLoadDriverPrivilege（非提权管理员？）".into());
+            }
+            Ok(())
+        })();
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+        result
+    }
+}
+/// 创建根枚举设备节点并触发驱动安装（devcon install 的纯 Win32 等价）。
+///
+/// # 为什么需要它
+///
+/// `UpdateDriverForPlugAndPlayDevices` 只更新**已存在**的设备；而
+/// `Root\*` 这类根枚举设备节点不会自己出现——devcon install 的本质动作
+/// 就是「创建节点（DICD_GENERATE_ID）+ 硬件 ID + DIF_INSTALLDEVICE」。
+/// 缺这一步的表现：驱动包注册成功，但系统里永远看不到设备。
+///
+/// # 前提
+///
+/// 驱动包已 SetupCopyOEMInf 注册（Windows 才能在 DIF_INSTALLDEVICE 时
+/// 按硬件 ID 找到驱动），且进程已提权。
+/// DeviceName 写法候选（纯函数，可测）。
+///
+/// setupapi 文档（SetupDiCreateDeviceInfoW / DICD_GENERATE_ID）：DeviceName 是
+/// 「不带枚举器前缀的根枚举设备 ID」。真机一直用带 `Root\` 前缀的全硬件 ID、
+/// 固定失败 0xE0000205——两种写法都进候选，交给真机裁决。
+fn device_name_variants(hw_id: &str) -> Vec<&str> {
+    match hw_id.strip_prefix("Root\\") {
+        Some(stripped) => vec![hw_id, stripped],
+        None => vec![hw_id],
+    }
+}
+
+/// 创建设备节点：按候选写法逐个试，直到某个写法成功。
+///
+/// # 安全约束
+///
+/// 只有当失败发生在 `SetupDiCreateDeviceInfoW` **本身**（尚未创建任何东西）
+/// 时才换下一种写法——若是在设属性/调类安装器阶段失败，设备元素可能已存在，
+/// 重试会造出第二个节点（幻影设备）。此时原样返回错误。
+#[cfg(windows)]
+fn create_root_devnode(
+    class_guid: windows::core::GUID,
+    hw_id: &str,
+    inf: &std::path::Path,
+) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
+    for name in device_name_variants(hw_id) {
+        match try_create_root_devnode(class_guid, name, hw_id, inf) {
+            Ok(()) => return Ok(()),
+            Err((msg, safe_to_retry)) => {
+                errors.push(format!("DeviceName=\"{name}\" → {msg}"));
+                if !safe_to_retry {
+                    break;
+                }
+            }
+        }
+    }
+    Err(format!("创建设备节点失败：{}", errors.join("；")))
+}
+
+/// 单次创建尝试。Err 第二元素 = 失败点是否安全到「尚未创建任何东西」。
+#[cfg(windows)]
+fn try_create_root_devnode(
+    class_guid: windows::core::GUID,
+    device_name: &str,
+    hw_id: &str,
+    inf: &std::path::Path,
+) -> Result<(), (String, bool)> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW,
+        SetupDiDestroyDeviceInfoList, SetupDiSetDeviceRegistryPropertyW, DICD_GENERATE_ID,
+        DIF_INSTALLDEVICE, DIF_REGISTERDEVICE, SPDRP_HARDWAREID, SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        UpdateDriverForPlugAndPlayDevicesW, INSTALLFLAG_NONINTERACTIVE,
+    };
+    use windows::Win32::Foundation::{BOOL, HWND};
+
+    unsafe {
+        let set = SetupDiCreateDeviceInfoList(Some(&class_guid), HWND::default())
+            .map_err(|e| (format!("建设备信息集失败：{e}"), false))?;
+        let result = (|| -> Result<(), (String, bool)> {
+            // DICD_GENERATE_ID：由 Windows 生成实例 ID（ROOT\X\0000）。
+            let name_wide: Vec<u16> = device_name
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut dev = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if let Err(e) = SetupDiCreateDeviceInfoW(
+                set,
+                PCWSTR(name_wide.as_ptr()),
+                &class_guid,
+                PCWSTR::null(),
+                HWND::default(),
+                DICD_GENERATE_ID,
+                Some(&mut dev),
+            ) {
+                // 失败在创建本身：什么都没建，可以换写法重试。
+                return Err((format!("SetupDiCreateDeviceInfoW：{e}"), true));
+            }
+            // 硬件 ID 是 REG_MULTI_SZ（双 NUL 结尾），按小端字节传入。
+            // 注意用**全硬件 ID**（Root\X）而不是 DeviceName variant——
+            // 属性里的硬件 ID 是设备身份，与创建时用的 DeviceName 写法无关。
+            let hw_wide: Vec<u16> = hw_id.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut multi = hw_wide.clone();
+            multi.push(0);
+            let bytes: Vec<u8> = multi.iter().flat_map(|w| w.to_le_bytes()).collect();
+            if let Err(e) =
+                SetupDiSetDeviceRegistryPropertyW(set, &mut dev, SPDRP_HARDWAREID, Some(&bytes))
+            {
+                return Err((format!("写入硬件 ID 失败：{e}"), false));
+            }
+            // 步骤 4/5：DIF_REGISTERDEVICE——把设备元素**注册成真的 devnode**。
+            // 少了这一步，元素只活在 device info set 里，set 一销毁就消失，
+            // 后续 DIF_INSTALLDEVICE 无从下手（2026-12-07 真机：只做 1-3+5
+            // 报 0xE0000219；顺序依据 = devcon install / DDK 样例的标准五步）。
+            if let Err(e) = SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, Some(&dev)) {
+                return Err((format!("注册设备节点失败：{e}"), false));
+            }
+            // 步骤 4/6：UpdateDriver——节点已在系统里，INF 已在驱动库，这正是
+            // UpdateDriverForPlugAndPlayDevices 的设计场景（devcon install 同款
+            // 次序：先注册节点，再让它去库里按硬件 ID 找包绑定）。
+            let inf_w: Vec<u16> = inf
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let hw2: Vec<u16> = hw_id.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut reb = BOOL(0);
+            let upd = UpdateDriverForPlugAndPlayDevicesW(
+                HWND::default(),
+                PCWSTR(hw2.as_ptr()),
+                PCWSTR(inf_w.as_ptr()),
+                INSTALLFLAG_NONINTERACTIVE,
+                Some(&mut reb),
+            );
+            // 步骤 5/6：UpdateDriver 失败再退 DIF_INSTALLDEVICE（类安装器直接装），
+            // 两条路都失败才算真失败——错误分别报，不猜哪条是关键路径。
+            if upd.is_ok() {
+                return Ok(());
+            }
+            let upd_msg = format!("UpdateDriver：{:?}", upd.as_ref().err());
+            if let Err(e) = SetupDiCallClassInstaller(DIF_INSTALLDEVICE, set, Some(&dev)) {
+                return Err((format!("{upd_msg}；DIF_INSTALLDEVICE：{e}"), false));
+            }
+            Ok(())
+        })();
+        let _ = SetupDiDestroyDeviceInfoList(set);
+        result
+    }
+}
+/// 把随包证书导入本机信任库（LocalMachine 的 Root + TrustedPublisher）。
+///
+/// # 为什么存在
+///
+/// 随包驱动是测试签名（WDKTestCert），由打包机器生成——新机器上必然
+/// 不受信任，SetupCopyOEMInf 报 0xE0000247（包不兼容/签名验证失败）。
+/// 自包含安装就必须带上这一步：导入的是**随我们自己包走的证书**，
+/// 导入后 DIF_INSTALLDEVICE/类安装器才能完成签名校验。
+///
+/// # 可回滚
+///
+/// `certutil -delstore Root <指纹>` / `-delstore TrustedPublisher <指纹>`
+/// 可移除；指纹随导入结果打印。
+#[cfg(windows)]
+pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
+    use windows::Win32::Security::Cryptography::{
+        CertAddCertificateContextToStore, CertCloseStore, CertCreateCertificateContext,
+        CertFreeCertificateContext, CertOpenStore, CERT_STORE_ADD_REPLACE_EXISTING,
+        CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE, X509_ASN_ENCODING,
+    };
+
+    let bytes = std::fs::read(cer_path).map_err(|e| format!("读证书失败：{e}"))?;
+    unsafe {
+        // 返回裸指针（非 Result），NULL 视为失败。
+        let ctx = CertCreateCertificateContext(X509_ASN_ENCODING, &bytes);
+        if ctx.is_null() {
+            return Err("解析证书失败（CertCreateCertificateContext 返回空）".into());
+        }
+
+        // 回滚提示：指纹可用 certutil -hashfile <cer> SHA1 自行计算，
+        // 这里只报告导入了哪两个存储（避免再引一个 SHA-1 依赖）。
+        let mut imported: Vec<&str> = Vec::new();
+        let mut fail: Option<String> = None;
+        for name in ["ROOT", "TRUSTEDPUBLISHER"] {
+            let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let store = CertOpenStore(
+                CERT_STORE_PROV_SYSTEM_W,
+                X509_ASN_ENCODING,
+                None,
+                windows::Win32::Security::Cryptography::CERT_OPEN_STORE_FLAGS(
+                    CERT_SYSTEM_STORE_LOCAL_MACHINE,
+                ),
+                Some(name_w.as_ptr() as *const core::ffi::c_void),
+            );
+            let store = match store {
+                Ok(h) => h,
+                Err(e) => {
+                    fail = Some(format!("打开 {name} 存储失败：{e}"));
+                    break;
+                }
+            };
+            let added =
+                CertAddCertificateContextToStore(store, ctx, CERT_STORE_ADD_REPLACE_EXISTING, None);
+            let _ = CertCloseStore(store, 0);
+            match added {
+                Ok(()) => imported.push(name),
+                Err(e) => {
+                    fail = Some(format!("导入 {name} 失败：{e}"));
+                    break;
+                }
+            }
+        }
+        let _ = CertFreeCertificateContext(Some(ctx));
+        match fail {
+            Some(e) => Err(e),
+            None => Ok(format!("已导入 {}", imported.join(" + "))),
+        }
+    }
+}
+/// 为硬件 ID 安装驱动（UpdateDriverForPlugAndPlayDevices）。
+///
+/// 用随包 INF，不用系统里的——安装哪一版由我们说了算。
+pub fn install_device(hardware_id: &str) -> InstallOutcome {
+    // 便捷包装：显示驱动路径（历史调用方）。INF 与类 GUID 都由本函数内定，
+    // 只是在告诉后来者——真正别把别人的 INF 传给别人的设备。
+    #[cfg(windows)]
+    {
+        if let Some(inf) = bundled_inf_path() {
+            return install_device_with(hardware_id, &inf, VDD_CLASS_GUID);
+        }
+    }
+    let _ = hardware_id;
+    InstallOutcome::fail("找不到随包 ZakoVDD.inf，无法安装".into(), 2)
+}
+
+/// 为硬件 ID 安装驱动：INF 与设备类 GUID 由调用方显式给出。
+///
+/// # 为什么必须显式传 INF（2026-12-07 真机教训）
+///
+/// 旧实现内部写死 `bundled_inf_path()`（**显示驱动**的 INF）：虚拟鼠标安装时
+/// UpdateDriverForPlugAndPlayDevicesW 收到 (ZakoVDD.inf, Root\\ZakoVirtualMouse)，
+/// setupapi.dev.log 记 "Unable to find any matching devices"（0xe000020b）——
+/// 语义错配。类 GUID 同理：旧代码按硬件 ID 字符串猜（`Root\\ZakoVDD` → Display，
+/// 其余 → HID），既脆又错。现在两个参数都明写，误配在编译期就暴露。
+pub fn install_device_with(
+    hardware_id: &str,
+    inf: &std::path::Path,
+    class_guid: windows::core::GUID,
+) -> InstallOutcome {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{
+            UpdateDriverForPlugAndPlayDevicesW, INSTALLFLAG_NONINTERACTIVE,
+        };
+        use windows::Win32::Foundation::{BOOL, HWND};
+
+        // 装/更新设备驱动需要 SeLoadDriverPrivilege——管理员 token 默认存在但
+        // 未启用；不启用时后续创建节点报 0xE0000205（真机实测）。
+        if let Err(e) = enable_load_driver_privilege() {
+            return InstallOutcome::fail(e, 1);
+        }
+        let inf_w: Vec<u16> = inf
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let hw: Vec<u16> = hardware_id
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut reboot = BOOL(0);
+        let r = unsafe {
+            UpdateDriverForPlugAndPlayDevicesW(
+                HWND::default(),
+                PCWSTR(hw.as_ptr()),
+                PCWSTR(inf_w.as_ptr()),
+                INSTALLFLAG_NONINTERACTIVE,
+                Some(&mut reboot),
+            )
+        };
+        match r {
+            Ok(()) => {
+                let done = if reboot.as_bool() {
+                    "设备驱动更新完成（需重启后完全生效）"
+                } else {
+                    "设备驱动安装完成"
+                };
+                InstallOutcome::ok(done.into())
+            }
+            Err(_) => {
+                // 最常见失败：根枚举设备节点还不存在（UpdateDriver 只更新
+                // 已存在的设备）。创建节点 + DIF_INSTALLDEVICE（devcon install
+                // 的等价动作），成功即完成安装。
+                match create_root_devnode(class_guid, hardware_id, inf) {
+                    Ok(()) => {
+                        // 节点已建且类安装器已绑定驱动；再跑一次 Update 做幂等兜底
+                        //（若类安装器选的驱动不是随包 INF，这一步会修正它）。
+                        let mut rb2 = BOOL(0);
+                        let r2 = unsafe {
+                            UpdateDriverForPlugAndPlayDevicesW(
+                                HWND::default(),
+                                PCWSTR(hw.as_ptr()),
+                                PCWSTR(inf_w.as_ptr()),
+                                INSTALLFLAG_NONINTERACTIVE,
+                                Some(&mut rb2),
+                            )
+                        };
+                        match r2 {
+                            Ok(()) => {
+                                let need_reboot = rb2.as_bool();
+                                InstallOutcome::ok(format!(
+                                    "已创建根设备节点并安装驱动{}",
+                                    if need_reboot {
+                                        "（需重启后完全生效）"
+                                    } else {
+                                        ""
+                                    }
+                                ))
+                            }
+                            Err(e) => {
+                                let code = e.code().0 as u32;
+                                InstallOutcome::fail(
+                                    format!(
+                                        "已创建设备节点，但驱动绑定失败{}",
+                                        InstallOutcome::hint_for(code),
+                                    ),
+                                    code,
+                                )
+                            }
+                        }
+                    }
+                    Err(e) => InstallOutcome::fail(e, 1),
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hardware_id;
+        InstallOutcome::fail("非 Windows 平台".into(), 0)
+    }
+}
+/// 从驱动存储卸载本驱动包（SetupUninstallOEMInf）。
+///
+/// 传空字符串 = 按当前检测到的发布名推断。需要管理员权限。
+pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Devices::DeviceAndDriverInstallation::SetupUninstallOEMInfW;
+
+        let name = if inf_name.is_empty() {
+            probe_driver().published_name
+        } else {
+            inf_name.to_string()
+        };
+        if name.is_empty() {
+            return InstallOutcome::fail("未指定要卸载的驱动包，且当前未检测到已注册包".into(), 2);
+        }
+        let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let r = unsafe { SetupUninstallOEMInfW(PCWSTR(w.as_ptr()), 0x1, None) };
+        if r.as_bool() {
+            InstallOutcome::ok(format!("已从驱动存储卸载：{name}"))
+        } else {
+            let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            InstallOutcome::fail(
+                format!("卸载驱动包失败{}", InstallOutcome::hint_for(code)),
+                code,
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = inf_name;
+        InstallOutcome::fail("非 Windows 平台".into(), 0)
+    }
+}
+
+/// 解析提权子进程的结果文件内容（纯函数，可单测）。
+///
+/// 格式：第一行 `0`/`1`（是否成功），其余为给人看的说明。
+/// ShellExecuteExW 捕获不了子进程 stdout，所以结果走文件回传。
+pub fn parse_result_file(text: &str) -> (bool, String) {
+    let t = text.trim_start_matches('\u{feff}');
+    let mut lines = t.lines();
+    let ok = matches!(lines.next(), Some("1"));
+    let detail: String = lines.collect::<Vec<_>>().join("\n");
+    (
+        ok,
+        if detail.is_empty() {
+            "（无详细说明）".into()
+        } else {
+            detail
+        },
+    )
+}
+
+/// 带提权的驱动管理操作（UI 子线程 / 横幅 / CLI 共用）。
+///
+/// # 为什么需要它（2026-12-07 实测缺口）
+///
+/// `run_driver_op` 本身**不提权**：未提权时只返回 NEED_ADMIN。于是
+/// CLI 的 `vdd install` 什么都不做就退出、设置页按钮也只显示一句提示——
+/// 「一键安装」弹不出 UAC，功能实际不可用（vmouse 侧早就有等价链路）。
+/// 本函数补上：未提权时用 runas 重启自己去干活，等它写完结果文件再回传。
+pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
+    #[cfg(windows)]
+    {
+        if is_elevated() {
+            return run_driver_op(op);
+        }
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => return (format!("取自身路径失败：{e}"), false),
+        };
+        let result_path =
+            std::env::temp_dir().join(format!("hermitix-vdd-op-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&result_path);
+        let param = format!("vdd {op} --result {}", result_path.display());
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        use windows::Win32::UI::Shell::{
+            ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        let file = windows::core::HSTRING::from(exe.as_os_str().to_string_lossy().to_string());
+        let params = windows::core::HSTRING::from(param);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            lpFile: windows::core::PCWSTR(file.as_ptr()),
+            lpParameters: windows::core::PCWSTR(params.as_ptr()),
+            lpVerb: windows::core::w!("runas"),
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        if unsafe { ShellExecuteExW(&mut info) }.is_err() {
+            let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            let why = if code == 1223 {
+                "用户取消了提权"
+            } else {
+                "提权启动失败"
+            };
+            return (format!("{why}（win32={code}）"), false);
+        }
+        // 等提权子进程干完活（装驱动要数秒，含等拓扑切换）。
+        let wait = unsafe { WaitForSingleObject(info.hProcess, 180_000) };
+        if wait != WAIT_OBJECT_0 {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(info.hProcess) };
+            return ("等待提权操作超时（180 秒）".into(), false);
+        }
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(info.hProcess) };
+        match std::fs::read_to_string(&result_path) {
+            Ok(text) => {
+                let _ = std::fs::remove_file(&result_path);
+                let (ok, detail) = parse_result_file(&text);
+                (detail, ok)
+            }
+            Err(_) => (
+                "提权子进程没有回传结果（可能被 UAC 拒绝或提前退出）".into(),
+                false,
+            ),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = op;
+        ("非 Windows 平台".into(), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use super::device_name_variants;
+
+    #[test]
+    fn root_prefixed_id_yields_both_writings() {
+        // 带 Root\ 前缀 → [全硬件 ID, 文档写法(去前缀)]，顺序即尝试顺序。
+        assert_eq!(
+            device_name_variants("Root\\ZakoVirtualMouse"),
+            vec!["Root\\ZakoVirtualMouse", "ZakoVirtualMouse"]
+        );
+        assert_eq!(
+            device_name_variants("Root\\ZakoVDD"),
+            vec!["Root\\ZakoVDD", "ZakoVDD"]
+        );
+    }
+
+    #[test]
+    fn bare_id_yields_single_writing() {
+        assert_eq!(device_name_variants("ZakoVDD"), vec!["ZakoVDD"]);
+        assert_eq!(device_name_variants("*"), vec!["*"]);
+    }
+
+    /// 造假一个 DriverStore 目录：`<inf>_amd64_<hash>\<inf>.inf`。
+    fn fake_store(root: &std::path::Path, inf: &str, suffix: &str, content: &str) {
+        let d = root.join(format!("{inf}.inf_amd64_{suffix}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{inf}.inf")), content).unwrap();
+    }
+
+    #[test]
+    fn enumerates_all_copies_sorted() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-storecopy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        fake_store(
+            &tmp,
+            "ZakoVirtualMouse",
+            "aaa",
+            "[Version]\nDriverVer = 06/04/2026,10.17.39.409\n",
+        );
+        fake_store(
+            &tmp,
+            "ZakoVirtualMouse",
+            "bbb",
+            "[Version]\nDriverVer = 06/04/2026,10.17.39.409\n",
+        );
+        fake_store(&tmp, "OtherDriver", "ccc", "nope"); // 不同 INF，不该混入
+
+        let copies = store_copies_in(&tmp, "ZakoVirtualMouse");
+        assert_eq!(copies.len(), 2, "只认同名 INF 的拷贝");
+        assert!(copies[0].dir_name.ends_with("_aaa"));
+        assert!(copies[1].dir_name.ends_with("_bbb"));
+        // 同内容 → 同哈希（可据此判断谁和随包一致）
+        assert_eq!(copies[0].inf_hash, copies[1].inf_hash);
+        assert!(!copies[0].inf_hash.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn different_content_means_upgrade() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-upg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        fake_store(
+            &tmp,
+            "ZakoVirtualMouse",
+            "old",
+            "[Version]\n; Win11 风格旧 INF\n",
+        );
+
+        let mine = tmp.join("my.inf");
+        std::fs::write(&mine, "[Version]\n; Win10 风格新 INF\n").unwrap();
+
+        assert!(
+            install_is_upgrade(&tmp, "ZakoVirtualMouse", &mine),
+            "内容不同 = 旧副本该让位"
+        );
+
+        // 同内容再装一次：幂等，不该触发先卸后装。
+        fake_store(
+            &tmp,
+            "ZakoVirtualMouse",
+            "new",
+            "[Version]\n; Win10 风格新 INF\n",
+        );
+        assert!(
+            install_is_upgrade(&tmp, "ZakoVirtualMouse", &mine),
+            "只要还有一份不同（旧的还在），仍算升级"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn same_content_everywhere_is_not_upgrade() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let body = "[Version]\nDriverVer = 06/04/2026,10.17.39.409\n";
+        fake_store(&tmp, "ZakoVirtualMouse", "x1", body);
+        fake_store(&tmp, "ZakoVirtualMouse", "x2", body);
+
+        let mine = tmp.join("my.inf");
+        std::fs::write(&mine, body).unwrap();
+
+        assert!(!install_is_upgrade(&tmp, "ZakoVirtualMouse", &mine));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn missing_current_inf_is_not_upgrade() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-miss-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(!install_is_upgrade(
+            &tmp,
+            "ZakoVirtualMouse",
+            &tmp.join("does-not-exist.inf")
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

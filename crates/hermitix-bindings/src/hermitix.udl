@@ -6,7 +6,7 @@ namespace hermitix {
 
     /// 与指定 Host 建立会话（X25519 + PIN 派生，端口默认 48010）。
     /// `addr` 形如 "192.168.1.5:48010"；`pin` 为 6 位数字或空串（无 PIN 模式）。
-    /// PIN 不一致时在握手期即被校验往返拒绝（返回 Protocol code=0x2003）——
+    /// PIN 不一致时在握手期即被校验往返拒绝（返回 PinMismatch code=0x1003）——
     /// 与桌面端 2026-11-28 升级后的 HXP1 语义一致。
     [Throws=HermitixFfiError]
     Session connect(string addr, string pin);
@@ -27,32 +27,39 @@ dictionary DeviceEntry {
     boolean paired;
 };
 
-/// 跨 FFI 错误：`code` 为稳定 u16（家族划分见下），`message` 供日志与排障。
+/// 跨 FFI 错误：`code` 为稳定 u16（**高 4 位为域**），`message` 供日志与排障。
 /// UDL `[Error] interface` 语义：每个成员方法 = 一个错误变体，参数 = 变体字段。
-/// 家族码段对齐《系统架构/模块与接口》ErrorCode；待 hermitix-proto（M1-T01）
-/// 落地后替换为共享枚举，届时本文件与 Rust 实现同步替换。
+/// 码值口径的唯一真相源是 `crates/hermitix-core/src/error_codes.rs`（R-12）：
+/// 具体条件复用权威登记码，泛化子系统错误用该域的泛化槽 0xX00F。
+/// **变体名 ↔ 域 ↔ 码三者必须一致**——壳层按变体分流、跨版本按码对齐。
 [Error]
 interface HermitixFfiError {
-    /// 无效参数（0x0002 段）：地址格式错误、PIN 长度/字符非法等。
+    /// 无效参数（SYS 域泛化槽 0xA00F）：地址格式错误、PIN 长度/字符非法等。
     InvalidArgument(u16 code, string message);
-    /// 协议错误（0x2002 段）：握手/成帧/密钥协商失败。
+    /// 协议错误（SES 域泛化槽 0x200F）：握手/成帧/密钥协商失败。
     Protocol(u16 code, string message);
-    /// 捕获错误（0x3001 段）：桌面捕获管线（Client 侧暂无，预留）。
+    /// 捕获错误（HST 域泛化槽 0x300F）：桌面捕获管线（Client 侧暂无，预留）。
     Capture(u16 code, string message);
-    /// 编码错误（0x3002 段）。
+    /// 编码错误（HST 域泛化槽 0x300F；与捕获同槽，靠变体名区分）。
     Encode(u16 code, string message);
-    /// 解码错误（0x3003 段）。
+    /// 解码错误（CLI 域泛化槽 0x400F）。
     Decode(u16 code, string message);
-    /// 媒体子系统错误（0x3004 段）。
+    /// 媒体子系统错误（VID 域泛化槽 0x700F；跨音视频的已知近似）。
     Media(u16 code, string message);
-    /// 配置错误（0x4001 段）。
+    /// 配置错误（SYS 域，复用 CONFIG_INVALID 0xA001）。
     Config(u16 code, string message);
-    /// 设备发现错误（0x5001 段）：mDNS 守护/浏览失败。
+    /// 设备发现错误（DIS 域泛化槽 0x100F）：mDNS 守护/浏览失败。
     Discovery(u16 code, string message);
-    /// 输入注入错误（0x6001 段）。
+    /// 输入注入错误（INP 域泛化槽 0x500F）。
     Input(u16 code, string message);
-    /// 网络错误（0x8001 段）：socket 绑定失败、心跳超时、Host 不可达。
+    /// 网络错误（NET 域泛化槽 0x800F）：socket 绑定失败、心跳超时、Host 不可达。
     Network(u16 code, string message);
+    /// 配对码不一致（DIS 域，PIN_MISMATCH 0x1003）：码错，可立即重试。
+    PinMismatch(u16 code, string message);
+    /// 配对码错误次数过多已锁定（DIS 域，PIN_LOCKED 0x1004）：须等待剩余秒数。
+    PinLocked(u16 code, string message);
+    /// 互信已撤销 / 配对码已轮换（SEC 域，DEVICE_REVOKED 0x9002）：须重新配对。
+    TrustRevoked(u16 code, string message);
 };
 
 /// 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。

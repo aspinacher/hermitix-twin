@@ -12,3 +12,12 @@ tracing.workspace = true
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+# R-9：设备身份私钥用 Windows DPAPI（用户级）保护后落盘——
+# 设计承诺「私钥仅存系统密钥环 / 永不落盘明文」。
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }

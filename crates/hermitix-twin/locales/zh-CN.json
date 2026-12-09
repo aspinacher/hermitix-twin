@@ -56,5 +56,6 @@
   "bootstart.enable": "开启",
   "bootstart.empty_fields": "请填写账号与开机口令",
   "bootstart.disable.title": "关闭开机自启",
-  "bootstart.disable.message": "确定关闭开机自启吗？将清除开机计划任务与 Windows 自动登录设置（含已存口令）。"
+  "bootstart.disable.message": "确定关闭开机自启吗？将清除开机计划任务与 Windows 自动登录设置（含已存口令）。",
+  "sec.dual_display": "双端显示配置"
 }

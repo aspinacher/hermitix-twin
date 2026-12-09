@@ -9,6 +9,7 @@
 //! 4. 执行入口只在主机角色的加密会话内被调用（与输入回传同密钥域，非广播命令）。
 
 use hermitix_core::{DisplayInfo, DisplayMode, DisplayReport};
+use serde::{Deserialize, Serialize};
 
 /// 单屏/不可用时的安全回退态：扩展是各模式均无害的公共拓扑（1 台显示器即维持现状）。
 const SAFE_FALLBACK: DisplayMode = DisplayMode::Extend;
@@ -36,11 +37,7 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                     DisplayReport {
                         mode,
                         applied: true,
-                        detail: format!(
-                            "已切换为「{}」（{} 台活动显示器）。",
-                            mode.label(),
-                            count
-                        ),
+                        detail: format!("已切换为「{}」（{} 台活动显示器）。", mode.label(), count),
                         displays,
                     }
                 } else {
@@ -149,12 +146,7 @@ pub fn enumerate_displays() -> Vec<DisplayInfo> {
         use windows::Win32::Foundation::LPARAM;
         use windows::Win32::Graphics::Gdi::EnumDisplayMonitors;
         MONITOR_SINK.with(|s| s.borrow_mut().clear());
-        let _ = EnumDisplayMonitors(
-            None,
-            None,
-            Some(monitor_enum),
-            LPARAM(0),
-        );
+        let _ = EnumDisplayMonitors(None, None, Some(monitor_enum), LPARAM(0));
         let mut out = MONITOR_SINK.with(|s| s.borrow_mut().drain(..).collect::<Vec<_>>());
         out.sort_by_key(|d| !d.primary); // 主显示器排前
         out
@@ -165,19 +157,112 @@ pub fn enumerate_displays() -> Vec<DisplayInfo> {
     }
 }
 
-/// 回读当前 CCD 拓扑（QueryDisplayConfig 的 currenttopologyid）。
+/// 串流前的显示拓扑快照（设计 §6.3：会话结束据此恢复用户的原始配置）。
+///
+/// ## 为什么需要它
+///
+/// `auto_configure` 会把拓扑改成「克隆 + VDD 主屏」。若会话结束后不恢复，
+/// 用户的桌面将**一直停在克隆态**——这是真实缺陷（设计 §6.3 明示恢复动作）。
+///
+/// ## 为什么只存「模式 + 主屏 GDI 名」而不是完整 paths/modes 数组
+///
+/// 设计原文要求保存完整 DisplayConfig 快照并用 SUPPLIED_DISPLAY_CONFIG 恢复。
+/// 但那条路径**未在本机验证过**（本机从未成功建出可恢复的 VDD 拓扑），按「未验证
+/// 不上线」的纪律，本版只存经过验证的两个字段：
+/// - `mode`：回读的 CCD 拓扑（`current_topology()`，已验证 API）；
+/// - `primary_gdi`：原主屏的 GDI 设备名（`enumerate_displays()`，已验证 API）。
+///
+/// 恢复走同一条已验证的空路径 SetDisplayConfig + CDS_SET_PRIMARY。
+///
+/// 残留局限（如实记录）：恢复后 VDD 显示器仍在系统里（只是不再主屏、不再克隆）。
+/// 要连 VDD 一起收走，必须做完整 paths 恢复——待真机可验证后再补。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologySnapshot {
+    /// 变更前的 CCD 拓扑。
+    pub mode: DisplayMode,
+    /// 变更前的主屏 GDI 设备名；读不到为 None。
+    #[serde(default)]
+    pub primary_gdi: Option<String>,
+}
+
+impl TopologySnapshot {
+    /// 是否「值得恢复」：目标态与快照不同才动（幂等，避免无谓切换）。
+    pub fn needs_restore(&self, current: Option<DisplayMode>) -> bool {
+        match current {
+            Some(now) => now != self.mode,
+            None => true, // 读不到当前拓扑：宁可恢复一次也不假设没变
+        }
+    }
+}
+
+/// 采集当前拓扑快照（设计 §6.3 的「启动时保存」）。
+///
+/// 读不到拓扑时返回 None——调用方必须按「没有快照」处理（不猜、不恢复）。
 #[cfg(windows)]
-fn current_topology() -> Option<DisplayMode> {
-use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL,
-    DISPLAYCONFIG_TOPOLOGY_ID, DISPLAYCONFIG_TOPOLOGY_INTERNAL, GetDisplayConfigBufferSizes,
-    QDC_DATABASE_CURRENT, QueryDisplayConfig,
-};
+pub fn snapshot_topology() -> Option<TopologySnapshot> {
+    let mode = current_topology()?;
+    let primary_gdi = enumerate_displays()
+        .into_iter()
+        .find(|d| d.primary)
+        .map(|d| d.name);
+    Some(TopologySnapshot { mode, primary_gdi })
+}
+
+#[cfg(not(windows))]
+pub fn snapshot_topology() -> Option<TopologySnapshot> {
+    None
+}
+
+/// 按快照恢复拓扑（设计 §6.3 的「结束恢复」）。
+///
+/// 保底规则（按顺序）：
+/// 1. 目标态 == 当前态 → 直接 Ok（幂等，不无谓切）；
+/// 2. 切回快照模式；模式切失败 → 回报错误（不假装成功）；
+/// 3. 快照记了原主屏且当前主屏不是它 → 把主屏还给物理屏。
+#[cfg(windows)]
+pub fn restore_topology(snap: &TopologySnapshot) -> Result<(), String> {
+    let current = current_topology();
+    if !snap.needs_restore(current) {
+        return Ok(());
+    }
+    let rep = apply_display_mode(snap.mode);
+    if !rep.applied {
+        return Err(format!("恢复拓扑失败：{}", rep.detail));
+    }
+    if let Some(gdi) = &snap.primary_gdi {
+        let still_primary = enumerate_displays()
+            .into_iter()
+            .any(|d| d.primary && &d.name == gdi);
+        if !still_primary {
+            if let Err(e) = set_primary_display(gdi) {
+                return Err(format!("拓扑已恢复，但主屏归还原物理屏失败：{e}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn restore_topology(_snap: &TopologySnapshot) -> Result<(), String> {
+    Err("非 Windows 平台".into())
+}
+/// 回读当前 CCD 拓扑（QueryDisplayConfig 的 currenttopologyid）。
+///
+/// v0.20.0 起公开：锁屏捕获就绪判定（vdd_backend）需要它——
+/// VDD 必须在克隆拓扑下镜像物理屏，锁屏画面才到得了 VDD。
+#[cfg(windows)]
+pub fn current_topology() -> Option<DisplayMode> {
+    use windows::Win32::Devices::Display::{
+        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_TOPOLOGY_CLONE,
+        DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
+        DISPLAYCONFIG_TOPOLOGY_INTERNAL, QDC_DATABASE_CURRENT,
+    };
     use windows::Win32::Foundation::WIN32_ERROR;
     unsafe {
         let mut paths: u32 = 0;
         let mut modes: u32 = 0;
-        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes) != WIN32_ERROR(0)
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes)
+            != WIN32_ERROR(0)
         {
             return None;
         }
@@ -194,8 +279,8 @@ use windows::Win32::Devices::Display::{
             return None;
         }
         // 拓扑常量是 windows-rs 的 tuple struct，不能直接放进模式匹配（会被当成新绑定，
-// 导致每个分支都命中）。改用常量比较，语义等价且显式。
-if topo == DISPLAYCONFIG_TOPOLOGY_CLONE {
+        // 导致每个分支都命中）。改用常量比较，语义等价且显式。
+        if topo == DISPLAYCONFIG_TOPOLOGY_CLONE {
             Some(DisplayMode::Duplicate)
         } else if topo == DISPLAYCONFIG_TOPOLOGY_EXTERNAL {
             Some(DisplayMode::SecondOnly)
@@ -218,8 +303,8 @@ fn current_topology() -> Option<DisplayMode> {
 #[cfg(windows)]
 fn set_topology(mode: DisplayMode) -> Result<(), u32> {
     use windows::Win32::Devices::Display::{
-        SDC_APPLY, SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND, SDC_TOPOLOGY_EXTERNAL,
-        SDC_TOPOLOGY_INTERNAL, SetDisplayConfig,
+        SetDisplayConfig, SDC_APPLY, SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND,
+        SDC_TOPOLOGY_EXTERNAL, SDC_TOPOLOGY_INTERNAL,
     };
     let flag = match mode {
         DisplayMode::Duplicate => SDC_TOPOLOGY_CLONE,
@@ -238,6 +323,78 @@ fn set_topology(mode: DisplayMode) -> Result<(), u32> {
 #[cfg(not(windows))]
 fn set_topology(_mode: DisplayMode) -> Result<(), u32> {
     Err(1)
+}
+
+/// 从「建屏前后的显示器名单」里找出新出现的 GDI 设备名（即新建的虚拟屏）。
+///
+/// # 为什么用前后 diff 而不是按驱动名匹配
+///
+/// GDI 设备名（`\\.\DISPLAY#`）由 Windows 按枚举顺序分配，与驱动名无关，
+/// 按名字猜会漏。前后 diff 是唯一不依赖命名约定的识别方式。
+pub fn pick_new_display(before: &[String], after: &[String]) -> Option<String> {
+    after.iter().find(|a| !before.contains(a)).cloned()
+}
+
+/// 把指定 GDI 设备名（`\\.\DISPLAY#`）设为主显示器。
+///
+/// # 为什么用 ChangeDisplaySettingsExW 而不是 SetDisplayConfig
+///
+/// CCD 克隆拓扑（SDC_TOPOLOGY_CLONE）不携带「谁是主屏」——主屏归属
+/// 由源位置 (0,0) 决定，用 CCD 改主屏要重排全部路径，复杂且易错。
+/// `ChangeDisplaySettingsExW(CDS_SET_PRIMARY)` 是设主屏的经典单点操作，
+/// 与克隆拓扑正交：先克隆、再设主屏，互不覆盖。
+///
+/// # 副作用与原子性
+///
+/// 真实切换用户主屏（任务栏/登录屏挪到虚拟屏）。用 `CDS_NORESET` 累积、
+/// 最后一次无设备名调用统一提交——提交失败时系统保持原样，不部分生效。
+/// 调用方是「自动配置」流程：用户点了按钮即知情。
+#[cfg(windows)]
+pub fn set_primary_display(gdi_device: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, POINTL};
+    use windows::Win32::Graphics::Gdi::{
+        ChangeDisplaySettingsExW, CDS_GLOBAL, CDS_NORESET, CDS_SET_PRIMARY, CDS_TYPE, DEVMODEW,
+        DEVMODEW_0, DEVMODEW_0_1, DISP_CHANGE_SUCCESSFUL, DM_POSITION,
+    };
+
+    unsafe {
+        // dmPosition 在 union DEVMODEW_0 的显示分支（DEVMODEW_0_1）里——
+        // 打印机字段（Anonymous1）与显示字段（Anonymous2）共用存储。
+        // 一次建好（clippy：不用 default() 再逐字段赋值，漏字段就是未定义行为）。
+        let dm = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            dmFields: DM_POSITION,
+            Anonymous1: DEVMODEW_0 {
+                Anonymous2: DEVMODEW_0_1 {
+                    dmPosition: POINTL { x: 0, y: 0 },
+                    // 其余显示字段（方向/固定输出）保持零值（与 DEVMODEW::default() 一致）。
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        let wide: Vec<u16> = gdi_device
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let r = ChangeDisplaySettingsExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&dm),
+            HWND::default(),
+            CDS_SET_PRIMARY | CDS_GLOBAL | CDS_NORESET,
+            None,
+        );
+        if r != DISP_CHANGE_SUCCESSFUL {
+            return Err(format!("设主屏失败（DISP_CHANGE {}）——系统保持原配置", r.0));
+        }
+        // 提交：无设备名 + 无 DEVMODE 的调用应用全部累积变更。
+        let r2 = ChangeDisplaySettingsExW(PCWSTR::null(), None, HWND::default(), CDS_TYPE(0), None);
+        if r2 != DISP_CHANGE_SUCCESSFUL {
+            return Err(format!("主屏变更提交失败（DISP_CHANGE {}）", r2.0));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -283,5 +440,108 @@ mod tests {
         assert_eq!(DisplayMode::SecondOnly.label(), "仅第二屏幕");
         assert_eq!(DisplayMode::Extend.label(), "扩展");
         assert_eq!(DisplayMode::PrimaryOnly.label(), "仅电脑屏幕");
+    }
+
+    /// diff 识别新虚拟屏：新名在尾部/中部都要能找到；无新名返回 None。
+    ///
+    /// 这是「建屏后认出哪块是新虚拟屏」的唯一逻辑——认错屏会把用户的
+    /// 物理屏设成主屏（灾难级副作用），所以三种命中形态都要钉住。
+    #[test]
+    fn pick_new_display_finds_the_added_name() {
+        fn names(v: &[&str]) -> Vec<String> {
+            v.iter().map(|s| s.to_string()).collect()
+        }
+        let before = names(&["\\\\.\\DISPLAY1", "\\\\.\\DISPLAY2"]);
+
+        // 新名追加在尾部（最常见：Windows 把新屏排最后）。
+        assert_eq!(
+            super::pick_new_display(
+                &before,
+                &names(&["\\\\.\\DISPLAY1", "\\\\.\\DISPLAY2", "\\\\.\\DISPLAY3"])
+            ),
+            Some("\\\\.\\DISPLAY3".to_string())
+        );
+        // 新名插在中间（重启后枚举序可能重排）也要认得出。
+        assert_eq!(
+            super::pick_new_display(
+                &before,
+                &names(&["\\\\.\\DISPLAY1", "\\\\.\\DISPLAY4", "\\\\.\\DISPLAY2"])
+            ),
+            Some("\\\\.\\DISPLAY4".to_string())
+        );
+        // 没有新名（CREATEMONITOR 没生效）→ None，调用方必须如实报告。
+        assert_eq!(super::pick_new_display(&before, &before), None);
+        // 建屏前是空名单（无头启动）→ after 里的第一个就是新屏。
+        assert_eq!(
+            super::pick_new_display(&[], &names(&["\\\\.\\DISPLAY1"])),
+            Some("\\\\.\\DISPLAY1".to_string())
+        );
+    }
+}
+
+#[cfg(test)]
+mod topology_snapshot_tests {
+    use super::{restore_topology, snapshot_topology, TopologySnapshot};
+    use hermitix_core::DisplayMode;
+
+    // ---------- 正例 ----------
+
+    #[test]
+    fn snapshot_is_some_with_mode_or_none() {
+        if let Some(snap) = snapshot_topology() {
+            let _ = snap.mode;
+            let _ = &snap.primary_gdi;
+        }
+    }
+
+    #[test]
+    fn needs_restore_is_true_only_when_mode_differs() {
+        let snap = TopologySnapshot {
+            mode: DisplayMode::Extend,
+            primary_gdi: None,
+        };
+        assert!(
+            snap.needs_restore(Some(DisplayMode::Duplicate)),
+            "不同要恢复"
+        );
+        assert!(
+            !snap.needs_restore(Some(DisplayMode::Extend)),
+            "相同不恢复（幂等）"
+        );
+    }
+
+    #[test]
+    fn snapshot_json_roundtrip() {
+        let snap = TopologySnapshot {
+            mode: DisplayMode::Extend,
+            primary_gdi: Some("gdi-name".into()),
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        let back: TopologySnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, snap);
+    }
+
+    // ---------- 反例 ----------
+
+    #[test]
+    fn unknown_current_topology_still_needs_restore() {
+        let snap = TopologySnapshot {
+            mode: DisplayMode::Extend,
+            primary_gdi: None,
+        };
+        assert!(snap.needs_restore(None));
+    }
+
+    #[test]
+    fn restore_failure_is_reported_not_silenced() {
+        let snap = TopologySnapshot {
+            mode: DisplayMode::Duplicate,
+            primary_gdi: Some("gdi-name".into()),
+        };
+        if super::current_topology() != Some(DisplayMode::Duplicate) {
+            if let Err(e) = restore_topology(&snap) {
+                assert!(!e.is_empty(), "Err 必须带原因");
+            }
+        }
     }
 }

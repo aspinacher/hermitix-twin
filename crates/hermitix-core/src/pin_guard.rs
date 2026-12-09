@@ -1,0 +1,338 @@
+//! PIN 尝试限速（F-DIS-004）：连续 N 次错误锁定 T 秒。
+//!
+//! 背景：需求 F-DIS-004 明确「PIN 错误 → `PinMismatch`（**限 5 次，锁定 60s**）」，
+//! 但实现里主机每次失败都只是「已拒绝（继续等待）」、客户端失败后立刻能再提交
+//! 正确形状的 6 位码——**无限次尝试**，等于没有限速。
+//!
+//! 本模块给出唯一裁决口径，**双方各自一份**：
+//!
+//! - 主机侧：按对端 IP 计数（防真实爆破——攻击者是客户端）；
+//! - 客户端侧：按目标主机计数（防锁定期反复发握手、给出可见倒计时）。
+//!
+//! 两者共用同一状态机与同一组常量，保证口径一致；差异只在「键」是什么。
+//!
+//! 时间一律**外部注入**（`Instant` 参数），因此测试无需 sleep 即可覆盖
+//! 「到期恢复」这类时间相关分支。
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::time::{Duration, Instant};
+
+/// 连续失败达到该次数即锁定（F-DIS-004「限 5 次」）。
+pub const PIN_MAX_FAILURES: u32 = 5;
+/// 锁定时长（F-DIS-004「锁定 60s」）。
+pub const PIN_LOCK_SECS: u64 = 60;
+
+/// 一次 PIN 尝试的裁决结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinAttemptOutcome {
+    /// 未达阈值，可继续尝试；`attempts_left` = 剩余允许次数。
+    Allowed { attempts_left: u32 },
+    /// 已达阈值并进入锁定；`retry_after_secs` = 剩余锁定秒数。
+    Locked { retry_after_secs: u64 },
+}
+
+/// 单个对端（单个键）的 PIN 尝试状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PinAttemptState {
+    failures: u32,
+    locked_until: Option<Instant>,
+}
+
+impl PinAttemptState {
+    /// 新建（无失败、未锁定）。
+    pub const fn new() -> Self {
+        Self {
+            failures: 0,
+            locked_until: None,
+        }
+    }
+
+    /// 累计失败次数（锁定后归零——锁定窗口结束时重新从 0 起算）。
+    pub fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    /// 是否处于锁定中；**已过锁定窗口即视为未锁定**（到期自动恢复）。
+    pub fn is_locked(&mut self, now: Instant) -> bool {
+        self.lock_remaining(now).is_some()
+    }
+
+    /// 剩余锁定时长；`None` = 未锁定。过期时同时清零计数。
+    pub fn lock_remaining(&mut self, now: Instant) -> Option<Duration> {
+        match self.locked_until {
+            Some(until) if now < until => Some(until - now),
+            Some(_) => {
+                // 到期：锁定解除，失败计数重新从 0 起算。
+                self.locked_until = None;
+                self.failures = 0;
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// 记录一次失败并给出裁决。
+    ///
+    /// - 未达阈值 → `Allowed { attempts_left }`（剩余次数 = 阈值 - 累计失败）；
+    /// - 达到阈值 → 进入锁定并返回 `Locked { retry_after_secs }`；
+    /// - 已在锁定期内再失败 → **不延长锁定**（避免被无限续期），仍返回 Locked。
+    pub fn record_failure(
+        &mut self,
+        now: Instant,
+        max_failures: u32,
+        lock: Duration,
+    ) -> PinAttemptOutcome {
+        if let Some(remaining) = self.lock_remaining(now) {
+            return PinAttemptOutcome::Locked {
+                retry_after_secs: remaining.as_secs().max(1),
+            };
+        }
+        self.failures += 1;
+        if self.failures >= max_failures {
+            self.locked_until = Some(now + lock);
+            // 锁定窗口内不再累计；窗口结束后从 0 重新起算。
+            self.failures = 0;
+            PinAttemptOutcome::Locked {
+                retry_after_secs: lock.as_secs().max(1),
+            }
+        } else {
+            PinAttemptOutcome::Allowed {
+                attempts_left: max_failures - self.failures,
+            }
+        }
+    }
+
+    /// 成功一次 → 失败计数与锁定同时清零（成功即证明凭据正确）。
+    pub fn record_success(&mut self) {
+        self.failures = 0;
+        self.locked_until = None;
+    }
+}
+
+/// 多键 PIN 尝试登记表（主机按对端 IP、客户端按目标主机名）。
+#[derive(Debug, Clone)]
+pub struct PinGuardRegistry<K> {
+    max_failures: u32,
+    lock: Duration,
+    peers: HashMap<K, PinAttemptState>,
+}
+
+impl<K> PinGuardRegistry<K>
+where
+    K: Eq + Hash + Clone,
+{
+    /// 默认策略（F-DIS-004：5 次 / 60s）。
+    pub fn new() -> Self {
+        Self::with_policy(PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS))
+    }
+
+    /// 指定策略（测试用短窗口；生产走 `new()`）。
+    pub fn with_policy(max_failures: u32, lock: Duration) -> Self {
+        Self {
+            max_failures: max_failures.max(1),
+            lock,
+            peers: HashMap::new(),
+        }
+    }
+
+    /// 查询某键的剩余锁定时长；`None` = 未锁定。
+    pub fn lock_remaining(&mut self, key: &K, now: Instant) -> Option<Duration> {
+        self.peers
+            .entry(key.clone())
+            .or_default()
+            .lock_remaining(now)
+    }
+
+    /// 记录一次失败并给出裁决。
+    pub fn record_failure(&mut self, key: &K, now: Instant) -> PinAttemptOutcome {
+        let max_failures = self.max_failures;
+        let lock = self.lock;
+        self.peers
+            .entry(key.clone())
+            .or_default()
+            .record_failure(now, max_failures, lock)
+    }
+
+    /// 外部权威（主机）判定已锁定 → 本地同步该锁定窗口。
+    ///
+    /// 客户端收到主机的锁定信号时用它对齐本地冷却，避免继续发握手。
+    pub fn lock_for(&mut self, key: &K, now: Instant, duration: Duration) {
+        let state = self.peers.entry(key.clone()).or_default();
+        state.locked_until = Some(now + duration);
+        // 锁定窗口内失败计数不再累计（窗口结束从 0 重新起算）。
+        state.failures = 0;
+    }
+
+    /// 成功一次 → 清零该键的状态。
+    pub fn record_success(&mut self, key: &K) {
+        self.peers.entry(key.clone()).or_default().record_success();
+    }
+
+    /// 该键累计失败次数（用于提示剩余尝试次数）。
+    pub fn failures(&self, key: &K) -> u32 {
+        self.peers.get(key).map(|s| s.failures()).unwrap_or(0)
+    }
+
+    /// 当前登记的键数量（用于确认状态表不会无限膨胀的观测点）。
+    pub fn tracked_keys(&self) -> usize {
+        self.peers.len()
+    }
+}
+
+impl<K> Default for PinGuardRegistry<K>
+where
+    K: Eq + Hash + Clone,
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> Instant {
+        Instant::now()
+    }
+
+    /// 正例：前 4 次失败仍允许尝试，且剩余次数逐次递减。
+    #[test]
+    fn failures_below_threshold_stay_allowed() {
+        let t = now();
+        let mut s = PinAttemptState::new();
+        for expected_left in [4, 3, 2, 1] {
+            assert_eq!(
+                s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS)),
+                PinAttemptOutcome::Allowed {
+                    attempts_left: expected_left
+                }
+            );
+        }
+        assert!(!s.is_locked(t));
+    }
+
+    /// 反例：第 5 次失败进入锁定，并给出锁定秒数。
+    #[test]
+    fn fifth_failure_locks_for_sixty_seconds() {
+        let t = now();
+        let mut s = PinAttemptState::new();
+        for _ in 0..4 {
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS));
+        }
+        assert_eq!(
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS)),
+            PinAttemptOutcome::Locked {
+                retry_after_secs: PIN_LOCK_SECS
+            }
+        );
+        assert!(s.is_locked(t));
+        assert!(s.lock_remaining(t).is_some());
+    }
+
+    /// 反例：锁定期内再失败**不延长锁定**（避免被无限续期）。
+    #[test]
+    fn failures_during_lock_do_not_extend_it() {
+        let t = now();
+        let mut s = PinAttemptState::new();
+        for _ in 0..5 {
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS));
+        }
+        let before = s.lock_remaining(t).unwrap();
+        let outcome = s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS));
+        assert!(matches!(outcome, PinAttemptOutcome::Locked { .. }));
+        let after = s.lock_remaining(t).unwrap();
+        assert!(
+            after <= before,
+            "锁定时间不得被续期：{before:?} → {after:?}"
+        );
+    }
+
+    /// 正例：锁定到期自动恢复，且失败计数归零（重新从 5 次起算）。
+    #[test]
+    fn lock_expires_and_counter_resets() {
+        let t = now();
+        let mut s = PinAttemptState::new();
+        for _ in 0..5 {
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS));
+        }
+        assert!(s.is_locked(t));
+        let after_expiry = t + Duration::from_secs(PIN_LOCK_SECS + 1);
+        assert!(!s.is_locked(after_expiry), "到期后必须恢复");
+        assert_eq!(s.failures(), 0, "到期后失败计数归零");
+        assert_eq!(
+            s.record_failure(
+                after_expiry,
+                PIN_MAX_FAILURES,
+                Duration::from_secs(PIN_LOCK_SECS)
+            ),
+            PinAttemptOutcome::Allowed { attempts_left: 4 }
+        );
+    }
+
+    /// 正例：成功一次清零失败计数（凭据正确就不该累计）。
+    #[test]
+    fn success_clears_failure_count() {
+        let t = now();
+        let mut s = PinAttemptState::new();
+        for _ in 0..3 {
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS));
+        }
+        assert_eq!(s.failures(), 3);
+        s.record_success();
+        assert_eq!(s.failures(), 0);
+        assert!(!s.is_locked(t));
+    }
+
+    /// 反例：不同键互不影响（连 A 失败不能锁住 B）。
+    #[test]
+    fn different_keys_have_independent_counters() {
+        let t = now();
+        let mut g = PinGuardRegistry::<String>::new();
+        for _ in 0..5 {
+            g.record_failure(&"host-a".to_string(), t);
+        }
+        assert!(g.lock_remaining(&"host-a".to_string(), t).is_some());
+        assert!(
+            g.lock_remaining(&"host-b".to_string(), t).is_none(),
+            "另一台主机不得被连带锁定"
+        );
+        assert_eq!(
+            g.record_failure(&"host-b".to_string(), t),
+            PinAttemptOutcome::Allowed { attempts_left: 4 }
+        );
+    }
+
+    /// 正例：成功只清该键的计数。
+    #[test]
+    fn success_only_clears_its_own_key() {
+        let t = now();
+        let mut g = PinGuardRegistry::<String>::new();
+        g.record_failure(&"a".to_string(), t);
+        g.record_failure(&"b".to_string(), t);
+        g.record_success(&"a".to_string());
+        assert_eq!(g.failures(&"a".to_string()), 0);
+        assert_eq!(g.failures(&"b".to_string()), 1);
+    }
+
+    /// 正例：外部权威（主机）判定锁定 → 本地同步该窗口。
+    #[test]
+    fn external_lock_is_mirrored_locally() {
+        let t = now();
+        let mut g = PinGuardRegistry::<String>::new();
+        g.lock_for(&"host-a".to_string(), t, Duration::from_secs(60));
+        let remaining = g
+            .lock_remaining(&"host-a".to_string(), t)
+            .expect("外部锁定必须生效");
+        assert!(remaining.as_secs() >= 59);
+        assert!(g.lock_remaining(&"host-b".to_string(), t).is_none());
+    }
+
+    /// 默认策略常量必须与需求 F-DIS-004 一致（5 次 / 60s）。
+    #[test]
+    fn default_policy_matches_requirement() {
+        assert_eq!(PIN_MAX_FAILURES, 5);
+        assert_eq!(PIN_LOCK_SECS, 60);
+    }
+}

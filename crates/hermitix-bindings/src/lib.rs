@@ -13,6 +13,7 @@
 
 uniffi::include_scaffolding!("hermitix");
 
+use hermitix_core::error_codes;
 use hermitix_core::HermitixError;
 use hermitix_discovery::Discoverer;
 use hermitix_session::{HandshakeInitiator, SessionContext};
@@ -26,21 +27,15 @@ const LIST_HOSTS_MAX_MS: u64 = 10_000;
 /// 轮询间隔：mDNS 应答到达后即可在下一轮 poll 出现。
 const LIST_HOSTS_POLL_MS: u64 = 250;
 
-// FFI 错误码（稳定 u16；家族划分见 hermitix-core/src/error.rs 的域）。
-// 注：完整 ErrorCode 枚举属 hermitix-proto（M1-T01 草案见《模块与接口》§9），
-// 此处按同一家族段给出门面级映射，proto 落地后整体替换。
-const CODE_INVALID_ARGUMENT: u16 = 0x0002;
-const CODE_PROTOCOL: u16 = 0x2002;
-/// 配对码错误（0x2003：协议家族下的 PIN 校验失败，原生壳可按码区分提示文案）。
-const CODE_PIN_MISMATCH: u16 = 0x2003;
-const CODE_CAPTURE: u16 = 0x3001;
-const CODE_ENCODE: u16 = 0x3002;
-const CODE_DECODE: u16 = 0x3003;
-const CODE_MEDIA: u16 = 0x3004;
-const CODE_CONFIG: u16 = 0x4001;
-const CODE_DISCOVERY: u16 = 0x5001;
-const CODE_INPUT: u16 = 0x6001;
-const CODE_NETWORK: u16 = 0x8001;
+// FFI 错误码：**唯一真相源在 `hermitix_core::error_codes`**（R-12）。
+//
+// - 具体条件复用权威登记码（高 4 位为域：DIS/SES/HST/CLI/INP/AUD/VID/NET/SEC/SYS/UI）；
+// - 泛化子系统错误用该域的泛化槽 `0xX00F`；
+// - 变体名 ↔ 码的映射表见 `error_codes::ERROR_CODES`，机检拿它与三处权威文档比对。
+//
+// 此处**不再自带任何私有 const**：重构前这里另写了一套（0x2003=PinMismatch、
+// 0x0002=InvalidArgument、0x5001=Discovery…），与文档撞号且域归属错位——
+// 同一个数字两种含义，壳层按码分流必然出错（R-12 已重构）。
 
 /// 跨 FFI 错误对象（UDL `[Error] interface`：成员方法=变体，参数=变体字段）。
 ///
@@ -48,26 +43,32 @@ const CODE_NETWORK: u16 = 0x8001;
 /// 分流（Swift/Kotlin `switch`/`when` 直分），`code` 供日志与跨版本对齐。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HermitixFfiError {
-    /// 无效参数（0x0002 段）。
+    /// 无效参数（SYS 域泛化槽 0xA00F）。
     InvalidArgument { code: u16, message: String },
-    /// 协议错误（0x2002 段）。
+    /// 协议错误（SES 域泛化槽 0x200F）。
     Protocol { code: u16, message: String },
-    /// 捕获错误（0x3001 段）。
+    /// 捕获错误（HST 域泛化槽 0x300F）。
     Capture { code: u16, message: String },
-    /// 编码错误（0x3002 段）。
+    /// 编码错误（HST 域泛化槽 0x300F；与捕获同槽，靠**变体名**区分）。
     Encode { code: u16, message: String },
-    /// 解码错误（0x3003 段）。
+    /// 解码错误（CLI 域泛化槽 0x400F）。
     Decode { code: u16, message: String },
-    /// 媒体子系统错误（0x3004 段）。
+    /// 媒体子系统错误（VID 域泛化槽 0x700F；跨音视频的**已知近似**，拆分该变体另立项）。
     Media { code: u16, message: String },
-    /// 配置错误（0x4001 段）。
+    /// 配置错误（SYS 域，复用 `CONFIG_INVALID` 0xA001）。
     Config { code: u16, message: String },
-    /// 设备发现错误（0x5001 段）。
+    /// 设备发现错误（DIS 域泛化槽 0x100F）。
     Discovery { code: u16, message: String },
-    /// 输入注入错误（0x6001 段）。
+    /// 输入注入错误（INP 域泛化槽 0x500F）。
     Input { code: u16, message: String },
-    /// 网络错误（0x8001 段）。
+    /// 网络错误（NET 域泛化槽 0x800F）。
     Network { code: u16, message: String },
+    /// 配对码不一致（DIS 域，`PIN_MISMATCH` 0x1003）：码错，可立即重试。
+    PinMismatch { code: u16, message: String },
+    /// 配对码错误次数过多已锁定（DIS 域，`PIN_LOCKED` 0x1004）：须等待剩余秒数。
+    PinLocked { code: u16, message: String },
+    /// 互信已撤销 / 配对码已轮换（SEC 域，`DEVICE_REVOKED` 0x9002）：须重新配对。
+    TrustRevoked { code: u16, message: String },
 }
 
 impl HermitixFfiError {
@@ -83,7 +84,10 @@ impl HermitixFfiError {
             | Self::Config { code, .. }
             | Self::Discovery { code, .. }
             | Self::Input { code, .. }
-            | Self::Network { code, .. } => *code,
+            | Self::Network { code, .. }
+            | Self::PinMismatch { code, .. }
+            | Self::PinLocked { code, .. }
+            | Self::TrustRevoked { code, .. } => *code,
         }
     }
 
@@ -99,39 +103,27 @@ impl HermitixFfiError {
             | Self::Config { message, .. }
             | Self::Discovery { message, .. }
             | Self::Input { message, .. }
-            | Self::Network { message, .. } => message.clone(),
+            | Self::Network { message, .. }
+            | Self::PinMismatch { message, .. }
+            | Self::PinLocked { message, .. }
+            | Self::TrustRevoked { message, .. } => message.clone(),
         }
     }
 
-    fn invalid_argument(message: impl Into<String>) -> Self {
-        Self::InvalidArgument { code: CODE_INVALID_ARGUMENT, message: message.into() }
-    }
-    fn protocol(message: impl Into<String>) -> Self {
-        Self::Protocol { code: CODE_PROTOCOL, message: message.into() }
-    }
-    fn capture(message: impl Into<String>) -> Self {
-        Self::Capture { code: CODE_CAPTURE, message: message.into() }
-    }
-    fn encode(message: impl Into<String>) -> Self {
-        Self::Encode { code: CODE_ENCODE, message: message.into() }
-    }
-    fn decode(message: impl Into<String>) -> Self {
-        Self::Decode { code: CODE_DECODE, message: message.into() }
-    }
-    fn media(message: impl Into<String>) -> Self {
-        Self::Media { code: CODE_MEDIA, message: message.into() }
-    }
-    fn config(message: impl Into<String>) -> Self {
-        Self::Config { code: CODE_CONFIG, message: message.into() }
-    }
+    /// 设备发现错误（DIS 域泛化槽）。
     fn discovery(message: impl Into<String>) -> Self {
-        Self::Discovery { code: CODE_DISCOVERY, message: message.into() }
+        Self::Discovery {
+            code: error_codes::generic(error_codes::DOMAIN_DIS),
+            message: message.into(),
+        }
     }
-    fn input(message: impl Into<String>) -> Self {
-        Self::Input { code: CODE_INPUT, message: message.into() }
-    }
+
+    /// 网络错误（NET 域泛化槽）。
     fn network(message: impl Into<String>) -> Self {
-        Self::Network { code: CODE_NETWORK, message: message.into() }
+        Self::Network {
+            code: error_codes::generic(error_codes::DOMAIN_NET),
+            message: message.into(),
+        }
     }
 }
 
@@ -145,32 +137,76 @@ impl std::error::Error for HermitixFfiError {}
 
 impl From<HermitixError> for HermitixFfiError {
     fn from(e: HermitixError) -> Self {
+        // 码只从 core 的登记表取（`hermitix_core::error_codes` 是唯一真相源），
+        // 门面层不再自带任何数字——否则又是一套会漂的映射（R-12）。
+        let code = e.code();
         match e {
-            HermitixError::Capture(m) => Self::capture(format!("捕获错误: {m}")),
-            HermitixError::Encode(m) => Self::encode(format!("编码错误: {m}")),
-            HermitixError::Decode(m) => Self::decode(format!("解码错误: {m}")),
-            HermitixError::Media(m) => Self::media(format!("媒体子系统错误: {m}")),
-            HermitixError::Network(m) => Self::network(format!("网络错误: {m}")),
-            HermitixError::Input(m) => Self::input(format!("输入注入错误: {m}")),
-            HermitixError::Discovery(m) => Self::discovery(format!("设备发现错误: {m}")),
-            HermitixError::Config(m) => Self::config(format!("配置错误: {m}")),
-            HermitixError::Protocol(m) => Self::protocol(format!("协议错误: {m}")),
-            HermitixError::PinMismatch => Self::Protocol {
-                code: CODE_PIN_MISMATCH,
+            HermitixError::Capture(m) => Self::Capture {
+                code,
+                message: format!("捕获错误: {m}"),
+            },
+            HermitixError::Encode(m) => Self::Encode {
+                code,
+                message: format!("编码错误: {m}"),
+            },
+            HermitixError::Decode(m) => Self::Decode {
+                code,
+                message: format!("解码错误: {m}"),
+            },
+            HermitixError::Media(m) => Self::Media {
+                code,
+                message: format!("媒体子系统错误: {m}"),
+            },
+            HermitixError::Network(m) => Self::Network {
+                code,
+                message: format!("网络错误: {m}"),
+            },
+            HermitixError::Input(m) => Self::Input {
+                code,
+                message: format!("输入注入错误: {m}"),
+            },
+            HermitixError::Discovery(m) => Self::Discovery {
+                code,
+                message: format!("设备发现错误: {m}"),
+            },
+            HermitixError::Config(m) => Self::Config {
+                code,
+                message: format!("配置错误: {m}"),
+            },
+            HermitixError::Protocol(m) => Self::Protocol {
+                code,
+                message: format!("协议错误: {m}"),
+            },
+            HermitixError::InvalidArgument(m) => Self::InvalidArgument {
+                code,
+                message: format!("无效参数: {m}"),
+            },
+            // 码错（DIS 0x1003）：独立变体 + 独立码——壳层据此提示「核对配对码」并允许重试。
+            HermitixError::PinMismatch => Self::PinMismatch {
+                code,
                 message: "配对码不一致，握手被拒绝".into(),
             },
-            // v0.4.3：互信失效/配对码轮换——同 Protocol 域，消息原文透出
-            // （含「重新配对」指引，供壳层直接展示）。
-            HermitixError::TrustRevoked(m) => Self::protocol(format!("互信失效: {m}")),
-            HermitixError::InvalidArgument(m) => {
-                Self::invalid_argument(format!("无效参数: {m}"))
-            }
+            // F-DIS-004：限速锁定独立错误码（DIS 0x1004）——壳层要能区分「码错可立即重试」
+            // 与「已锁定需等待」，否则只能一律提示重试，反而加速爆破。
+            HermitixError::PinLocked { retry_after_secs } => Self::PinLocked {
+                code,
+                message: format!("配对码错误次数过多，已锁定（{retry_after_secs} 秒后可再试）"),
+            },
+            // v0.4.3 / R-11：互信失效/配对码轮换——独立变体 + SEC 域 0x9002，
+            // 壳层据此提示「重新配对」，不再与「其他协议错」混作一谈。
+            HermitixError::TrustRevoked(m) => Self::TrustRevoked {
+                code,
+                message: format!("互信失效: {m}"),
+            },
         }
     }
 }
 
 impl From<HermitixFfiError> for HermitixError {
-    /// 反向映射仅保留域语义（不还原具体 message），供 Rust 侧测试与未来回调用。
+    /// 反向映射保留**变体语义**（不还原具体 message），供 Rust 侧测试与未来回调用。
+    ///
+    /// `PinLocked` 的剩余秒数只存在于 message 文案里：反向映射**不解析文案**，
+    /// 填 0 表示「未知」——需要秒数的调用方应直接读 FFI 侧的 message。
     fn from(e: HermitixFfiError) -> Self {
         match e {
             HermitixFfiError::Capture { message, .. } => HermitixError::Capture(message),
@@ -185,6 +221,11 @@ impl From<HermitixFfiError> for HermitixError {
             HermitixFfiError::InvalidArgument { message, .. } => {
                 HermitixError::InvalidArgument(message)
             }
+            HermitixFfiError::PinMismatch { .. } => HermitixError::PinMismatch,
+            HermitixFfiError::PinLocked { .. } => HermitixError::PinLocked {
+                retry_after_secs: 0,
+            },
+            HermitixFfiError::TrustRevoked { message, .. } => HermitixError::TrustRevoked(message),
         }
     }
 }
@@ -258,11 +299,17 @@ fn hex(bytes: &[u8]) -> String {
 /// 轮询局域网 Host（Client 设备列表）。
 pub fn list_hosts(timeout_ms: u64) -> Result<Vec<DeviceEntry>, HermitixFfiError> {
     let timeout = Duration::from_millis(timeout_ms.clamp(LIST_HOSTS_MIN_MS, LIST_HOSTS_MAX_MS));
-    let mut discoverer = Discoverer::start()?;
+    // 发现类失败必须归 **DIS 域**（0x1xxx），不能顺着 `?` 落到泛化 IO 错误（NET 域）——
+    // 否则壳层分不清「mDNS 守护没起来」与「网络不通」。
+    let mut discoverer = Discoverer::start()
+        .map_err(|e| HermitixFfiError::discovery(format!("发现服务启动失败: {e}")))?;
     let deadline = Instant::now() + timeout;
     let mut entries: Vec<DeviceEntry> = Vec::new();
     loop {
-        for d in discoverer.poll()? {
+        let polled = discoverer
+            .poll()
+            .map_err(|e| HermitixFfiError::discovery(format!("mDNS 轮询失败: {e}")))?;
+        for d in polled {
             entries.push(DeviceEntry::from(d));
         }
         if Instant::now() >= deadline {
@@ -286,7 +333,11 @@ pub fn connect(addr: String, pin: String) -> Result<Arc<Session>, HermitixFfiErr
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     let initiator = HandshakeInitiator::with_pin(pin.trim())?;
     let ctx = initiator.handshake(&socket, &addr, "绑定客户端")?;
-    Ok(Arc::new(Session { ctx, peer: addr, socket: Arc::new(socket) }))
+    Ok(Arc::new(Session {
+        ctx,
+        peer: addr,
+        socket: Arc::new(socket),
+    }))
 }
 
 /// Rust core 版本。
@@ -310,19 +361,85 @@ mod tests {
         format!("127.0.0.1:{port}")
     }
 
+    /// 正例：FFI 码 = core 登记码（对齐后的口径值），且不再出现撞号。
     #[test]
     fn error_code_mapping_is_stable() {
-        assert_eq!(HermitixFfiError::from(HermitixError::Capture("x".into())).code(), 0x3001);
-        assert_eq!(HermitixFfiError::from(HermitixError::Network("x".into())).code(), 0x8001);
+        assert_eq!(
+            HermitixFfiError::from(HermitixError::Capture("x".into())).code(),
+            0x300F
+        );
+        assert_eq!(
+            HermitixFfiError::from(HermitixError::Network("x".into())).code(),
+            0x800F
+        );
         assert_eq!(
             HermitixFfiError::from(HermitixError::InvalidArgument("x".into())).code(),
-            0x0002
+            0xA00F
         );
         let e = HermitixFfiError::from(HermitixError::Discovery("mDNS 挂了".into()));
-        assert_eq!(e.code(), 0x5001);
+        assert_eq!(e.code(), 0x100F);
         assert!(e.message().contains("mDNS"));
         // 反向映射保留域语义。
-        assert!(matches!(HermitixError::from(e), HermitixError::Discovery(_)));
+        assert!(matches!(
+            HermitixError::from(e),
+            HermitixError::Discovery(_)
+        ));
+    }
+
+    /// 正例：每个 core 变体在 FFI 面上拿到的码，都等于 core 登记表的码。
+    /// 门面层若私自写死数字，这条会红。
+    #[test]
+    fn ffi_codes_come_from_the_core_registry() {
+        let samples = [
+            HermitixError::Capture("x".into()),
+            HermitixError::Encode("x".into()),
+            HermitixError::Decode("x".into()),
+            HermitixError::Media("x".into()),
+            HermitixError::Network("x".into()),
+            HermitixError::Input("x".into()),
+            HermitixError::Discovery("x".into()),
+            HermitixError::Config("x".into()),
+            HermitixError::Protocol("x".into()),
+            HermitixError::InvalidArgument("x".into()),
+            HermitixError::PinMismatch,
+            HermitixError::PinLocked {
+                retry_after_secs: 30,
+            },
+            HermitixError::TrustRevoked("x".into()),
+        ];
+        for err in samples {
+            let name = err.variant_name();
+            let entry = error_codes::entry_of(name)
+                .unwrap_or_else(|| panic!("变体 {name} 未在 core 登记表里"));
+            let ffi = HermitixFfiError::from(err);
+            assert_eq!(
+                ffi.code(),
+                entry.code,
+                "{name} 的 FFI 码与 core 登记码不一致"
+            );
+        }
+    }
+
+    /// 正例：码错与锁定是两个码；撤销也不再混进泛化协议错（R-11 的兑现）。
+    #[test]
+    fn pin_and_revocation_errors_are_distinguishable() {
+        let mismatch = HermitixFfiError::from(HermitixError::PinMismatch);
+        let locked = HermitixFfiError::from(HermitixError::PinLocked {
+            retry_after_secs: 42,
+        });
+        let revoked = HermitixFfiError::from(HermitixError::TrustRevoked("互信已撤销".into()));
+        let generic = HermitixFfiError::from(HermitixError::Protocol("协议错误".into()));
+        assert_eq!(mismatch.code(), 0x1003);
+        assert_eq!(locked.code(), 0x1004);
+        assert_eq!(revoked.code(), 0x9002);
+        assert_eq!(generic.code(), 0x200F);
+        assert_ne!(mismatch.code(), locked.code());
+        assert_ne!(revoked.code(), generic.code());
+        // 变体名也要分得开（壳层按变体分流，不只看码）。
+        assert!(matches!(mismatch, HermitixFfiError::PinMismatch { .. }));
+        assert!(matches!(locked, HermitixFfiError::PinLocked { .. }));
+        assert!(matches!(revoked, HermitixFfiError::TrustRevoked { .. }));
+        assert!(locked.message().contains("42"));
     }
 
     #[test]
@@ -332,8 +449,15 @@ mod tests {
         let session = connect(addr.clone(), "135790".into()).expect("回环握手应成功");
         assert_eq!(session.peer_addr(), addr);
         assert_eq!(session.epoch(), 1);
-        assert_eq!(session.session_id_hex().len(), 8, "session_id 为 4 字节 hex");
-        assert!(session.session_id_hex().chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            session.session_id_hex().len(),
+            8,
+            "session_id 为 4 字节 hex"
+        );
+        assert!(session
+            .session_id_hex()
+            .chars()
+            .all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
@@ -347,14 +471,14 @@ mod tests {
     #[test]
     fn connect_invalid_pin_rejected() {
         let err = connect("127.0.0.1:49313".into(), "12".into()).unwrap_err();
-        assert_eq!(err.code(), CODE_INVALID_ARGUMENT);
+        assert_eq!(err.code(), error_codes::generic(error_codes::DOMAIN_SYS));
     }
 
     #[test]
     fn connect_unreachable_host_returns_network_error() {
         // 49314 无监听：握手 3s 超时归入网络域错误码。
         let err = connect("127.0.0.1:49314".into(), String::new()).unwrap_err();
-        assert_eq!(err.code(), CODE_NETWORK);
+        assert_eq!(err.code(), error_codes::generic(error_codes::DOMAIN_NET));
     }
 
     #[test]

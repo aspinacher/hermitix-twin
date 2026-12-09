@@ -13,6 +13,7 @@
 //!   设计文档 v1.0 §4.4/§5.4/§6.2-3 的「Changed 硬失败」相应改写（见 v1.1 修订）。
 //! - **原子写盘**（tmp + rename）：UI 删除线程与主机 accept 线程并发落账。
 
+use crate::permissions::{default_permissions, PermissionBits, DEFAULT_PERMISSIONS};
 use hermitix_core::{HermitixError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -32,7 +33,9 @@ pub enum TrustLevel {
 
 /// serde 缺省 = Legacy：旧 `trust.json`（无 level 字段）直接反序列化不报错。
 impl Default for TrustLevel {
-    fn default() -> Self { TrustLevel::Legacy }
+    fn default() -> Self {
+        TrustLevel::Legacy
+    }
 }
 
 impl TrustLevel {
@@ -69,17 +72,56 @@ pub struct TrustedDevice {
     /// 凭证登录账号（永不存密码）。
     #[serde(default)]
     pub user: Option<String>,
+    /// 权限位（协议 §12：VIEW=1 INPUT=2 AUDIO=4 CLIPBOARD=8 ADMIN=16）。
+    ///
+    /// **旧库无此字段 → 默认全位**：既有互信不受影响（R-13 的向后兼容底线）。
+    /// 已存在的记录在重新配对（`mark_mutual`）时**不会被重置**——用户的授权
+    /// 不能被一次重连悄悄抹掉。
+    #[serde(default = "default_permissions")]
+    pub permissions: u8,
+    /// 撤销墓碑（协议 §9）：用户「一键撤销」后置位，**记录保留不删**。
+    ///
+    /// 为什么留墓碑而不是删记录：① 「这台设备被撤销过」要可持久、可展示、可审计；
+    /// ② 墓碑让撤销在**重启后依然有效**（撤销语义不再只活在内存的撤销集合里）；
+    /// ③ 重新配对（`mark_mutual`）才清除墓碑——用户显式重新授权才算恢复。
+    #[serde(default)]
+    pub revoked: bool,
+    /// 撤销时间（Unix 秒；0 = 未撤销）。墓碑的审计字段。
+    #[serde(default)]
+    pub revoked_at: u64,
+    /// 控制授权到期时间（Unix 秒；0 = 不过期）。协议 §12 访客授权过期。
+    ///
+    /// 口径：到期后该设备的控制类权限（INPUT/AUDIO/CLIPBOARD/ADMIN）失效，
+    /// 只剩 VIEW（还能看画面）——互信与快速通道不受影响（信任 ≠ 授权）。
+    /// 旧库无此字段 → 0 = 不过期（既有互信不受影响）。
+    #[serde(default)]
+    pub expires_at: u64,
 }
 
 impl TrustedDevice {
     /// 展示用「最近验证时间」：旧记录无 last_verified（=0）时回落 first_seen。
     pub fn verified_at(&self) -> u64 {
-        if self.last_verified == 0 { self.first_seen } else { self.last_verified }
+        if self.last_verified == 0 {
+            self.first_seen
+        } else {
+            self.last_verified
+        }
     }
 
     /// 是否互信等级（快速通道资格）。
     pub fn is_mutual(&self) -> bool {
-        matches!(self.level, TrustLevel::Mutual)
+        // 撤销墓碑（协议 §9）：被撤销的记录**不再**算互信 → 免 PIN 快速通道资格失效。
+        matches!(self.level, TrustLevel::Mutual) && !self.revoked
+    }
+
+    /// 该记录的控制授权是否已到期（协议 §12）：到期 → 只剩 VIEW。
+    pub fn authorization_expired(&self, now: u64) -> bool {
+        self.expires_at != 0 && now >= self.expires_at
+    }
+
+    /// 该设备的权限位（协议 §12）。
+    pub fn permissions(&self) -> PermissionBits {
+        PermissionBits::new(self.permissions)
     }
 }
 
@@ -135,10 +177,11 @@ impl TrustStore {
 
     /// 校验设备公钥：命中记录 → Trusted；否则 New。
     pub fn check(&self, pubkey: &[u8; 32]) -> TrustCheck {
-        if self.devices.contains_key(&Self::fingerprint(pubkey)) {
-            TrustCheck::Trusted
-        } else {
-            TrustCheck::New
+        // 被撤销的记录按「未知设备」处理：握手必须重新走完整 PIN 配对
+        // （协议 §9：撤销后该设备不再享有互信快速通道）。
+        match self.devices.get(&Self::fingerprint(pubkey)) {
+            Some(entry) if !entry.revoked => TrustCheck::Trusted,
+            _ => TrustCheck::New,
         }
     }
 
@@ -150,6 +193,44 @@ impl TrustStore {
             .is_some_and(TrustedDevice::is_mutual)
     }
 
+    /// 换密钥信号（v0.31.0；方案文档场景 6 / 实施阶段 6）。
+    ///
+    /// # 为什么需要
+    ///
+    /// 设备真的换了（重装系统 / 换硬件都会换密钥）时，[`Self::check`] 返回 `New`，
+    /// 于是走「完整 PIN 配对」。**行为是安全的**，但用户看不到任何异常——
+    /// 可能在不知情的情况下与一个「名字一样、密钥却变了」的设备重新配对。
+    ///
+    /// # 为什么只做提示、不做安全判定
+    ///
+    /// 设备名**可仿冒**：攻击者报同一个名字毫无成本。所以与
+    /// [`Self::has_mutual_named`] 同一性质——本函数只产生**给人看的提示**，
+    /// 权威判定永远按公钥走 [`Self::check`]，名称不参与安全决策。
+    ///
+    /// # 返回
+    ///
+    /// `None` = 无异常；`Some(说明)` = 建议展示给用户的提示语。
+    pub fn key_changed_signal(&self, name: &str, pubkey: &[u8; 32]) -> Option<String> {
+        // 空名字不匹配：否则会与「未命名设备」记录产生假信号。
+        if name.trim().is_empty() {
+            return None;
+        }
+        let fp = Self::fingerprint(pubkey);
+        // 指纹已在库内 → 同一把钥匙，不是换密钥。
+        if self.devices.contains_key(&fp) {
+            return None;
+        }
+        // 墓碑记录不算「此前互信过」：被撤销的设备重新出现时不报换密钥。
+        let prev = self
+            .devices
+            .values()
+            .find(|d| d.name == name && !d.revoked)?;
+        Some(format!(
+            "设备名「{}」此前已互信过，但本次公钥与库内记录不同（可能是该设备重装/换了硬件，也可能是有人冒用同名）——请确认后再谨慎配对"
+            ,
+            prev.name
+        ))
+    }
     /// 本机是否有与该**设备名**匹配的 Mutual 记录。仅作客户端「是否申请快速
     /// 通道」的 UX 判据（名称不参与安全决策——权威判定在主机侧按公钥查库）。
     pub fn has_mutual_named(&self, name: &str) -> bool {
@@ -174,6 +255,10 @@ impl TrustStore {
                     entry.name = record_name.clone();
                     entry.last_verified = now;
                     entry.level = TrustLevel::Mutual;
+                    // R-26 / 协议 §9：**撤销是黏性的**——重新配对**不**清除墓碑。
+                    // 设备可能已丢失、PIN 可能被旁人看到；只有主机侧显式「解除撤销」
+                    // 才恢复（见 [`Self::unrevoke`]）。                    // 权限位**不重置**：重连/重新配对不得把用户的只读授权悄悄恢复成全位
+                    // （R-13：授权变更后立即生效，且必须扛得住一次重连）。
                 }
                 None => {
                     devices.insert(
@@ -185,6 +270,10 @@ impl TrustStore {
                             last_verified: now,
                             level: TrustLevel::Mutual,
                             user: None,
+                            permissions: DEFAULT_PERMISSIONS,
+                            revoked: false,
+                            revoked_at: 0,
+                            expires_at: 0,
                         },
                     );
                 }
@@ -208,12 +297,143 @@ impl TrustStore {
         })
     }
 
-    /// 撤销（删除）一条互信记录（按指纹 = 设备页条目的 key）。返回是否确实
-    /// 删除了一条。删除后下次连接按 New 重新走完整 PIN 配对；对端连本机时
+    /// 该公钥对应的权限位（协议 §12）。
+    ///
+    /// **未知指纹 → 无任何权限**（fail closed）：主机信任库里没有这条记录，
+    /// 就等于没授权过——此时拒绝输入，而不是默认放行。
+    pub fn permissions_for(&self, pubkey: &[u8; 32]) -> PermissionBits {
+        self.permissions_for_fingerprint(&Self::fingerprint(pubkey))
+    }
+
+    /// 按指纹取权限位（未知指纹 → 无权限，fail closed）。
+    pub fn permissions_for_fingerprint(&self, fingerprint: &str) -> PermissionBits {
+        self.devices
+            .get(fingerprint)
+            .map(|d| {
+                let bits = d.permissions();
+                if d.authorization_expired(now_secs()) {
+                    // 授权到期 → 只剩 VIEW（还能看画面，不能控制）。
+                    bits.view_only()
+                } else {
+                    bits
+                }
+            })
+            .unwrap_or_else(|| PermissionBits::new(0))
+    }
+
+    /// 设置某条互信记录的权限位（协议 §12）。
+    ///
+    /// 返回是否真的改动了：
+    /// - 记录不存在 → false（**不假装改成功**，也不新建半条记录）；
+    /// - 权限位与现值相同 → false（无改动不写盘）。
+    ///
+    /// 锁内重读合并 + 原子落盘（与 `mark_mutual`/`untrust` 同一纪律）。
+    pub fn set_permissions(&mut self, fingerprint: &str, permissions: u8) -> Result<bool> {
+        let fp = fingerprint.to_string();
+        self.mutate_locked(|devices| {
+            let Some(entry) = devices.get_mut(&fp) else {
+                return false;
+            };
+            if entry.permissions == permissions {
+                return false;
+            }
+            entry.permissions = permissions;
+            true
+        })
+    }
+
+    /// 撤销一条互信记录（协议 §9）：置墓碑位，**保留记录**（不删）。
+    ///
+    /// 返回是否真的改动了：
+    /// - 记录不存在 → false（**不新建半条记录**）；
+    /// - 已经是墓碑 → false（无改动不写盘）。
+    ///
+    /// 撤销后的效果：
+    /// - 免 PIN 快速通道资格失效（`is_mutual` 排除墓碑 → 快速通道被拒）；
+    /// - 握手按「未知设备」处理 → 必须重新走完整 PIN 配对；
+    /// - 记录与撤销时间**持久化**（重启后墓碑仍有效）；
+    /// - 用户重新配对成功后由 [`Self::mark_mutual`] 清除墓碑。
+    ///
+    /// 锁内重读合并 + 原子落盘（与 `mark_mutual`/`untrust` 同一纪律）。
+    pub fn revoke(&mut self, fingerprint: &str) -> Result<bool> {
+        let fp = fingerprint.to_string();
+        self.mutate_locked(|devices| {
+            let Some(entry) = devices.get_mut(&fp) else {
+                return false;
+            };
+            if entry.revoked {
+                return false;
+            }
+            entry.revoked = true;
+            entry.revoked_at = now_secs();
+            true
+        })
+    }
+
+    /// 撤销（删除）一条互信记录（按指纹 = 设备页条目的 key）。返回是否确实    /// 删除了一条。删除后下次连接按 New 重新走完整 PIN 配对；对端连本机时
     /// 其快速通道请求不再被确认（双向失效）。锁内重读后落盘。
     pub fn untrust(&mut self, fingerprint: &str) -> Result<bool> {
         let fp = fingerprint.to_string();
         self.mutate_locked(|devices| devices.remove(&fp).is_some())
+    }
+
+    /// 设置某条记录的控制授权到期时间（Some(secs) = 到期；None = 永不过期）。
+    ///
+    /// 返回是否真的改动了：记录不存在 → false；值相同 → false（无改动不写盘）。
+    ///
+    /// 设置入口：`hermitix-twin.exe trust expire <指纹> <小时|never>`（具体时长由用户决定）。
+    pub fn set_authorization_expiry(
+        &mut self,
+        fingerprint: &str,
+        expires_at: Option<u64>,
+    ) -> Result<bool> {
+        let fp = fingerprint.to_string();
+        let target = expires_at.unwrap_or(0);
+        self.mutate_locked(|devices| {
+            let Some(entry) = devices.get_mut(&fp) else {
+                return false;
+            };
+            if entry.expires_at == target {
+                return false;
+            }
+            entry.expires_at = target;
+            true
+        })
+    }
+
+    /// 某条记录的控制授权到期时间（None = 不过期 / 记录不存在）。
+    pub fn authorization_expiry(&self, fingerprint: &str) -> Option<u64> {
+        self.devices
+            .get(fingerprint)
+            .map(|d| d.expires_at)
+            .filter(|v| *v != 0)
+    }
+
+    /// 显式**解除撤销**（R-26 / 协议 §9）：清掉墓碑位，让该设备可以重新配对。
+    ///
+    /// 这是撤销的**唯一**恢复入口（重新配对不会自动清除墓碑）——设备丢失场景下，
+    /// 「谁能连回来」必须由主机主人显式决定。
+    /// 返回是否真的改动了：记录不存在 → false；本就未撤销 → false（无改动不写盘）。
+    pub fn unrevoke(&mut self, fingerprint: &str) -> Result<bool> {
+        let fp = fingerprint.to_string();
+        self.mutate_locked(|devices| {
+            let Some(entry) = devices.get_mut(&fp) else {
+                return false;
+            };
+            if !entry.revoked {
+                return false;
+            }
+            entry.revoked = false;
+            entry.revoked_at = 0;
+            true
+        })
+    }
+
+    /// 该公钥是否**已被撤销**（墓碑）。主机握手用它做前置拒绝（R-26）。
+    pub fn is_revoked(&self, pubkey: &[u8; 32]) -> bool {
+        self.devices
+            .get(&Self::fingerprint(pubkey))
+            .is_some_and(|d| d.revoked)
     }
 
     /// 锁内「重读 → 改 → 原子替换」：改动发生才写盘，并把落盘结果同步回
@@ -257,10 +477,14 @@ impl TrustStore {
     }
 
     /// 已知设备数量。
-    pub fn len(&self) -> usize { self.devices.len() }
+    pub fn len(&self) -> usize {
+        self.devices.len()
+    }
 
     /// 是否为空。
-    pub fn is_empty(&self) -> bool { self.devices.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty()
+    }
 
     /// 枚举全部互信设备（v0.4.0 设备页数据源）：(设备 ID = 公钥指纹, 记录)。
     /// 按首次信任时间升序（老设备在前）；UI 列表展示与「直接连接」据此构建。
@@ -286,7 +510,9 @@ mod tests {
     use super::*;
     use hermitix_core::paths::DATA_DIR_ENV;
 
-    fn pubkey(seed: u8) -> [u8; 32] { [seed; 32] }
+    fn pubkey(seed: u8) -> [u8; 32] {
+        [seed; 32]
+    }
 
     // 2026-11-30 「客厅主机」预置数据事故修复后纪律：状态机/枚举类断言一律
     // 内存构造（serde_json::from_str，同 IT-10/config.rs 模式）；唯一需要落盘
@@ -311,8 +537,14 @@ mod tests {
 
     #[test]
     fn fingerprint_stable_and_distinct() {
-        assert_eq!(TrustStore::fingerprint(&pubkey(1)), TrustStore::fingerprint(&pubkey(1)));
-        assert_ne!(TrustStore::fingerprint(&pubkey(1)), TrustStore::fingerprint(&pubkey(2)));
+        assert_eq!(
+            TrustStore::fingerprint(&pubkey(1)),
+            TrustStore::fingerprint(&pubkey(1))
+        );
+        assert_ne!(
+            TrustStore::fingerprint(&pubkey(1)),
+            TrustStore::fingerprint(&pubkey(2))
+        );
         assert_eq!(TrustStore::fingerprint(&pubkey(1)).len(), 32);
     }
 
@@ -329,7 +561,11 @@ mod tests {
         .unwrap();
         let entry = &store.entries()[0].1;
         assert_eq!(entry.level, TrustLevel::Legacy);
-        assert_eq!(entry.verified_at(), 1700000000, "旧记录 verified_at = first_seen");
+        assert_eq!(
+            entry.verified_at(),
+            1700000000,
+            "旧记录 verified_at = first_seen"
+        );
         assert!(!store.is_mutually_trusted(&k), "Legacy 不得免验");
         assert!(TrustLevel::Legacy.needs_pin_on_reconnect());
     }
@@ -360,10 +596,7 @@ mod tests {
         let _guard = crate::TEST_DATA_DIR_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!(
-            "hermitix-mark-ut-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("hermitix-mark-ut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var(DATA_DIR_ENV, &dir);
@@ -392,7 +625,10 @@ mod tests {
         let after = TrustStore::load().entries()[0].1.clone();
         assert_eq!(after.first_seen, before.first_seen, "幂等：first_seen 不变");
         assert_eq!(after.level, TrustLevel::Mutual);
-        assert!(after.last_verified >= before.last_verified, "last_verified 只进不退");
+        assert!(
+            after.last_verified >= before.last_verified,
+            "last_verified 只进不退"
+        );
 
         std::env::remove_var(DATA_DIR_ENV);
         let _ = std::fs::remove_dir_all(&dir);
@@ -429,10 +665,7 @@ mod tests {
         let _guard = crate::TEST_DATA_DIR_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!(
-            "hermitix-trust-ut-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("hermitix-trust-ut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var(DATA_DIR_ENV, &dir);
@@ -443,17 +676,99 @@ mod tests {
         let path = TrustStore::path();
         assert!(path.starts_with(&dir), "必须写在隔离目录内: {path:?}");
         assert!(path.is_file(), "mark_mutual 后应落盘");
-        assert!(!path.with_extension("json.tmp").exists(), "原子保存不得残留 tmp");
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "原子保存不得残留 tmp"
+        );
 
         let mut reloaded = TrustStore::load();
-        assert_eq!(reloaded.check(&k), TrustCheck::Trusted, "save→load 往返一致");
+        assert_eq!(
+            reloaded.check(&k),
+            TrustCheck::Trusted,
+            "save→load 往返一致"
+        );
         assert!(reloaded.is_mutually_trusted(&k), "等级应为 Mutual");
         assert!(reloaded.touch_verified(&k).unwrap(), "存在条应刷新成功");
-        assert!(!reloaded.touch_verified(&pubkey(8)).unwrap(), "未知公钥返回 false 且不写盘");
-        assert!(reloaded.untrust(&TrustStore::fingerprint(&k)).unwrap(), "存在的设备应删除成功");
-        assert!(!reloaded.untrust(&TrustStore::fingerprint(&k)).unwrap(), "二次删除返回 false");
+        assert!(
+            !reloaded.touch_verified(&pubkey(8)).unwrap(),
+            "未知公钥返回 false 且不写盘"
+        );
+        assert!(
+            reloaded.untrust(&TrustStore::fingerprint(&k)).unwrap(),
+            "存在的设备应删除成功"
+        );
+        assert!(
+            !reloaded.untrust(&TrustStore::fingerprint(&k)).unwrap(),
+            "二次删除返回 false"
+        );
         assert!(!reloaded.untrust("不存在").unwrap(), "未知设备返回 false");
         assert_eq!(TrustStore::load().entries().len(), 0, "untrust 后落盘生效");
+
+        std::env::remove_var(DATA_DIR_ENV);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 换密钥信号的三条边界：同名换钥要报、同钥不报、空名不匹配。
+    ///
+    /// 第三条（空名不匹配）专门防「与未命名设备产生假信号」——
+    /// 那会让用户每次都看到莫名的换密钥警告。
+    #[test]
+    fn key_changed_signal_boundaries() {
+        // mark_mutual 会落盘：必须复用项目既有的隔离模式（与
+        // persist_and_untrust_roundtrip_in_isolated_data_dir 同一把锁 + 临时目录），
+        // 否则并发跑全量测试时，其他用例改/删 HERMITIX_DATA_DIR 会让这里的
+        // mark_mutual 落盘失败而 panic（单跑通过、全量失败的典型干扰）。
+        let _guard = crate::TEST_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("hermitix-trust-keyut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var(DATA_DIR_ENV, &dir);
+        use super::TrustStore;
+        fn pubkey(n: u8) -> [u8; 32] {
+            let mut k = [0u8; 32];
+            k[0] = n;
+            k
+        }
+        fn store_with(name: &str, key: [u8; 32]) -> TrustStore {
+            let mut st = TrustStore::default();
+            st.mark_mutual(&key, name).unwrap();
+            st
+        }
+
+        let st = store_with("办公室主机", pubkey(1));
+
+        // 1) 同名但换了钥匙 → 必须给出提示。
+        let sig = st.key_changed_signal("办公室主机", &pubkey(2));
+        assert!(sig.is_some(), "同名换钥必须提示");
+        let text = sig.unwrap();
+        assert!(text.contains("办公室主机"), "提示要点名设备：{text}");
+        assert!(
+            text.contains("重装") && text.contains("冒用"),
+            "两种可能都要说（换硬件 vs 冒用），不让用户自己猜：{text}"
+        );
+
+        // 2) 同一把钥匙 → 不提示。
+        assert!(
+            st.key_changed_signal("办公室主机", &pubkey(1)).is_none(),
+            "同一指纹不该报换密钥"
+        );
+
+        // 3) 空名字 → 不提示（防与未命名记录的假信号）。
+        assert!(st.key_changed_signal("", &pubkey(2)).is_none());
+        assert!(st.key_changed_signal("   ", &pubkey(2)).is_none());
+
+        // 4) 不同名 → 不提示。
+        assert!(st.key_changed_signal("别的设备", &pubkey(2)).is_none());
+
+        // 5) 库里同一个名字有多把钥匙时，任一新钥匙都报（不限定第一把）。
+        let mut multi = TrustStore::default();
+        multi.mark_mutual(&pubkey(3), "双钥匙设备").unwrap();
+        multi.mark_mutual(&pubkey(4), "双钥匙设备").unwrap();
+        assert!(multi.key_changed_signal("双钥匙设备", &pubkey(5)).is_some());
+        assert!(multi.key_changed_signal("双钥匙设备", &pubkey(3)).is_none());
+        assert!(multi.key_changed_signal("双钥匙设备", &pubkey(4)).is_none());
 
         std::env::remove_var(DATA_DIR_ENV);
         let _ = std::fs::remove_dir_all(&dir);

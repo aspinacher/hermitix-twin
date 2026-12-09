@@ -93,7 +93,9 @@ impl Zeroize for SessionKeys {
     }
 }
 impl Drop for SessionKeys {
-    fn drop(&mut self) { self.zeroize(); }
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 /// 从 ECDH 共享秘密派生会话密钥。
@@ -101,7 +103,11 @@ impl Drop for SessionKeys {
 /// - `salt`: 会话前缀（双方握手交换的 16 字节随机数），强烈建议非 None。
 /// - `shared`: X25519 共享秘密。
 pub fn derive_session_keys(salt: &[u8], shared: &SharedSecret) -> Result<SessionKeys, CryptoError> {
-    derive_with_labels(salt, shared, [INFO_C2H, INFO_H2C, INFO_AV, INFO_INPUT, INFO_REKEY])
+    derive_with_labels(
+        salt,
+        shared,
+        [INFO_C2H, INFO_H2C, INFO_AV, INFO_INPUT, INFO_REKEY],
+    )
 }
 
 /// 信任模式（快速通道，互信免 PIN）会话密钥派生：标签组换成 `hxp-v1t/*`，
@@ -110,7 +116,17 @@ pub fn derive_session_keys_trusted(
     salt: &[u8],
     shared: &SharedSecret,
 ) -> Result<SessionKeys, CryptoError> {
-    derive_with_labels(salt, shared, [INFO_T_C2H, INFO_T_H2C, INFO_T_AV, INFO_T_INPUT, INFO_T_REKEY])
+    derive_with_labels(
+        salt,
+        shared,
+        [
+            INFO_T_C2H,
+            INFO_T_H2C,
+            INFO_T_AV,
+            INFO_T_INPUT,
+            INFO_T_REKEY,
+        ],
+    )
 }
 
 /// 标签组可插拔的派生实现（PIN 路径与信任路径共用的唯一出口）。
@@ -121,8 +137,11 @@ fn derive_with_labels(
 ) -> Result<SessionKeys, CryptoError> {
     let hk = Hkdf::<Sha256>::new(Some(salt), shared.as_bytes());
     let mut keys = SessionKeys {
-        c2h: [0u8; 32], h2c: [0u8; 32], av: [0u8; 32],
-        input: [0u8; 32], rekey: [0u8; 32],
+        c2h: [0u8; 32],
+        h2c: [0u8; 32],
+        av: [0u8; 32],
+        input: [0u8; 32],
+        rekey: [0u8; 32],
     };
     for (info, out) in [
         (labels[0], &mut keys.c2h),
@@ -153,7 +172,9 @@ pub fn random_pin6() -> Result<String, CryptoError> {
     pin.push((b'1' + bytes[0] % 9) as char);
     for b in &bytes[1..] {
         pin.push((b'0' + b % 10) as char);
-        if pin.len() == 6 { break; }
+        if pin.len() == 6 {
+            break;
+        }
     }
     Ok(pin)
 }
@@ -191,6 +212,10 @@ mod tests {
     fn identity_keypair_secret_bytes_roundtrip() {
         let kp = IdentityKeypair::generate().unwrap();
         let restored = IdentityKeypair::from_bytes(kp.secret_bytes());
-        assert_eq!(kp.public_bytes(), restored.public_bytes(), "私钥字节往返必须还原同一公钥");
+        assert_eq!(
+            kp.public_bytes(),
+            restored.public_bytes(),
+            "私钥字节往返必须还原同一公钥"
+        );
     }
 }

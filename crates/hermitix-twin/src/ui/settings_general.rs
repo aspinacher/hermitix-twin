@@ -1,0 +1,379 @@
+//! 设置页分节：常规分区（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+//!
+//! 分节只做两件事：搭建本节控件、登记本节的**采集闭包**（控件 → 配置值）。
+//! 保存由 `settings_save.rs` 统一执行各节闭包（先全部校验、再落盘）。
+
+use super::*;
+use gtk4::prelude::*;
+
+pub(crate) fn sec_general(
+    app: &AppRef,
+    scroll: gtk4::ScrolledWindow,
+    collectors: &mut Vec<SettingCollector>,
+) -> (gtk4::Box, gtk4::Box) {
+    // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
+    let cfg = app.config.borrow();
+    let (general_card, _general_head, general_box) = section_card(app, "sec.general");
+    let single_check = CheckButton::with_label("同时只运行一个实例（关闭后下次启动可多开）");
+    single_check.set_active(cfg.single_instance);
+    general_box.append(&single_check);
+    let close_check =
+        CheckButton::with_label("点关闭按钮最小化而非退出（设置页「退出」仍真正退出）");
+    close_check.set_active(cfg.minimize_on_close);
+    general_box.append(&close_check);
+    // 托盘开关：最小化去向通知区域（托盘小图标）而非任务栏；关闭时置灰。
+    let tray_check =
+        CheckButton::with_label("最小化到任务栏通知区域（托盘小图标，左键恢复/右键菜单）");
+    tray_check.set_active(cfg.minimize_to_tray);
+    tray_check.set_sensitive(cfg.minimize_on_close);
+    general_box.append(&tray_check);
+    {
+        // 关掉「最小化而非退出」时托盘选项没有意义：联动置灰。
+        let tray_ref = tray_check.clone();
+        close_check.connect_toggled(move |c| tray_ref.set_sensitive(c.is_active()));
+    }
+    // 原 ☰ 菜单「显示日志区域」：底部日志面板显隐（状态栏常驻折叠按钮，
+    // 展开后可拖分隔条调高度，收起只折面板不折状态栏）。下一次启动仍按
+    // config.log_area_visible 恢复。
+    let log_area_check = CheckButton::with_label("显示日志区域（底部可拖拽调整高度）");
+    log_area_check.set_active(app.log_area_visible.get());
+    {
+        let app_log = app.clone();
+        log_area_check.connect_toggled(move |c| app_log.set_log_area_visible(c.is_active()));
+    }
+    general_box.append(&log_area_check);
+    // F-LOGIN-UNLOCK R1 保持登录状态（v0.8 后追加）：被控端开启主机模式期间
+    // 保持不锁屏/不息屏/不启屏保（避免「等连接」或「没人看」期间掉登录后
+    // 客户端再也找不回机器）。默认开——关掉即完全尊重本机电源/屏保策略
+    // （v0.7.x 行为）。实现 = display power::DisplayAwake + ScreenSaverOff 双
+    // 守卫，失败仅日志不阻断会话。开启时若本机有组策略/第三方锁屏接管，
+    // 以其为准（产品不引导用户改系统设置）。
+    let keep_login_check = CheckButton::with_label(
+        "开启远程协助时保持被控端登录状态（不锁屏、不息屏、不启动屏保；关闭则尊重本机电源策略）",
+    );
+    keep_login_check.set_active(cfg.keep_display_awake);
+    {
+        let app_login = app.clone();
+        keep_login_check.connect_toggled(move |c| {
+            if let Ok(mut cfg) = app_login.config.try_borrow_mut() {
+                cfg.keep_display_awake = c.is_active();
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, "保存保持登录状态开关失败");
+                } else {
+                    logsink::push_ui(
+                        LogLevel::Info,
+                        if c.is_active() {
+                            "已开启保持登录状态：下次开启远程协助时不锁屏/不息屏/不启动屏保"
+                        } else {
+                            "已关闭保持登录状态：被控端按本机电源/屏保策略运行"
+                        },
+                    );
+                }
+            }
+        });
+    }
+    general_box.append(&keep_login_check);
+    // R3 一键重启（可配置选项，默认关）：开启后客户端观看页出现「重启主机」
+    // 按钮（破坏性动作，点击仍需对话框二次确认）。开关即时持久化。
+    let reboot_check =
+        CheckButton::with_label("允许在观看页一键重启对方主机（破坏性操作，执行前会二次确认）");
+    reboot_check.set_active(cfg.allow_reboot_host);
+    {
+        let app_reboot = app.clone();
+        reboot_check.connect_toggled(move |c| {
+            if let Ok(mut cfg) = app_reboot.config.try_borrow_mut() {
+                cfg.allow_reboot_host = c.is_active();
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, "保存重启主机开关失败");
+                }
+            }
+            // 立即生效：观看页按钮显隐同步（会话内开关即时可见）。
+            app_reboot.reboot_btn.set_visible(c.is_active());
+        });
+    }
+    general_box.append(&reboot_check);
+    // R3 无人值守·开机自启（可配置选项，默认关）：开启后开机计划任务 + Windows
+    // 自动登录（需一次管理员授权；开启前强告知口令存放边界）。配置字段
+    // auto_boot_start 只存用户意愿，真实状态以 schtasks/Winlogon 为准。
+    let boot_status = autostart::status();
+    let boot_start_check = CheckButton::with_label(
+        "无人值守：开机后自动登录本机并启动本程序（开启需管理员授权，会要求输入开机口令）",
+    );
+    boot_start_check.set_widget_name("boot_start_check");
+    boot_start_check
+        .set_active(app.config.borrow().auto_boot_start || boot_status.auto_logon_ready);
+    {
+        let app_boot = app.clone();
+        let boot_start_check_c = boot_start_check.clone();
+        boot_start_check.connect_toggled(move |c| {
+            if !c.is_sensitive() {
+                return; // 结果回写中，忽略程序态翻转
+            }
+            let active = c.is_active();
+            let app_boot_c = app_boot.clone();
+            if active {
+                // 开启：走口令收集 → 提权流程（结果轮询成功后 reflect 翻转）。
+                app_boot_c.enable_boot_start();
+            } else {
+                // 关闭：清 Winlogon + 删计划任务（同样提权，成功后才翻转配置）。
+                app_boot_c.disable_boot_start();
+            }
+            // 真实态以系统为准，UI 勾选暂由结果回写（reflect_boot_start_switch）。
+            let _ = boot_start_check_c;
+        });
+    }
+    general_box.append(&boot_start_check);
+    // 开机自启状态行（v0.9.6 修复回执可见性）：提权结果（成功/失败/超时）与
+    // 当前真实系统态都落这行——不再依赖对话框临时 Label（对话框一销毁轮询
+    // 链即断，结果永远到不了界面；`boot_start_status` 命名供递归查找回写）。
+    let boot_start_status = Label::new(Some(&boot_start_status_text(&boot_status)));
+    boot_start_status.set_widget_name("boot_start_status");
+    boot_start_status.set_xalign(0.0);
+    boot_start_status.add_css_class("dim-label");
+    general_box.append(&boot_start_status);
+    // v0.13.0 锁屏画面抓取（进程内直抓、无外部进程）：提权态即可看到主机
+    // 本机锁屏/登录画面；授权只在首次启用时发生一次，之后不再弹窗。
+    let secure_status = Label::new(Some(&secure_capture_status_text()));
+    secure_status.set_widget_name("secure_capture_status");
+    secure_status.set_xalign(0.0);
+    secure_status.set_css_classes(&["dim-label"]);
+    general_box.append(&secure_status);
+    {
+        let app_helper = app.clone();
+        let secure_btn = Button::with_label("启用锁屏画面抓取（一次管理员授权）");
+        secure_btn.set_tooltip_text(Some(
+            "授权后：RDP 占用/锁屏时可直接看到主机本机画面；全程只授权这一次，之后不再弹窗",
+        ));
+        secure_btn.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            // v0.13.0：runas 自提权重启（无外部进程、无开机任务）。
+            // 若本进程已提权（用户刚授权过重进），直接提示已就绪。
+            if crate::winsession::is_elevated() {
+                app_helper.set_secure_status("本进程已具备抓取能力（提权态）——无需重复授权");
+                b.set_sensitive(true);
+                return;
+            }
+            match crate::autostart::elevate_apply("") {
+                Ok(()) => {
+                    app_helper
+                        .set_secure_status("已发起授权——授权完成后本应用将以管理员身份重新打开");
+                    logsink::push_ui(LogLevel::Info, "锁屏抓取授权已发起，等待 UAC 确认");
+                    // 授权成功后提权副本会启动；本进程交由用户关闭（不强制退出，
+                    // 避免用户还没点允许就丢了界面）。
+                }
+                Err(e) => {
+                    app_helper.set_secure_status(&format!(
+                        "授权未完成（{}）——锁屏画面将不可用",
+                        e.user_message
+                    ));
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        &format!("锁屏抓取授权失败：{}", e.user_message),
+                    );
+                    b.set_sensitive(true);
+                }
+            }
+        });
+        general_box.append(&secure_btn);
+    }
+    // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
+    // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
+    // 标题行（含统计），不受本开关影响。
+    let stats_check = CheckButton::with_label("显示帧率/码率等统计（远程协助页与观看页）");
+    stats_check.set_active(app.config.borrow().show_stats);
+    {
+        let app_stats = app.clone();
+        stats_check.connect_toggled(move |c| {
+            let show = c.is_active();
+            app_stats.host_stats.set_visible(show);
+            app_stats.watch_stats.set_visible(show);
+            if let Ok(mut cfg) = app_stats.config.try_borrow_mut() {
+                cfg.show_stats = show;
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, "保存统计显示开关失败");
+                }
+            }
+        });
+    }
+    general_box.append(&stats_check);
+    // 主题选择器（v0.4.8 颜色重构）：4 套主题 + 跟随系统。亮/暗两板均由
+    // 系统亮度决定（GTK4 CSS 无 prefers-color-scheme，运行时探针窗口前景亮度）；
+    // 「跟随系统」即默认品牌紫罗兰相。切换即时物化新色板并持久化。
+    let theme_combo = ComboBoxText::new();
+    theme_combo.append(Some("auto"), "跟随系统（默认 · 品牌紫罗兰）");
+    theme_combo.append(Some("saas"), "SaaS 靛蓝");
+    theme_combo.append(Some("mobile"), "移动绿");
+    theme_combo.append(Some("commerce"), "商务红");
+    theme_combo.append(Some("brand"), "品牌紫罗兰");
+    let theme_id = match cfg.theme {
+        ThemeChoice::Auto => "auto",
+        ThemeChoice::Saas => "saas",
+        ThemeChoice::Mobile => "mobile",
+        ThemeChoice::Commerce => "commerce",
+        ThemeChoice::Brand => "brand",
+    };
+    theme_combo.set_active_id(Some(theme_id));
+    if theme_combo.active().is_none() {
+        theme_combo.set_active_id(Some("auto"));
+    }
+    theme_combo.set_tooltip_text(Some(
+        "界面配色主题；亮/暗板跟随系统亮度自动切换，切换后即时生效",
+    ));
+    setting_row(&general_box, "主题", &theme_combo);
+    block_scroll_warp(&theme_combo, &scroll);
+    {
+        // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
+        let app_theme = app.clone();
+        let combo = theme_combo.clone();
+        combo.connect_changed(move |c| {
+            let Some(id) = c.active_id() else { return };
+            let choice = match id.as_str() {
+                "saas" => ThemeChoice::Saas,
+                "mobile" => ThemeChoice::Mobile,
+                "commerce" => ThemeChoice::Commerce,
+                "brand" => ThemeChoice::Brand,
+                _ => ThemeChoice::Auto,
+            };
+            if let Ok(mut cfg) = app_theme.config.try_borrow_mut() {
+                cfg.theme = choice;
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, "保存主题设置失败");
+                }
+            }
+            theme::apply_theme(&app_theme.win, choice);
+            sync_log_tag_colors(&app_theme);
+        });
+    }
+    // 界面语言（R2 P1，v0.6）：两档下拉；切换即写 config.language 并全量重设
+    // 已登记静态文案（导航/页头/分区标题/按钮）。动态消息文案（状态行/错误）
+    // 未入登记表——重启后完全生效（提示行已说明；P2 抽取后消除该差异）。
+    // 词条链：内嵌 zh-CN/en 双表 + 应用目录 locales/{code}.json 按键覆盖。
+    let lang_combo = ComboBoxText::new();
+    for l in Lang::ALL {
+        lang_combo.append(Some(l.code()), l.label());
+    }
+    lang_combo.set_active_id(Some(Lang::from_code(&cfg.language).code()));
+    if lang_combo.active().is_none() {
+        lang_combo.set_active_id(Some(Lang::ZhCn.code()));
+    }
+    {
+        // 行标题经词条表登记（随语言切换）；布局与 setting_row 同构。
+        let row = Box::new(Orientation::Horizontal, 10);
+        let caption = Label::new(None);
+        caption.set_width_request(170);
+        caption.set_xalign(0.0);
+        app.tr_text({
+            let c = caption.clone();
+            move || c.set_text(&tr!("set.language"))
+        });
+        lang_combo.set_hexpand(true);
+        row.append(&caption);
+        row.append(&lang_combo);
+        general_box.append(&row);
+        let lang_hint = Label::new(None);
+        lang_hint.set_xalign(0.0);
+        lang_hint.set_wrap(true);
+        lang_hint.set_css_classes(&["muted"]);
+        app.tr_text({
+            let h = lang_hint.clone();
+            move || h.set_text(&tr!("set.language_hint"))
+        });
+        general_box.append(&lang_hint);
+    }
+    block_scroll_warp(&lang_combo, &scroll);
+    {
+        let app_lang = app.clone();
+        let combo = lang_combo.clone();
+        combo.connect_changed(move |c| {
+            let Some(id) = c.active_id() else { return };
+            let lang = Lang::from_code(&id);
+            i18n::set_lang(lang);
+            if let Ok(mut cfg) = app_lang.config.try_borrow_mut() {
+                cfg.language = lang.code().to_string();
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, "保存语言设置失败");
+                }
+            }
+            app_lang.apply_language();
+        });
+    }
+    // 配对码自动轮换周期（v0.8.0 起可配置）：id 即秒数；0 = 关闭自动轮换
+    // （仅「刷新配对码」手动换码）。默认 60（v0.8.0 前的固定行为），档位经
+    // core clamp_pin_refresh_secs 兜底（10s 下限防竞速、3600s 上限防形同不轮换）。
+    // 切换即写配置并即时生效——host 轮换 ticker 每 tick 现读本字段，无需重启。
+    let pin_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("15", "每 15 秒"),
+        ("30", "每 30 秒"),
+        ("60", "每 60 秒（默认）"),
+        ("300", "每 5 分钟"),
+        ("0", "关闭自动轮换（仅手动刷新）"),
+    ] {
+        pin_combo.append(Some(id), label);
+    }
+    {
+        pin_combo.set_active_id(Some(
+            &hermitix_core::clamp_pin_refresh_secs(cfg.pin_refresh_secs).to_string(),
+        ));
+        if pin_combo.active().is_none() {
+            pin_combo.set_active_id(Some("60"));
+        }
+    }
+    block_scroll_warp(&pin_combo, &scroll);
+    {
+        let app_pin_cfg = app.clone();
+        let combo = pin_combo.clone();
+        combo.connect_changed(move |c| {
+            let Some(id) = c.active_id() else { return };
+            let Ok(secs) = id.parse::<u64>() else { return };
+            let secs = hermitix_core::clamp_pin_refresh_secs(secs);
+            if let Ok(mut cfg) = app_pin_cfg.config.try_borrow_mut() {
+                if cfg.pin_refresh_secs != secs {
+                    cfg.pin_refresh_secs = secs;
+                    if cfg.save().is_err() {
+                        logsink::push_ui(LogLevel::Warn, "保存配对码轮换周期失败");
+                    }
+                }
+            }
+            // 轮换 ticker 下个 tick 即按新周期判定；在途会话与已展示的码不变。
+            if let Some(hint) = app_pin_cfg.host_pointer_hint.borrow_mut().take() {
+                hint.set_text(&pin_hint_text(secs));
+            }
+        });
+    }
+    setting_row(&general_box, "配对码轮换周期", &pin_combo);
+    let pin_hint = Label::new(None);
+    pin_hint.set_xalign(0.0);
+    pin_hint.set_wrap(true);
+    pin_hint.set_css_classes(&["muted"]);
+    {
+        let secs = hermitix_core::clamp_pin_refresh_secs(app.config.borrow().pin_refresh_secs);
+        pin_hint.set_text(&pin_hint_text(secs));
+    }
+    general_box.append(&pin_hint);
+    *app.host_pointer_hint.borrow_mut() = Some(pin_hint.clone());
+
+    // R-22：本节采集闭包（单实例 / 最小化 / 托盘 / 配对码轮换周期）。
+    collectors.push(std::boxed::Box::new({
+        let single_check = single_check.clone();
+        let close_check = close_check.clone();
+        let tray_check = tray_check.clone();
+        let pin_combo = pin_combo.clone();
+        move |cfg: &mut Config| {
+            cfg.single_instance = single_check.is_active();
+            cfg.minimize_on_close = close_check.is_active();
+            cfg.minimize_to_tray = tray_check.is_active();
+            // 配对码轮换周期（id 即秒数；0 = 关闭自动轮换）：钳制交给 core 纯函数。
+            let pin_refresh_secs = hermitix_core::clamp_pin_refresh_secs(
+                pin_combo
+                    .active_id()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .unwrap_or(hermitix_core::PIN_REFRESH_DEFAULT_SECS),
+            );
+            cfg.pin_refresh_secs = pin_refresh_secs;
+            Ok(())
+        }
+    }));
+
+    (general_card, general_box)
+}

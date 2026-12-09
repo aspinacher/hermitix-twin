@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
         free_buffer(rustbuffer_free, buf);
     }
 
-    /* 4a. 错误返回：非法 PIN（InvalidArgument，0x0002）。 */
+    /* 4a. 错误返回：非法 PIN（InvalidArgument，SYS 域泛化槽 0xA00F）。 */
     printf("4a) connect 非法 PIN（错误缓冲：InvalidArgument）\n");
     {
         char errbuf[512];

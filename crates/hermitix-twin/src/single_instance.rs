@@ -19,7 +19,9 @@ pub fn another_instance_running() -> bool {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
 
     /// 命名互斥体（Local\ 会话命名空间：按用户会话隔离，per-user 应用足够）。
     const MUTEX_NAME: &str = "hermitix-twin-single-instance";

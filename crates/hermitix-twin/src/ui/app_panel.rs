@@ -1,0 +1,461 @@
+//! app_panel（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+//!
+//! `impl App` 的方法分组；方法改 pub(crate) 后由母文件调用（公开路径不变）。
+
+use super::*;
+impl App {
+    /// 日志面板展开时调用：把 logsink 中未渲染的新行按级别着色追加到日志视图，
+    /// 并滚动到底部。缓冲行数回退（被清空）时整体重建。
+    pub(crate) fn refresh_log_panel(&self) {
+        let lines = logsink::snapshot();
+        let mut rendered = self.log_rendered.get();
+        if lines.len() < rendered {
+            self.log_view.buffer().set_text("");
+            rendered = 0;
+        }
+        if lines.len() > rendered {
+            let buffer = self.log_view.buffer();
+            let mut end = buffer.end_iter();
+            for line in lines.iter().skip(rendered) {
+                buffer.insert_with_tags_by_name(
+                    &mut end,
+                    &logsink::render(line),
+                    &[line.level.tag_name()],
+                );
+                buffer.insert(&mut end, "\n");
+            }
+            self.log_rendered.set(lines.len());
+            // 追加后滚到底：adjustment 上限在本轮 layout 后才更新，迟一帧再置值。
+            let adj = self.log_panel.vadjustment();
+            glib::idle_add_local(move || {
+                adj.set_value(adj.upper() - adj.page_size());
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
+    // ---- 日志区域显示/隐藏（设置页开关与收起按钮共用）----
+
+    /// 打开/关闭底部日志区域。只切换状态栏内部的日志面板（状态行 + 折叠
+    /// 按钮恒可见）：打开 = 面板按 config.log_panel_height 恢复高度（分隔条
+    /// 可再拖）；关闭 = 仅面板收起，状态栏仍留一行「摘要 + 显示日志 ▾」。
+    /// 沉浸态例外：整个状态栏随 chrome 一起隐藏（set_immersive 负责）。
+    pub(crate) fn set_log_area_visible(self: &AppRef, visible: bool) {
+        if self.log_area_visible.get() == visible {
+            return;
+        }
+        self.log_area_visible.set(visible);
+        // 持久化：设置页点击是低频操作，同步落盘（失败仅记日志，不阻断交互）。
+        self.config.borrow_mut().log_area_visible = visible;
+        if let Err(e) = self.config.borrow().save() {
+            logsink::push_ui(LogLevel::Warn, &format!("保存日志区域状态失败：{e}"));
+        }
+        self.log_panel.set_visible(visible);
+        // 分隔面板末端 Box 不会自动拉伸子部件：打开时必须让面板 vexpand
+        // 吃掉分隔条划出的高度，否则底部会留一条空白带。
+        self.log_panel.set_vexpand(visible);
+        // 折叠按钮标签与实际状态同步（v0.5.2 实测：切态后标签停在初始
+        // 「显示日志 ▾」，展开态下按钮文字与面板状态自相矛盾）。
+        self.log_toggle.set_label(&log_toggle_label(visible));
+        if visible {
+            self.snap_log_sash_to_log_height();
+            self.refresh_log_panel();
+        } else {
+            // 收起：GtkPaned 不会因子件隐藏而自动收缩窗格——sash 位置原样
+            // 保留时底部会留下一大片空白（v0.5.0 用户报障「日志栏无法正常
+            // 收起」的根因）。显式把 sash 压到底；末端窗格的新最小高度要
+            // 等隐藏生效后的下一轮 layout 才刷新，故迟一拍重试收敛
+            // （幂等：每次都钳到当前 max_position）。
+            let app = self.clone();
+            let mut tries = 0u32;
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                tries += 1;
+                if app.snap_log_sash_to_collapsed() || tries >= 20 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        }
+        logsink::push_ui(
+            LogLevel::Info,
+            if visible {
+                "日志区域已打开（拖动上方分隔条可调高度）"
+            } else {
+                "日志区域已收起（点状态栏「显示日志」可再次展开）"
+            },
+        );
+    }
+
+    /// 设置页「显示日志区域」开关与收起按钮共用的开关。
+    pub(crate) fn toggle_log_area(self: &AppRef) {
+        self.set_log_area_visible(!self.log_area_visible.get());
+    }
+
+    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
+
+    /// 切换沉浸态：窗口形态 + 界面 chrome 同步收束/还原 + 状态播报。
+    /// 中途态（从全屏到无边框）也走同一路径，避免两条切换路径行为漂移。
+    pub(crate) fn set_immersive(self: &AppRef, mode: ImmersiveMode) {
+        let prev = self.immersive.get();
+        if prev == mode {
+            return;
+        }
+        self.immersive.set(mode);
+        match mode {
+            // v0.5.0 CSD 收口后：GtkWindow 层恒 decorated=FALSE（原生边框
+            // 与系统按钮在建窗时一次性去掉，不再随沉浸态切换——否则自绘
+            // header 作为 titlebar 时会整体隐形，v0.4.9 教训）。header 已是
+            // 内容区子件，无边框窗口 = maximize + chrome 隐藏
+            // （header/状态栏 set_visible）。
+            ImmersiveMode::Fullscreen => {
+                // 无边框→全屏：先离开铺满态再 fullscreen，否则 maximize 态会闪一下。
+                if prev == ImmersiveMode::Borderless {
+                    self.win.unmaximize();
+                }
+                self.win.fullscreen();
+            }
+            ImmersiveMode::Borderless => {
+                if prev == ImmersiveMode::Fullscreen {
+                    self.win.unfullscreen();
+                }
+                self.win.maximize();
+            }
+            ImmersiveMode::Windowed => match prev {
+                ImmersiveMode::Fullscreen => self.win.unfullscreen(),
+                ImmersiveMode::Borderless => self.win.unmaximize(),
+                ImmersiveMode::Windowed => {}
+            },
+        }
+        let immersive = mode.is_immersive();
+        self.header.set_visible(!immersive);
+        // v0.4.9：底部状态栏恒在（仅沉浸态隐藏）——折叠/展开按钮必须随时可达。
+        // 旧的「状态栏跟着日志区域整体隐藏」已移除（chrome_status_was_visible
+        // 字段随之删除）：收起日志不等于收起状态栏。
+        self.status_bar.set_visible(!immersive);
+        self.watch_title_row.set_visible(!immersive);
+        self.watch_controls.set_visible(!immersive);
+        // 沉浸态画面贴边（去掉页边距），退出时还原。
+        let margin = if immersive { 0 } else { 16 };
+        self.watch_page_root.set_margin_start(margin);
+        self.watch_page_root.set_margin_end(margin);
+        let vmargin = if immersive { 0 } else { 10 };
+        self.watch_page_root.set_margin_top(vmargin);
+        self.watch_page_root.set_margin_bottom(vmargin);
+        self.immersive_hint.set_visible(immersive);
+        // P4 组合工具条：常规态常显，沉浸态隐藏（由 motion 控制器唤起）。
+        self.combo_overlay.set_visible(!immersive);
+        if !immersive {
+            self.apply_combo_state();
+        }
+        if let Some(tx) = self.tx.borrow().as_ref() {
+            let note = if immersive {
+                format!("已进入{}（F11/ESC 或画面右上角按钮退出）", mode.label())
+            } else {
+                "已退出沉浸模式，恢复常规窗口".into()
+            };
+            let _ = tx.send_blocking(UiMessage::Status(note));
+        }
+        if immersive {
+            self.schedule_immersive_hint_fade();
+        }
+    }
+
+    /// 浮动退出条 4 秒后淡出（太长时间挂右上角会挡画面；鼠标移到画面顶部可再唤起
+    /// —— 由 motion 控制器在沉浸态调用本方法重启计时）。
+    pub(crate) fn schedule_immersive_hint_fade(self: &AppRef) {
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_secs(4), move || {
+            // 期间用户可能已退出沉浸：仅仍沉浸才淡出。
+            if app.immersive.get().is_immersive() {
+                app.immersive_hint.set_visible(false);
+                // P4 组合工具条与退出条同节律淡出（Q2：不占画面的常驻悬浮层）。
+                app.combo_overlay.set_visible(false);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    // ---- 组合工具条（按键映射 P4，设计 4.1 L2 固定集八项）----
+
+    /// 应用折叠态：收起 = 隐藏按钮容器、只留折叠把手（不占画面宽度）。
+    pub(crate) fn apply_combo_state(self: &AppRef) {
+        let collapsed = self.combo_collapsed.get();
+        self.combo_buttons.set_visible(!collapsed);
+    }
+
+    /// 折叠/展开把手（Q2：常规态常显可折叠；沉浸态由画面侧唤起，与本态无关）。
+    pub(crate) fn toggle_combo_collapsed(self: &AppRef) {
+        let next = !self.combo_collapsed.get();
+        self.combo_collapsed.set(next);
+        self.apply_combo_state();
+    }
+
+    /// 按主机输入能力位（ACK 尾字节）预置组合工具条（按键映射 P4 组合
+    /// 工具条预提示）
+    ///
+    /// bit0 表示 WIN 修饰不可注入：此时依赖 WIN 的固定集项置灰 +
+    /// tooltip 追加原因；其余项复位原 hint。caps=0（旧主机/新会话前）
+    /// 表示整体复位。按钮 dossier 与 `COMBO_TOOLBAR_ITEMS` 同序逐项对回。
+    pub(crate) fn apply_combo_host_caps(self: &AppRef, caps: u8) {
+        self.combo_host_caps.set(caps);
+        let buttons = self.combo_btn_widgets.borrow();
+        for (i, b) in buttons.iter().enumerate() {
+            let Some(item) = COMBO_TOOLBAR_ITEMS.get(i) else {
+                continue;
+            };
+            if combo_item_blocked_by_host(caps, item) {
+                b.set_sensitive(false);
+                b.set_tooltip_text(Some(&combo_blocked_tooltip(item.hint)));
+            } else {
+                b.set_sensitive(true);
+                b.set_tooltip_text(Some(item.hint));
+            }
+        }
+    }
+
+    /// 发送一条固定集组合（Tap = 主机侧原子序列展开）。未连接时回执写
+    /// 状态行并进日志，不发空事件；发送成功只显示一次确认（不打断画面）。
+    ///
+    /// P4 组合工具条预提示：被主机能力位置灰的项（Win 修饰不可注入）入口
+    /// 拒绝——按钮已置灰时正常路径点不到；键盘加速器/编程触发等旁路仍
+    /// 先经本判定，不静默丢弃也不装作发送。
+    pub(crate) fn send_combo(self: &AppRef, item: &ComboToolbarItem) {
+        if !self.session_active.get() {
+            self.set_combo_status(combo_send_status(false));
+            logsink::push_ui(LogLevel::Warn, combo_send_status(false));
+            return;
+        }
+        if combo_item_blocked_by_host(self.combo_host_caps.get(), item) {
+            // 主机能力位预判不可注入（Win 修饰）：入口拒绝并如实告知，
+            // 不静默丢弃、不装作发送成功。
+            let msg = combo_blocked_status(item.label);
+            self.set_combo_status(&msg);
+            logsink::push_ui(LogLevel::Warn, &msg);
+            return;
+        }
+        let target = self.input_target.borrow().clone();
+        // tracked 发送：回传线序号，主机以同一 seq 回 Nack 时才能把
+        // 「是哪一个组合被拒」对回具体按钮（设计 4.7 toast 的前提）。
+        let sent = self
+            .runtime
+            .borrow()
+            .as_ref()
+            .map(|rt| {
+                rt.send_input_tracked(combo_event_for(item), &target)
+                    .map(|seq| seq as u32)
+            })
+            .transpose();
+        match sent {
+            Ok(Some(seq)) => {
+                self.set_combo_status(combo_send_status(true));
+                self.combo_sent.borrow_mut().push((
+                    seq,
+                    item.label.to_string(),
+                    std::time::Instant::now(),
+                ));
+                logsink::push_ui(LogLevel::Info, &format!("组合工具条已发送：{}", item.label));
+            }
+            other => {
+                let msg = match other {
+                    Err(e) => format!("组合发送失败：{e}"),
+                    _ => combo_send_status(false).to_string(),
+                };
+                self.set_combo_status(&msg);
+                logsink::push_ui(LogLevel::Warn, &msg);
+            }
+        }
+    }
+
+    /// 组合工具条状态行写入（观看页未构建时静默丢弃——结果仅 UI 消费）。
+    pub(crate) fn set_combo_status(self: &AppRef, text: &str) {
+        if let Some(label) = self.combo_status.borrow().as_ref() {
+            label.set_text(text);
+            label.set_visible(true);
+        }
+    }
+
+    /// 命中并摘除一条在途组合记录（seq → 组合名）。未命中返回 None，
+    /// 由调用方继续走自检/日志分支（组合与探针共用一个 Nack 通道）。
+    pub(crate) fn take_combo_sent(self: &AppRef, seq: u32) -> Option<String> {
+        let pos = self
+            .combo_sent
+            .borrow()
+            .iter()
+            .position(|(s, _, _)| *s == seq)?;
+        let (_, label, _) = self.combo_sent.borrow_mut().remove(pos);
+        Some(label)
+    }
+
+    /// 组合 Nack 的 3 秒非模态 toast（设计 4.7）：与状态行同一浮层上位，
+    /// 世代号守卫——连续多次提示只有最新计时器能隐藏，旧的提前失效，
+    /// 防「新 toast 被旧计时器 1.5 秒就收掉」。
+    pub(crate) fn show_combo_toast(self: &AppRef, text: &str) {
+        if let Some(label) = self.combo_toast.borrow().as_ref() {
+            label.set_text(text);
+            label.set_visible(true);
+        }
+        // 世代号 +1：旧计时器到期时世代已不匹配，不再隐藏。
+        let serial = self.combo_toast_serial.get().wrapping_add(1);
+        self.combo_toast_serial.set(serial);
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_secs(3), move || {
+            // 期间又有新 toast 或页面已销毁：本计时器作废。
+            if app.combo_toast_serial.get() != serial {
+                return glib::ControlFlow::Break;
+            }
+            if let Some(label) = app.combo_toast.borrow().as_ref() {
+                label.set_visible(false);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// 连接成功进入观看页时，按设置应用「自动进入」模式（默认常规，不改变用户习惯）。
+    ///
+    /// v0.44.0：来源从废弃的 `immersive_on_connect` 字符串改为设计 §4.3 的
+    /// `client_display.window_mode`（唯一存储，旧键只做一次性迁移）。
+    pub(crate) fn apply_window_mode_on_connect(self: &AppRef) {
+        let want = immersive_from_window_mode(self.config.borrow().client_display.window_mode);
+        self.set_immersive(want);
+    }
+
+    // ---- M4-B 登录引导卡片（v0.3.6）----
+
+    /// 弹出/刷新引导卡片：主机回报会话不可用（RDP 占用/锁屏安全桌面/未知）时，
+    /// 把 L3「会话不可用」从纯色画面升级为「原因 + 可自助的恢复步骤」。
+    /// Available 一律隐藏——主机正常时卡片不占画面。
+    pub(crate) fn show_guide_card(&self, state: HostSessionState) {
+        if !state.needs_guidance() {
+            self.hide_guide_card();
+            return;
+        }
+        let (title, reason, steps) = guide_content(state);
+        self.guide_title.set_text(title);
+        self.guide_reason.set_text(reason);
+        self.guide_steps.set_text(steps);
+        self.guide_card.set_visible(true);
+        *self.guide_state.borrow_mut() = Some(state);
+        // v0.13.0：桌面不可见时进程内直抓一张安全桌面截图（未提权时
+        // 抓取会失败，由引导步骤文字说明，不阻断启动/连接）。
+        if matches!(
+            state,
+            HostSessionState::RdpRemote | HostSessionState::SecureDesktop
+        ) {
+            // 经既有消息泵回流（tx = runtime→UI 无界队列；与帧合并同一入口），
+            // 避免在 &self 上直接调 AppRef 方法（E0599 教训）。
+            let tx = self.tx.borrow().clone();
+            if let Some(tx) = tx {
+                let _ = std::thread::Builder::new()
+                    .name("secure-shot".into())
+                    .spawn(move || {
+                        // v0.13.0：进程内直抓（无外部进程）——线程里跑 GDI，避免卡 UI。
+                        let dir = crate::secure_desktop::shot_dir();
+                        let id = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let out = dir.join(format!("secure-{id}.jpg"));
+                        let msg = match crate::secure_desktop::capture_to_jpeg(&out) {
+                            Ok(_) => UiMessage::SecureShot(out.display().to_string()),
+                            Err(e) => UiMessage::Status(format!(
+                                "获取主机画面失败：{e}（锁屏抓取需要管理员权限）"
+                            )),
+                        };
+                        let _ = tx.send_blocking(msg);
+                    });
+            }
+        }
+        logsink::push_ui(LogLevel::Warn, &format!("主机桌面引导：{title} — {reason}"));
+    }
+
+    /// 收起引导卡片（用户「知道了」、真实帧恢复、断开/停会话时调用）。
+    pub(crate) fn hide_guide_card(&self) {
+        self.guide_card.set_visible(false);
+        *self.guide_state.borrow_mut() = None;
+    }
+
+    /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：
+    /// 模式记录为全屏但窗口已不在全屏 → 回落到常规（chrome 一并还原）。
+    /// 与 set_immersive 同用 `&AppRef` 接收者（E0521 教训：闭包要克隆的是
+    /// Rc 本体而非借用），调用方为消息泵里的 `app_msg: Rc<App>`。
+    pub(crate) fn sync_immersive_from_window(self: &AppRef) {
+        if self.immersive.get() != ImmersiveMode::Fullscreen {
+            return;
+        }
+        if !self.win.is_fullscreen() {
+            self.set_immersive(ImmersiveMode::Windowed);
+        }
+    }
+
+    /// 分隔条拖拽回调（position-notify，由持有 AppRef 的信号回调驱动）：
+    /// 仅日志区域打开时有 sash 可见；以「总高 - sash 位置 - 底部余量」
+    /// 换算当前面板高度。返回 true = 高度有变化，调用方应安排持久化。
+    pub(crate) fn on_log_sash_dragged(&self) -> bool {
+        if self.log_sash_guard.get() {
+            return false; // 程序内 set_position：非用户拖拽
+        }
+        if !self.log_area_visible.get() {
+            return false; // 隐藏态无 sash
+        }
+        let total = self.log_pane.height();
+        if total <= 1 {
+            return false; // 布局未完成
+        }
+        let pos = self.log_pane.position();
+        let log_h = clamp_log_height(total - pos - LOG_AREA_EXTRA_PX);
+        if self.log_height.get() != log_h {
+            self.log_height.set(log_h);
+            return true;
+        }
+        false
+    }
+
+    /// 打开态：把分隔条放到「面板可见高度 = log_height」的位置。
+    /// 面板可见高度 = 分隔面板总高 - sash 位置 - 底部余量（状态行+间距+边距）。
+    /// 布局未完成（窗口未映射/高度为 0）时返回 false 供调用方稍后重试。
+    pub(crate) fn snap_log_sash_to_log_height(&self) -> bool {
+        let total = self.log_pane.height();
+        if total <= 1 {
+            return false;
+        }
+        let want = self.log_height.get() as i32 + LOG_AREA_EXTRA_PX;
+        // 末端窗格（状态行 + 日志面板）的最小高度用 measure 取，钳制上界
+        // 保证底部拿到不低于最小内容的高度。不依赖 GtkPaned:max_position——
+        // 该属性默认 INT_MAX 且不按子件最小高度折算，靠它钳制无效（越界
+        // 分配会触发 "Allocation height too small" 并把状态栏挤没）。
+        let end_min = self.status_bar.measure(Orientation::Vertical, -1).0;
+        let lo = self.log_pane.min_position();
+        let hi = (total - end_min).max(lo);
+        let pos = (total - want).clamp(lo, hi);
+        self.log_sash_guard.set(true);
+        self.log_pane.set_position(pos);
+        self.log_sash_guard.set(false);
+        true
+    }
+
+    /// 收起态：把分隔条压到底——末端窗格只剩状态栏一行（摘要 + 折叠按钮），
+    /// 不给「面板已隐藏但 sash 位置没动」留下空白带。GtkPaned 不会因子件
+    /// set_visible(false) 自动收缩窗格（v0.5.0 用户报障根因）；max_position
+    /// 由 GTK 按末端当前最小高度折算，正好压在底部。布局未完成返回 false
+    /// 供调用方稍后重试。与打开态 snap 同理经 log_sash_guard 落位，
+    /// position-notify 不会把收起位置当成面板高度持久化。
+    pub(crate) fn snap_log_sash_to_collapsed(&self) -> bool {
+        let total = self.log_pane.height();
+        if total <= 1 {
+            return false;
+        }
+        // 收起后末端窗格只剩状态行：分隔条压到「总高 - 状态栏最小高度」。
+        // 不用 GtkPaned:max_position——该属性默认 INT_MAX 且不按子件最小
+        // 高度折算，压到它会把状态行整个挤出可视区（v0.5.2 实测复现
+        // 用户报障「显示日志按钮消失」）。
+        let end_min = self.status_bar.measure(Orientation::Vertical, -1).0;
+        if end_min <= 0 {
+            return false; // 状态行尚未完成测量，交由调用方重试兜底
+        }
+        self.log_sash_guard.set(true);
+        self.log_pane.set_position(total - end_min);
+        self.log_sash_guard.set(false);
+        true
+    }
+}

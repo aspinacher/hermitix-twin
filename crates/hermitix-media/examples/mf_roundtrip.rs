@@ -13,7 +13,9 @@ use hermitix_media::{auto_encoder, encoder_capabilities, select_decoder};
 fn main() {
     let (w, h) = (1280u32, 720u32);
     println!("== 编码器能力探测 ==");
-    for c in encoder_capabilities() { println!("  - {c}"); }
+    for c in encoder_capabilities() {
+        println!("  - {c}");
+    }
 
     let mut enc = auto_encoder(80);
     println!("选中编码器: {}", enc.name());
@@ -30,9 +32,17 @@ fn main() {
         for row in 0..h {
             for col in 0..w {
                 let i = ((row * w + col) * 4) as usize;
-                let moving = (col as i32 - f * 12).abs() < 24 && (row as i32 - h as i32 / 2).abs() < 24;
-                if moving { rgba[i] = 235; rgba[i + 1] = 64; rgba[i + 2] = 64; }
-                else { rgba[i] = 16; rgba[i + 1] = 16; rgba[i + 2] = 48; }
+                let moving =
+                    (col as i32 - f * 12).abs() < 24 && (row as i32 - h as i32 / 2).abs() < 24;
+                if moving {
+                    rgba[i] = 235;
+                    rgba[i + 1] = 64;
+                    rgba[i + 2] = 64;
+                } else {
+                    rgba[i] = 16;
+                    rgba[i + 1] = 16;
+                    rgba[i + 2] = 48;
+                }
                 rgba[i + 3] = 255;
             }
         }
@@ -46,9 +56,15 @@ fn main() {
                 let cy = (h / 2) as usize;
                 let idx = (cy * w as usize + cx) * 4;
                 if decoded_ok <= 2 {
-                    println!("帧 {f}: {} {} 字节 → 解码 {dw}x{dh}, 中心 BGRA=({},{},{},{})",
-                        kind.label(), data.len(),
-                        bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]);
+                    println!(
+                        "帧 {f}: {} {} 字节 → 解码 {dw}x{dh}, 中心 BGRA=({},{},{},{})",
+                        kind.label(),
+                        data.len(),
+                        bgra[idx],
+                        bgra[idx + 1],
+                        bgra[idx + 2],
+                        bgra[idx + 3]
+                    );
                 }
             }
             None => {
@@ -61,6 +77,9 @@ fn main() {
     }
     println!("共编码 {total} 帧，解码成功 {decoded_ok} 帧（末段连续 {consecutive} 帧）");
     // 通过条件：解码器进入稳定 1:1 产出（连续 ≥ 总帧数一半），且首帧尺寸正确。
-    if consecutive >= total / 2 { println!("MF H.264 绕环验证通过 ✓"); }
-    else { println!("绕环不完整：请检查是否走了 JPEG 回退或首帧延迟"); }
+    if consecutive >= total / 2 {
+        println!("MF H.264 绕环验证通过 ✓");
+    } else {
+        println!("绕环不完整：请检查是否走了 JPEG 回退或首帧延迟");
+    }
 }

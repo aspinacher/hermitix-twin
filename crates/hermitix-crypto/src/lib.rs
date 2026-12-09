@@ -5,12 +5,11 @@ pub mod aead;
 pub mod error;
 pub mod kex;
 
-pub use aead::{AeadContext, CipherKind};
+pub use aead::{AeadContext, CipherKind, KEY_ROTATION_GRACE};
 pub use error::CryptoError;
 pub use kex::{
-    derive_session_keys, derive_session_keys_trusted, random_pin6, random_salt,
-    DhSharedSecret, IdentityKeypair, SessionKeys,
-    INFO_AV, INFO_C2H, INFO_H2C, INFO_INPUT, INFO_REKEY,
+    derive_session_keys, derive_session_keys_trusted, random_pin6, random_salt, DhSharedSecret,
+    IdentityKeypair, SessionKeys, INFO_AV, INFO_C2H, INFO_H2C, INFO_INPUT, INFO_REKEY,
 };
 
 #[cfg(test)]
@@ -20,11 +19,16 @@ mod vectors {
     /// RFC 7748 §6.1：Alice/Bob 的 X25519 共享秘密应为固定值。
     #[test]
     fn rfc7748_x25519_shared_secret() {
-        let alice_priv: [u8; 32] = hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
-        let bob_priv: [u8; 32] = hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
-        let alice_pub_expected: [u8; 32] = hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
-        let bob_pub_expected: [u8; 32] = hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
-        let expected_shared: [u8; 32] = hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        let alice_priv: [u8; 32] =
+            hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let bob_priv: [u8; 32] =
+            hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        let alice_pub_expected: [u8; 32] =
+            hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        let bob_pub_expected: [u8; 32] =
+            hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let expected_shared: [u8; 32] =
+            hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
 
         let alice = IdentityKeypair::from_bytes(alice_priv);
         let bob = IdentityKeypair::from_bytes(bob_priv);

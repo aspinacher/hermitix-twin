@@ -105,8 +105,25 @@ pub fn key_name_table() -> Vec<String> {
     }
     names.extend(
         [
-            "enter", "space", "esc", "tab", "backspace", "shift", "ctrl", "alt", "win", "up",
-            "down", "left", "right", "home", "end", "pageup", "pagedown", "insert", "delete",
+            "enter",
+            "space",
+            "esc",
+            "tab",
+            "backspace",
+            "shift",
+            "ctrl",
+            "alt",
+            "win",
+            "up",
+            "down",
+            "left",
+            "right",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "insert",
+            "delete",
             "printscreen",
         ]
         .iter()

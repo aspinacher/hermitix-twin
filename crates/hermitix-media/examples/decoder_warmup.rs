@@ -11,8 +11,8 @@
 //! 结论写入 docs/研发实施/性能基线.md §3 债项表。
 
 use hermitix_core::MediaKind;
-use hermitix_media::annexb::{nal_type, split_nals};
 use hermitix_core::VideoDecoderChoice;
+use hermitix_media::annexb::{nal_type, split_nals};
 use hermitix_media::{auto_encoder, select_decoder};
 
 /// 生成一帧动态测试图（移动亮块 + 帧号标记）。
@@ -20,8 +20,8 @@ fn make_frame(w: u32, h: u32, f: u32, rgba: &mut [u8]) {
     for row in 0..h {
         for col in 0..w {
             let i = ((row * w + col) * 4) as usize;
-            let moving = (col as i32 - f as i32 * 12).abs() < 24
-                && (row as i32 - h as i32 / 2).abs() < 24;
+            let moving =
+                (col as i32 - f as i32 * 12).abs() < 24 && (row as i32 - h as i32 / 2).abs() < 24;
             if moving {
                 rgba[i] = 235;
                 rgba[i + 1] = 64;
@@ -122,7 +122,9 @@ fn main() {
     let mut warm_outputs = 0usize;
     // 预喂前 d 帧（虚拟内容：复用序列前几帧的编码数据），逐帧排空。
     for f in 0..d {
-        let out = dec2.decode(&frames[f as usize].0).expect("预热 decode 失败");
+        let out = dec2
+            .decode(&frames[f as usize].0)
+            .expect("预热 decode 失败");
         if out.is_some() {
             warm_outputs += 1;
         }
@@ -138,7 +140,10 @@ fn main() {
     // 关键判定：真实首帧是否立即产出。
     match warm_out {
         Some((dw, dh, bgra)) => {
-            println!("   ★ 缓解有效：真实首帧立即产出 {dw}x{dh}（{} 字节）", bgra.len());
+            println!(
+                "   ★ 缓解有效：真实首帧立即产出 {dw}x{dh}（{} 字节）",
+                bgra.len()
+            );
         }
         None => {
             println!("   △ 首帧仍未产出（可能需要更深预热或排空策略调整）");

@@ -26,8 +26,8 @@
 
 use gtk4::prelude::*;
 use gtk4::{
-    ApplicationWindow, CssProvider, style_context_add_provider_for_display,
-    style_context_remove_provider_for_display,
+    style_context_add_provider_for_display, style_context_remove_provider_for_display,
+    ApplicationWindow, CssProvider,
 };
 use hermitix_core::ThemeChoice;
 use std::cell::{Cell, RefCell};
@@ -544,7 +544,10 @@ mod tests {
             let css = build_css(p);
             // ① format! 占位符必须全部物化（`{{`/`}}` 是转义残留，
             //    单独 `{` 后跟标识符说明有命名参数没赋值）。
-            assert!(!css.contains("{{") && !css.contains("}}"), "{label} 残留转义花括号");
+            assert!(
+                !css.contains("{{") && !css.contains("}}"),
+                "{label} 残留转义花括号"
+            );
             assert!(
                 !css.contains("{bg") && !css.contains("{border") && !css.contains("{accent"),
                 "{label} 残留未物化命名参数"
@@ -556,7 +559,10 @@ mod tests {
                 "{label} 花括号不配平"
             );
             // ③ 无空选择器块 `{}`、无连续右括号。
-            assert!(!css.contains("{}") && !css.contains("}}"), "{label} 存在空或畸形规则块");
+            assert!(
+                !css.contains("{}") && !css.contains("}}"),
+                "{label} 存在空或畸形规则块"
+            );
             // ④ 每条声明以分号闭合（guaranteed by 模板；防未来编辑漏写）。
             for block in css.split('}').filter(|b| b.contains('{')) {
                 let decls = block.rsplit('{').next().unwrap_or("");
@@ -763,7 +769,10 @@ mod tests {
     #[test]
     fn destructive_button_contrast_pairs() {
         // 亮板：danger 深底 + 白字；暗板：danger 亮底 + 暗字。
-        assert_eq!(destructive_fg(palette_for(ThemeChoice::Brand, false)), "#ffffff");
+        assert_eq!(
+            destructive_fg(palette_for(ThemeChoice::Brand, false)),
+            "#ffffff"
+        );
         assert_eq!(
             destructive_fg(palette_for(ThemeChoice::Brand, true)),
             palette_for(ThemeChoice::Brand, true).btn_fg

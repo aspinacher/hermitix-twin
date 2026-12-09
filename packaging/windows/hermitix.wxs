@@ -25,6 +25,8 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="PROGRAMS_DIR" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Hermitix Twin">
+          <!-- 驱动包（exe 同级 drivers/，安装流程 SetupCopyOEMInf 用；开发态回退到仓库 .driver/）-->
+          <Directory Id="DRIVERS_DIR" Name="drivers" />
           <Directory Id="LIB_DIR" Name="lib">
           <Directory Id="PIXBUF_DIR" Name="gdk-pixbuf-2.0">
           <Directory Id="PIXBUF_VER_DIR" Name="2.10.0">
@@ -4208,7 +4210,33 @@
         <Component Id="CZLIB1_DLL_900" Guid="{1DCA2F81-39AD-18F9-0B96-204667DC00C8}" Directory="INSTALLFOLDER">
           <File Id="FZLIB1_DLL_" Source="dist/hermitix-twin-0.13.0-win64/zlib1.dll" KeyPath="yes" />
         </Component>
-    </ComponentGroup>
+    
+        <!-- 自研驱动包（Win10 兼容 INF + 已签目录 + 自愈用证书）-->
+        <Component Id="CZAKOVDDINF_101" Guid="{900DBAEB-4A265-8C1D-2EC99F44DA7B165C}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVDDINF_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVDD.inf" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVDDDLL_102" Guid="{900DD9DA-4A266-8C1D-2ECA9F44EA7B166C}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVDDDLL_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVDD.dll" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVDDCAT_103" Guid="{900DF8C9-4A267-8C1D-2ECB9F44FA7B167C}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVDDCAT_" Source="dist/hermitix-twin-0.13.0-win64/drivers/zakovdd.cat" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVDDCER_104" Guid="{900E17B8-4A268-8C1D-2ECC9F450A7B168C}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVDDCER_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVDD.cer" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVMOUSEINF_105" Guid="{900E36A7-4A269-8C1D-2ECD9F451A7B169C}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVMOUSEINF_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVirtualMouse.inf" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVMOUSEDLL_106" Guid="{900E5596-4A26A-8C1D-2ECE9F452A7B16AC}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVMOUSEDLL_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVirtualMouse.dll" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVMOUSECAT_107" Guid="{900E7485-4A26B-8C1D-2ECF9F453A7B16BC}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVMOUSECAT_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVirtualMouse.cat" KeyPath="yes" />
+        </Component>
+        <Component Id="CZAKOVMOUSECER_108" Guid="{900E9374-4A26C-8C1D-2ED09F454A7B16CC}" Directory="DRIVERS_DIR">
+          <File Id="FZAKOVMOUSECER_" Source="dist/hermitix-twin-0.13.0-win64/drivers/ZakoVirtualMouse.cer" KeyPath="yes" />
+        </Component>
+      </ComponentGroup>
 
     <!-- 开始菜单快捷方式 -->
     <Component Id="StartMenuShortcut" Guid="{6D6234D9-1E64-1D13-3646-29DB6E351A8E}" Directory="ProgramMenuDir">

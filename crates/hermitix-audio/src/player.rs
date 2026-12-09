@@ -4,12 +4,12 @@
 //! 目标格式：48kHz 立体声 f32 + autoconvert（系统负责重采样/声道适配）。
 //! 欠载时写静音而非跳过，保持设备时钟连续，避免可闻的爆音。
 
-use crate::format::{AUDIO_SAMPLE_RATE, AUDIO_FRAME_SAMPLES};
+use crate::format::{AUDIO_FRAME_SAMPLES, AUDIO_SAMPLE_RATE};
 use hermitix_core::{HermitixError, Result};
 
 #[cfg(windows)]
 mod imp {
-    use super::{AUDIO_FRAME_SAMPLES, AUDIO_SAMPLE_RATE, HermitixError, Result};
+    use super::{HermitixError, Result, AUDIO_FRAME_SAMPLES, AUDIO_SAMPLE_RATE};
     use wasapi::{Direction, SampleType, StreamMode, WaveFormat};
 
     // 50ms 设备缓冲：兼顾抗抖动与低延迟。
@@ -38,7 +38,12 @@ mod imp {
                 .get_iaudioclient()
                 .map_err(|e| HermitixError::Media(format!("获取 IAudioClient 失败: {e}")))?;
             let wave_fmt = WaveFormat::new(
-                32, 32, SampleType::Float, AUDIO_SAMPLE_RATE as usize, 2, None,
+                32,
+                32,
+                SampleType::Float,
+                AUDIO_SAMPLE_RATE as usize,
+                2,
+                None,
             );
             // 共享模式 + autoconvert：IsFormatSupported 返回近似格式时音频引擎
             // 会自动重采样到请求格式（MSDN 规定的转换行为），仅 Err 为致命。
@@ -48,7 +53,8 @@ mod imp {
                 let ch = similar.wave_fmt.Format.nChannels;
                 tracing::info!(
                     "设备不支持 48kHz 浮点原样渲染，引擎将自动转换（近似：{}Hz {}ch）",
-                    sr, ch
+                    sr,
+                    ch
                 );
             }
             client
@@ -110,11 +116,7 @@ mod imp {
 
         /// 设备缓冲中尚未播放的毫秒数（诊断/水位显示）。
         pub fn buffer_ms(&self) -> u32 {
-            let padding = self
-                .client
-                .get_current_padding()
-                .ok()
-                .unwrap_or(0);
+            let padding = self.client.get_current_padding().ok().unwrap_or(0);
             padding * 1000 / AUDIO_SAMPLE_RATE
         }
 
@@ -133,10 +135,14 @@ mod imp {
 
     impl AudioPlayer {
         pub fn new() -> Result<Self> {
-            Err(HermitixError::Media("音频播放仅支持 Windows（WASAPI）".into()))
+            Err(HermitixError::Media(
+                "音频播放仅支持 Windows（WASAPI）".into(),
+            ))
         }
         pub fn write_frame(&mut self, _samples: &[i16], _gain: f32) -> Result<usize> {
-            Err(HermitixError::Media("音频播放仅支持 Windows（WASAPI）".into()))
+            Err(HermitixError::Media(
+                "音频播放仅支持 Windows（WASAPI）".into(),
+            ))
         }
         pub fn buffer_ms(&self) -> u32 {
             0

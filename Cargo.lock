@@ -1392,6 +1392,7 @@ dependencies = [
  "hermitix-capture",
  "hermitix-core",
  "hermitix-crypto",
+ "hermitix-discovery",
  "hermitix-media",
  "hermitix-session",
  "hermitix-transport",
@@ -1419,6 +1420,7 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tracing",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -1449,6 +1451,8 @@ dependencies = [
  "hermitix-media",
  "hermitix-session",
  "hermitix-transport",
+ "hermitix-vmouse-client",
+ "hermitix-vmouse-protocol",
  "image",
  "serde",
  "serde_json",
@@ -1461,6 +1465,18 @@ dependencies = [
  "winresource",
  "zip",
 ]
+
+[[package]]
+name = "hermitix-vmouse-client"
+version = "0.1.0"
+dependencies = [
+ "hermitix-vmouse-protocol",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "hermitix-vmouse-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "hkdf"

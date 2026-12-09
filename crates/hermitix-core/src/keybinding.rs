@@ -176,10 +176,7 @@ impl ComboValidationError {
 /// - 源/目标非空；源 ≠ 目标；
 /// - 源为「裸打字键当修饰」的形态（from={空, 字母/数字}, to={空, 修饰名}）拒绝；
 /// - 沉浸控制键（esc）不可被映射劫持为非转发语义（L0 例外集）。
-pub fn validate_binding(
-    binding: &KeyBinding,
-    dup: bool,
-) -> Result<(), ComboValidationError> {
+pub fn validate_binding(binding: &KeyBinding, dup: bool) -> Result<(), ComboValidationError> {
     if binding.from.is_empty() || binding.to.is_empty() {
         return Err(ComboValidationError::EmptyCombo);
     }
@@ -188,9 +185,11 @@ pub fn validate_binding(
     }
     // a=ctrl 类：源是纯打字键（无修饰、字母/数字）且目标是无主键修饰 → 劫持输入。
     let from_typing = binding.from.mods.is_empty()
-        && binding.from.key.as_deref().is_some_and(|k| {
-            k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric()
-        });
+        && binding
+            .from
+            .key
+            .as_deref()
+            .is_some_and(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric());
     let to_bare_modifier = !binding.to.mods.is_empty() && binding.to.key.is_none();
     if from_typing && to_bare_modifier {
         return Err(ComboValidationError::TypingKeyAsModifier);
@@ -210,8 +209,7 @@ pub fn validate_binding(
 pub fn validate_binding_table(bindings: &[KeyBinding]) -> Result<(), (usize, String)> {
     for (i, b) in bindings.iter().enumerate() {
         let dup = bindings[..i].iter().any(|o| o.from == b.from);
-        validate_binding(b, dup)
-            .map_err(|e| (i, e.message()))?;
+        validate_binding(b, dup).map_err(|e| (i, e.message()))?;
     }
     Ok(())
 }
@@ -238,9 +236,8 @@ pub fn parse_binding_text(text: &str) -> Result<Vec<KeyBinding>, (usize, String)
 
 /// 结构化表 → 高级文本视图（导出；每行 `源=目标`，含注释头）。
 pub fn render_bindings_text(bindings: &[KeyBinding]) -> String {
-    let mut lines = vec![
-        "# 按键映射（每行：源组合=目标组合，如 ctrl+alt+f1=ctrl+alt+delete）".to_string(),
-    ];
+    let mut lines =
+        vec!["# 按键映射（每行：源组合=目标组合，如 ctrl+alt+f1=ctrl+alt+delete）".to_string()];
     for b in bindings {
         lines.push(format!("{}={}", b.from.render(), b.to.render()));
     }
@@ -249,7 +246,9 @@ pub fn render_bindings_text(bindings: &[KeyBinding]) -> String {
 
 /// 旧 `keymap`（BTreeMap 单键改名）→ 新 `Vec<KeyBinding>`（D5 迁移）。
 /// 解析失败的行跳过并返回跳过数（一次性日志，不阻断启动；方案 4.4）。
-pub fn migrate_legacy_keymap(legacy: &std::collections::BTreeMap<String, String>) -> (Vec<KeyBinding>, usize) {
+pub fn migrate_legacy_keymap(
+    legacy: &std::collections::BTreeMap<String, String>,
+) -> (Vec<KeyBinding>, usize) {
     let mut out = Vec::new();
     let mut skipped = 0usize;
     for (src, dst) in legacy {
@@ -275,11 +274,7 @@ pub fn migrate_legacy_keymap(legacy: &std::collections::BTreeMap<String, String>
 /// 在绑定表中找 `from` 精确匹配（mods 相等 + 主键相同）的第一条，返回目标组合。
 /// 未命中返回 None（调用方走原键名直通）。裸修饰绑定（from.key=None）只匹配
 /// 裸修饰事件，不拦截普通按键——「按住 F1 当 Ctrl 用」属采集层修饰状态机语义。
-pub fn resolve_binding(
-    bindings: &[KeyBinding],
-    mods: Mods,
-    key: &str,
-) -> Option<KeyCombo> {
+pub fn resolve_binding(bindings: &[KeyBinding], mods: Mods, key: &str) -> Option<KeyCombo> {
     bindings
         .iter()
         .find(|b| b.from.mods == mods && b.from.key.as_deref() == Some(key))
@@ -358,7 +353,10 @@ mod tests {
         assert_eq!(c.key.as_deref(), Some("f1"));
         // 裸修饰 / 单键 / 空段 / 未知键 / 双主键 / 重复修饰
         assert_eq!(KeyCombo::parse_text("ctrl").unwrap().key, None);
-        assert_eq!(KeyCombo::parse_text("Home").unwrap().key.as_deref(), Some("home"));
+        assert_eq!(
+            KeyCombo::parse_text("Home").unwrap().key.as_deref(),
+            Some("home")
+        );
         assert!(KeyCombo::parse_text("ctrl++f1").is_err());
         assert!(KeyCombo::parse_text("ctrl+f13").is_err());
         assert!(KeyCombo::parse_text("f1+home").is_err());
@@ -374,7 +372,10 @@ mod tests {
         };
         assert_eq!(validate_binding(&ok, false), Ok(()));
         // 恒等
-        let id = KeyBinding { from: ok.from.clone(), to: ok.from.clone() };
+        let id = KeyBinding {
+            from: ok.from.clone(),
+            to: ok.from.clone(),
+        };
         assert_eq!(
             validate_binding(&id, false),
             Err(ComboValidationError::Identity)
@@ -416,7 +417,10 @@ mod tests {
                 to: KeyCombo::parse_text("end").unwrap(),
             },
         ];
-        assert_eq!(validate_binding_table(&table), Err((1, "该源组合已被另一条绑定占用".into())));
+        assert_eq!(
+            validate_binding_table(&table),
+            Err((1, "该源组合已被另一条绑定占用".into()))
+        );
     }
 
     #[test]
@@ -446,9 +450,13 @@ mod tests {
         assert_eq!(migrated.len(), 2);
         assert_eq!(skipped, 2);
         // 验收用例 3：旧 f12=delete 升级后仍转发 Delete（顺序无关断言）
-        let f12 = migrated.iter().find(|b| b.from.key.as_deref() == Some("f12"));
+        let f12 = migrated
+            .iter()
+            .find(|b| b.from.key.as_deref() == Some("f12"));
         assert_eq!(f12.map(|b| b.to.key.as_deref()), Some(Some("delete")));
-        let f1 = migrated.iter().find(|b| b.from.key.as_deref() == Some("f1"));
+        let f1 = migrated
+            .iter()
+            .find(|b| b.from.key.as_deref() == Some("f1"));
         assert_eq!(f1.map(|b| b.to.key.as_deref()), Some(Some("home")));
     }
 

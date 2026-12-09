@@ -41,6 +41,7 @@ fn paired_sessions() -> (SessionContext, SessionContext) {
         peer_pubkey: [0u8; 32],
         protocol_version: hermitix_core::PROTOCOL_VERSION,
         peer_caps: 0,
+        cipher: hermitix_crypto::CipherKind::Aes256Gcm,
     };
     (mk(ka), mk(kb))
 }
@@ -57,14 +58,14 @@ fn mic_frame(marker: i16) -> Vec<i16> {
 /// IT-01：真实 UDP 握手上双方会话参数逐字段一致，公钥镜像记录。
 #[test]
 fn it01_handshake_over_udp_matches_keys() {
-    let port = {
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
-    };
+    // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
+    // 留窗口（旧模式在并发下会因 EADDRINUSE 间歇失败）。
+    let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = host_sock.local_addr().unwrap().port();
     let responder = HandshakeResponder::with_pin("246810").unwrap();
     let host_pub = responder.public_key();
     let host = thread::spawn(move || {
-        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = Arc::new(host_sock);
         responder.accept(&sock).unwrap().0 // 只需上下文
     });
     thread::sleep(Duration::from_millis(50));
@@ -82,7 +83,10 @@ fn it01_handshake_over_udp_matches_keys() {
     assert_eq!(ctx.peer_pubkey, host_pub, "Client 应记录 Host 公钥");
     // Host 记录的是 Client 公钥：非零且与 Host 自身公钥不同（镜像生效）。
     assert_ne!(host_ctx.peer_pubkey, [0u8; 32], "Host 应记录对端公钥");
-    assert_ne!(host_ctx.peer_pubkey, host_pub, "Host 记录的应是 Client 而非自身公钥");
+    assert_ne!(
+        host_ctx.peer_pubkey, host_pub,
+        "Host 记录的应是 Client 而非自身公钥"
+    );
 }
 
 // ---------------------------------------------------------------- IT-02
@@ -91,15 +95,18 @@ fn it01_handshake_over_udp_matches_keys() {
 /// （2026-11-28 语义升级：旧版为「握手完成但首帧 AEAD 失败」，评审 B-1 修复后本用例同步。）
 #[test]
 fn it02_pin_mismatch_blocks_secure_channel() {
-    let port = {
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
-    };
+    // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
+    // 留窗口（旧模式在并发下会因 EADDRINUSE 间歇失败）。
+    let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = host_sock.local_addr().unwrap().port();
     let responder = HandshakeResponder::with_pin("111111").unwrap();
     let host = thread::spawn(move || {
-        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = Arc::new(host_sock);
         // 主机侧同样必须收到 PinMismatch（不会进入串流状态）。
-        let err = responder.accept(&sock).err().expect("主机侧必须拒绝错误 PIN");
+        let err = responder
+            .accept(&sock)
+            .err()
+            .expect("主机侧必须拒绝错误 PIN");
         assert!(
             format!("{err}").contains("配对码不一致"),
             "主机侧错误应为 PIN 语义: {err}"
@@ -122,13 +129,13 @@ fn it02_pin_mismatch_blocks_secure_channel() {
 /// IT-02b：PIN 一致 → 加密通道可用（对照组，证明 02a 的失败确由 PIN 引起）。
 #[test]
 fn it02b_pin_match_opens_secure_channel() {
-    let port = {
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
-    };
+    // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
+    // 留窗口（旧模式在并发下会因 EADDRINUSE 间歇失败）。
+    let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = host_sock.local_addr().unwrap().port();
     let responder = HandshakeResponder::with_pin("111111").unwrap();
     let host = thread::spawn(move || {
-        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = Arc::new(host_sock);
         let (ctx, peer, _client_name) = responder.accept(&sock).unwrap();
         let mut tx = SecureFrameSender::shared(sock.clone(), ctx);
         tx.send_frame(b"secret-frame".as_slice(), &peer).unwrap();
@@ -147,9 +154,7 @@ fn it02b_pin_match_opens_secure_channel() {
     let mut rx = SecureFrameReceiver::detached(ctx);
     let mut buf = vec![0u8; 65535];
     let (n, _) = client_sock.recv_from(&mut buf).unwrap();
-    let (_fid, data) = rx
-        .feed_packet(&buf[..n])
-        .expect("PIN 一致 → AEAD 必须解出");
+    let (_fid, data) = rx.feed_packet(&buf[..n]).expect("PIN 一致 → AEAD 必须解出");
     assert_eq!(data, b"secret-frame", "同 PIN 通道载荷一致");
 }
 
@@ -197,10 +202,19 @@ fn it04_input_events_roundtrip() {
     let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
     let events = [
         InputEvent::MouseMove { nx: 0.25, ny: 0.75 },
-        InputEvent::MouseButton { button: 0, down: true },
-        InputEvent::MouseButton { button: 2, down: false },
+        InputEvent::MouseButton {
+            button: 0,
+            down: true,
+        },
+        InputEvent::MouseButton {
+            button: 2,
+            down: false,
+        },
         InputEvent::Scroll { dx: 0, dy: -3 },
-        InputEvent::Key { key: "F5".into(), down: true },
+        InputEvent::Key {
+            key: "F5".into(),
+            down: true,
+        },
         InputEvent::Keepalive,
     ];
     let mut tx = SecureInputSender::shared(Arc::new(tx_sock), client_ctx);
@@ -264,20 +278,22 @@ fn it05_audio_frame_roundtrip_and_format_contract() {
 /// IT-06：单端口四流端到端——握手/视频/输入/音频走同一 socket 同一端口。
 #[test]
 fn it06_single_port_four_streams_e2e() {
-    let port = {
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
-    };
+    // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
+    // 留窗口（旧模式在并发下会因 EADDRINUSE 间歇失败）。
+    let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = host_sock.local_addr().unwrap().port();
     let responder = HandshakeResponder::new().unwrap();
     let host = thread::spawn(move || {
-        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = Arc::new(host_sock);
         let (ctx, peer, _client_name) = responder.accept(&sock).unwrap();
         let mut video_tx = SecureFrameSender::shared(sock.clone(), ctx.clone());
         let mut audio_tx = SecureAudioSender::shared(sock.clone(), ctx.clone());
         let frame = b"video-4stream".to_vec();
         video_tx.send_frame(&frame, &peer).unwrap();
         let audio_frame = mic_frame(7);
-        audio_tx.send_frame(&frame_to_bytes(&audio_frame), &peer).unwrap();
+        audio_tx
+            .send_frame(&frame_to_bytes(&audio_frame), &peer)
+            .unwrap();
         // Host 收输入回传（同一 socket）。
         let mut input_rx = SecureInputReceiver::detached(ctx);
         sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -299,7 +315,10 @@ fn it06_single_port_four_streams_e2e() {
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     let mut input_tx = SecureInputSender::shared(client.clone(), ctx.clone());
-    let ev = InputEvent::Key { key: "a".into(), down: true };
+    let ev = InputEvent::Key {
+        key: "a".into(),
+        down: true,
+    };
     input_tx.send(&ev, &format!("127.0.0.1:{port}")).unwrap();
     // 分发循环：按 stream_kind 路由到两路 detached 接收器。
     let mut video_rx = SecureFrameReceiver::detached(ctx.clone());
@@ -335,10 +354,34 @@ fn it07_foreign_session_key_rejected() {
     // A/B 两个独立会话（不同 salt → 不同密钥）。
     let alice = IdentityKeypair::generate().unwrap();
     let bob = IdentityKeypair::generate().unwrap();
-    let keys_a = derive_session_keys(b"salt-A----------", &alice.diffie_hellman(bob.public_bytes())).unwrap();
-    let keys_b = derive_session_keys(b"salt-B----------", &alice.diffie_hellman(bob.public_bytes())).unwrap();
-    let ctx_a = SessionContext { session_id: [1; 4], epoch: 1, keys: keys_a, peer_pubkey: [0u8; 32], protocol_version: hermitix_core::PROTOCOL_VERSION, peer_caps: 0 };
-    let ctx_b = SessionContext { session_id: [2; 4], epoch: 1, keys: keys_b, peer_pubkey: [0u8; 32], protocol_version: hermitix_core::PROTOCOL_VERSION, peer_caps: 0 };
+    let keys_a = derive_session_keys(
+        b"salt-A----------",
+        &alice.diffie_hellman(bob.public_bytes()),
+    )
+    .unwrap();
+    let keys_b = derive_session_keys(
+        b"salt-B----------",
+        &alice.diffie_hellman(bob.public_bytes()),
+    )
+    .unwrap();
+    let ctx_a = SessionContext {
+        session_id: [1; 4],
+        epoch: 1,
+        keys: keys_a,
+        peer_pubkey: [0u8; 32],
+        protocol_version: hermitix_core::PROTOCOL_VERSION,
+        peer_caps: 0,
+        cipher: hermitix_crypto::CipherKind::Aes256Gcm,
+    };
+    let ctx_b = SessionContext {
+        session_id: [2; 4],
+        epoch: 1,
+        keys: keys_b,
+        peer_pubkey: [0u8; 32],
+        protocol_version: hermitix_core::PROTOCOL_VERSION,
+        peer_caps: 0,
+        cipher: hermitix_crypto::CipherKind::Aes256Gcm,
+    };
     assert_ne!(ctx_a.av_key(), ctx_b.av_key(), "不同 salt → 不同 av_key");
     let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -390,7 +433,10 @@ fn it08_jitter_buffer_smooths_playback() {
     let stats = jb.stats();
     assert!(stats.late_dropped >= 1, "晚到帧必须计入统计");
     assert!(stats.underruns >= 1, "欠载必须计入统计");
-    assert_eq!(stats.pushed, 6, "成功入队计次（0,1,2,9,10,11；两个晚到帧不计）");
+    assert_eq!(
+        stats.pushed, 6,
+        "成功入队计次（0,1,2,9,10,11；两个晚到帧不计）"
+    );
     // 队列容量上限：连续灌入超过容量时最早帧被挤出（不无限增长）。
     let mut jb2 = AudioJitterBuffer::with_limits(2, 40);
     for i in 0..200u64 {
@@ -476,14 +522,14 @@ fn it10_trust_tofu_with_real_handshake() {
     assert_ne!(fp_trusted, TrustStore::fingerprint(&other_pub));
 
     // 真实握手证据：Client 记录的 Host 公钥经握手端到端落到校验通过。
-    let port = {
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
-    };
+    // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
+    // 留窗口（旧模式在并发下会因 EADDRINUSE 间歇失败）。
+    let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = host_sock.local_addr().unwrap().port();
     let responder = HandshakeResponder::new().unwrap();
     let host_pub = responder.public_key();
     let host = thread::spawn(move || {
-        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = Arc::new(host_sock);
         let (ctx, _peer, _client_name) = responder.accept(&sock).unwrap();
         ctx
     });
@@ -521,13 +567,13 @@ fn it10_trust_tofu_with_real_handshake() {
 /// ③ 客户端 B 再连接——必须成功（主机容错 accept 不被残留包卡死）。
 #[test]
 fn it11_host_reaccepts_sequential_sessions() {
-    let port = {
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        s.local_addr().unwrap().port()
-    };
+    // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
+    // 留窗口（旧模式在并发下会因 EADDRINUSE 间歇失败）。
+    let host_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = host_sock.local_addr().unwrap().port();
     let responder = HandshakeResponder::with_pin("111111").unwrap();
     let host = thread::spawn(move || {
-        let sock = Arc::new(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
+        let sock = Arc::new(host_sock);
         sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut names = Vec::new();
         loop {
@@ -593,7 +639,6 @@ fn it12_accept_honors_socket_read_timeout() {
     );
 }
 
-
 /// IT-13：旧会话的 Keepalive 密文不能通过新会话认证；当前会话心跳正常往返。
 #[test]
 fn it13_stale_session_keepalive_rejected() {
@@ -627,4 +672,6 @@ fn it13_stale_session_keepalive_rejected() {
     );
 }
 
-fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}

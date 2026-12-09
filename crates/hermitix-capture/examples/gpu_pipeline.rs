@@ -27,7 +27,15 @@ fn main() {
     let target_h = dh * TARGET_W / dw;
     println!("源桌面 {dw}x{dh} → 目标 {TARGET_W}x{target_h} (NV12)");
 
-    let mut conv = match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, TARGET_W, target_h, false) {
+    let mut conv = match GpuConverter::new(
+        dx.d3d_device(),
+        dx.d3d_context(),
+        dw,
+        dh,
+        TARGET_W,
+        target_h,
+        false,
+    ) {
         Ok(c) => {
             println!("VideoProcessor 就绪（BGRA→NV12 + 缩放，硬件路径）");
             c

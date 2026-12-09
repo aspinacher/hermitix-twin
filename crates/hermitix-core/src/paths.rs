@@ -42,34 +42,59 @@ pub fn ensure_dir(sub: &str) -> Option<PathBuf> {
 }
 
 /// 临时文件根：`应用根/tmp/`（更新 staging / 托盘图标等短生命周期文件）。
-pub fn tmp_dir() -> Option<PathBuf> { ensure_dir("tmp") }
+pub fn tmp_dir() -> Option<PathBuf> {
+    ensure_dir("tmp")
+}
 
 /// 日志目录：`应用根/logs/`。
-pub fn logs_dir() -> Option<PathBuf> { ensure_dir("logs") }
+pub fn logs_dir() -> Option<PathBuf> {
+    ensure_dir("logs")
+}
 
 /// 更新备份根：`应用根/backup/`。
-pub fn backup_dir() -> Option<PathBuf> { ensure_dir("backup") }
+pub fn backup_dir() -> Option<PathBuf> {
+    ensure_dir("backup")
+}
 
 /// 配置文件路径：`应用根/config.json`（不保证可写）。
-pub fn config_path() -> PathBuf { app_data_dir().join("config.json") }
+pub fn config_path() -> PathBuf {
+    app_data_dir().join("config.json")
+}
 
 /// 信任库路径：`应用根/trust.json`（不保证可写）。
-pub fn trust_path() -> PathBuf { app_data_dir().join("trust.json") }
+pub fn trust_path() -> PathBuf {
+    app_data_dir().join("trust.json")
+}
 
 /// 长期设备身份私钥路径：`应用根/identity.key`（v0.4.3 互信机制身份层）。
 /// 32 字节原始 X25519 私钥，**明文落盘是已知风险**（防护等同信任库被读取
 /// 即等价于设备被冒充；Phase 2 做 Windows DPAPI / Keychain 封装）。
 /// 与 trust.json 同目录同权限策略，卸载/拷贝随应用目录一并消失。
-pub fn identity_path() -> PathBuf { app_data_dir().join("identity.key") }
+pub fn identity_path() -> PathBuf {
+    app_data_dir().join("identity.key")
+}
 
 /// 更新可追溯历史：`应用根/update-history.jsonl`。
-pub fn history_path() -> PathBuf { app_data_dir().join("update-history.jsonl") }
+pub fn history_path() -> PathBuf {
+    app_data_dir().join("update-history.jsonl")
+}
 
+/// 显示拓扑快照路径：`应用根/topology-snapshot.json`（设计 §6.3）。
+///
+/// `auto_configure` 改拓扑前把「原始拓扑 + 原主屏」写在这里，
+/// `vdd restore`（会话结束/用户手动）据此恢复。快照不存在 = 没改过，不恢复。
+pub fn topology_snapshot_path() -> PathBuf {
+    app_data_dir().join("topology-snapshot.json")
+}
 /// 旧版配置路径（v0.3.2 前：`~/.config/hermitix-twin/config.json`）——仅迁移只读。
-pub fn legacy_config_path() -> PathBuf { legacy_home().join("config.json") }
+pub fn legacy_config_path() -> PathBuf {
+    legacy_home().join("config.json")
+}
 
 /// 旧版信任库路径（v0.3.2 前：`~/.config/hermitix-twin/trust.json`）——仅迁移只读。
-pub fn legacy_trust_path() -> PathBuf { legacy_home().join("trust.json") }
+pub fn legacy_trust_path() -> PathBuf {
+    legacy_home().join("trust.json")
+}
 
 /// 旧版更新历史路径（v0.3.2 前：`%LOCALAPPDATA%/HermitixTwin/update-history.jsonl`）。
 pub fn legacy_history_path() -> Option<PathBuf> {
@@ -152,7 +177,10 @@ mod tests {
         let s = dir.to_string_lossy().to_lowercase().replace('\\', "/");
         assert!(!s.contains("/.config/"), "不得落在 ~/.config: {dir:?}");
         assert!(!s.contains("/appdata/"), "不得落在 AppData: {dir:?}");
-        assert!(!s.contains("/windows/temp"), "不得落在 Windows Temp: {dir:?}");
+        assert!(
+            !s.contains("/windows/temp"),
+            "不得落在 Windows Temp: {dir:?}"
+        );
     }
 
     #[test]

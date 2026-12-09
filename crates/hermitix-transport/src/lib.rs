@@ -2,11 +2,12 @@
 //! 协议：magic(4) | frame_id(u64) | idx(u16) | total(u16) | len(u16) | payload
 //! 输入通道独立包：magic(4) | tag(u8=0x49 'I') | json_len(u16) | json
 
+pub mod portpick;
 pub mod secure;
 
 use hermitix_core::{
-    CHUNK_PAYLOAD_MAX, FRAME_HEADER_LEN, FRAME_MAGIC, FrameHeader, HermitixError, InputEvent,
-    Result,
+    FrameHeader, HermitixError, InputEvent, Result, CHUNK_PAYLOAD_MAX, FRAME_HEADER_LEN,
+    FRAME_MAGIC,
 };
 use std::collections::HashMap;
 use std::net::UdpSocket;
@@ -24,7 +25,10 @@ impl FrameSender {
     pub fn bind(addr: &str) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定发送端 {addr} 失败: {e}")))?;
-        Ok(Self { socket, frame_id: 0 })
+        Ok(Self {
+            socket,
+            frame_id: 0,
+        })
     }
 
     /// 发送一帧（自动分片）。返回帧 ID 与分片数。
@@ -46,7 +50,8 @@ impl FrameSender {
             packet.extend_from_slice(&total.to_be_bytes());
             packet.extend_from_slice(&(payload.len() as u16).to_be_bytes());
             packet.extend_from_slice(payload);
-            self.socket.send_to(&packet, target)
+            self.socket
+                .send_to(&packet, target)
                 .map_err(|e| HermitixError::Network(format!("发送分片失败: {e}")))?;
         }
         Ok((self.frame_id, total))
@@ -73,7 +78,8 @@ impl FrameReceiver {
     pub fn bind(addr: &str, timeout_ms: u64) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定接收端 {addr} 失败: {e}")))?;
-        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
             .map_err(|e| HermitixError::Network(format!("设置超时失败: {e}")))?;
         Ok(Self {
             socket,
@@ -88,8 +94,12 @@ impl FrameReceiver {
         loop {
             let (n, _from) = match self.socket.recv_from(&mut self.buf) {
                 Ok(v) => v,
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut => continue,
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue
+                }
                 Err(e) => return Err(HermitixError::Network(format!("接收失败: {e}"))),
             };
             if n < FRAME_HEADER_LEN || self.buf[..4] != FRAME_MAGIC {
@@ -110,10 +120,13 @@ impl FrameReceiver {
                 self.current_frame = frame_id;
                 self.assembling.clear();
             }
-            let asm = self.assembling.entry(frame_id).or_insert_with(|| Assembler {
-                parts: vec![None; total as usize],
-                received: 0,
-            });
+            let asm = self
+                .assembling
+                .entry(frame_id)
+                .or_insert_with(|| Assembler {
+                    parts: vec![None; total as usize],
+                    received: 0,
+                });
             if idx as usize >= asm.parts.len() || asm.parts[idx as usize].is_some() {
                 continue;
             }
@@ -155,7 +168,8 @@ impl InputSender {
         packet.push(INPUT_TAG);
         packet.extend_from_slice(&(json.len() as u16).to_be_bytes());
         packet.extend_from_slice(&json);
-        self.socket.send_to(&packet, target)
+        self.socket
+            .send_to(&packet, target)
             .map_err(|e| HermitixError::Network(format!("发送输入失败: {e}")))?;
         Ok(())
     }
@@ -171,17 +185,25 @@ impl InputReceiver {
     pub fn bind(addr: &str, timeout_ms: u64) -> Result<Self> {
         let socket = UdpSocket::bind(addr)
             .map_err(|e| HermitixError::Network(format!("绑定输入接收端失败: {e}")))?;
-        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)))
             .map_err(|e| HermitixError::Network(format!("设置超时失败: {e}")))?;
-        Ok(Self { socket, buf: vec![0u8; 4096] })
+        Ok(Self {
+            socket,
+            buf: vec![0u8; 4096],
+        })
     }
 
     /// 阻塞接收一个输入事件。
     pub fn recv(&mut self) -> Result<Option<InputEvent>> {
         let (n, _from) = match self.socket.recv_from(&mut self.buf) {
             Ok(v) => v,
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                || e.kind() == std::io::ErrorKind::TimedOut => return Ok(None),
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                return Ok(None)
+            }
             Err(e) => return Err(HermitixError::Network(format!("接收输入失败: {e}"))),
         };
         if n < 7 || self.buf[..4] != FRAME_MAGIC || self.buf[4] != INPUT_TAG {
@@ -221,7 +243,9 @@ mod tests {
         let mut rx = FrameReceiver::bind(&format!("127.0.0.1:{port}"), 1000).unwrap();
         let mut tx = FrameSender::bind("127.0.0.1:0").unwrap();
         let payload = b"hello hermitix".to_vec();
-        let (fid, chunks) = tx.send_frame(&payload, &format!("127.0.0.1:{port}")).unwrap();
+        let (fid, chunks) = tx
+            .send_frame(&payload, &format!("127.0.0.1:{port}"))
+            .unwrap();
         assert_eq!(fid, 1);
         assert_eq!(chunks, 1);
         let (got_id, got) = rx.recv_frame().unwrap();
@@ -236,8 +260,12 @@ mod tests {
         let mut rx = FrameReceiver::bind(&format!("127.0.0.1:{port}"), 2000).unwrap();
         let mut tx = FrameSender::bind("127.0.0.1:0").unwrap();
         // 3.5 个分片 → 4 片
-        let payload: Vec<u8> = (0..(CHUNK_PAYLOAD_MAX * 3 + 500)).map(|i| (i % 251) as u8).collect();
-        let (_fid, chunks) = tx.send_frame(&payload, &format!("127.0.0.1:{port}")).unwrap();
+        let payload: Vec<u8> = (0..(CHUNK_PAYLOAD_MAX * 3 + 500))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let (_fid, chunks) = tx
+            .send_frame(&payload, &format!("127.0.0.1:{port}"))
+            .unwrap();
         assert_eq!(chunks, 4);
         let (_id, got) = rx.recv_frame().unwrap();
         assert_eq!(got, payload);

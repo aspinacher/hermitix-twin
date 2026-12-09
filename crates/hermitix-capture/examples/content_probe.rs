@@ -72,7 +72,12 @@ fn main() {
                 last = Some(s);
                 println!(
                     "DXGI 帧 #{got}: {} 字节 | min={} max={} distinct={} mean={:.1} nonzero={}",
-                    buf.len(), s.0, s.1, s.2, s.3, s.4
+                    buf.len(),
+                    s.0,
+                    s.1,
+                    s.2,
+                    s.3,
+                    s.4
                 );
                 if s.2 <= 2 {
                     solid += 1;
@@ -124,7 +129,9 @@ fn main() {
             println!("      修复方向：RDP 会话自动切换 CPU(GDI) 采集（CPU 路径在 RDP 下可拿到真实桌面）。");
         }
         Some((_, _, d, _, _)) => {
-            println!("结论：DXGI 输出有实际内容（distinct={d}）——客户端纯色问题在编码/传输/渲染链路。");
+            println!(
+                "结论：DXGI 输出有实际内容（distinct={d}）——客户端纯色问题在编码/传输/渲染链路。"
+            );
         }
         None => println!("结论：DXGI 全程无帧（桌面静止或失败）——结合 GDI 结果判断。"),
     }

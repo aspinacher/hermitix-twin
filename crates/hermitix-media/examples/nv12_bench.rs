@@ -40,7 +40,12 @@ fn main() {
 
         if f == 0 {
             nv12_keep = y.clone();
-            println!("预热：stride={stride}, y={}B, uv={}B, 输出 {}B", y.len(), uv.len(), bgra.len());
+            println!(
+                "预热：stride={stride}, y={}B, uv={}B, 输出 {}B",
+                y.len(),
+                uv.len(),
+                bgra.len()
+            );
         }
     }
 
@@ -51,14 +56,18 @@ fn main() {
     };
     println!(
         "BGRA→NV12（{}x{}，{frames} 帧）：P50 {:.2}ms / P95 {:.2}ms / min {:.2}ms",
-        w, h,
-        pct(&enc_ms, 0.5), pct(&enc_ms, 0.95),
+        w,
+        h,
+        pct(&enc_ms, 0.5),
+        pct(&enc_ms, 0.95),
         enc_ms.iter().cloned().fold(f64::INFINITY, f64::min)
     );
     println!(
         "NV12→BGRA（{}x{}，{frames} 帧）：P50 {:.2}ms / P95 {:.2}ms / min {:.2}ms",
-        w, h,
-        pct(&dec_ms, 0.5), pct(&dec_ms, 0.95),
+        w,
+        h,
+        pct(&dec_ms, 0.5),
+        pct(&dec_ms, 0.95),
         dec_ms.iter().cloned().fold(f64::INFINITY, f64::min)
     );
 

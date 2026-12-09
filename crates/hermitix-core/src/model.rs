@@ -61,20 +61,35 @@ impl Mods {
     /// 全部修饰位（按下顺序 = 位序，执行器按此序按下、逆序释放）。
     pub const PRESS_ORDER: [Mods; 4] = [Mods::CTRL, Mods::ALT, Mods::SHIFT, Mods::WIN];
 
-    pub const fn bits(self) -> u8 { self.0 }
-    pub const fn is_empty(self) -> bool { self.0 == 0 }
-    pub const fn contains(self, other: Mods) -> bool { self.0 & other.0 == other.0 }
-    pub const fn union(self, other: Mods) -> Mods { Mods(self.0 | other.0) }
-    pub const fn difference(self, other: Mods) -> Mods { Mods(self.0 & !other.0) }
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub const fn contains(self, other: Mods) -> bool {
+        self.0 & other.0 == other.0
+    }
+    pub const fn union(self, other: Mods) -> Mods {
+        Mods(self.0 | other.0)
+    }
+    pub const fn difference(self, other: Mods) -> Mods {
+        Mods(self.0 & !other.0)
+    }
 
     /// 本掩码内的修饰位，按按下顺序展开（执行器用）。
     pub fn press_sequence(self) -> impl Iterator<Item = Mods> {
-        Self::PRESS_ORDER.into_iter().filter(move |m| self.contains(*m))
+        Self::PRESS_ORDER
+            .into_iter()
+            .filter(move |m| self.contains(*m))
     }
 
     /// 释放顺序 = 按下顺序的逆序（Q1 跨平台稳定修饰时序）。
     pub fn release_sequence(self) -> impl Iterator<Item = Mods> {
-        Self::PRESS_ORDER.into_iter().filter(move |m| self.contains(*m)).rev()
+        Self::PRESS_ORDER
+            .into_iter()
+            .filter(move |m| self.contains(*m))
+            .rev()
     }
 
     /// 中文展示名（UI/日志直出），如 "Ctrl+Alt"；空集返回 "无"。
@@ -83,10 +98,18 @@ impl Mods {
             return "无".into();
         }
         let mut parts: Vec<&str> = Vec::new();
-        if self.contains(Self::CTRL) { parts.push("Ctrl"); }
-        if self.contains(Self::ALT) { parts.push("Alt"); }
-        if self.contains(Self::SHIFT) { parts.push("Shift"); }
-        if self.contains(Self::WIN) { parts.push("Win"); }
+        if self.contains(Self::CTRL) {
+            parts.push("Ctrl");
+        }
+        if self.contains(Self::ALT) {
+            parts.push("Alt");
+        }
+        if self.contains(Self::SHIFT) {
+            parts.push("Shift");
+        }
+        if self.contains(Self::WIN) {
+            parts.push("Win");
+        }
         parts.join("+")
     }
 }
@@ -128,7 +151,11 @@ pub enum InputEvent {
     /// key=None 表示裸修饰持/放事件（keymap 把修饰键当按住用）。
     /// 旧端收到本变体反序列化失败按丢包处理（不崩溃）；协商版本 < 2
     /// 时新端显式降级、不发送。
-    Chord { mods: Mods, key: Option<String>, phase: Phase },
+    Chord {
+        mods: Mods,
+        key: Option<String>,
+        phase: Phase,
+    },
     /// 主机→客户端回执（Q5，协议 v2）：该 seq 号的输入事件不可执行
     /// （未知键名/不支持组合），客户端以此弹 3 秒非模态提示。
     /// `reason` = 主机侧分类文案（对端不支持该键/该组合/其他注入失败），
@@ -137,10 +164,19 @@ pub enum InputEvent {
         seq: u32,
         #[serde(default)]
         reason: String,
+        /// 稳定错误码（u16，高 4 位为域；R-18）：0 = 旧端未携带 / 未细分。
+        #[serde(default)]
+        code: u16,
     },
     /// 触摸事件（R3，协议 v2）：归一化坐标与鼠标同基准，pressure 0.0-1.0。
     /// id 为触点序号（单指/双指手势由客户端采集层区分）。
-    Touch { id: u32, phase: TouchPhase, nx: f32, ny: f32, pressure: f32 },
+    Touch {
+        id: u32,
+        phase: TouchPhase,
+        nx: f32,
+        ny: f32,
+        pressure: f32,
+    },
     /// 保活心跳（客户端每 2s 发送；注入器忽略，仅用于主机对端存活检测）。
     Keepalive,
 }
@@ -180,10 +216,14 @@ pub struct ModState {
 }
 
 impl ModState {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// 当前修饰集快照（采集侧在非修饰键按下/松开时刻读取）。
-    pub fn snapshot(self) -> Mods { self.mods }
+    pub fn snapshot(self) -> Mods {
+        self.mods
+    }
 
     /// 修饰键按下：置位该修饰（重复键入幂等）。返回置位后的全集。
     /// 非修饰键调用无副作用（仍是当前集快照）。
@@ -204,18 +244,56 @@ impl ModState {
     }
 
     /// 窗口失焦/会话结束：清空（防「按住修饰切走再回来」粘滞）。
-    pub fn clear(&mut self) { self.mods = Mods::default(); }
+    pub fn clear(&mut self) {
+        self.mods = Mods::default();
+    }
 }
 
 /// 主机指令（R3 一键重启，F-LOGIN-UNLOCK，协议 v2 追加流）：客户端在
 /// 观看页发起，主机侧短消息执行。**不含任何凭证类载荷**。
 /// 载荷经 AEAD 加密通道（input_key 域）传输，seq 严格递增防重放。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+// 注意：不再派生 `Copy`——REKEY 请求要携带载荷（十六进制串 ✓），`Copy` 与之冲突。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostCommand {
     /// 立即重启被控端（主机执行 `ExitWindowsEx(EWX_REBOOT|EWX_FORCE)`，
     /// 失败回落 `shutdown /r /t 0`；进程退出即在途会话自然终止）。
     Reboot,
+    /// 切换主机采集的显示器（v0.14.0 R1 客户端多屏选择）。
+    ///
+    /// 客户端「看主机哪块屏」是个请求，主机才是真正拥有那些屏的一方；
+    /// 本指令把客户端的意图传给主机，主机据此改采集源（会话内重配，
+    /// 不拆除会话）。
+    ///
+    /// 不会因未知变体崩掉，而是得到 None 交由上层判「不支持」。
+    /// 不会因未知变体崩掉，而是得到 None 交由上层判「不支持」。
+    SetCaptureMonitor {
+        /// 目标显示器索引（`hermitix_capture::enumerate_monitors` 枚举序）。
+        index: u32,
+    },
+    /// 协议 §10「密钥轮换」请求（客户端 → 主机，控制通道 C0）。
+    ///
+    /// 载荷 = REKEY 规范字节（44 字节）的**十六进制**形式 ✓（传输层的
+    /// `RekeyPayload` 是唯一真相 ✓，这里只搬运字符串 ✓）。
+    ///
+    /// 收到后主机校验：目标纪元必须**递增** ✓ → 回 `RekeyAck` → 双方在
+    /// `switch_at_seq` 处同时切换密钥与纪元（旧钥保留 60 s 处理乱序包 ✓）。
+    Rekey {
+        /// REKEY 载荷（十六进制，88 字符 ✓）。
+        payload_hex: String,
+    },
+}
+
+/// 协议 §10「密钥轮换」确认（主机 → 客户端，控制通道 C0）。
+///
+/// 回执携带**响应方**的新 ephemeral 公钥与切换点 ✓——发起方据此派生双方共享的
+/// 新会话密钥 ✓（双方的新密钥由同一个 DH 得出 ✓，无需各自上传）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RekeyAck {
+    /// 响应方的新 ephemeral 公钥（32 字节）。
+    pub new_pub: [u8; 32],
+    /// 切换点：该序号及之后的包用**新密钥** ✓。
+    pub switch_at_seq: u64,
 }
 
 /// 主机指令回执（R3，Host → Client，av_key 域回传）：分类 + 人话说明。
@@ -232,8 +310,10 @@ impl HostCommandOutcome {
     /// 结果的一句话标签（客户端状态行直出）。
     pub fn label(self) -> &'static str {
         match self {
-            HostCommandOutcome::Accepted => "主机正在重启，将在几秒后断开",
-            HostCommandOutcome::Unsupported => "主机无法执行重启指令",
+            // R-17：标签必须与**指令种类**无关——此前 Accepted 固定写「主机正在重启」，
+            // 于是「切换采集显示器」也被告知主机要重启（假消息）。具体结论看 detail。
+            HostCommandOutcome::Accepted => "主机已受理",
+            HostCommandOutcome::Unsupported => "主机无法执行",
         }
     }
 }
@@ -243,18 +323,31 @@ impl HostCommandOutcome {
 pub struct HostCommandReport {
     pub outcome: HostCommandOutcome,
     pub detail: String,
+    /// 稳定错误码（u16，高 4 位为域；R-18）：0 = 未细分 / 成功受理。
+    /// 拒绝类回执应带上权威码（如 `PERMISSION_DENIED` 0xA002），供跨版本对齐。
+    #[serde(default)]
+    pub code: u16,
 }
 
 impl HostCommandReport {
     /// 快捷构造（含空 detail 保护：detail 为空时回落 outcome.label()）。
     pub fn new(outcome: HostCommandOutcome, detail: impl Into<String>) -> Self {
+        Self::with_code(outcome, detail, 0)
+    }
+
+    /// 带稳定错误码的回执（R-18）：拒绝类回执带上权威码（如 `PERMISSION_DENIED`）。
+    pub fn with_code(outcome: HostCommandOutcome, detail: impl Into<String>, code: u16) -> Self {
         let detail = detail.into();
         let detail = if detail.trim().is_empty() {
             outcome.label().to_string()
         } else {
             detail
         };
-        Self { outcome, detail }
+        Self {
+            outcome,
+            detail,
+            code,
+        }
     }
 }
 
@@ -389,7 +482,9 @@ impl MediaKind {
     }
 
     /// 枚举 → 线格式 kind 字节。
-    pub fn to_byte(self) -> u8 { self as u8 }
+    pub fn to_byte(self) -> u8 {
+        self as u8
+    }
 
     /// 人类可读名称（UI/日志）。
     pub fn label(self) -> &'static str {
@@ -412,7 +507,9 @@ pub fn tag_payload(kind: MediaKind, data: &[u8]) -> Vec<u8> {
 
 /// 拆出 (kind, 媒体字节)；kind 未知返回 None。
 pub fn unpack_payload(payload: &[u8]) -> Option<(MediaKind, &[u8])> {
-    if payload.is_empty() { return None; }
+    if payload.is_empty() {
+        return None;
+    }
     let kind = MediaKind::from_byte(payload[0])?;
     Some((kind, &payload[1..]))
 }
@@ -472,7 +569,10 @@ impl Default for FrameMeta {
 impl FrameMeta {
     /// SDR 默认元数据（单屏 8bit，现行为的显式描述）。
     pub fn sdr(slot: u8) -> Self {
-        Self { display_slot: slot, ..Self::default() }
+        Self {
+            display_slot: slot,
+            ..Self::default()
+        }
     }
 }
 
@@ -496,7 +596,8 @@ pub fn strip_frame_meta(payload: &[u8]) -> Option<(&[u8], FrameMeta)> {
     if payload.len() < TAIL_MIN {
         return None;
     }
-    let json_len = u16::from_be_bytes([payload[payload.len() - 2], payload[payload.len() - 1]]) as usize;
+    let json_len =
+        u16::from_be_bytes([payload[payload.len() - 2], payload[payload.len() - 1]]) as usize;
     if json_len == 0 || payload.len() < TAIL_MIN + json_len {
         return None;
     }
@@ -516,6 +617,33 @@ mod tests {
     use super::*;
     use crate::consts::{negotiate_version, PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY};
 
+    /// 正例（协议 §10）：REKEY 控制消息的 JSON 往返（控制通道是 JSON 通道 ✓）。
+    #[test]
+    fn rekey_control_messages_roundtrip_json() {
+        let cmd = HostCommand::Rekey {
+            payload_hex: "00".repeat(44),
+        };
+        let json = serde_json::to_string(&cmd).expect("序列化");
+        let back: HostCommand = serde_json::from_str(&json).expect("反序列化");
+        assert_eq!(back, cmd, "REKEY 请求必须原样往返");
+
+        let ack = RekeyAck {
+            new_pub: [5u8; 32],
+            switch_at_seq: 987_654,
+        };
+        let json = serde_json::to_string(&ack).expect("序列化");
+        let back: RekeyAck = serde_json::from_str(&json).expect("反序列化");
+        assert_eq!(back, ack, "REKEY 确认必须原样往返");
+    }
+
+    /// 反例：载荷字段缺失/类型不对 → 反序列化失败（**不得**默认接受 ✓）。
+    #[test]
+    fn rekey_control_messages_reject_bad_payload() {
+        assert!(serde_json::from_str::<HostCommand>(r#"{"rekey":{}}"#).is_err());
+        // 未知变体 → 拒绝（**不得**默认接受未知控制消息 ✓）。
+        assert!(serde_json::from_str::<HostCommand>(r#"{"unknown_cmd":1}"#).is_err());
+        assert!(serde_json::from_str::<RekeyAck>(r#"{"new_pub":[1,2,3]}"#).is_err());
+    }
     /// 修饰键状态机（D3）：入集、重复幂等、分离清除、失焦清空、快照时序。
     #[test]
     fn mod_state_tracks_and_snapshots_modifiers() {
@@ -554,8 +682,13 @@ mod tests {
         let back: InputEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ev);
         // 裸修饰事件（key=None，持/放）
-        let bare = InputEvent::Chord { mods: Mods::SHIFT, key: None, phase: Phase::Down };
-        let back: InputEvent = serde_json::from_str(&serde_json::to_string(&bare).unwrap()).unwrap();
+        let bare = InputEvent::Chord {
+            mods: Mods::SHIFT,
+            key: None,
+            phase: Phase::Down,
+        };
+        let back: InputEvent =
+            serde_json::from_str(&serde_json::to_string(&bare).unwrap()).unwrap();
         assert_eq!(back, bare);
     }
 
@@ -563,10 +696,20 @@ mod tests {
     #[test]
     fn key_chord_equivalence() {
         for (key, down) in [("a", true), ("F5", false), ("kp_1", true)] {
-            let k = InputEvent::Key { key: key.into(), down };
+            let k = InputEvent::Key {
+                key: key.into(),
+                down,
+            };
             let c = InputEvent::chord_from_key(key, down);
             match (&k, &c) {
-                (InputEvent::Key { key: k1, down: d1 }, InputEvent::Chord { mods, key: k2, phase }) => {
+                (
+                    InputEvent::Key { key: k1, down: d1 },
+                    InputEvent::Chord {
+                        mods,
+                        key: k2,
+                        phase,
+                    },
+                ) => {
                     assert_eq!(k1, k2.as_deref().unwrap());
                     assert!(mods.is_empty());
                     assert_eq!(*d1, *phase == Phase::Down);
@@ -576,10 +719,54 @@ mod tests {
         }
     }
 
+    /// 正例 + 反例：Nack 的**错误码字段向后兼容**（R-18）。
+    #[test]
+    fn nack_code_field_is_backward_compatible() {
+        let ev = InputEvent::Nack {
+            seq: 7,
+            reason: "无权限".into(),
+            code: 0xA002,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains("40962"), "载荷应带稳定错误码：{json}");
+        // 旧端载荷（无 code 字段）→ 反序列化为 0（未细分），不得解析失败。
+        let legacy: InputEvent =
+            serde_json::from_str(r#"{"Nack":{"seq":7,"reason":"旧端"}}"#).expect("旧载荷应可解析");
+        assert_eq!(
+            legacy,
+            InputEvent::Nack {
+                seq: 7,
+                reason: "旧端".into(),
+                code: 0,
+            }
+        );
+    }
+
+    /// 正例：主机指令回执携带稳定错误码（R-18）。
+    #[test]
+    fn host_command_report_carries_code() {
+        let report =
+            HostCommandReport::with_code(HostCommandOutcome::Unsupported, "未获授管理权限", 0xA002);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("40962"), "回执应带码：{json}");
+        let back: HostCommandReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.code, 0xA002);
+        // 旧端载荷（无 code 字段）→ 0。
+        let legacy: HostCommandReport =
+            serde_json::from_str(r#"{"outcome":"unsupported","detail":"旧端"}"#)
+                .expect("旧回执应可解析");
+        assert_eq!(legacy.code, 0);
+    }
     /// Touch 事件序列化往返（R3）：指 id、相位、归一化坐标、压感。
     #[test]
     fn touch_roundtrip() {
-        let ev = InputEvent::Touch { id: 2, phase: TouchPhase::Move, nx: 0.5, ny: 0.25, pressure: 0.75 };
+        let ev = InputEvent::Touch {
+            id: 2,
+            phase: TouchPhase::Move,
+            nx: 0.5,
+            ny: 0.25,
+            pressure: 0.75,
+        };
         let back: InputEvent = serde_json::from_str(&serde_json::to_string(&ev).unwrap()).unwrap();
         assert_eq!(back, ev);
     }
@@ -588,7 +775,13 @@ mod tests {
     #[test]
     fn legacy_variants_still_deserialize() {
         let ev: InputEvent = serde_json::from_str(r#"{"Key":{"key":"a","down":true}}"#).unwrap();
-        assert_eq!(ev, InputEvent::Key { key: "a".into(), down: true });
+        assert_eq!(
+            ev,
+            InputEvent::Key {
+                key: "a".into(),
+                down: true
+            }
+        );
     }
 
     /// 修饰位掩码：并/差/包含与按下-释放顺序（CTRL→ALT→SHIFT→WIN）。
@@ -681,10 +874,22 @@ mod tests {
     /// 版本协商：取小、0 视为无效回落 LEGACY、高版本按本端能力降级。
     #[test]
     fn version_negotiation() {
-        assert_eq!(negotiate_version(PROTOCOL_VERSION, PROTOCOL_VERSION), PROTOCOL_VERSION);
-        assert_eq!(negotiate_version(PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY), PROTOCOL_VERSION_LEGACY);
-        assert_eq!(negotiate_version(PROTOCOL_VERSION, 0), PROTOCOL_VERSION_LEGACY);
+        assert_eq!(
+            negotiate_version(PROTOCOL_VERSION, PROTOCOL_VERSION),
+            PROTOCOL_VERSION
+        );
+        assert_eq!(
+            negotiate_version(PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY),
+            PROTOCOL_VERSION_LEGACY
+        );
+        assert_eq!(
+            negotiate_version(PROTOCOL_VERSION, 0),
+            PROTOCOL_VERSION_LEGACY
+        );
         assert_eq!(negotiate_version(PROTOCOL_VERSION, 9), PROTOCOL_VERSION);
-        assert_eq!(negotiate_version(PROTOCOL_VERSION_LEGACY, PROTOCOL_VERSION), PROTOCOL_VERSION_LEGACY);
+        assert_eq!(
+            negotiate_version(PROTOCOL_VERSION_LEGACY, PROTOCOL_VERSION),
+            PROTOCOL_VERSION_LEGACY
+        );
     }
 }

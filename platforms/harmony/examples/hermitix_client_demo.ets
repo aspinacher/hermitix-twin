@@ -50,13 +50,13 @@ struct HermitixClientDemo {
     this.connecting = true;
     try {
       const session: Session = hermitix.connect(addr, this.pin);
-      // 走到这里 = 配对校验往返已通过（PIN 错误会直接抛 Error.code 0x2003）。
+      // 走到这里 = 配对校验往返已通过（PIN 错误会直接抛 Error.code 0x1003）。
       this.sessionInfo =
         `已连接 ${session.peerAddr()} · 会话 ${session.sessionIdHex()} · epoch ${session.epoch()}`;
       // TODO(M3-T05)：在此接入媒体/输入通道（解码渲染 + 键鼠回传）。
     } catch (e) {
       const err = e as HermitixError;
-      if (err.code === 0x2003) {
+      if (err.code === 0x1003) {
         promptAction.showToast({ message: '配对码不一致：请核对主机大字展示的 6 位码' });
       } else if (err.variant === 'Network') {
         promptAction.showToast({ message: '连接超时：检查主机共享是否开启、防火墙是否放行' });

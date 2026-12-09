@@ -7,8 +7,8 @@ pub mod dxgi;
 #[cfg(windows)]
 pub mod gpu;
 
-pub mod screen_activity;
 pub mod power;
+pub mod screen_activity;
 
 use hermitix_core::{HermitixError, Result};
 use image::codecs::jpeg::JpegEncoder;
@@ -190,7 +190,10 @@ mod tests {
         // 索引连续且分辨率均为正。
         for (position, monitor) in monitors.iter().enumerate() {
             assert_eq!(monitor.index as usize, position);
-            assert!(monitor.width > 0 && monitor.height > 0, "无效分辨率 {monitor:?}");
+            assert!(
+                monitor.width > 0 && monitor.height > 0,
+                "无效分辨率 {monitor:?}"
+            );
         }
     }
 

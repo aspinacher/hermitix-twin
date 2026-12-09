@@ -73,13 +73,13 @@ impl DisplayAwake {
                     unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
                 });
             match handle {
-                Ok(h) => Self { stop, handle: Some(h) },
+                Ok(h) => Self {
+                    stop,
+                    handle: Some(h),
+                },
                 Err(e) => {
                     tracing::warn!("屏幕常亮线程启动失败（本会话不保屏）: {e}");
-                    Self {
-                        stop,
-                        handle: None,
-                    }
+                    Self { stop, handle: None }
                 }
             }
         }
@@ -131,10 +131,12 @@ pub struct ScreenSaverOff {
 /// （0x000F）：windows 0.58 未暴露这两个常量，按 Win32 SPI 编号原值构造
 /// （`SYSTEM_PARAMETERS_INFO_ACTION` 元组字段为 pub；与已暴露常量同型）。
 #[cfg(windows)]
-const SPI_GETSCREENSAVERTIMEOUT: windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION =
+const SPI_GETSCREENSAVERTIMEOUT:
+    windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION =
     windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION(14);
 #[cfg(windows)]
-const SPI_SETSCREENSAVERTIMEOUT: windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION =
+const SPI_SETSCREENSAVERTIMEOUT:
+    windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION =
     windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_ACTION(15);
 
 /// 屏保等待超时的「禁用」档：`ScreenSaverIsActive=0` 时 Win32 已忽略该键，
@@ -154,7 +156,7 @@ impl ScreenSaverOff {
                 .name("screensaver-off".into())
                 .spawn(move || {
                     use windows::Win32::UI::WindowsAndMessaging::{
-                        SPI_GETSCREENSAVEACTIVE, SPI_SETSCREENSAVEACTIVE, SystemParametersInfoW,
+                        SystemParametersInfoW, SPI_GETSCREENSAVEACTIVE, SPI_SETSCREENSAVEACTIVE,
                         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
                     };
                     let fwinini = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
@@ -233,7 +235,10 @@ impl ScreenSaverOff {
                     }
                 });
             match handle {
-                Ok(h) => Self { stop, handle: Some(h) },
+                Ok(h) => Self {
+                    stop,
+                    handle: Some(h),
+                },
                 Err(e) => {
                     tracing::warn!("屏保抑制线程启动失败: {e}");
                     Self { stop, handle: None }
@@ -270,6 +275,201 @@ impl Drop for ScreenSaverOff {
     }
 }
 
+/// 熄屏守卫（v0.14.0 R1「服务端关屏」）：会话期间关闭物理屏幕，
+/// 停止时（Drop）恢复。
+///
+/// ## 为什么需要门槛
+///
+/// 熄屏与「屏幕常亮」（[`DisplayAwake`] 的 `ES_DISPLAY_REQUIRED`）是
+/// **直接冲突**的两个意图：前者要关，后者要开，同时启用会持续打架
+/// （电源申请会立刻把刚熄的屏唤醒，表现为闪烁/无效）。
+///
+/// 更严重的是**熄屏可能杀掉推流本身**：若采集源是物理显示器，
+/// 关掉它连画面都没了。因此只在采集源是虚拟显示器（VDD）时才允许，
+/// 见 `runtime` 的门槛判定 `blank_screen_allowed`。
+///
+/// ## Win32 语义
+///
+/// `SendMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, wParam)`：
+/// - `wParam = 2` → 关闭显示器
+/// - `wParam = -1` → 开启显示器
+///
+/// 注意这是「广播给所有顶层窗口」的电源消息，**不是**改变系统电源策略；
+/// 用户动一下键鼠即亮屏，所以只用于「无人值守等连接」阶段，
+/// 不声称能阻止他人唤醒。
+pub struct MonitorOff {
+    #[cfg(windows)]
+    handle: Option<std::thread::JoinHandle<()>>,
+    /// 电源消息发送器（start_with 注入；生产用真广播，测试用 no-op）。
+    #[cfg(windows)]
+    sender: Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>,
+}
+
+impl MonitorOff {
+    /// 立即熄屏（幂等；重复调用只会多发一次关闭消息）。
+    pub fn start() -> Self {
+        #[cfg(windows)]
+        {
+            Self::start_with(|off| unsafe { set_monitor_power(off) })
+        }
+        #[cfg(not(windows))]
+        {
+            Self {}
+        }
+    }
+
+    /// 注入式启动：`send(false)` 熄屏、`send(true)` 亮屏。
+    ///
+    /// 为什么留接缝：广播是**有真实副作用**的动作（真的会关用户屏幕）。
+    /// 旧测试的注释声称「测试里不真的做」，实际却做了——每次全量跑测试
+    /// 都可能把用户屏幕关一下。注入 no-op 后生命周期照样可测、副作用归零。
+    #[cfg(windows)]
+    fn start_with<F>(send: F) -> Self
+    where
+        F: Fn(bool) + Send + Sync + 'static,
+    {
+        // Arc 共享一份发送器：线程发关屏、stop 发亮屏，谁也不 move 谁。
+        let shared: std::sync::Arc<dyn Fn(bool) + Send + Sync> = std::sync::Arc::new(send);
+        let for_thread = std::sync::Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("monitor-off".into())
+            .spawn(move || for_thread(false));
+        match handle {
+            Ok(h) => Self {
+                handle: Some(h),
+                sender: Some(std::sync::Arc::clone(&shared)),
+            },
+            Err(e) => {
+                tracing::warn!("熄屏线程启动失败（不关屏，继续推流）: {e}");
+                (shared)(false);
+                Self {
+                    handle: None,
+                    sender: Some(std::sync::Arc::clone(&shared)),
+                }
+            }
+        }
+    }
+
+    /// 恢复亮屏并回收线程（幂等；Drop 兜底调用）。
+    pub fn stop(&mut self) {
+        #[cfg(windows)]
+        {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+            if let Some(send) = self.sender.take() {
+                send(true);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            // 空：非 Windows 无资源。
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MonitorOff {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 测试专用：不发任何电源广播的构造器（见 start_with 的接缝说明）。
+#[cfg(all(test, windows))]
+impl MonitorOff {
+    pub fn start_with_noop() -> Self {
+        Self::start_with(|_| {})
+    }
+}
+/// 发送显示器电源广播消息。`off = true` 关闭，`false` 开启。
+///
+/// # 为什么用 SendMessageTimeoutW 而不是 SendMessageW
+///
+/// `HWND_BROADCAST` 会等**所有**顶层窗口处理完消息。任何一个失速
+/// （不泵消息的）窗口都会让调用无限阻塞——实测它把全量测试卡死 4 分钟以上，
+/// 生产里则表现为「点关屏按钮后界面假死」。`SMTO_ABORTIFHUNG` 对失速窗口
+/// 直接放弃，2 秒超时保证调用必然返回。
+#[cfg(windows)]
+unsafe fn set_monitor_power(off: bool) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SYSCOMMAND,
+    };
+
+    // wParam: 2 = 关屏；-1 = 开屏（Win32 语义，勿改）。
+    let power: isize = if off { 2 } else { -1 };
+    unsafe {
+        let result = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SYSCOMMAND,
+            WPARAM(power as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2_000,
+            None,
+        );
+        // 0 = 超时/有失速窗口被跳过：熄屏动作可能未送达全部窗口。
+        // 只记日志不重试——重试会在失速期间持续骚扰系统。
+        if result.0 == 0 {
+            tracing::warn!("显示器电源广播超时（存在失速窗口），动作可能未送达全部窗口");
+        }
+    }
+}
+
+/// 熄屏门槛裁定（纯函数，可单测）。
+///
+/// # 为什么需要这个函数
+///
+/// 「服务端关屏」不是无条件可用的，两个硬前提：
+///
+/// 1. **采集源必须是虚拟显示器**——若推的是物理屏，关掉它连画面都没了，
+///    等于用户自己把串流打死。
+/// 2. **不能与「保持屏幕常亮」同时生效**——`ES_DISPLAY_REQUIRED` 会把
+///    刚熄的屏立刻唤醒，两个意图持续打架。
+///
+/// 二者都不满足时返回带原因的 `false`，由调用方记日志告知用户，
+/// **不静默关屏**（静默失败会让用户以为省电/防窥生效了）。
+pub fn blank_screen_allowed(
+    vdd_capture_active: bool,
+    keep_display_awake: bool,
+) -> BlankScreenVerdict {
+    if !vdd_capture_active {
+        return BlankScreenVerdict::Rejected(
+            "采集源是物理显示器，关屏会导致画面中断。请先将采集切到虚拟显示器（VDD）".into(),
+        );
+    }
+    if keep_display_awake {
+        return BlankScreenVerdict::Rejected(
+            "已开启「保持屏幕常亮」，与关屏冲突。请先关闭该项".into(),
+        );
+    }
+    BlankScreenVerdict::Allowed
+}
+
+/// 熄屏门槛结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlankScreenVerdict {
+    /// 允许关屏。
+    Allowed,
+    /// 不允许，附带人话原因（UI 可直接展示）。
+    Rejected(String),
+}
+
+impl BlankScreenVerdict {
+    /// 是否允许。
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, BlankScreenVerdict::Allowed)
+    }
+    /// 拒绝原因（允许时空串）。
+    pub fn reason(&self) -> &str {
+        match self {
+            BlankScreenVerdict::Allowed => "",
+            BlankScreenVerdict::Rejected(r) => r,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,7 +480,7 @@ mod tests {
         let mut guard = DisplayAwake::start();
         guard.stop();
         guard.stop(); // 第二次 stop：handle 已 take，no-op
-        // 再次 start + 直接 Drop（走 drop 兜底路径）。
+                      // 再次 start + 直接 Drop（走 drop 兜底路径）。
         let _guard = DisplayAwake::start();
     }
 
@@ -292,7 +492,7 @@ mod tests {
         let mut guard = ScreenSaverOff::start();
         guard.stop();
         guard.stop(); // 第二次 stop：handle 已 take，no-op
-        // 再次 start + 直接 Drop（走 drop 兜底路径，退出恢复不 panic）。
+                      // 再次 start + 直接 Drop（走 drop 兜底路径，退出恢复不 panic）。
         let _guard = ScreenSaverOff::start();
     }
 
@@ -305,5 +505,44 @@ mod tests {
         awake.stop();
         let mut saver = ScreenSaverOff::start();
         saver.stop();
+    }
+
+    #[test]
+    fn blank_screen_requires_vdd_capture() {
+        // 采集源是物理屏时关屏会杀掉推流——必须拒绝。
+        let v = super::blank_screen_allowed(false, false);
+        assert!(!v.is_allowed(), "物理屏采集不得关屏");
+        assert!(
+            v.reason().contains("采集源是物理显示器"),
+            "原因要说清: {}",
+            v.reason()
+        );
+    }
+
+    #[test]
+    fn blank_screen_conflicts_with_keep_awake() {
+        // ES_DISPLAY_REQUIRED 会立即唤醒刚熄的屏，两个意图持续打架。
+        let v = super::blank_screen_allowed(true, true);
+        assert!(!v.is_allowed(), "与保持常亮冲突");
+        assert!(v.reason().contains("保持屏幕常亮"));
+    }
+
+    #[test]
+    fn blank_screen_allowed_only_when_both_conditions_met() {
+        // 两个前提都满足才允许。
+        let v = super::blank_screen_allowed(true, false);
+        assert!(v.is_allowed());
+        assert_eq!(v.reason(), "");
+    }
+
+    #[test]
+    fn monitor_off_start_stop_is_safe() {
+        // 只验证生命周期（构造/回收/幂等），**不真发广播**：
+        // 真熄屏会关掉用户屏幕——旧版注释声称不真的做，实际却调了 start()
+        // 真发广播（虚假注释，v0.42.0 修正）。注入 no-op 发送器后，
+        // 生命周期路径与生产完全一致，副作用归零。
+        let mut g = super::MonitorOff::start_with_noop();
+        g.stop();
+        g.stop(); // 幂等
     }
 }

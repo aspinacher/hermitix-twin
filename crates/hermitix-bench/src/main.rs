@@ -6,11 +6,11 @@
 //! 运行：`cargo run -p hermitix-bench`
 
 use hermitix_audio::{convert::CaptureConverter, AudioJitterBuffer};
-use hermitix_capture::Capturer;
 #[cfg(windows)]
 use hermitix_capture::dxgi::DxgiCapturer;
 #[cfg(windows)]
 use hermitix_capture::gpu::GpuConverter;
+use hermitix_capture::Capturer;
 use hermitix_core::tag_payload;
 use hermitix_media::auto_encoder;
 #[cfg(windows)]
@@ -41,7 +41,11 @@ struct Metric {
 
 impl Metric {
     fn new(name: &'static str, unit: &'static str) -> Self {
-        Self { name, unit, samples: Vec::with_capacity(SAMPLES) }
+        Self {
+            name,
+            unit,
+            samples: Vec::with_capacity(SAMPLES),
+        }
     }
 
     fn record(&mut self, ms: f64) {
@@ -189,6 +193,7 @@ fn main() {
             peer_pubkey: [0u8; 32],
             protocol_version: hermitix_core::PROTOCOL_VERSION,
             peer_caps: 0,
+            cipher: hermitix_crypto::CipherKind::Aes256Gcm,
         };
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -241,6 +246,7 @@ fn main() {
             peer_pubkey: [0u8; 32],
             protocol_version: hermitix_core::PROTOCOL_VERSION,
             peer_caps: 0,
+            cipher: hermitix_crypto::CipherKind::Aes256Gcm,
         };
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -296,7 +302,11 @@ fn main() {
             .unwrap();
         m.record(t.elapsed().as_secs_f64() * 1000.0);
         let host_ctx = host.join().unwrap().unwrap();
-        assert_eq!(ctx.av_key(), host_ctx.av_key(), "握手腕限：两端密钥必须一致");
+        assert_eq!(
+            ctx.av_key(),
+            host_ctx.av_key(),
+            "握手腕限：两端密钥必须一致"
+        );
     }
     m.report();
     metrics.push(m);
@@ -349,7 +359,15 @@ fn main() {
                         "Tier2 NV12 回读"
                     };
                     let (dw, dh) = dx.size();
-                    match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, 1280, 720, false) {
+                    match GpuConverter::new(
+                        dx.d3d_device(),
+                        dx.d3d_context(),
+                        dw,
+                        dh,
+                        1280,
+                        720,
+                        false,
+                    ) {
                         Ok(mut conv) => {
                             let (cw, ch) = conv.size();
                             println!(
@@ -395,8 +413,10 @@ fn main() {
         "metrics": metrics.iter().map(|m| m.to_json()).collect::<Vec<_>>(),
     });
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap() // crates/
-        .parent().unwrap() // workspace root
+        .parent()
+        .unwrap() // crates/
+        .parent()
+        .unwrap() // workspace root
         .join("benches/baseline.json");
     if let Some(dir) = out.parent() {
         let _ = std::fs::create_dir_all(dir);

@@ -56,5 +56,6 @@
   "bootstart.enable": "Enable",
   "bootstart.empty_fields": "Account and boot password are required",
   "bootstart.disable.title": "Disable boot start",
-  "bootstart.disable.message": "Disable unattended boot start? This removes the boot scheduled task and Windows auto-logon (including the stored password)."
+  "bootstart.disable.message": "Disable unattended boot start? This removes the boot scheduled task and Windows auto-logon (including the stored password).",
+  "sec.dual_display": "Dual-End Display"
 }

@@ -146,10 +146,14 @@ fn parse_sps(rbsp: &[u8]) -> Option<(u32, u32)> {
         (0, 0, 0, 0)
     };
     let (sub_w, sub_h) = chroma_subsampling(chroma_format_idc)?;
-    let vis_w = width
-        .checked_sub(left.saturating_mul(sub_w).saturating_add(right.saturating_mul(sub_w)))?;
-    let vis_h = height
-        .checked_sub(top.saturating_mul(sub_h).saturating_add(bottom.saturating_mul(sub_h)))?;
+    let vis_w = width.checked_sub(
+        left.saturating_mul(sub_w)
+            .saturating_add(right.saturating_mul(sub_w)),
+    )?;
+    let vis_h = height.checked_sub(
+        top.saturating_mul(sub_h)
+            .saturating_add(bottom.saturating_mul(sub_h)),
+    )?;
     if vis_w == 0 || vis_h == 0 {
         return None;
     }
@@ -205,7 +209,10 @@ mod tests {
 
     impl BitWriter {
         fn new() -> Self {
-            Self { bytes: Vec::new(), bit: 0 }
+            Self {
+                bytes: Vec::new(),
+                bit: 0,
+            }
         }
 
         fn u(&mut self, n: usize, v: u32) {
@@ -249,7 +256,7 @@ mod tests {
         w.u(4, 0); // sps_video_parameter_set_id
         w.u(3, 0); // sps_max_sub_layers_minus1 = 0（单层）
         w.u(1, 1); // sps_temporal_id_nesting_flag
-        // profile_tier_level(1, 0)：
+                   // profile_tier_level(1, 0)：
         w.u(2, 0); // general_profile_space
         w.u(1, 0); // general_tier_flag
         w.u(5, 1); // general_profile_idc = 1（Main）
@@ -323,6 +330,9 @@ mod tests {
     fn strip_emulation_prevention_bytes() {
         // 00 00 03 00 序列：03 是仿真预防字节应被剥掉。
         let data = vec![0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x03, 0x01];
-        assert_eq!(strip_emulation_prevention(&data), vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        assert_eq!(
+            strip_emulation_prevention(&data),
+            vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+        );
     }
 }

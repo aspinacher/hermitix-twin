@@ -17,14 +17,14 @@
 //! 注意：运行时会占用 127.0.0.1:48010（生产入口端口），请先关闭 hermitix-twin（桌面应用）。
 
 use hermitix_capture::Capturer;
-use hermitix_core::{tag_payload, unpack_payload, InputEvent, MediaKind};
 use hermitix_core::consts::DEFAULT_PORT;
 use hermitix_core::VideoDecoderChoice;
+use hermitix_core::{tag_payload, unpack_payload, InputEvent, MediaKind};
 use hermitix_media::{auto_encoder, encoder_capabilities, select_decoder, VideoDecoder};
 use hermitix_session::{HandshakeInitiator, HandshakeResponder};
 use hermitix_transport::secure::{
-    stream_kind, SecureFrameReceiver, SecureFrameSender, SecureInputReceiver,
-    SecureInputSender, StreamKind,
+    stream_kind, SecureFrameReceiver, SecureFrameSender, SecureInputReceiver, SecureInputSender,
+    StreamKind,
 };
 use std::collections::HashMap;
 use std::net::UdpSocket;
@@ -61,7 +61,9 @@ struct InputPair {
 
 /// p95（线性插值，小样本足够）。
 fn p95(mut v: Vec<f64>) -> f64 {
-    if v.is_empty() { return f64::NAN; }
+    if v.is_empty() {
+        return f64::NAN;
+    }
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let idx = ((v.len() as f64 - 1.0) * 0.95).round() as usize;
     v[idx.min(v.len() - 1)]
@@ -83,14 +85,19 @@ fn brightness_grid(bgra: &[u8], w: usize, h: usize, gw: usize, gh: usize) -> Vec
         }
     }
     for (g, c) in grid.iter_mut().zip(counts) {
-        if c > 0 { *g /= c as f32; }
+        if c > 0 {
+            *g /= c as f32;
+        }
     }
     grid
 }
 
 fn main() {
     let t_start = Instant::now();
-    println!("== E2E-01 真实可玩闭环（单端口 {}，PIN 门控）==", DEFAULT_PORT);
+    println!(
+        "== E2E-01 真实可玩闭环（单端口 {}，PIN 门控）==",
+        DEFAULT_PORT
+    );
     println!("编码器能力: {}", encoder_capabilities().join(" / "));
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -103,16 +110,23 @@ fn main() {
         .name("e2e-host".into())
         .spawn(move || -> Result<HostReport, String> {
             let sock = Arc::new(
-                UdpSocket::bind(format!("127.0.0.1:{DEFAULT_PORT}"))
-                    .map_err(|e| format!("绑定 {DEFAULT_PORT} 失败（hermitix-twin 是否在运行？）: {e}"))?,
+                UdpSocket::bind(format!("127.0.0.1:{DEFAULT_PORT}")).map_err(|e| {
+                    format!("绑定 {DEFAULT_PORT} 失败（hermitix-twin 是否在运行？）: {e}")
+                })?,
             );
             let responder = HandshakeResponder::with_pin(PIN)
                 .map_err(|e| format!("responder 创建失败: {e}"))?;
-            let (ctx, peer, _client_name) = responder.accept(&sock).map_err(|e| format!("握手 accept 失败: {e}"))?;
+            let (ctx, peer, _client_name) = responder
+                .accept(&sock)
+                .map_err(|e| format!("握手 accept 失败: {e}"))?;
             println!(
                 "[Host] 握手完成: 会话 {:02X}{:02X}{:02X}{:02X} epoch={} 对端={}",
-                ctx.session_id[0], ctx.session_id[1], ctx.session_id[2], ctx.session_id[3],
-                ctx.epoch, peer
+                ctx.session_id[0],
+                ctx.session_id[1],
+                ctx.session_id[2],
+                ctx.session_id[3],
+                ctx.epoch,
+                peer
             );
 
             // 输入回传接收子线程（与视频同一 socket 同一 ctx，单端口四流）。
@@ -141,7 +155,9 @@ fn main() {
                             {
                                 if stop_in.load(Ordering::Relaxed) {
                                     let t = *stopped_at.get_or_insert_with(Instant::now);
-                                    if t.elapsed() > Duration::from_millis(400) { break; }
+                                    if t.elapsed() > Duration::from_millis(400) {
+                                        break;
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -164,14 +180,19 @@ fn main() {
             let mut sent_bytes = 0u64;
             println!(
                 "[Host] 加密捕获开始: 屏幕 {}x{} → {} 宽，编码器 {}",
-                sw, sh, STREAM_WIDTH, encoder.name()
+                sw,
+                sh,
+                STREAM_WIDTH,
+                encoder.name()
             );
             while !stop_host.load(Ordering::Relaxed) && t_start.elapsed() < WALL_LIMIT {
                 let t0 = Instant::now();
                 let (rgba, w, h) = capturer
                     .capture_rgba_scaled(STREAM_WIDTH)
                     .map_err(|e| format!("截屏失败: {e}"))?;
-                let (kind, media) = encoder.encode(&rgba, w, h).map_err(|e| format!("编码失败: {e}"))?;
+                let (kind, media) = encoder
+                    .encode(&rgba, w, h)
+                    .map_err(|e| format!("编码失败: {e}"))?;
                 if !media.is_empty() {
                     let payload = tag_payload(kind, &media);
                     let (fid, chunks) = sender
@@ -183,7 +204,9 @@ fn main() {
                     let _ = sent_tx.send((fid, Instant::now()));
                 }
                 let used = t0.elapsed();
-                if used < interval { thread::sleep(interval - used); }
+                if used < interval {
+                    thread::sleep(interval - used);
+                }
             }
             let _ = input_thread.join();
             Ok(HostReport {
@@ -229,7 +252,9 @@ fn main() {
     while t_start.elapsed() < WALL_LIMIT {
         if decoded >= DECODE_TARGET {
             let d = *drain_until.get_or_insert_with(|| Instant::now() + Duration::from_millis(400));
-            if Instant::now() >= d { break; }
+            if Instant::now() >= d {
+                break;
+            }
         }
         let (n, _) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
@@ -259,7 +284,11 @@ fn main() {
             if kind_seen != Some(kind) {
                 dec = Some(select_decoder(VideoDecoderChoice::Auto, kind));
                 kind_seen = Some(kind);
-                println!("[Client] 载荷类型 {:?} → 解码器 {}", kind, dec.as_ref().unwrap().name());
+                println!(
+                    "[Client] 载荷类型 {:?} → 解码器 {}",
+                    kind,
+                    dec.as_ref().unwrap().name()
+                );
             }
             if let Some(d) = dec.as_mut() {
                 if let Ok(Some((w, h, bgra))) = d.decode(data) {
@@ -271,7 +300,10 @@ fn main() {
                         let mut i = 0usize;
                         while i < bgra.len() {
                             let v = bgra[i] as usize;
-                            if !seen[v] { seen[v] = true; count += 1; }
+                            if !seen[v] {
+                                seen[v] = true;
+                                count += 1;
+                            }
                             i += 331; // 互质大步长，避免行结构偏差
                         }
                         count
@@ -294,12 +326,27 @@ fn main() {
     let events: Vec<InputEvent> = vec![
         InputEvent::MouseMove { nx: 0.10, ny: 0.20 },
         InputEvent::MouseMove { nx: 0.55, ny: 0.60 },
-        InputEvent::MouseButton { button: 0, down: true },
-        InputEvent::MouseButton { button: 0, down: false },
+        InputEvent::MouseButton {
+            button: 0,
+            down: true,
+        },
+        InputEvent::MouseButton {
+            button: 0,
+            down: false,
+        },
         InputEvent::Scroll { dx: 0, dy: -3 },
-        InputEvent::Key { key: "F5".into(), down: true },
-        InputEvent::Key { key: "F5".into(), down: false },
-        InputEvent::MouseButton { button: 2, down: true },
+        InputEvent::Key {
+            key: "F5".into(),
+            down: true,
+        },
+        InputEvent::Key {
+            key: "F5".into(),
+            down: false,
+        },
+        InputEvent::MouseButton {
+            button: 2,
+            down: true,
+        },
     ];
     let mut send_log: Vec<(InputEvent, Instant)> = Vec::new();
     for ev in &events {
@@ -319,7 +366,10 @@ fn main() {
         }
     }
     stop.store(true, Ordering::Relaxed); // 通知 Host 两线程退出
-    let host_report = host.join().expect("host 线程 panic").expect("host 线程返回错误");
+    let host_report = host
+        .join()
+        .expect("host 线程 panic")
+        .expect("host 线程返回错误");
 
     // ---------------------------------------------------------------- 判定与报告
     let sent_log: Vec<(u64, Instant)> = sent_rx.try_iter().collect();
@@ -328,7 +378,11 @@ fn main() {
     let dec_map: HashMap<u64, Instant> = dec_log.iter().cloned().collect();
     let mut video_lat: Vec<f64> = sent_map
         .iter()
-        .filter_map(|(fid, t0)| dec_map.get(fid).map(|t1| t1.duration_since(*t0).as_secs_f64() * 1000.0))
+        .filter_map(|(fid, t0)| {
+            dec_map
+                .get(fid)
+                .map(|t1| t1.duration_since(*t0).as_secs_f64() * 1000.0)
+        })
         .collect();
     video_lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
@@ -344,14 +398,25 @@ fn main() {
         .count();
     println!(
         "视频: 读窗内发送 {} 帧（全程 {} 帧）/ {} 分片 / {} B（{}），解码 {} 帧",
-        sent_during_recv, host_report.sent_frames, host_report.sent_packets,
-        host_report.sent_bytes, host_report.encoder, decoded
+        sent_during_recv,
+        host_report.sent_frames,
+        host_report.sent_packets,
+        host_report.sent_bytes,
+        host_report.encoder,
+        decoded
     );
     if let Some((w, h, bgra)) = &last_bgra {
         let size_ok = (*w as usize * *h as usize * 4) == bgra.len();
-        println!("末帧尺寸: {w}x{h}，缓冲 {} B（w*h*4 校验 {}）", bgra.len(), if size_ok { "OK" } else { "FAIL" });
+        println!(
+            "末帧尺寸: {w}x{h}，缓冲 {} B（w*h*4 校验 {}）",
+            bgra.len(),
+            if size_ok { "OK" } else { "FAIL" }
+        );
     }
-    println!("画面内容采样去重值: 最小 {}（≥8 判为真实内容）", min_distinct);
+    println!(
+        "画面内容采样去重值: 最小 {}（≥8 判为真实内容）",
+        min_distinct
+    );
 
     // 内容一致性：末帧解码图 vs Client 同步截屏亮度网格。
     let mut grid_diff = f64::NAN;
@@ -367,7 +432,10 @@ fn main() {
                     .sum::<f32>()
                     / g_dec.len() as f32;
                 grid_diff = diff as f64;
-                println!("内容一致性: 解码末帧 vs 同步截屏 亮度网格均值差 {:.2}（<30 判为同源）", grid_diff);
+                println!(
+                    "内容一致性: 解码末帧 vs 同步截屏 亮度网格均值差 {:.2}（<30 判为同源）",
+                    grid_diff
+                );
             }
         }
     }
@@ -385,13 +453,26 @@ fn main() {
     let mut pairs: Vec<InputPair> = Vec::new();
     let mut used = vec![false; recv_log.len()];
     for (ev, t0) in &send_log {
-        if let Some(j) = recv_log.iter().enumerate().position(|(j, (rev, _))| !used[j] && rev == ev) {
+        if let Some(j) = recv_log
+            .iter()
+            .enumerate()
+            .position(|(j, (rev, _))| !used[j] && rev == ev)
+        {
             used[j] = true;
             let (_, t1) = &recv_log[j];
-            pairs.push(InputPair { event: ev.clone(), sent_at: *t0, recv_at: *t1 });
+            pairs.push(InputPair {
+                event: ev.clone(),
+                sent_at: *t0,
+                recv_at: *t1,
+            });
         }
     }
-    println!("输入回传: 发送 {} / 收到 {} / 配对 {}", events.len(), recv_log.len(), pairs.len());
+    println!(
+        "输入回传: 发送 {} / 收到 {} / 配对 {}",
+        events.len(),
+        recv_log.len(),
+        pairs.len()
+    );
     for p in &pairs {
         println!(
             "  {:?} → {:.1}ms",
@@ -402,7 +483,10 @@ fn main() {
     let input_mean = if pairs.is_empty() {
         f64::NAN
     } else {
-        pairs.iter().map(|p| p.recv_at.duration_since(p.sent_at).as_secs_f64() * 1000.0).sum::<f64>()
+        pairs
+            .iter()
+            .map(|p| p.recv_at.duration_since(p.sent_at).as_secs_f64() * 1000.0)
+            .sum::<f64>()
             / pairs.len() as f64
     };
     println!("输入回传平均延迟: {:.1}ms", input_mean);
@@ -438,7 +522,10 @@ fn main() {
         failures.push(format!("输入回传延迟过高: {input_mean:.0}ms > 250ms"));
     }
     if failures.is_empty() {
-        println!("E2E-01 闭环验证通过 ✓（总用时 {:.1}s）", t_start.elapsed().as_secs_f64());
+        println!(
+            "E2E-01 闭环验证通过 ✓（总用时 {:.1}s）",
+            t_start.elapsed().as_secs_f64()
+        );
     } else {
         for f in &failures {
             println!("FAIL: {f}");

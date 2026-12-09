@@ -114,7 +114,10 @@ unsafe fn nv12_bgra_row_sse2(y_row: &[u8], uv_row: &[u8], out_row: &mut [u8]) ->
     while col + 4 <= w {
         // Y → C = max(Y-16, 0)：u16 饱和减。
         let y4 = _mm_cvtsi32_si128(i32::from_le_bytes([
-            y_row[col], y_row[col + 1], y_row[col + 2], y_row[col + 3],
+            y_row[col],
+            y_row[col + 1],
+            y_row[col + 2],
+            y_row[col + 3],
         ]));
         let y16 = _mm_unpacklo_epi8(y4, zeros); // i16×4
         let c_vec = _mm_subs_epu16(y16, c_16); // i16×4，每像素 C
@@ -127,8 +130,8 @@ unsafe fn nv12_bgra_row_sse2(y_row: &[u8], uv_row: &[u8], out_row: &mut [u8]) ->
             uv_row[col / 2 * 2 + 3],
         ]));
         let uv16 = _mm_unpacklo_epi8(uv4, zeros); // [u0,v0,u1,v1]
-        // 立即数直接给字面量（_MM_SHUFFLE 在 stable stdarch 不可用）：
-        // U lane 序 (0,0,2,2) = 0xA0；V lane 序 (1,1,3,3) = 0xF5。
+                                                  // 立即数直接给字面量（_MM_SHUFFLE 在 stable stdarch 不可用）：
+                                                  // U lane 序 (0,0,2,2) = 0xA0；V lane 序 (1,1,3,3) = 0xF5。
         let u_rep = _mm_shufflelo_epi16(uv16, 0xA0);
         let v_rep = _mm_shufflelo_epi16(uv16, 0xF5);
         // V/U 为 (byte - 128)：直接对 i16 广播向量减 128。
@@ -146,7 +149,10 @@ unsafe fn nv12_bgra_row_sse2(y_row: &[u8], uv_row: &[u8], out_row: &mut [u8]) ->
         );
         let r = _mm_srai_epi32(r, 8);
         // G = (298C - 208V - 100U + 128) >> 8
-        let g1 = _mm_madd_epi16(cv, _mm_setr_epi16(298, -208, 298, -208, 298, -208, 298, -208));
+        let g1 = _mm_madd_epi16(
+            cv,
+            _mm_setr_epi16(298, -208, 298, -208, 298, -208, 298, -208),
+        );
         let g2 = _mm_madd_epi16(cu, _mm_setr_epi16(0, -100, 0, -100, 0, -100, 0, -100));
         let g = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(g1, g2), c_128), 8);
         // B = (298C + 516U + 128) >> 8
@@ -188,8 +194,7 @@ mod tests {
     fn rgba_nv12_bgra_roundtrip() {
         // 2x2 纯红、绿、蓝、灰四像素。
         let rgba: Vec<u8> = vec![
-            255, 0, 0, 255,   0, 255, 0, 255,
-            0, 0, 255, 255,   128, 128, 128, 255,
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 128, 128, 255,
         ];
         let (y, uv, stride) = rgba_to_nv12(&rgba, 2, 2);
         assert_eq!(stride, 2);
@@ -251,13 +256,27 @@ mod tests {
             s ^= s << 17;
             s
         };
-        for (w, h) in [(2u32, 2u32), (7, 5), (16, 16), (33, 17), (64, 65), (1, 1), (5, 3)] {
+        for (w, h) in [
+            (2u32, 2u32),
+            (7, 5),
+            (16, 16),
+            (33, 17),
+            (64, 65),
+            (1, 1),
+            (5, 3),
+        ] {
             let n = (w * h * 4) as usize;
             let mut rgba = vec![0u8; n];
             for px in rgba.iter_mut() {
                 // 混合随机与边界值（0/255 各半概率）。
                 let v = next();
-                *px = if v & 1 == 0 { 0 } else if v & 2 == 0 { 255 } else { (v >> 8) as u8 };
+                *px = if v & 1 == 0 {
+                    0
+                } else if v & 2 == 0 {
+                    255
+                } else {
+                    (v >> 8) as u8
+                };
             }
             let (y, uv, stride) = rgba_to_nv12(&rgba, w, h);
             assert_eq!(stride, w as usize);
@@ -274,7 +293,11 @@ mod tests {
                     let g = rgba[i + 1] as i32;
                     let b = rgba[i + 2] as i32;
                     let yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                    assert_eq!(y[row * rw + col], yv.clamp(16, 235) as u8, "Y@({row},{col})");
+                    assert_eq!(
+                        y[row * rw + col],
+                        yv.clamp(16, 235) as u8,
+                        "Y@({row},{col})"
+                    );
                     if row % 2 == 0 && col % 2 == 0 {
                         let uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                         let vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;

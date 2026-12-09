@@ -3,8 +3,8 @@
 //! （通常含硬件加速）则优先硬件编码，否则回退 JPEG 软编。
 
 use hermitix_core::{HermitixError, MediaKind, Result, VideoEncoderChoice};
-use image::RgbaImage;
 use image::codecs::jpeg::JpegEncoder as ImageJpegEncoder;
+use image::RgbaImage;
 
 /// 视频编码器。
 pub trait VideoEncoder {
@@ -137,14 +137,18 @@ mod tests {
         // R4：JpegSw 档恒为 JPEG 软编（不探测 MF），quality 透传。
         let enc = select_encoder(VideoEncoderChoice::JpegSw, 42, 60, 8000)
             .expect("JpegSw 档不依赖平台能力，不应失败");
-        assert!(enc.name().contains("42"), "quality 应透传到编码器名: {}", enc.name());
+        assert!(
+            enc.name().contains("42"),
+            "quality 应透传到编码器名: {}",
+            enc.name()
+        );
     }
 
     #[test]
     fn select_encoder_auto_never_fails() {
         // R4：Auto 档保留探测-回退链——MF 不可用即回落 JPEG，恒 Ok。
-        let enc = select_encoder(VideoEncoderChoice::Auto, 80, 30, 0)
-            .expect("Auto 档恒可产出编码器");
+        let enc =
+            select_encoder(VideoEncoderChoice::Auto, 80, 30, 0).expect("Auto 档恒可产出编码器");
         let name = enc.name();
         assert!(
             name.contains("JPEG") || name.contains("H.264"),

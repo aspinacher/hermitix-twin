@@ -39,8 +39,12 @@ fn main() {
     for a in &adapters {
         println!(
             "ADAPTER #{} {:?} vram={} out={} primary={} virtual={}",
-            a.index, a.name, a.dedicated_video_memory, a.has_desktop_output,
-            a.owns_primary_output, a.is_virtual_suspect
+            a.index,
+            a.name,
+            a.dedicated_video_memory,
+            a.has_desktop_output,
+            a.owns_primary_output,
+            a.is_virtual_suspect
         );
     }
     for a in &adapters {
@@ -105,13 +109,15 @@ fn main() {
             let (dw, dh) = cap.size();
             let tw = 1280u32;
             let th = dh * tw / dw;
-            let mut conv = match GpuConverter::new(cap.d3d_device(), cap.d3d_context(), dw, dh, tw, th, false) {
-                Ok(c) => c,
-                Err(e) => {
-                    println!("TIER2: GpuConverter 创建失败: {e}");
-                    return;
-                }
-            };
+            let mut conv =
+                match GpuConverter::new(cap.d3d_device(), cap.d3d_context(), dw, dh, tw, th, false)
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        println!("TIER2: GpuConverter 创建失败: {e}");
+                        return;
+                    }
+                };
             let mut line_src = Vec::new();
             let mut line_t2 = Vec::new();
             let mut means = Vec::new();
@@ -177,7 +183,11 @@ fn main() {
             if !means.is_empty() {
                 println!(
                     "TIER2 BGRA 均值: {}",
-                    means.iter().map(|m| format!("{m:.1}")).collect::<Vec<_>>().join(" ")
+                    means
+                        .iter()
+                        .map(|m| format!("{m:.1}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 );
             }
         }

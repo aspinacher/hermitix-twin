@@ -18,6 +18,18 @@ use hermitix_core::{HostCommand, HostCommandOutcome, HostCommandReport};
 /// 重启一旦发出，进程随之退出，再不会有发送机会。
 pub fn execute(cmd: HostCommand) -> HostCommandReport {
     match cmd {
+        // v0.14.0（R1）：切采集屏不是系统动作，而是改会话采集配置——
+        // 由 runtime 的指令循环直接处理（会话内重配）。走到这里说明
+        // 调用方把非系统类指令误投入本模块，返回 Unsupported 而非崩掉。
+        HostCommand::SetCaptureMonitor { .. } => HostCommandReport::new(
+            HostCommandOutcome::Unsupported,
+            "切换采集显示器由会话层处理，不经过系统指令通道",
+        ),
+        // 协议 §10：REKEY 由控制通道处理（不在系统动作集合里 ✓）。
+        HostCommand::Rekey { .. } => HostCommandReport::new(
+            HostCommandOutcome::Unsupported,
+            "密钥轮换请求需由会话控制流程处理，尚未在本动作通道执行",
+        ),
         HostCommand::Reboot => {
             if reboot_machine() {
                 HostCommandReport::new(HostCommandOutcome::Accepted, "被控端正在重启")
@@ -37,7 +49,7 @@ pub fn execute(cmd: HostCommand) -> HostCommandReport {
 #[cfg(windows)]
 fn reboot_machine() -> bool {
     use windows::Win32::System::Shutdown::{
-        EWX_FORCE, EWX_REBOOT, ExitWindowsEx, SHTDN_REASON_MAJOR_OTHER,
+        ExitWindowsEx, EWX_FORCE, EWX_REBOOT, SHTDN_REASON_MAJOR_OTHER,
     };
     // EWX_FORCE 通常足够；无权限/被策略限制时返回 Err，走 shutdown.exe 回落。
     let ok = unsafe { ExitWindowsEx(EWX_REBOOT | EWX_FORCE, SHTDN_REASON_MAJOR_OTHER) };

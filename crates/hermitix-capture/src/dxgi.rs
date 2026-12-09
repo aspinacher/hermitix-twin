@@ -17,23 +17,23 @@
 
 use hermitix_core::{HermitixError, Result};
 use windows::{
+    core::Interface,
     Win32::Foundation::HMODULE,
     Win32::Graphics::Direct3D11::{
-        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-        ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     },
     Win32::Graphics::Dxgi::Common::{
         DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
         DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_SAMPLE_DESC,
     },
     Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST,
-        DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
-        IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutput6,
-        IDXGIOutputDuplication, IDXGIResource,
+        CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
+        IDXGIOutput5, IDXGIOutput6, IDXGIOutputDuplication, IDXGIResource,
+        DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_FOUND,
+        DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
     },
-    core::Interface,
 };
 
 /// D3D11 SDK 版本（windows 0.58 未导出该常量）。
@@ -83,7 +83,7 @@ pub fn looks_like_virtual_display_driver(name: &str) -> bool {
         "hyperspace",
         "usbmmidd",
         "remote display",
-        "tdd", // ToDesk
+        "tdd",       // ToDesk
         "sldisplay", // Sunlogin/Herol
         "mttvdd",
     ];
@@ -176,8 +176,8 @@ pub fn gpu_adapter_plan(adapters: &[GpuAdapterInfo], requested: u32) -> GpuAdapt
     let mut switched_from = None;
     let mut switch_reason = None;
     let requested_info = adapters.iter().find(|a| a.index == requested);
-    let requested_trusted = requested_info
-        .is_some_and(|a| a.has_desktop_output && !a.is_virtual_suspect);
+    let requested_trusted =
+        requested_info.is_some_and(|a| a.has_desktop_output && !a.is_virtual_suspect);
     let best = adapters
         .iter()
         .find(|a| a.has_desktop_output && !a.is_virtual_suspect && a.owns_primary_output)
@@ -205,8 +205,10 @@ pub fn gpu_adapter_plan(adapters: &[GpuAdapterInfo], requested: u32) -> GpuAdapt
     } else if requested_info.is_some() {
         // 没有任何可信适配器：保持用户所选，照常失败由上层回退。
         candidates.push(requested);
-    } else if let Some(first_with_output) =
-        adapters.iter().find(|a| a.has_desktop_output).map(|a| a.index)
+    } else if let Some(first_with_output) = adapters
+        .iter()
+        .find(|a| a.has_desktop_output)
+        .map(|a| a.index)
     {
         // 仅有虚拟嫌疑适配器有输出：仍把它交给上层硬失败改试链，明确播报。
         candidates.push(first_with_output);
@@ -431,13 +433,11 @@ impl DxgiCapturer {
                     "获取适配器 {adapter_index} 的 D3D11 上下文失败: {e}"
                 ))
             })?;
-            let output: IDXGIOutput = adapter
-                .EnumOutputs(output_index)
-                .map_err(|e| {
-                    HermitixError::Capture(format!(
-                        "枚举适配器 {adapter_index} 的输出 {output_index} 失败: {e}"
-                    ))
-                })?;
+            let output: IDXGIOutput = adapter.EnumOutputs(output_index).map_err(|e| {
+                HermitixError::Capture(format!(
+                    "枚举适配器 {adapter_index} 的输出 {output_index} 失败: {e}"
+                ))
+            })?;
             let output1: IDXGIOutput1 = output.cast().map_err(|e| {
                 HermitixError::Capture(format!(
                     "转换适配器 {adapter_index} 输出 {output_index} 的 IDXGIOutput1 失败: {e}"
@@ -456,16 +456,12 @@ impl DxgiCapturer {
             let duplication: IDXGIOutputDuplication = if hdr {
                 match output.cast::<IDXGIOutput5>() {
                     Ok(output5) => {
-                        let formats = [
-                            DXGI_FORMAT_R10G10B10A2_UNORM,
-                            DXGI_FORMAT_B8G8R8A8_UNORM,
-                        ];
-                        let device_raw: windows::core::IUnknown =
-                            device.cast().map_err(|e| {
-                                HermitixError::Capture(format!(
-                                    "转换适配器 {adapter_index} 的 D3D11 设备为 IUnknown 失败: {e}"
-                                ))
-                            })?;
+                        let formats = [DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM];
+                        let device_raw: windows::core::IUnknown = device.cast().map_err(|e| {
+                            HermitixError::Capture(format!(
+                                "转换适配器 {adapter_index} 的 D3D11 设备为 IUnknown 失败: {e}"
+                            ))
+                        })?;
                         match output5.DuplicateOutput1(Some(&device_raw), 0, &formats) {
                             Ok(d) => d,
                             Err(e) => {
@@ -740,146 +736,6 @@ unsafe fn make_staging(
     tex.ok_or_else(|| HermitixError::Capture("staging 纹理为空".into()))
 }
 
+// 测试按规则 22（单代码文件 ≤800 行）拆到子目录模块。
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn adapter(index: u32, has_output: bool, primary: bool) -> GpuAdapterInfo {
-        adapter_with_name(index, &format!("GPU-{index}"), has_output, primary)
-    }
-
-    fn adapter_with_name(
-        index: u32,
-        name: &str,
-        has_output: bool,
-        primary: bool,
-    ) -> GpuAdapterInfo {
-        GpuAdapterInfo {
-            index,
-            name: name.to_string(),
-            dedicated_video_memory: 4 << 30,
-            has_desktop_output: has_output,
-            owns_primary_output: primary,
-            is_virtual_suspect: looks_like_virtual_display_driver(name),
-        }
-    }
-
-    #[test]
-    fn requested_adapter_with_desktop_output_stays_first() {
-        let list = vec![adapter(0, true, true), adapter(1, true, false)];
-        let plan = gpu_adapter_plan(&list, 1);
-        assert_eq!(plan.candidates[0], 1);
-        assert_eq!(plan.switched_from, None);
-        assert_eq!(plan.switch_reason, None);
-        // 候选集覆盖其余适配器：首选项硬失败时按序改试。
-        assert!(plan.candidates.contains(&0));
-    }
-
-    #[test]
-    fn requested_adapter_without_output_switches_to_primary() {
-        let list = vec![adapter(0, true, true), adapter(1, false, false)];
-        let plan = gpu_adapter_plan(&list, 1);
-        assert_eq!(plan.candidates[0], 0);
-        assert_eq!(plan.switched_from, Some(1));
-        let reason = plan.switch_reason.unwrap_or_default();
-        assert!(reason.contains("没有已附加桌面的输出"), "{reason}");
-    }
-
-    #[test]
-    fn missing_requested_index_switches_to_primary() {
-        let list = vec![adapter(0, true, true), adapter(2, true, false)];
-        let plan = gpu_adapter_plan(&list, 7);
-        assert_eq!(plan.candidates[0], 0);
-        assert_eq!(plan.switched_from, Some(7));
-        assert!(plan
-            .switch_reason
-            .unwrap_or_default()
-            .contains("不在当前枚举列表中"));
-    }
-
-    #[test]
-    fn no_primary_marker_picks_first_with_output() {
-        let list = vec![adapter(0, false, false), adapter(1, true, false)];
-        let plan = gpu_adapter_plan(&list, 0);
-        assert_eq!(plan.candidates[0], 1);
-        assert_eq!(plan.switched_from, Some(0));
-    }
-
-    #[test]
-    fn machine_without_any_desktop_output_keeps_requested() {
-        // 全部无桌面输出（远程会话怪相）：保持用户所选让上层照常失败回退，
-        // 不谎报修复。
-        let list = vec![adapter(0, false, false), adapter(1, false, false)];
-        let plan = gpu_adapter_plan(&list, 1);
-        assert_eq!(plan.candidates[0], 1);
-        assert_eq!(plan.switched_from, None);
-    }
-
-    #[test]
-    fn empty_adapter_list_falls_back_to_zero() {
-        let plan = gpu_adapter_plan(&[], 3);
-        assert_eq!(plan.candidates, vec![0]);
-        assert_eq!(plan.switched_from, None);
-    }
-
-    #[test]
-    fn virtual_suspect_with_output_switches_to_real_adapter() {
-        // 现场回归（v0.3.2 遗留漏洞）：向日葵 IDD 虚拟显示驱动也有桌面输出，
-        // 输出级探测拦不住；被选中时仍会纯色。名称命中即让位给真实显卡。
-        let list = vec![
-            adapter_with_name(0, "IDD Multi-Monitor Driver Device 1", true, false),
-            adapter(1, true, true),
-        ];
-        let plan = gpu_adapter_plan(&list, 0);
-        assert_eq!(plan.candidates[0], 1);
-        assert_eq!(plan.switched_from, Some(0));
-        let reason = plan.switch_reason.unwrap_or_default();
-        assert!(reason.contains("疑似虚拟显示驱动"), "{reason}");
-        assert!(reason.contains("IDD Multi-Monitor Driver"), "{reason}");
-    }
-
-    #[test]
-    fn trusted_secondary_real_gpu_stays_first() {
-        // 双真实显卡（笔记本集显 + 独显）：用户选独显（非主屏但有输出）应保留。
-        let list = vec![adapter(0, true, true), adapter(1, true, false)];
-        let plan = gpu_adapter_plan(&list, 1);
-        assert_eq!(plan.candidates[0], 1);
-        assert_eq!(plan.switched_from, None);
-    }
-
-    #[test]
-    fn only_virtual_suspect_kept_without_claiming_fix() {
-        // 只有 IDD 虚拟适配器有输出：没有更优候选，保持用户所选让上层照常失败
-        // 回退 CPU（不谎报修复），也不报"已自动切换"。
-        let list = vec![adapter_with_name(0, "IDD Multi-Monitor Driver Device 1", true, false)];
-        let plan = gpu_adapter_plan(&list, 0);
-        assert_eq!(plan.candidates[0], 0);
-        assert_eq!(plan.switched_from, None);
-        assert_eq!(plan.switch_reason, None);
-    }
-
-    #[test]
-    fn virtual_driver_name_heuristics() {
-        assert!(looks_like_virtual_display_driver("IDD Multi-Monitor Driver Device 1"));
-        assert!(looks_like_virtual_display_driver("iddbox driver device 1"));
-        assert!(looks_like_virtual_display_driver("Parsec Virtual Display Driver"));
-        assert!(looks_like_virtual_display_driver("ToDesk TDDisplay Driver"));
-        assert!(looks_like_virtual_display_driver("Spacedesk Virtual Display Adapter"));
-        assert!(looks_like_virtual_display_driver("Oray IDD Driver"));
-        assert!(!looks_like_virtual_display_driver("NVIDIA GeForce RTX 4060"));
-        assert!(!looks_like_virtual_display_driver("AMD Radeon Graphics"));
-        assert!(!looks_like_virtual_display_driver("Intel UHD Graphics"));
-    }
-
-    #[test]
-    fn hdr_color_space_detection_matches_only_hdr10_desktop() {
-        // HDR10 桌面：RGB_FULL_G2084_NONE_P2020（枚举值 12，PQ + BT.2020）。
-        assert!(is_hdr10_color_space(12));
-        // SDR 桌面：RGB_FULL_G22_NONE_P709（枚举值 0）。
-        assert!(!is_hdr10_color_space(0));
-        // 其它色域（如 22 = RGB_FULL_G22_NONE_P2020，非 PQ）与非法值不误报。
-        assert!(!is_hdr10_color_space(22));
-        assert!(!is_hdr10_color_space(-1));
-        assert!(!is_hdr10_color_space(999));
-    }
-}
+mod tests;

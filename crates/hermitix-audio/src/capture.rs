@@ -52,13 +52,28 @@ mod imp {
 
             // 目标格式：48k 立体声 f32（EXTENSIBLE 容器 + IEEE_FLOAT 子格式）。
             let target = WaveFormat::new(
-                32, 32, SampleType::Float, TARGET_RATE, TARGET_CHANNELS, None,
+                32,
+                32,
+                SampleType::Float,
+                TARGET_RATE,
+                TARGET_CHANNELS,
+                None,
             );
             // 共享模式 + autoconvert：IsFormatSupported 失败才回退 mix + 软件重采样；
             // 返回 Ok(Some(similar)) 时引擎会自动重采样到请求的 48k（质量优于软件线性插值）。
-            let requested = client.is_supported(&target, wasapi::ShareMode::Shared).is_ok();
+            let requested = client
+                .is_supported(&target, wasapi::ShareMode::Shared)
+                .is_ok();
             let (wave_fmt, autoconvert, device_format) = if requested {
-                (target, true, DeviceFormat { sample_rate: 48_000, channels: 2, float: true })
+                (
+                    target,
+                    true,
+                    DeviceFormat {
+                        sample_rate: 48_000,
+                        channels: 2,
+                        float: true,
+                    },
+                )
             } else {
                 // 回退：mix 格式（不开 autoconvert，软件重采样/声道适配）。
                 let mix = client
@@ -95,7 +110,9 @@ mod imp {
                 .map_err(|e| HermitixError::Media(format!("启动采集流失败: {e}")))?;
             tracing::info!(
                 "音频采集就绪：loopback {}Hz {}ch (autoconvert={})",
-                device_format.sample_rate, device_format.channels, autoconvert
+                device_format.sample_rate,
+                device_format.channels,
+                autoconvert
             );
             Ok(Self {
                 client,
@@ -103,10 +120,7 @@ mod imp {
                 device_format,
                 bits_per_sample: wave_fmt.wave_fmt.Format.wBitsPerSample as usize,
                 block_align: block_align.max(1),
-                converter: CaptureConverter::new(
-                    device_format.sample_rate,
-                    device_format.channels,
-                ),
+                converter: CaptureConverter::new(device_format.sample_rate, device_format.channels),
                 // 预分配：缓冲帧 + 余量（padding 可能超过 get_buffer_size）。
                 read_buf: vec![0u8; buffer_frames * block_align + 4096],
             })
@@ -149,13 +163,16 @@ mod imp {
                     24 => data
                         .chunks_exact(3)
                         .map(|b| {
-                            let v = (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i8 as i32) << 16);
+                            let v =
+                                (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i8 as i32) << 16);
                             v as f32 / 8_388_608.0
                         })
                         .collect(),
                     _ => data
                         .chunks_exact(4)
-                        .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0)
+                        .map(|b| {
+                            i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0
+                        })
                         .collect(),
                 }
             };
@@ -194,13 +211,21 @@ mod imp {
 
     impl AudioCapturer {
         pub fn new() -> Result<Self> {
-            Err(HermitixError::Media("音频采集仅支持 Windows（WASAPI）".into()))
+            Err(HermitixError::Media(
+                "音频采集仅支持 Windows（WASAPI）".into(),
+            ))
         }
         pub fn read_frame(&mut self) -> Result<Option<Vec<i16>>> {
-            Err(HermitixError::Media("音频采集仅支持 Windows（WASAPI）".into()))
+            Err(HermitixError::Media(
+                "音频采集仅支持 Windows（WASAPI）".into(),
+            ))
         }
         pub fn device_format(&self) -> DeviceFormat {
-            DeviceFormat { sample_rate: 0, channels: 0, float: false }
+            DeviceFormat {
+                sample_rate: 0,
+                channels: 0,
+                float: false,
+            }
         }
     }
 }

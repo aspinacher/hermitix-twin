@@ -8,6 +8,25 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// 构造 mDNS 服务信息（启动与端口更新共用，确保属性一致）。
+fn build_service_info(device: &DeviceInfo) -> Result<ServiceInfo> {
+    let mut props: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    props.insert("id".into(), device.id.clone());
+    props.insert("ver".into(), "1".into());
+    props.insert("role".into(), "host".into());
+    props.insert("caps".into(), device.caps.clone());
+
+    let ip = device.addr.clone();
+    ServiceInfo::new(
+        SERVICE_TYPE,
+        &device.name,
+        &format!("{}.local.", device.name),
+        ip,
+        device.port,
+        props,
+    )
+    .map_err(|e| HermitixError::Discovery(format!("构造服务信息失败: {e}")))
+}
 /// 广播器（Host 侧）：注册服务并持续宣告自己。
 pub struct Advertiser {
     daemon: ServiceDaemon,
@@ -25,21 +44,46 @@ impl Advertiser {
         props.insert("role".into(), "host".into());
         props.insert("caps".into(), device.caps.clone());
 
-        let ip = device.addr.clone();
-        let instance = ServiceInfo::new(
-            SERVICE_TYPE,
-            &device.name,
-            &format!("{}.local.", device.name),
-            ip,
-            device.port,
-            props,
-        )
-        .map_err(|e| HermitixError::Discovery(format!("构造服务信息失败: {e}")))?;
+        let instance = build_service_info(&device)?;
         daemon
             .register(instance)
             .map_err(|e| HermitixError::Discovery(format!("注册服务失败: {e}")))?;
         tracing::info!(name = %device.name, port = device.port, "Host 服务已广播");
         Ok(Self { daemon, device })
+    }
+
+    /// 端口退避后重新宣告（R6 免重配对的关键）。
+    ///
+    /// ## 为什么必须有这个方法
+    ///
+    /// `start()` 用宣告端口注册 mDNS，之后端口就固定在记录里。而监听端口
+    /// 在自动模式下**可能退避**（`portpick::bind_udp_port` 返回的
+    /// `actual_port != preferred`）——此时若广播仍宣告旧端口，客户端会连到
+    /// 无人监听的端口，互信设备也要重新配对，R6 直接失效。
+    ///
+    /// `mdns_sd::ServiceDaemon::register` 按 fullname 覆盖，因此用同一服务名
+    /// 重新注册即可把新端口告知全网。端口未变化时调用是 no-op。
+    pub fn update_port(&mut self, port: u16) -> Result<()> {
+        if self.device.port == port {
+            return Ok(());
+        }
+        let new_port = port;
+        let instance = build_service_info(&DeviceInfo {
+            port: new_port,
+            ..self.device.clone()
+        })?;
+        self.daemon
+            .register(instance)
+            .map_err(|e| HermitixError::Discovery(format!("重新宣告端口失败: {e}")))?;
+        let old = self.device.port;
+        self.device.port = new_port;
+        tracing::warn!(
+            name = %self.device.name,
+            old_port = old,
+            new_port = new_port,
+            "监听端口已退避，已重新广播新端口"
+        );
+        Ok(())
     }
 
     /// 本机设备信息。
@@ -398,7 +442,43 @@ mod tests {
             caps: "role=host".into(),
             last_seen: 0,
         }];
-        assert_eq!(filter_self(loopback, Some("host-1234"), &self_addrs).len(), 0);
+        assert_eq!(
+            filter_self(loopback, Some("host-1234"), &self_addrs).len(),
+            0
+        );
     }
 
+    /// 测试用设备夹具：不依赖真实网卡与 mDNS 网络。
+    fn device_fixture(port: u16) -> DeviceInfo {
+        DeviceInfo {
+            id: "unit-test-id".into(),
+            name: "unit-test-host".into(),
+            addr: "127.0.0.1".into(),
+            port,
+            caps: "host".into(),
+            last_seen: 0,
+        }
     }
+    #[test]
+    fn update_port_noop_when_same() {
+        // 端口未变化必须是 no-op——否则每次会话续期都触发无谓的重注册。
+        let mut adv = Advertiser {
+            daemon: ServiceDaemon::new().expect("daemon"),
+            device: device_fixture(48010),
+        };
+        let before = adv.device().port;
+        adv.update_port(48010).expect("same port should be ok");
+        assert_eq!(adv.device().port, before);
+    }
+
+    #[test]
+    fn update_port_changes_advertised_port() {
+        // 端口退避后被广播的端口必须更新——否则客户端连到死端口。
+        let mut adv = Advertiser {
+            daemon: ServiceDaemon::new().expect("daemon"),
+            device: device_fixture(48010),
+        };
+        adv.update_port(48123).expect("update should succeed");
+        assert_eq!(adv.device().port, 48123, "被广播端口必须跟随实际监听端口");
+    }
+}

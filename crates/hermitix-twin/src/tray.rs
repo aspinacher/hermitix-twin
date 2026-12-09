@@ -100,11 +100,11 @@ static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 #[cfg(windows)]
 fn start_windows(tx: async_channel::Sender<UiMessage>) -> Option<TrayHandle> {
+    use windows::core::HSTRING;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, HWND_MESSAGE, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+        CreateWindowExW, RegisterClassW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
     };
-    use windows::core::HSTRING;
 
     let _ = TRAY_TX.set(tx);
     let _ = TASKBAR_CREATED.set(unsafe {
@@ -153,7 +153,7 @@ fn start_windows(tx: async_channel::Sender<UiMessage>) -> Option<TrayHandle> {
             unsafe {
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+                    DispatchMessageW, GetMessageW, TranslateMessage, MSG,
                 };
                 // HWND 内含裸指针、不是 Send：跨线程只传 isize，线程内重建句柄。
                 let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
@@ -179,14 +179,19 @@ fn start_windows(tx: async_channel::Sender<UiMessage>) -> Option<TrayHandle> {
 /// 托盘消息窗口过程（在托盘线程执行）：只做四件事——恢复/退出转发、
 /// 右键菜单、退出清理、TaskbarCreated 自愈。
 #[cfg(windows)]
-extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+extern "system" fn wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::core::HSTRING;
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow, GetCursorPos, MF_SEPARATOR,
-        MF_STRING, PostQuitMessage, SetForegroundWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
-        TrackPopupMenu, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow, GetCursorPos, PostQuitMessage,
+        SetForegroundWindow, TrackPopupMenu, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TPM_TOPALIGN, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_RBUTTONUP,
     };
-    use windows::core::HSTRING;
 
     unsafe {
         match msg {
@@ -268,12 +273,15 @@ unsafe fn add_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
     use windows::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{HICON, LoadIconW};
+    use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, HICON};
     let icon: HICON = match load_icon_from_embedded() {
         Some(h) => h,
         // 兜底：系统自带应用程序图标（极小但保证有图标）。
-        None => LoadIconW(None, windows::Win32::UI::WindowsAndMessaging::IDI_APPLICATION)
-            .unwrap_or(HICON(std::ptr::null_mut())),
+        None => LoadIconW(
+            None,
+            windows::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
+        )
+        .unwrap_or(HICON(std::ptr::null_mut())),
     };
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -306,8 +314,8 @@ unsafe fn remove_icon(hwnd: windows::Win32::Foundation::HWND) -> bool {
 /// LoadIconW 系统默认图标兜底），绝不回退 C 盘临时目录。
 #[cfg(windows)]
 unsafe fn load_icon_from_embedded() -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
-    use windows::Win32::UI::WindowsAndMessaging::{HICON, IMAGE_ICON, LR_LOADFROMFILE, LoadImageW};
     use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{LoadImageW, HICON, IMAGE_ICON, LR_LOADFROMFILE};
 
     let dir = hermitix_core::paths::tmp_dir()?;
     let path = dir.join("hermitix-tray.ico");
@@ -315,8 +323,15 @@ unsafe fn load_icon_from_embedded() -> Option<windows::Win32::UI::WindowsAndMess
         return None;
     }
     // CopyType 参数传裸值：None 推断 Option<&HINSTANCE>；&HSTRING 满足 Param<PCWSTR>。
-    let h = LoadImageW(None, &HSTRING::from(path.as_os_str()), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
-        .ok()?;
+    let h = LoadImageW(
+        None,
+        &HSTRING::from(path.as_os_str()),
+        IMAGE_ICON,
+        16,
+        16,
+        LR_LOADFROMFILE,
+    )
+    .ok()?;
     if h.0.is_null() {
         return None;
     }

@@ -61,18 +61,30 @@ typedef struct hermitix_RustCallStatus {
 #define HERMITIX_ERR_DISCOVERY 8
 #define HERMITIX_ERR_INPUT 9
 #define HERMITIX_ERR_NETWORK 10
+#define HERMITIX_ERR_PIN_MISMATCH 11
+#define HERMITIX_ERR_PIN_LOCKED 12
+#define HERMITIX_ERR_TRUST_REVOKED 13
 
-/* ---- 错误码码段（稳定 u16，家族划分见 crates/hermitix-core/src/error.rs） ---- */
-#define HERMITIX_CODE_INVALID_ARGUMENT 0x0002
-#define HERMITIX_CODE_PROTOCOL 0x2002
-#define HERMITIX_CODE_CAPTURE 0x3001
-#define HERMITIX_CODE_ENCODE 0x3002
-#define HERMITIX_CODE_DECODE 0x3003
-#define HERMITIX_CODE_MEDIA 0x3004
-#define HERMITIX_CODE_CONFIG 0x4001
-#define HERMITIX_CODE_DISCOVERY 0x5001
-#define HERMITIX_CODE_INPUT 0x6001
-#define HERMITIX_CODE_NETWORK 0x8001
+/* ---- 稳定错误码（u16，高 4 位为域） ----
+ *
+ * 口径唯一真相源：crates/hermitix-core/src/error_codes.rs（R-12）。
+ * 具体条件复用权威登记码，泛化子系统错误用该域的泛化槽 0xX00F。
+ * 本文件由机检 real_error_codes_stay_aligned_across_docs_and_napi 盯住：
+ * 改这里而不改 core 登记表（或反之）→ 测试当场变红。
+ */
+#define HERMITIX_CODE_INVALID_ARGUMENT 0xA00F
+#define HERMITIX_CODE_PROTOCOL 0x200F
+#define HERMITIX_CODE_CAPTURE 0x300F
+#define HERMITIX_CODE_ENCODE 0x300F
+#define HERMITIX_CODE_DECODE 0x400F
+#define HERMITIX_CODE_MEDIA 0x700F
+#define HERMITIX_CODE_CONFIG 0xA001
+#define HERMITIX_CODE_DISCOVERY 0x100F
+#define HERMITIX_CODE_INPUT 0x500F
+#define HERMITIX_CODE_NETWORK 0x800F
+#define HERMITIX_CODE_PIN_MISMATCH 0x1003
+#define HERMITIX_CODE_PIN_LOCKED 0x1004
+#define HERMITIX_CODE_TRUST_REVOKED 0x9002
 
 /* ---- 导出的 C ABI 函数（namespace hermitix / bindings crate：hermitix_bindings） ---- */
 

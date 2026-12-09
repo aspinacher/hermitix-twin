@@ -36,9 +36,14 @@ fn main() {
         let mut res = WindowsResource::new();
         res.set_icon("assets/hermitix.ico");
         res.set("ProductName", "Hermitix Twin");
-        res.set("FileDescription",
-            "Hermitix Twin - 双角色串流（Moonlight 式 Client + Sunshine 式 Host）");
-        res.set("LegalCopyright", "Copyright (c) 2026 aspinacher (一颗菠菜) - Apache-2.0 License");
+        res.set(
+            "FileDescription",
+            "Hermitix Twin - 双角色串流（Moonlight 式 Client + Sunshine 式 Host）",
+        );
+        res.set(
+            "LegalCopyright",
+            "Copyright (c) 2026 aspinacher (一颗菠菜) - Apache-2.0 License",
+        );
         res.set("CompanyName", "aspinacher (一颗菠菜)");
         res.set("OriginalFilename", "hermitix-twin.exe");
         if let Some(dir) = toolkit {

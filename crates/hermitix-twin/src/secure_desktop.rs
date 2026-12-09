@@ -44,7 +44,9 @@ pub fn in_console_session() -> Result<bool, String> {
 }
 
 #[cfg(not(windows))]
-pub fn in_console_session() -> Result<bool, String> { Ok(false) }
+pub fn in_console_session() -> Result<bool, String> {
+    Ok(false)
+}
 
 /// 抓当前输入桌面（登录/锁屏态即 Winlogon 安全桌面）的原始 BGRA 帧。
 /// 会话隔离硬门 + 输入桌面切换 + BitBlt + 复原桌面，是 JPEG/RGBA 两个出口的共享底座。
@@ -61,9 +63,12 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
     match in_console_session() {
         Ok(true) => {}
         Ok(false) => {
-            return Err("本进程在远程(RDP)会话中——GDI 只能抓本会话桌面，抓不到主机控制台的锁屏。\n\
+            return Err(
+                "本进程在远程(RDP)会话中——GDI 只能抓本会话桌面，抓不到主机控制台的锁屏。\n\
                         要看主机本机画面：让主机以控制台会话身份启动本程序（设置→开机自启），\n\
-                        由那个实例抓屏并推流；远程端只做观看。".into());
+                        由那个实例抓屏并推流；远程端只做观看。"
+                    .into(),
+            );
         }
         Err(e) => return Err(format!("会话检测失败（{e}）")),
     }
@@ -109,7 +114,12 @@ pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
 #[cfg(any(windows, test))]
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
     let mut rgba = vec![0u8; bgra.len()];
-    for (d, s) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(bgra.as_chunks::<4>().0) {
+    for (d, s) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(bgra.as_chunks::<4>().0)
+    {
         d[0] = s[2];
         d[1] = s[1];
         d[2] = s[0];

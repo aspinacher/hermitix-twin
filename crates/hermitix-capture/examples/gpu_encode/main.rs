@@ -61,7 +61,8 @@ fn main() {
     }
     enc.set_keyframe_interval(GOP_INTERVAL);
 
-    let mut conv = match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, tw, th, false) {
+    let mut conv = match GpuConverter::new(dx.d3d_device(), dx.d3d_context(), dw, dh, tw, th, false)
+    {
         Ok(c) => c,
         Err(e) => {
             println!("GPU 转换器创建失败: {e}");
@@ -176,8 +177,7 @@ fn main() {
         }
     }
     let decoded = decoded_set.iter().filter(|d| **d).count();
-    let decode_per_frame =
-        t.elapsed().as_secs_f64() * 1000.0 / (frames.len() * 4).max(1) as f64;
+    let decode_per_frame = t.elapsed().as_secs_f64() * 1000.0 / (frames.len() * 4).max(1) as f64;
 
     let stats = |name: &str, v: &[f64]| {
         if v.is_empty() {
@@ -218,8 +218,11 @@ fn main() {
         decode_per_frame
     );
     let expect_idr = 2usize; // GOP 间隔内至少 1-2 个 IDR（静止帧跳过会使编码序号偏移）
-    let oks = decoded == frames.len() && last_size.0 > 0 && last_size.1 > 0
-        && idr_frames >= expect_idr && p_frames > 0;
+    let oks = decoded == frames.len()
+        && last_size.0 > 0
+        && last_size.1 > 0
+        && idr_frames >= expect_idr
+        && p_frames > 0;
     println!(
         "  · GOP 验证：间隔 {GOP_INTERVAL} 帧 → 期望 IDR ≥ {expect_idr}（另有 request_keyframe 加成）"
     );

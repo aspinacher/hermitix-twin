@@ -79,7 +79,14 @@ fn sample10(plane: &[u8], idx: usize) -> u16 {
 
 /// P010 两平面数据 → BGRA8（尺寸 w×h×4）。
 /// `y`/`uv` 为整平面切片（MF 样本按 Y/UV 连续排布），步距分别为 y_stride/uv_stride。
-pub fn p010_to_bgra(y: &[u8], uv: &[u8], w: u32, h: u32, y_stride: usize, uv_stride: usize) -> Vec<u8> {
+pub fn p010_to_bgra(
+    y: &[u8],
+    uv: &[u8],
+    w: u32,
+    h: u32,
+    y_stride: usize,
+    uv_stride: usize,
+) -> Vec<u8> {
     let w = w as usize;
     let h = h as usize;
     let mut out = vec![0u8; w * h * 4];
@@ -123,13 +130,24 @@ pub fn p010_data_to_bgra(data: &[u8], w: u32, h: u32, stride: usize) -> Vec<u8> 
     let h = h as usize;
     // 统一步距须同时容纳 Y 行（2w 字节）与 UV 行（ceil(w/2)*4 字节；奇宽时更宽）。
     let min_stride = (w * 2).max(w.div_ceil(2) * 4);
-    let stride = if stride >= min_stride { stride } else { min_stride };
+    let stride = if stride >= min_stride {
+        stride
+    } else {
+        min_stride
+    };
     let y_len = h * stride;
     let uv_len = h.div_ceil(2) * stride;
     if data.len() < y_len + uv_len {
         return Vec::new();
     }
-    p010_to_bgra(&data[..y_len], &data[y_len..y_len + uv_len], w as u32, h as u32, stride, stride)
+    p010_to_bgra(
+        &data[..y_len],
+        &data[y_len..y_len + uv_len],
+        w as u32,
+        h as u32,
+        stride,
+        stride,
+    )
 }
 
 #[cfg(test)]
@@ -146,7 +164,10 @@ mod tests {
     #[test]
     fn pq_eotf_endpoints_and_monotonic() {
         assert_eq!(pq_eotf_normalized(0.0), 0.0);
-        assert!((pq_eotf_normalized(1.0) - 1.0).abs() < 1e-4, "满值须映射到 10000 尼特");
+        assert!(
+            (pq_eotf_normalized(1.0) - 1.0).abs() < 1e-4,
+            "满值须映射到 10000 尼特"
+        );
         // ST.2084 已知点：0.508（≈203 尼特附近数量级）应落在 0.01..0.03 区间。
         let mid = pq_eotf_normalized(0.508);
         assert!((0.005..0.05).contains(&mid), "中灰 PQ 值线性光异常: {mid}");
@@ -164,7 +185,10 @@ mod tests {
     fn tone_map_white_normalization_and_monotonic() {
         assert_eq!(tone_map_reinhard(0.0), 0.0);
         let white = 203.0 / 10_000.0;
-        assert!((tone_map_reinhard(white) - 1.0).abs() < 1e-3, "203 尼特须映射到 SDR 白");
+        assert!(
+            (tone_map_reinhard(white) - 1.0).abs() < 1e-3,
+            "203 尼特须映射到 SDR 白"
+        );
         let mut prev = 0.0;
         for i in 0..=100 {
             let v = tone_map_reinhard(i as f32 / 100.0);
@@ -242,7 +266,8 @@ mod tests {
         let mut y_p = vec![0u8; y_pad * h as usize];
         let mut uv_p = vec![0u8; uv_pad * (h as usize / 2)];
         for row in 0..h as usize {
-            y_p[row * y_pad..row * y_pad + y_tight].copy_from_slice(&y_t[row * y_tight..row * y_tight + y_tight]);
+            y_p[row * y_pad..row * y_pad + y_tight]
+                .copy_from_slice(&y_t[row * y_tight..row * y_tight + y_tight]);
         }
         uv_p[..uv_tight].copy_from_slice(&uv_t);
         let b = p010_to_bgra(&y_p, &uv_p, w, h, y_pad, uv_pad);
@@ -263,7 +288,12 @@ mod tests {
         put10(&mut uv, 0, 64); // Cb 最低（偏红）
         put10(&mut uv, 1, 512); // Cr 中性
         let bgra = p010_to_bgra(&y, &uv, w, h, stride, stride);
-        assert!(bgra[2] > bgra[0], "红信号应 R>B: R={} B={}", bgra[2], bgra[0]);
+        assert!(
+            bgra[2] > bgra[0],
+            "红信号应 R>B: R={} B={}",
+            bgra[2],
+            bgra[0]
+        );
     }
 
     /// 亮度单调：色度中性时，Y 从最小到最大输出灰度须单调不减且终点近白。

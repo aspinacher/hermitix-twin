@@ -13,17 +13,37 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod autostart;
-mod logsink;
 mod display;
-mod i18n;
+mod display_watch;
+// 台账机检是**测试期守门工具**（非发布代码路径）——故只在测试构建里编译。
+#[cfg(test)]
+mod doc_audit;
+#[cfg(test)]
+#[cfg(test)]
+mod doc_audit_tests;
+#[cfg(test)]
+mod error_code_audit;
+#[cfg(test)]
+mod error_code_audit_tests;
+#[cfg(windows)]
+mod game_mode;
 mod hostcmd;
+mod i18n;
+mod logsink;
 mod runtime;
 mod secure_desktop;
 mod single_instance;
 mod theme;
 mod tray;
+mod trust_actions;
+mod trust_cli;
 mod ui;
 mod updater;
+mod vdd_backend;
+mod vdd_channel;
+mod vdd_control;
+mod vmouse_bridge;
+mod watch_wire;
 mod winsession;
 
 use gtk4::prelude::*;
@@ -53,23 +73,60 @@ fn main() -> glib::ExitCode {
         ));
     }
 
+    // v0.18.0 ZakoVDD 驱动调试子命令：必须在 GTK/单实例/日志初始化之前分流。
+    //   hermitix-twin.exe vdd ping                 廉价存活探测
+    //   hermitix-twin.exe vdd caps                 帧通道能力协商
+    //   hermitix-twin.exe vdd CMD CREATEMONITOR   透传驱动命令
+    //   hermitix-twin.exe vdd info                控制接口 + 后端可用性一览
+    // 输出走 stdout/stderr（管道友好），不建窗、不写日志面板。
+    #[cfg(windows)]
+    if argv.get(1).map(String::as_str) == Some("vdd") {
+        std::process::exit(vdd_control::run_cli(&argv[2..]));
+    }
+
+    // v0.41.0：虚拟鼠标后端探测/自检（与 vdd 同范式：管道友好、不建窗）。
+    //   hermitix-twin.exe vmouse probe   设备在不在（不打开句柄）
+    //   hermitix-twin.exe vmouse info    后端状态 + 协议常量
+    //   hermitix-twin.exe vmouse selftest 打开 + 单向移动 1 像素 + 关
+    #[cfg(windows)]
+    if argv.get(1).map(String::as_str) == Some("vmouse") {
+        std::process::exit(vmouse_bridge::run_cli(&argv[2..]));
+    }
+
+    // R-13：互信与权限位的管道友好子命令（与 vdd/vmouse 同范式：不建窗）。
+    //   hermitix-twin.exe trust list
+    //   hermitix-twin.exe trust perms <fingerprint> <view,input|0x03|none>
+    // 权限位是主机侧授权数据（信任库），没有设置入口就是死配置——UI 开关另立项。
+    if argv.get(1).map(String::as_str) == Some("trust") {
+        std::process::exit(trust_cli::run_cli(&argv[2..]));
+    }
 
     // v0.13.0：进程内安全桌面抓取探针（验证用，非 GUI）：
     // `hermitix-twin.exe --secure-capture-probe <out-path>` → 打印结果即退出。
     // 无窗口、无单实例、无外部进程——与 UI 按钮走同一 capture_to_jpeg。
     if argv.get(1).map(String::as_str) == Some("--secure-capture-probe") {
-        let out = std::path::PathBuf::from(argv.get(2).map(String::as_str).unwrap_or("secure-probe.jpg"));
+        let out = std::path::PathBuf::from(
+            argv.get(2)
+                .map(String::as_str)
+                .unwrap_or("secure-probe.jpg"),
+        );
         match secure_desktop::capture_to_jpeg(&out) {
-            Ok(how) => { println!("OK: {how} -> {}", out.display()); std::process::exit(0); }
-            Err(e) => { eprintln!("ERR: {e}"); std::process::exit(1); }
+            Ok(how) => {
+                println!("OK: {how} -> {}", out.display());
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("ERR: {e}");
+                std::process::exit(1);
+            }
         }
     }
     // v0.13.0：桌面安全边界探针（验证用）——直接测普通进程能否打开 Winlogon 桌面，
     // 不需要锁屏就能证伪/证实「进程内能否抓锁屏」。`--desktop-probe`。
     if argv.get(1).map(String::as_str) == Some("--desktop-probe") {
         use windows::Win32::System::StationsAndDesktops::{
-            CloseDesktop, GetThreadDesktop, OpenDesktopW, OpenInputDesktop,
-            DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
+            CloseDesktop, GetThreadDesktop, OpenDesktopW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS,
+            DESKTOP_CONTROL_FLAGS,
         };
         use windows::Win32::System::Threading::GetCurrentThreadId;
         let cons = secure_desktop::in_console_session();
@@ -87,12 +144,30 @@ fn main() -> glib::ExitCode {
         let wname = windows::core::w!("Winlogon");
         let r = unsafe { OpenDesktopW(wname, DESKTOP_CONTROL_FLAGS(0), false, 0x1000_0000u32) };
         match r {
-            Ok(h) => { println!("OpenDesktop(Winlogon) GENERIC_ALL = OPENED（可抓锁屏）"); unsafe { let _ = CloseDesktop(h); } }
-            Err(e) => println!("OpenDesktop(Winlogon) GENERIC_ALL = DENIED ({e}) —— 普通进程抓不到锁屏"),
+            Ok(h) => {
+                println!("OpenDesktop(Winlogon) GENERIC_ALL = OPENED（可抓锁屏）");
+                unsafe {
+                    let _ = CloseDesktop(h);
+                }
+            }
+            Err(e) => {
+                println!("OpenDesktop(Winlogon) GENERIC_ALL = DENIED ({e}) —— 普通进程抓不到锁屏")
+            }
         }
-        let r2 = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x1000_0000)) };
+        let r2 = unsafe {
+            OpenInputDesktop(
+                DESKTOP_CONTROL_FLAGS(0),
+                false,
+                DESKTOP_ACCESS_FLAGS(0x1000_0000),
+            )
+        };
         match r2 {
-            Ok(h) => { println!("OpenInputDesktop GENERIC_ALL      = OPENED"); unsafe { let _ = CloseDesktop(h); } }
+            Ok(h) => {
+                println!("OpenInputDesktop GENERIC_ALL      = OPENED");
+                unsafe {
+                    let _ = CloseDesktop(h);
+                }
+            }
             Err(e) => println!("OpenInputDesktop GENERIC_ALL      = DENIED ({e})"),
         }
         std::process::exit(0);
@@ -100,8 +175,8 @@ fn main() -> glib::ExitCode {
 
     // 初始化日志：stdout fmt（开发期可见）+ logsink 图层（UI 日志面板数据源）。
     // 两层共用同一 EnvFilter；面板消费与 RUST_LOG 过滤一致的行。
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info".into());
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let _ = tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(filter.clone()))
         .with(logsink::SinkLayer.with_filter(filter))
@@ -113,7 +188,11 @@ fn main() -> glib::ExitCode {
     // 是否清理由用户决定，不做任何删除。
     let migrated = hermitix_core::paths::migrate_legacy_files();
     for (from, to) in &migrated {
-        tracing::info!("旧版文件迁移（复制保留原件）：{} → {}", from.display(), to.display());
+        tracing::info!(
+            "旧版文件迁移（复制保留原件）：{} → {}",
+            from.display(),
+            to.display()
+        );
     }
     if !migrated.is_empty() {
         tracing::info!("v0.3.2 起所有配置/日志/暂存只写应用目录，不再使用 C 盘用户目录与 %TEMP%");
@@ -213,4 +292,3 @@ mod tests {
         assert!(multi_instance_wanted(true, true));
     }
 }
-

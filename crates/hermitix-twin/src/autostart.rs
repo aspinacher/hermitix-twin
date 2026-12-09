@@ -88,12 +88,15 @@ pub fn enable_plan_task() -> Result<(), BootStartError> {
         "HIGHEST".to_string(),
         "/F".to_string(),
     ];
-    let created = shell_run("schtasks", &args.iter().map(|s| s.as_str()).collect::<Vec<_>>())
-        .map_err(|e| {
-            BootStartError::new(format!(
-                "注册开机计划任务失败（{e}）。请以管理员身份重试，或改用「自动登录 + 应用开机自启」。"
-            ))
-        })?;
+    let created = shell_run(
+        "schtasks",
+        &args.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+    )
+    .map_err(|e| {
+        BootStartError::new(format!(
+            "注册开机计划任务失败（{e}）。请以管理员身份重试，或改用「自动登录 + 应用开机自启」。"
+        ))
+    })?;
     if created {
         Ok(())
     } else {
@@ -112,8 +115,7 @@ pub fn disable_plan_task() -> Result<(), BootStartError> {
         // 任务不存在即已清理。
         Ok(false) => Ok(()),
         Err(e) => {
-            let exists = shell_run("schtasks", &["/Query", "/TN", TASK_NAME])
-                .unwrap_or(false);
+            let exists = shell_run("schtasks", &["/Query", "/TN", TASK_NAME]).unwrap_or(false);
             if exists {
                 Err(BootStartError::new(format!(
                     "删除开机计划任务失败（{e}）——将在设置页保留状态提示，请手动清理「任务计划程序」中的 {TASK_NAME}"
@@ -287,9 +289,8 @@ pub fn clear_apply_result(path: &Path) {
 pub fn stage_password(password: &str) -> Result<PathBuf, BootStartError> {
     let path = payload_path("pw")
         .ok_or_else(|| BootStartError::new("无法定位应用临时目录，口令未暂存"))?;
-    std::fs::write(&path, password).map_err(|e| {
-        BootStartError::new(format!("口令暂存失败（{e}）——自动登录未启用"))
-    })?;
+    std::fs::write(&path, password)
+        .map_err(|e| BootStartError::new(format!("口令暂存失败（{e}）——自动登录未启用")))?;
     Ok(path)
 }
 
@@ -308,18 +309,14 @@ pub fn elevate_apply(args_suffix: &str) -> Result<(), BootStartError> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let exe = current_exe_path()
-        .ok_or_else(|| BootStartError::new("无法定位当前程序路径"))?;
+    let exe = current_exe_path().ok_or_else(|| BootStartError::new("无法定位当前程序路径"))?;
     // Windows 路径是 UTF-16 窄字符串；to_string_lossy 后 encode_utf16 重建结零宽数组。
     let exe_wide: Vec<u16> = exe
         .to_string_lossy()
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let verb_wide: Vec<u16> = "runas"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let verb_wide: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
     let param_wide: Vec<u16> = args_suffix
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -522,6 +519,10 @@ pub fn status() -> BootStartStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 计划任务是**机器级全局状态**：读状态的测试与写任务的测试必须互斥，
+    /// 否则 cargo test 的并行线程会互相看到对方的写入，得到假失败
+    /// （2026-12-07 实测：status 读到 false、随后直读变 true，根因即此）。
+    static PLAN_TASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn boot_start_error_is_serializable_roundtrip() {
@@ -540,8 +541,8 @@ mod tests {
 
     #[test]
     fn status_reads_plan_task_without_writing() {
-        // 只读查询，不应破坏任何状态。本机未注册过同名任务（本测试环境断言
-        // false；注册态机器上为 true——两种都不 panic 且与真实系统状态一致）。
+        // 只读查询，不应破坏任何状态。两次读之间不允许别人写（见 PLAN_TASK_LOCK）。
+        let _g = PLAN_TASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let s = status();
         assert_eq!(s.plan_task_ready, plan_task_ready());
         assert!(!s.auto_logon_ready);
@@ -549,6 +550,8 @@ mod tests {
 
     #[test]
     fn enable_plan_task_is_noop_or_error_off_windows() {
+        // 本测试**真写**计划任务（机器级全局状态）——持锁，别和读状态的测试撞车。
+        let _g = PLAN_TASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 非 Windows：明确报不可用；Windows 上若已存在任务则覆盖重写也成功。
         let r = enable_plan_task();
         if cfg!(windows) {

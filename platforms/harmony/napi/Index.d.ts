@@ -5,7 +5,7 @@
  * 用法：`import hermitix from 'libhermitix_napi.so';`
  *
  * 错误语义（2026-11-28 HXP1 升级）：PIN 不一致在握手期即被拒绝，
- * 抛出的 Error 携带 `code === 0x2003`（Protocol 族），ArkTS 据此分流提示。
+ * 抛出的 Error 携带 `code === 0x1003`（PinMismatch，DIS 域），ArkTS 据此分流提示。
  */
 
 /** 发现的 Host 设备（设备列表最小展示面）。 */
@@ -22,7 +22,7 @@ export interface DeviceEntry {
 
 /** FFI 错误：在原生 Error 上附加 `code`（稳定 u16 码段）与 `variant`（变体名）。 */
 export interface HermitixError extends Error {
-  /** 稳定错误码：0x2003 = 配对码不一致（握手期拒绝）。 */
+  /** 稳定错误码：0x1003 = 配对码不一致（握手期拒绝）；0x1004 = 已锁定；0x9002 = 互信已撤销。 */
   code?: number;
   /** 错误变体名：InvalidArgument / Protocol / Network / ... */
   variant?: string;
@@ -47,7 +47,7 @@ export function listHosts(timeoutMs?: number): DeviceEntry[];
 /**
  * 与指定 Host 建立会话（X25519 + PIN 派生 + 校验往返，端口默认 48010）。
  * @param addr 形如 "192.168.1.5:48010"
- * @param pin  主机界面展示的 6 位数字配对码（错误 → Error.code === 0x2003）
+ * @param pin  主机界面展示的 6 位数字配对码（错误 → Error.code === 0x1003）
  * @throws HermitixError
  */
 export function connect(addr: string, pin: string): Session;

@@ -7,6 +7,7 @@ description = "Hermitix Twin 同机回环集成测试套件（M2-T06 IT-01~IT-10
 
 [dependencies]
 hermitix-core.workspace = true
+hermitix-discovery.workspace = true
 hermitix-capture.workspace = true
 hermitix-media.workspace = true
 hermitix-crypto.workspace = true

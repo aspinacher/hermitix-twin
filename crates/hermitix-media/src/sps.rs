@@ -25,7 +25,9 @@ fn first_sps(data: &[u8]) -> Option<Vec<u8>> {
         if annexb::nal_type(nal) == Some(7) {
             // nal_type 已跳过起始码；定位真实 payload 起点。
             let mut i = 0;
-            while i + 3 <= nal.len() && nal[i] == 0 && nal[i + 1] == 0
+            while i + 3 <= nal.len()
+                && nal[i] == 0
+                && nal[i + 1] == 0
                 && (nal[i + 2] == 1 || (i + 4 <= nal.len() && nal[i + 2] == 0 && nal[i + 3] == 1))
             {
                 i += if nal[i + 2] == 1 { 3 } else { 4 };
@@ -43,13 +45,17 @@ struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self { Self { data, bit_pos: 0 } }
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit_pos: 0 }
+    }
 
     /// 读 n 位无符号数。
     fn u(&mut self, n: usize) -> Option<u32> {
         let mut v = 0u32;
         for _ in 0..n {
-            if self.bit_pos / 8 >= self.data.len() { return None; }
+            if self.bit_pos / 8 >= self.data.len() {
+                return None;
+            }
             let byte = self.data[self.bit_pos / 8];
             let bit = (byte >> (7 - self.bit_pos % 8)) & 1;
             v = (v << 1) | bit as u32;
@@ -62,15 +68,23 @@ impl<'a> BitReader<'a> {
     fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0usize;
         loop {
-            if self.bit_pos / 8 >= self.data.len() { return None; }
+            if self.bit_pos / 8 >= self.data.len() {
+                return None;
+            }
             let byte = self.data[self.bit_pos / 8];
             let bit = (byte >> (7 - self.bit_pos % 8)) & 1;
             self.bit_pos += 1;
-            if bit == 1 { break; }
+            if bit == 1 {
+                break;
+            }
             zeros += 1;
-            if zeros > 32 { return None; }
+            if zeros > 32 {
+                return None;
+            }
         }
-        if zeros == 0 { return Some(0); }
+        if zeros == 0 {
+            return Some(0);
+        }
         let rest = self.u(zeros)?;
         Some((1u32 << zeros) - 1 + rest)
     }
@@ -78,7 +92,11 @@ impl<'a> BitReader<'a> {
     /// 读有符号指数哥伦布编码（se(v)）。
     fn se(&mut self) -> Option<i32> {
         let code = self.ue()?;
-        Some(if code % 2 == 0 { -((code / 2) as i32) } else { code.div_ceil(2) as i32 })
+        Some(if code % 2 == 0 {
+            -((code / 2) as i32)
+        } else {
+            code.div_ceil(2) as i32
+        })
     }
 }
 
@@ -101,7 +119,9 @@ fn unescape(data: &[u8]) -> Vec<u8> {
 
 /// 解析 SPS RBSP（NAL 头之后的 payload）→ (width, height)。
 fn parse_sps(nal: &[u8]) -> Option<(u32, u32)> {
-    if nal.len() < 2 { return None; }
+    if nal.len() < 2 {
+        return None;
+    }
     let rbsp = unescape(&nal[1..]); // 跳过 1 字节 NAL 头
     let mut r = BitReader::new(&rbsp);
 
@@ -112,9 +132,14 @@ fn parse_sps(nal: &[u8]) -> Option<(u32, u32)> {
 
     // High profile 系列还有一串扩展字段；Baseline 直接跳过。
     let mut chroma_format_idc = 1u32; // 默认 4:2:0
-    if matches!(profile_idc, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
+    if matches!(
+        profile_idc,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
         chroma_format_idc = r.ue()?;
-        if chroma_format_idc == 3 { let _sep = r.u(1)?; }
+        if chroma_format_idc == 3 {
+            let _sep = r.u(1)?;
+        }
         let _bit_depth_luma = r.ue()?;
         let _bit_depth_chroma = r.ue()?;
         let _qpprime = r.u(1)?;
@@ -127,13 +152,17 @@ fn parse_sps(nal: &[u8]) -> Option<(u32, u32)> {
     let _log2_max_frame_num = r.ue()?;
     let poc_type = r.ue()?;
     match poc_type {
-        0 => { let _ = r.ue()?; }
+        0 => {
+            let _ = r.ue()?;
+        }
         1 => {
             let _ = r.u(1)?;
             let _ = r.se()?;
             let _ = r.se()?;
             let n = r.ue()?;
-            for _ in 0..n { let _ = r.se()?; }
+            for _ in 0..n {
+                let _ = r.se()?;
+            }
         }
         _ => {}
     }
@@ -143,13 +172,17 @@ fn parse_sps(nal: &[u8]) -> Option<(u32, u32)> {
     let width_mbs = r.ue()? + 1;
     let height_map_units = r.ue()? + 1;
     let frame_mbs_only = r.u(1)?;
-    if frame_mbs_only == 0 { let _mbaft = r.u(1)?; }
+    if frame_mbs_only == 0 {
+        let _mbaft = r.u(1)?;
+    }
     let _direct_8x8 = r.u(1)?;
 
     let frame_cropping = r.u(1)?;
     let (crop_l, crop_r, crop_t, crop_b) = if frame_cropping == 1 {
         (r.ue()?, r.ue()?, r.ue()?, r.ue()?)
-    } else { (0, 0, 0, 0) };
+    } else {
+        (0, 0, 0, 0)
+    };
 
     // 宽度：MB 网格 × 16，减左右裁剪（4:2:0 水平裁剪单位为 2 像素）。
     let sub_width_c = if chroma_format_idc == 0 { 1 } else { 2 };
@@ -157,8 +190,8 @@ fn parse_sps(nal: &[u8]) -> Option<(u32, u32)> {
     // 高度：frame_mbs_only=1 时按帧 MB×16；为 0 时按 map unit×2×16（MBAFF）。
     let height_units = (2 - frame_mbs_only) * height_map_units;
     let sub_height_c = if chroma_format_idc == 0 { 1 } else { 2 };
-    let height = (height_units * 16)
-        .saturating_sub((crop_t + crop_b) * sub_height_c * (2 - frame_mbs_only));
+    let height =
+        (height_units * 16).saturating_sub((crop_t + crop_b) * sub_height_c * (2 - frame_mbs_only));
 
     Some((width, height))
 }
@@ -170,29 +203,23 @@ mod tests {
     /// 真实样本：Windows H264 Encoder MFT 输出的 320x240 Baseline 首帧
     /// （含 AUD + SPS + PPS；SPS 内含 00 00 03 仿真预防字节）。
     const FRAME_320X240: &[u8] = &[
-        0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
-        0x00, 0x00, 0x00, 0x01,
-        0x67, 0x42, 0xc0, 0x28, 0x95, 0xa0, 0x50, 0x7e, 0x84, 0x00, 0x00, 0x03,
-        0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xa0, 0x36, 0x82, 0x21, 0x1a, 0x80,
-        0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x38, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x28, 0x95,
+        0xa0, 0x50, 0x7e, 0x84, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xa0, 0x36,
+        0x82, 0x21, 0x1a, 0x80, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x38, 0x80,
     ];
 
     /// 真实样本：1280x720（同编码器，SPS NAL 从 0xa0 后开始分叉）。
     const FRAME_1280X720: &[u8] = &[
-        0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
-        0x00, 0x00, 0x00, 0x01,
-        0x67, 0x42, 0xc0, 0x28, 0x95, 0xa0, 0x14, 0x01, 0x6e, 0x84, 0x00, 0x00, 0x03,
-        0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xa0, 0x36, 0x82, 0x21, 0x1a, 0x80,
-        0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x28, 0x95,
+        0xa0, 0x14, 0x01, 0x6e, 0x84, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xa0,
+        0x36, 0x82, 0x21, 0x1a, 0x80, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
     ];
 
     /// 真实样本：640x480。
     const FRAME_640X480: &[u8] = &[
-        0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
-        0x00, 0x00, 0x00, 0x01,
-        0x67, 0x42, 0xc0, 0x28, 0x95, 0xa0, 0x28, 0x0f, 0x68, 0x40, 0x00, 0x00, 0x03,
-        0x00, 0x40, 0x00, 0x00, 0x0a, 0x03, 0x68, 0x22, 0x11, 0xa8,
-        0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x38, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x28, 0x95,
+        0xa0, 0x28, 0x0f, 0x68, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x0a, 0x03, 0x68,
+        0x22, 0x11, 0xa8, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x38, 0x80,
     ];
 
     #[test]

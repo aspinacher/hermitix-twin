@@ -1,0 +1,479 @@
+//! 设置页分节：主机推流（视频）（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+//!
+//! 分节只做两件事：搭建本节控件、登记本节的**采集闭包**（控件 → 配置值）。
+//! 保存由 `settings_save.rs` 统一执行各节闭包（先全部校验、再落盘）。
+
+use super::*;
+use gtk4::prelude::*;
+
+pub(crate) fn sec_video(
+    app: &AppRef,
+    form: gtk4::Box,
+    scroll: gtk4::ScrolledWindow,
+    host_pointer: gtk4::Label,
+    collectors: &mut Vec<SettingCollector>,
+) {
+    // ---- 主机推流（视频）分区（v0.4.4 新增节标题：此前的采集/分辨率/帧率/
+    //      画质/码率/GOP 设置都挂在「自动更新」节下无头排放，归属不清）----
+    let cfg = app.config.borrow();
+    let (video_card, _video_head, video_box) = section_card(app, "sec.video");
+    video_box.append(&host_pointer);
+
+    let name_entry = Entry::new();
+    name_entry.set_text(&cfg.device_name);
+    setting_row(&video_box, "设备名（局域网内对方可见的名称）", &name_entry);
+
+    let backend_combo = ComboBoxText::new();
+    backend_combo.append(Some("cpu"), "CPU 兼容采集");
+    backend_combo.append(Some("gpu"), "GPU 采集/转换");
+    backend_combo.set_active_id(Some(match cfg.capture_backend {
+        hermitix_core::CaptureBackend::Cpu => "cpu",
+        hermitix_core::CaptureBackend::Gpu => "gpu",
+    }));
+    setting_row(&video_box, "采集后端", &backend_combo);
+    block_scroll_warp(&backend_combo, &scroll);
+
+    // R4（v0.6）：编码器/解码器档位。默认 Auto = v0.5.x 及以前的探测-回退链；
+    // 强制档的回落与提示由运行时负责（编码器不可用提示一次并回落 JPEG，
+    // JpegSw 档主机固定走 CPU 全软链）。
+    let enc_combo = ComboBoxText::new();
+    enc_combo.append(Some("auto"), "自动（H.264 硬编优先，JPEG 兜底）");
+    enc_combo.append(Some("h264hw"), "强制 H.264 硬编（不可用回落 JPEG）");
+    enc_combo.append(Some("jpegsw"), "强制 JPEG 软编（走 CPU 采集）");
+    enc_combo.set_active_id(Some(match cfg.video_encoder {
+        hermitix_core::VideoEncoderChoice::Auto => "auto",
+        hermitix_core::VideoEncoderChoice::H264Hw => "h264hw",
+        hermitix_core::VideoEncoderChoice::JpegSw => "jpegsw",
+    }));
+    setting_row(&video_box, "视频编码器", &enc_combo);
+    block_scroll_warp(&enc_combo, &scroll);
+
+    let dec_combo = ComboBoxText::new();
+    dec_combo.append(Some("auto"), "自动（H.264 硬解优先）");
+    dec_combo.append(Some("h264hw"), "强制 H.264 硬解");
+    dec_combo.append(Some("jpeg"), "仅 JPEG 软解（H.264 流将报错）");
+    dec_combo.set_active_id(Some(match cfg.video_decoder {
+        hermitix_core::VideoDecoderChoice::Auto => "auto",
+        hermitix_core::VideoDecoderChoice::H264Hw => "h264hw",
+        hermitix_core::VideoDecoderChoice::Jpeg => "jpeg",
+    }));
+    setting_row(&video_box, "视频解码器", &dec_combo);
+    block_scroll_warp(&dec_combo, &scroll);
+
+    // R4：「当前生效编码器」实况——推流中随每秒统计由运行时上报刷新，
+    // 与静态的「编码器能力探测」互补；停止共享后回落提示文案。
+    app.effective_encoder.set_text("尚未推流（启动共享后显示）");
+    app.effective_encoder.set_css_classes(&["muted"]);
+    app.effective_encoder
+        .set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    setting_row(&video_box, "当前生效编码器", &app.effective_encoder);
+
+    // R1 P1（v0.7）：「HDR 桌面」实况——推流中随每秒统计由运行时每秒重探
+    // 上报刷新（探测含编码链现状注记）；停止共享后回落提示文案。
+    app.hdr_state.set_text("尚未推流（启动共享后显示）");
+    app.hdr_state.set_css_classes(&["muted"]);
+    app.hdr_state.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    setting_row(&video_box, "HDR 桌面", &app.hdr_state);
+
+    // R6 P1（v0.6）：显示模式——应用内推流语义（不改被控端系统显示拓扑）。
+    // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏；
+    // 复制（R6 P2 v0.11）= 恒推主屏 + 客户端画面铺满（镜像显示器语义）。
+    let mode_combo = ComboBoxText::new();
+    mode_combo.append(Some("primary_only"), "仅电脑屏幕（恒推主显示器）");
+    mode_combo.append(Some("secondary_only"), "仅第二屏（推下方所选显示器）");
+    mode_combo.append(Some("mirror"), "复制（镜像主显示器，客户端画面铺满）");
+    mode_combo.set_active_id(Some(match cfg.screen_mode {
+        hermitix_core::ScreenMode::PrimaryOnly => "primary_only",
+        hermitix_core::ScreenMode::SecondaryOnly => "secondary_only",
+        hermitix_core::ScreenMode::Mirror => "mirror",
+    }));
+    setting_row(&video_box, "显示模式（推流源）", &mode_combo);
+    block_scroll_warp(&mode_combo, &scroll);
+
+    let monitor_combo = ComboBoxText::new();
+    let monitors = monitor_choices();
+    if monitors.is_empty() {
+        monitor_combo.append(Some("0"), "未检测到显示器（将回退第一块屏幕）");
+    } else {
+        for (position, (index, label)) in monitors.iter().enumerate() {
+            monitor_combo.append(Some(&index.to_string()), label);
+            if *index == cfg.capture_monitor {
+                monitor_combo.set_active(Some(position as u32));
+            }
+        }
+    }
+    if monitor_combo.active().is_none() {
+        monitor_combo.set_active(Some(0));
+    }
+    setting_row(&video_box, "采集显示器（主机画面来源）", &monitor_combo);
+    block_scroll_warp(&monitor_combo, &scroll);
+
+    // R6 P1 联动：仅电脑屏幕 = 恒推主屏，「采集显示器」不生效（禁用防误配）；
+    // 仅第二屏 = 由该下拉指定推流源。
+    {
+        let mode_c = mode_combo.clone();
+        let mon_c = monitor_combo.clone();
+        mode_combo.connect_changed(move |_| {
+            mon_c.set_sensitive(mode_c.active_id().as_deref() == Some("secondary_only"));
+        });
+        monitor_combo.set_sensitive(mode_combo.active_id().as_deref() == Some("secondary_only"));
+    }
+
+    let gpu_combo = ComboBoxText::new();
+    let adapters = adapter_choices();
+    if adapters.is_empty() {
+        gpu_combo.append(Some("0"), "未发现硬件 GPU（将自动使用 CPU）");
+    } else {
+        // 标注 + 默认选择（v0.3.2 输出级探测；v0.3.3 虚拟显示驱动识别）：
+        // - 疑似虚拟显示驱动（向日葵 IDD 等——DXGI 经它回传纯色）显式标注，
+        //   配置项不可信（虚拟嫌疑/无桌面输出/已被移除）时预设主屏所属真实
+        //   显卡，退而求其次选首个可信有桌面输出的——后台 start_gpu_pipe
+        //   仍会按 gpu_adapter_plan 自动裁决并在状态栏播报，这里只是预设。
+        let mut selected: Option<u32> = None;
+        for (position, adapter) in adapters.iter().enumerate() {
+            let mut label = format!(
+                "#{} {}（专用显存 {} MB）",
+                adapter.index,
+                adapter.name,
+                adapter.vram_bytes / 1024 / 1024
+            );
+            if adapter.primary && adapter.has_desktop_output {
+                label.push_str(" · 主屏");
+            }
+            if adapter.virtual_suspect {
+                label.push_str(" · 疑似虚拟显示驱动（桌面复制会出纯色，不可选）");
+            } else if !adapter.has_desktop_output {
+                label.push_str(" · 无桌面输出（不可用于桌面复制）");
+            } else if adapter.vram_bytes == 0 {
+                label.push_str(" · 显存 0（疑似虚拟显示驱动）");
+            }
+            gpu_combo.append(Some(&adapter.index.to_string()), &label);
+            // 配置项可信（有桌面输出且非虚拟嫌疑）才作为预设；否则让位。
+            if adapter.index == cfg.gpu_adapter
+                && adapter.has_desktop_output
+                && !adapter.virtual_suspect
+                && selected.is_none()
+            {
+                selected = Some(position as u32);
+            }
+        }
+        if selected.is_none() {
+            selected = adapters
+                .iter()
+                .position(|a| a.primary && a.has_desktop_output && !a.virtual_suspect)
+                .or_else(|| {
+                    adapters
+                        .iter()
+                        .position(|a| a.has_desktop_output && !a.virtual_suspect)
+                })
+                .or_else(|| adapters.iter().position(|a| a.has_desktop_output))
+                .map(|p| p as u32);
+        }
+        if let Some(position) = selected {
+            gpu_combo.set_active(Some(position));
+        }
+    }
+    if gpu_combo.active().is_none() {
+        gpu_combo.set_active(Some(0));
+    }
+    setting_row(&video_box, "显卡（GPU 后端）", &gpu_combo);
+    block_scroll_warp(&gpu_combo, &scroll);
+    gpu_combo.set_sensitive(cfg.capture_backend == hermitix_core::CaptureBackend::Gpu);
+    {
+        let gpu_combo = gpu_combo.clone();
+        backend_combo.connect_changed(move |combo| {
+            gpu_combo.set_sensitive(combo.active_id().as_deref() == Some("gpu"));
+        });
+    }
+
+    // v0.4.0.1：默认输出改为「原生分辨率」（原默认 1280 宽会把任何显示器
+    // 降采样，是糊画面主因）；低带宽用户仍可显式选 1280 等比缩放档。
+    let resolution_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("native", "原生分辨率（默认）"),
+        ("720p", "1280 × 720"),
+        ("1080p", "1920 × 1080"),
+        ("1440p", "2560 × 1440"),
+        ("scaled", "1280 宽 · 等比缩放"),
+        ("custom", "自定义分辨率"),
+    ] {
+        resolution_combo.append(Some(id), label);
+    }
+    let known_resolution = match (cfg.stream_width, cfg.stream_height) {
+        (1280, 0) => Some("scaled"),
+        (1280, 720) => Some("720p"),
+        (1920, 1080) => Some("1080p"),
+        (2560, 1440) => Some("1440p"),
+        (0, 0) => Some("native"),
+        _ => None,
+    };
+    resolution_combo.set_active_id(known_resolution.or(Some("custom")));
+    let custom_resolution = Box::new(Orientation::Horizontal, 8);
+    let width_entry = Entry::new();
+    width_entry.set_placeholder_text(Some("宽，如 1600"));
+    width_entry.set_text(&cfg.stream_width.to_string());
+    let height_entry = Entry::new();
+    height_entry.set_placeholder_text(Some("高，如 900"));
+    height_entry.set_text(&cfg.stream_height.to_string());
+    custom_resolution.append(&width_entry);
+    custom_resolution.append(&gtk4::Label::new(Some("×")));
+    custom_resolution.append(&height_entry);
+    setting_row(&video_box, "自定义宽 × 高", &custom_resolution);
+    custom_resolution.set_visible(known_resolution.is_none());
+    {
+        let custom_resolution = custom_resolution.clone();
+        resolution_combo.connect_changed(move |combo| {
+            custom_resolution.set_visible(combo.active_id().as_deref() == Some("custom"));
+        });
+    }
+    setting_row(&video_box, "输出分辨率", &resolution_combo);
+    block_scroll_warp(&resolution_combo, &scroll);
+    // v0.7.1 远程画面模糊指引：输出分辨率低于本机显示器原生时提示——
+    // 降采样是「模糊」的最大单一根因（见 resolution_advisory 文档）。
+    let res_hint = Label::new(None);
+    res_hint.set_xalign(0.0);
+    res_hint.set_wrap(true);
+    res_hint.set_max_width_chars(52);
+    res_hint.set_css_classes(&["muted"]);
+    let monitors_native: Vec<(u32, u32)> = hermitix_capture::enumerate_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| (m.width, m.height))
+        .collect();
+    let refresh_res_hint = {
+        let res_hint = res_hint.clone();
+        let width_entry = width_entry.clone();
+        let height_entry = height_entry.clone();
+        let resolution_combo = resolution_combo.clone();
+        let monitors_native = monitors_native.clone();
+        Rc::new(move || {
+            let (w, h) = resolution_for_combo(
+                resolution_combo.active_id().as_deref(),
+                width_entry.text().as_str(),
+                height_entry.text().as_str(),
+            );
+            res_hint.set_text(&resolution_advisory(w, h, &monitors_native).unwrap_or_default());
+        })
+    };
+    refresh_res_hint();
+    {
+        let refresh = refresh_res_hint.clone();
+        resolution_combo.connect_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh_res_hint.clone();
+        width_entry.connect_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh_res_hint;
+        height_entry.connect_changed(move |_| refresh());
+    }
+    video_box.append(&res_hint);
+
+    let fps_combo = ComboBoxText::new();
+    for (id, label) in [
+        // v0.4.0.1：默认帧率 20 → 30（跟手性；20 档保留给低配/省电选择）。
+        ("15", "15 fps"),
+        ("20", "20 fps"),
+        ("30", "30 fps（默认）"),
+        ("60", "60 fps"),
+        ("120", "120 fps"),
+        ("custom", "自定义帧率"),
+    ] {
+        fps_combo.append(Some(id), label);
+    }
+    fps_combo.set_active_id(Some(match cfg.fps {
+        15 => "15",
+        20 => "20",
+        30 => "30",
+        60 => "60",
+        120 => "120",
+        _ => "custom",
+    }));
+    setting_row(&video_box, "目标帧率", &fps_combo);
+    block_scroll_warp(&fps_combo, &scroll);
+    let fps_entry = Entry::new();
+    fps_entry.set_placeholder_text(Some("1–240"));
+    fps_entry.set_text(&cfg.fps.to_string());
+    setting_row(&video_box, "自定义帧率", &fps_entry);
+    fps_entry.set_visible(fps_combo.active_id().as_deref() == Some("custom"));
+    {
+        let fps_entry = fps_entry.clone();
+        fps_combo.connect_changed(move |combo| {
+            fps_entry.set_visible(combo.active_id().as_deref() == Some("custom"));
+        });
+    }
+
+    let quality_scale = Scale::with_range(Orientation::Horizontal, 1.0, 100.0, 1.0);
+    quality_scale.set_value(cfg.jpeg_quality.clamp(1, 100) as f64);
+    quality_scale.set_draw_value(true);
+    setting_row(&video_box, "画质（1–100）", &quality_scale);
+    block_scroll_warp(&quality_scale, &scroll);
+
+    let bitrate_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("0", "自动（按分辨率与画质）"),
+        ("2000", "2 Mbps"),
+        ("5000", "5 Mbps"),
+        ("10000", "10 Mbps"),
+        ("20000", "20 Mbps"),
+        ("custom", "自定义码率"),
+    ] {
+        bitrate_combo.append(Some(id), label);
+    }
+    bitrate_combo.set_active_id(Some(match cfg.bitrate_kbps {
+        0 => "0",
+        2000 => "2000",
+        5000 => "5000",
+        10000 => "10000",
+        20000 => "20000",
+        _ => "custom",
+    }));
+    setting_row(&video_box, "H.264 码率", &bitrate_combo);
+    block_scroll_warp(&bitrate_combo, &scroll);
+    let bitrate_entry = Entry::new();
+    bitrate_entry.set_placeholder_text(Some("500–100000 kbps"));
+    bitrate_entry.set_text(&cfg.bitrate_kbps.to_string());
+    setting_row(&video_box, "自定义码率（kbps）", &bitrate_entry);
+    bitrate_entry.set_visible(bitrate_combo.active_id().as_deref() == Some("custom"));
+    {
+        let bitrate_entry = bitrate_entry.clone();
+        bitrate_combo.connect_changed(move |combo| {
+            bitrate_entry.set_visible(combo.active_id().as_deref() == Some("custom"));
+        });
+    }
+
+    // GOP 关键帧间隔（v0.4.2）：每帧 IDR 是旧默认（最稳但码率高），
+    // 约 1 秒 GOP 在局域网丢包极少场景下是码率与劣化时长的平衡点。
+    let keyframe_combo = ComboBoxText::new();
+    for (id, label) in [
+        ("0", "每帧 IDR（最稳，码率最高）"),
+        ("1", "约 1 秒（默认）"),
+        ("2", "约 2 秒"),
+        ("3", "约 3 秒"),
+    ] {
+        keyframe_combo.append(Some(id), label);
+    }
+    keyframe_combo.set_active_id(Some(match cfg.keyframe_secs {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        _ => "1",
+    }));
+    keyframe_combo.set_tooltip_text(Some(
+        "H.264 关键帧间隔（按当前帧率换算）：间隔内丢包劣化最多持续该时长；\
+         JPEG 回退逐帧独立编码，此项不生效",
+    ));
+    setting_row(&video_box, "关键帧间隔（GOP）", &keyframe_combo);
+    block_scroll_warp(&keyframe_combo, &scroll);
+
+    // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
+    let audio_check = CheckButton::with_label("播放主机声音");
+    audio_check.set_active(cfg.audio_enabled);
+    video_box.append(&audio_check);
+
+    form.append(&video_card);
+
+    // R-22：本节采集闭包（分辨率/帧率/码率/GOP/画质/后端/编解码/屏模/GPU/采集屏/音频/设备名）。
+    collectors.push(std::boxed::Box::new({
+        let resolution_combo = resolution_combo.clone();
+        let width_entry = width_entry.clone();
+        let height_entry = height_entry.clone();
+        let fps_combo = fps_combo.clone();
+        let fps_entry = fps_entry.clone();
+        let bitrate_combo = bitrate_combo.clone();
+        let bitrate_entry = bitrate_entry.clone();
+        let keyframe_combo = keyframe_combo.clone();
+        let quality_scale = quality_scale.clone();
+        let backend_combo = backend_combo.clone();
+        let enc_combo = enc_combo.clone();
+        let dec_combo = dec_combo.clone();
+        let mode_combo = mode_combo.clone();
+        let monitor_combo = monitor_combo.clone();
+        let gpu_combo = gpu_combo.clone();
+        let audio_check = audio_check.clone();
+        let name_entry = name_entry.clone();
+        move |cfg: &mut Config| {
+            let (stream_width, stream_height) = match resolution_combo.active_id().as_deref() {
+                Some("scaled") => (1280, 0),
+                Some("720p") => (1280, 720),
+                Some("1080p") => (1920, 1080),
+                Some("1440p") => (2560, 1440),
+                Some("native") => (0, 0),
+                Some("custom") => (
+                    parse_bounded_number(&width_entry.text(), "自定义宽度", 2, 7680)?,
+                    parse_bounded_number(&height_entry.text(), "自定义高度", 2, 4320)?,
+                ),
+                _ => return Err("请选择输出分辨率".into()),
+            };
+            let fps = match fps_combo.active_id().as_deref() {
+                Some("custom") => parse_bounded_number(&fps_entry.text(), "自定义帧率", 1, 240)?,
+                Some(value) => value
+                    .parse::<u32>()
+                    .map_err(|_| "帧率档位无效".to_string())?,
+                None => return Err("请选择帧率".into()),
+            };
+            let bitrate_kbps = match bitrate_combo.active_id().as_deref() {
+                Some("custom") => {
+                    parse_bounded_number(&bitrate_entry.text(), "自定义码率", 500, 100000)?
+                }
+                Some(value) => value
+                    .parse::<u32>()
+                    .map_err(|_| "码率档位无效".to_string())?,
+                None => return Err("请选择码率".into()),
+            };
+            let keyframe_secs = match keyframe_combo.active_id().as_deref() {
+                Some(value) => value
+                    .parse::<u32>()
+                    .map_err(|_| "关键帧档位无效".to_string())?,
+                None => return Err("请选择关键帧间隔".into()),
+            };
+            let gpu_adapter = gpu_combo
+                .active_id()
+                .and_then(|id| id.parse::<u32>().ok())
+                .unwrap_or(0);
+            let capture_monitor = monitor_combo
+                .active_id()
+                .and_then(|id| id.parse::<u32>().ok())
+                .unwrap_or(0);
+            let capture_backend = match backend_combo.active_id().as_deref() {
+                Some("gpu") => hermitix_core::CaptureBackend::Gpu,
+                _ => hermitix_core::CaptureBackend::Cpu,
+            };
+            let video_encoder = match enc_combo.active_id().as_deref() {
+                Some("h264hw") => hermitix_core::VideoEncoderChoice::H264Hw,
+                Some("jpegsw") => hermitix_core::VideoEncoderChoice::JpegSw,
+                _ => hermitix_core::VideoEncoderChoice::Auto,
+            };
+            let video_decoder = match dec_combo.active_id().as_deref() {
+                Some("h264hw") => hermitix_core::VideoDecoderChoice::H264Hw,
+                Some("jpeg") => hermitix_core::VideoDecoderChoice::Jpeg,
+                _ => hermitix_core::VideoDecoderChoice::Auto,
+            };
+            let screen_mode = match mode_combo.active_id().as_deref() {
+                Some("secondary_only") => hermitix_core::ScreenMode::SecondaryOnly,
+                Some("mirror") => hermitix_core::ScreenMode::Mirror,
+                _ => hermitix_core::ScreenMode::PrimaryOnly,
+            };
+            cfg.device_name = name_entry.text().trim().to_string();
+            if cfg.device_name.is_empty() {
+                cfg.device_name = format!("hermitix-{}", std::process::id());
+            }
+            cfg.capture_backend = capture_backend;
+            cfg.video_encoder = video_encoder;
+            cfg.video_decoder = video_decoder;
+            cfg.screen_mode = screen_mode;
+            cfg.gpu_adapter = gpu_adapter;
+            cfg.capture_monitor = capture_monitor;
+            cfg.stream_width = stream_width;
+            cfg.stream_height = stream_height;
+            cfg.fps = fps;
+            cfg.jpeg_quality = quality_scale.value().round() as u8;
+            cfg.bitrate_kbps = bitrate_kbps;
+            cfg.keyframe_secs = keyframe_secs;
+            cfg.audio_enabled = audio_check.is_active();
+            Ok(())
+        }
+    }));
+}

@@ -121,16 +121,18 @@ pub fn clear() {
 
 /// 最近一行（状态栏摘要）。
 pub fn latest() -> Option<LogLine> {
-    buffer()
-        .lock()
-        .ok()
-        .and_then(|buf| buf.back().cloned())
+    buffer().lock().ok().and_then(|buf| buf.back().cloned())
 }
 
 /// 当日时钟 `HH:MM:SS`（跨天的日期不进缓冲，调日期无收益；调时刻足够）。
 pub fn clock(millis: u64) -> String {
     let secs = (millis / 1000) % 86_400;
-    format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
 }
 
 /// 面板单行文本：`12:00:01 INFO ui 主机 · 推流中（PC-2）`。
@@ -292,7 +294,10 @@ mod tests {
         assert_eq!(latest_line.target, "ui");
         assert_eq!(latest_line.level, LogLevel::Info);
         let status = latest_status();
-        assert!(status.contains("主机 · 等待连接"), "状态栏摘要应含最新消息: {status}");
+        assert!(
+            status.contains("主机 · 等待连接"),
+            "状态栏摘要应含最新消息: {status}"
+        );
         clear();
         assert_eq!(latest_status(), "状态：就绪");
     }

@@ -64,7 +64,9 @@ pub struct FrameFramer {
 
 impl FrameFramer {
     pub fn new() -> Self {
-        Self { buf: Vec::with_capacity(AUDIO_FRAME_SAMPLES * 2) }
+        Self {
+            buf: Vec::with_capacity(AUDIO_FRAME_SAMPLES * 2),
+        }
     }
 
     /// 推入一段采样；返回所有已凑满的定长帧。
@@ -99,7 +101,11 @@ pub struct CaptureConverter {
 
 impl CaptureConverter {
     pub fn new(device_rate: u32, device_channels: usize) -> Self {
-        Self { framer: FrameFramer::new(), device_rate, device_channels }
+        Self {
+            framer: FrameFramer::new(),
+            device_rate,
+            device_channels,
+        }
     }
 
     /// 推入设备原始 f32（设备格式），输出 48k 立体声定长帧。
@@ -122,10 +128,7 @@ impl CaptureConverter {
                 out
             }
             2 => input.to_vec(),
-            n => input
-                .chunks_exact(n)
-                .flat_map(|f| [f[0], f[1]])
-                .collect(),
+            n => input.chunks_exact(n).flat_map(|f| [f[0], f[1]]).collect(),
         }
     }
 }
@@ -139,7 +142,10 @@ mod tests {
         assert_eq!(f32_to_i16(&[0.0]), vec![0]);
         assert_eq!(f32_to_i16(&[1.0]), vec![i16::MAX]);
         assert_eq!(f32_to_i16(&[-1.0]), vec![i16::MIN]);
-        assert_eq!(f32_to_i16(&[2.0, -3.0, f32::NAN]), vec![i16::MAX, i16::MIN, 0]);
+        assert_eq!(
+            f32_to_i16(&[2.0, -3.0, f32::NAN]),
+            vec![i16::MAX, i16::MIN, 0]
+        );
         assert_eq!(f32_to_i16(&[0.5]), vec![16384]);
     }
 

@@ -48,7 +48,10 @@ impl Jiggle {
                     std::thread::sleep(std::time::Duration::from_millis(interval_ms));
                 }
             });
-            Self { stop, handle: Some(handle) }
+            Self {
+                stop,
+                handle: Some(handle),
+            }
         }
         #[cfg(not(windows))]
         {

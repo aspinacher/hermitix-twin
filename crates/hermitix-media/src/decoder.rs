@@ -29,7 +29,9 @@ impl VideoDecoder for JpegDecoder {
         Ok(Some((w, h, bgra)))
     }
 
-    fn name(&self) -> String { "JPEG（image 软解）".into() }
+    fn name(&self) -> String {
+        "JPEG（image 软解）".into()
+    }
 }
 
 /// 不支持的解码器：跨平台软解（FFmpeg/GStreamer）属 M2-T03+ 范围。
@@ -56,14 +58,17 @@ impl Default for UnsupportedDecoder {
 impl VideoDecoder for UnsupportedDecoder {
     fn decode(&mut self, _data: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>> {
         let detail = if self.reason.is_empty() {
-            "当前平台无此媒体类型的解码器（H.264 解码目前仅 Windows Media Foundation 路径）".to_string()
+            "当前平台无此媒体类型的解码器（H.264 解码目前仅 Windows Media Foundation 路径）"
+                .to_string()
         } else {
             self.reason.clone()
         };
         Err(HermitixError::Decode(detail))
     }
 
-    fn name(&self) -> String { "不支持".into() }
+    fn name(&self) -> String {
+        "不支持".into()
+    }
 }
 
 /// 按 MediaKind 与配置档位选择解码器（R4）：
@@ -84,7 +89,10 @@ pub fn select_decoder(choice: VideoDecoderChoice, kind: MediaKind) -> Box<dyn Vi
             }
             #[cfg(windows)]
             match crate::mf::H264Decoder::new() {
-                Ok(d) => { tracing::info!("使用 MF H.264 解码器"); return Box::new(d); }
+                Ok(d) => {
+                    tracing::info!("使用 MF H.264 解码器");
+                    return Box::new(d);
+                }
                 Err(e) => {
                     if choice == VideoDecoderChoice::H264Hw {
                         return Box::new(UnsupportedDecoder::new(format!(
@@ -135,7 +143,11 @@ mod tests {
             VideoDecoderChoice::Jpeg,
         ] {
             let dec = select_decoder(choice, MediaKind::Jpeg);
-            assert!(dec.name().contains("JPEG"), "JPEG 载荷应恒为软解: {}", dec.name());
+            assert!(
+                dec.name().contains("JPEG"),
+                "JPEG 载荷应恒为软解: {}",
+                dec.name()
+            );
         }
     }
 
@@ -143,7 +155,9 @@ mod tests {
     fn select_decoder_jpeg_choice_rejects_h264_with_actionable_hint() {
         // R4：仅 JPEG 软解档收到 H.264 流 → 显式报错且提示可操作修复路径。
         let mut dec = select_decoder(VideoDecoderChoice::Jpeg, MediaKind::H264);
-        let err = dec.decode(b"not-h264").expect_err("JPEG 软解档不应解码 H.264");
+        let err = dec
+            .decode(b"not-h264")
+            .expect_err("JPEG 软解档不应解码 H.264");
         let msg = format!("{err}");
         assert!(msg.contains("JPEG"), "报错应说明当前档位: {msg}");
         assert!(msg.contains("改回"), "报错应给出修复指引: {msg}");
@@ -154,10 +168,15 @@ mod tests {
         // R1 HDR（v0.7 P2-C）：仅 JPEG 软解档收到 HEVC 流 → 显式报错，
         // 指引含「关主机 HDR 推送」这一 HDR 特有出路。
         let mut dec = select_decoder(VideoDecoderChoice::Jpeg, MediaKind::H265);
-        let err = dec.decode(b"not-hevc").expect_err("JPEG 软解档不应解码 HEVC");
+        let err = dec
+            .decode(b"not-hevc")
+            .expect_err("JPEG 软解档不应解码 HEVC");
         let msg = format!("{err}");
         assert!(msg.contains("HEVC"), "报错应说明类型: {msg}");
-        assert!(msg.contains("关闭 HDR 推送"), "报错应给出 HDR 特有指引: {msg}");
+        assert!(
+            msg.contains("关闭 HDR 推送"),
+            "报错应给出 HDR 特有指引: {msg}"
+        );
     }
 
     #[test]
