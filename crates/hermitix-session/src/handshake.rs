@@ -388,6 +388,14 @@ pub struct HandshakeResponder {
         Option<std::sync::Arc<std::sync::Mutex<hermitix_core::PinGuardRegistry<std::net::IpAddr>>>>,
 }
 
+/// 收包等待是否超时 ✓（统一判定口径 ✓）。
+///
+/// 来源实现的超时错误文案统一带「超时」✓（`UdpSource` ✓ / 调度器队列源 ✓），
+/// 这里同时认系统错误码 ✓（10060 = WSAETIMEDOUT ✓）。
+fn is_wait_timeout(e: &HermitixError) -> bool {
+    let m = e.to_string();
+    m.contains("超时") || m.contains("timed out") || m.contains("10060")
+}
 impl HandshakeResponder {
     pub fn new() -> Result<Self> {
         Self::with_pin("")
@@ -480,11 +488,35 @@ impl HandshakeResponder {
     /// 周期性检查停止标志，避免“停止共享”卡在等待 HELLO。
     /// 客户端配对码错误（校验往返解不开）时返回 [`HermitixError::PinMismatch`]，
     /// 主机不会进入串流状态。
+    /// 接受握手，返回（会话上下文，对端地址，客户端设备名）。
+    ///
+    /// 尊重调用方预设的 socket 读超时：默认阻塞等待；常驻 Host 可设置短超时，
+    /// 周期性检查停止标志，避免“停止共享”卡在等待 HELLO。
+    /// 客户端配对码错误（校验往返解不开）时返回 [`HermitixError::PinMismatch`]，
+    /// 主机不会进入串流状态。
     pub fn accept(&self, socket: &UdpSocket) -> Result<(SessionContext, String, String)> {
-        let mut buf = [0u8; 512];
-        let (n, from) = socket
-            .recv_from(&mut buf)
+        let mut src = UdpSource::new(socket);
+        self.accept_from(&mut src)
+    }
+
+    /// 接受握手（**收包来源可插拔** ✓）。
+    ///
+    /// S1.2（缺陷 D-01 修复）：主机要同时给多台客户端握手（协议 §12：只读观看者
+    /// 最多 4 路 ✓），而一个 UDP socket 只能有**一个**读者 ✓ → 握手若自己
+    /// `recv_from` ✓，就会与已建立会话的线程**抢读** ✓（谁先读到谁处理 ✓），
+    /// 新客户端的 HELLO 会被吞掉 ✓ → 表现为「配对失败」✓。
+    ///
+    /// 因此握手改为从 [`PacketSource`] 取包 ✓：单客户端路径用 [`UdpSource`] ✓
+    ///（语义与旧实现完全一致 ✓），多客户端路径用调度器队列 ✓。
+    pub fn accept_from(
+        &self,
+        src: &mut dyn PacketSource,
+    ) -> Result<(SessionContext, String, String)> {
+        let (payload, from) = src
+            .recv()
             .map_err(|e| HermitixError::Network(format!("等待 HELLO 失败: {e}")))?;
+        let n = payload.len();
+        let buf = payload.as_slice();
         if n < HELLO_LEN || buf[..4] != FRAME_MAGIC || buf[4] != HELLO_TAG {
             return Err(HermitixError::Protocol("收到非法 HELLO".into()));
         }
@@ -511,14 +543,13 @@ impl HandshakeResponder {
         let hello_flags = if n > name_end { buf[name_end] } else { 0 };
         // v0.6：flags 之后可选协议版本字节（新客户端恒附 flags+version 两尾字节；
         // 旧客户端至多 1 尾字节 → LEGACY）。
-        let negotiated =
-            negotiate_version(PROTOCOL_VERSION, parse_hello_version(&buf, n, name_end));
+        let negotiated = negotiate_version(PROTOCOL_VERSION, parse_hello_version(buf, n, name_end));
         // v0.7：version 之后可选**媒体能力**字节（R1 HDR 发送门的客户端侧依据；
         // 缺失 = 旧客户端 = 0 = 按 8bit SDR 推流）。
-        let client_media_caps = parse_hello_caps(&buf, n, name_end);
+        let client_media_caps = parse_hello_caps(buf, n, name_end);
         // v0.14.0：再之后可选**加密套件能力**字节。缺失 = 旧客户端（只支持 AES）；
         // 与媒体能力分字节，禁止复用同一 u8 的不同语义位。
-        let client_cipher_caps = parse_hello_cipher_offer(&buf, n, name_end);
+        let client_cipher_caps = parse_hello_cipher_offer(buf, n, name_end);
 
         // 快速通道判定：客户端请求 **且** 本机信任库认这个公钥（Mutual）。
         // 伪造标志无意义——密钥路径由主机选定（§6.2-2）。
@@ -529,7 +560,7 @@ impl HandshakeResponder {
         // 被撤销的设备不得靠 PIN 重新配对回来；主机如实回 REJECT + 0x9002，
         // 客户端据此显示「已被撤销」而不是只看到一个超时。
         if self.revocation_gate.is_some_and(|g| g(&client_pub)) {
-            let _ = socket.send_to(
+            let _ = src.send(
                 &reject_frame(hermitix_core::error_codes::DEVICE_REVOKED),
                 from,
             );
@@ -542,7 +573,7 @@ impl HandshakeResponder {
         // 并如实回 REJECT + 稳定错误码（客户端看到原因，而不是一个超时）。
         if let Some(gate) = &self.admission_gate {
             if let Some((code, reason)) = gate(&client_pub) {
-                let _ = socket.send_to(&reject_frame(code), from);
+                let _ = src.send(&reject_frame(code), from);
                 return Err(HermitixError::Protocol(format!(
                     "主机拒绝连接（0x{code:04X}）：{reason}"
                 )));
@@ -558,7 +589,7 @@ impl HandshakeResponder {
                 let mut g = guard.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(remaining) = g.lock_remaining(&from.ip(), std::time::Instant::now()) {
                     let secs = remaining.as_secs().max(1) as u32;
-                    let _ = socket.send_to(&pin_locked_frame(secs), from);
+                    let _ = src.send(&pin_locked_frame(secs), from);
                     return Err(HermitixError::PinLocked {
                         retry_after_secs: secs,
                     });
@@ -607,12 +638,11 @@ impl HandshakeResponder {
                     self.cipher_choice
                 ));
                 // 回一个明确的拒绝帧，客户端不必等 ACK 超时才知道原因。
-                let _ = socket.send_to(&[FRAME_MAGIC.as_ref(), &[CIPHER_FAIL_TAG]].concat(), from);
+                let _ = src.send(&[FRAME_MAGIC.as_ref(), &[CIPHER_FAIL_TAG]].concat(), from);
                 err
             })?;
         ack.push(cipher.bit());
-        socket
-            .send_to(&ack, from)
+        src.send(&ack, from)
             .map_err(|e| HermitixError::Network(format!("发送 ACK 失败: {e}")))?;
 
         // 校验往返（PIN 路径）或信任令牌往返（快速通道）——同一把 socket 同一 ctx。
@@ -626,9 +656,9 @@ impl HandshakeResponder {
             cipher,
         };
         let outcome = if fast_path {
-            self.trust_round(socket, &ctx)
+            self.trust_round(src, &ctx, from)
         } else {
-            self.verify_round(socket, &ctx)
+            self.verify_round(src, &ctx, from)
         };
         match outcome {
             VerifyOutcome::Ok => {
@@ -683,41 +713,43 @@ impl HandshakeResponder {
 
     /// 信任模式确认往返（快速通道）：收 TRUST_OK（input_key 令牌）→ 解密 →
     /// 回 TRUST_OK_ACK（av_key 令牌）。解不开 = 对端密钥不同：AUTH_FAIL + 拒绝。
-    fn trust_round(&self, socket: &UdpSocket, ctx: &SessionContext) -> VerifyOutcome {
-        socket
-            .set_read_timeout(Some(Duration::from_millis(VERIFY_TIMEOUT_MS)))
-            .map_err(|e| HermitixError::Network(e.to_string()))
-            .ok();
+    fn trust_round(
+        &self,
+        src: &mut dyn PacketSource,
+        ctx: &SessionContext,
+        peer: std::net::SocketAddr,
+    ) -> VerifyOutcome {
+        src.set_wait_limit(Duration::from_millis(VERIFY_TIMEOUT_MS));
         let tctx = verify_ctx(ctx.input_key(), ctx.session_id, ctx.cipher);
-        let mut buf = [0u8; 512];
         // 总等待 ≈ VERIFY_TIMEOUT_MS × (VERIFY_RETRIES + 1)，容忍客户端重发间隔。
         for _ in 0..(VERIFY_RETRIES + 1) {
-            match socket.recv_from(&mut buf) {
-                Ok((n, from)) if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == TRUST_OK_TAG => {
-                    let opened = tctx
-                        .decrypt_at(&buf[5..n], TRUST_OK_AAD, 0)
-                        .map(|p| p == TRUST_OK_PLAINTEXT)
-                        .unwrap_or(false);
-                    if opened {
-                        let mut okctx = verify_ctx(ctx.av_key(), ctx.session_id, ctx.cipher);
-                        if let Ok((ct, _)) = okctx.encrypt(TRUST_OK_PLAINTEXT, TRUST_OK_ACK_AAD) {
-                            let mut ok = Vec::with_capacity(6 + ct.len());
-                            ok.extend_from_slice(&FRAME_MAGIC);
-                            ok.push(TRUST_OK_ACK_TAG);
-                            ok.extend_from_slice(&ct);
-                            let _ = socket.send_to(&ok, from);
+            match src.recv_from_peer(peer) {
+                Ok((payload, from)) => {
+                    let n = payload.len();
+                    let buf = payload.as_slice();
+                    if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == TRUST_OK_TAG {
+                        let opened = tctx
+                            .decrypt_at(&buf[5..n], TRUST_OK_AAD, 0)
+                            .map(|p| p == TRUST_OK_PLAINTEXT)
+                            .unwrap_or(false);
+                        if opened {
+                            let mut okctx = verify_ctx(ctx.av_key(), ctx.session_id, ctx.cipher);
+                            if let Ok((ct, _)) = okctx.encrypt(TRUST_OK_PLAINTEXT, TRUST_OK_ACK_AAD)
+                            {
+                                let mut ok = Vec::with_capacity(6 + ct.len());
+                                ok.extend_from_slice(&FRAME_MAGIC);
+                                ok.push(TRUST_OK_ACK_TAG);
+                                ok.extend_from_slice(&ct);
+                                let _ = src.send(&ok, from);
+                            }
+                            return VerifyOutcome::Ok;
                         }
-                        return VerifyOutcome::Ok;
+                        let _ = src.send(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
+                        return VerifyOutcome::Rejected;
                     }
-                    let _ =
-                        socket.send_to(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
-                    return VerifyOutcome::Rejected;
+                    // 其他包（含迟到 VERIFY）：继续等 ✓
                 }
-                Ok(_) => { /* 其他包（含迟到 VERIFY）：继续等 */ }
-                Err(ref e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut =>
-                { /* 继续等 */ }
+                Err(ref e) if is_wait_timeout(e) => { /* 继续等 */ }
                 Err(_) => return VerifyOutcome::Timeout,
             }
         }
@@ -725,62 +757,64 @@ impl HandshakeResponder {
     }
 
     /// 校验往返实现：收 VERIFY → 解密 → 回 VERIFY_OK / AUTH_FAIL。
-    fn verify_round(&self, socket: &UdpSocket, ctx: &SessionContext) -> VerifyOutcome {
-        socket
-            .set_read_timeout(Some(Duration::from_millis(VERIFY_TIMEOUT_MS)))
-            .map_err(|e| HermitixError::Network(e.to_string()))
-            .ok();
+    fn verify_round(
+        &self,
+        src: &mut dyn PacketSource,
+        ctx: &SessionContext,
+        peer: std::net::SocketAddr,
+    ) -> VerifyOutcome {
+        src.set_wait_limit(Duration::from_millis(VERIFY_TIMEOUT_MS));
         let vctx = verify_ctx(ctx.input_key(), ctx.session_id, ctx.cipher);
-        let mut buf = [0u8; 512];
         // 总等待 ≈ VERIFY_TIMEOUT_MS × (VERIFY_RETRIES + 1)，容忍客户端重发间隔。
         for _ in 0..(VERIFY_RETRIES + 1) {
-            match socket.recv_from(&mut buf) {
-                Ok((n, from)) if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == VERIFY_TAG => {
-                    let opened = vctx
-                        .decrypt_at(&buf[5..n], VERIFY_AAD, 0)
-                        .map(|p| p == VERIFY_PLAINTEXT)
-                        .unwrap_or(false);
-                    if opened {
-                        // 用 av_key 封回执（与校验密文不同密钥，双密钥确认）。
-                        let mut okctx = verify_ctx(ctx.av_key(), ctx.session_id, ctx.cipher);
-                        if let Ok((ct, _)) = okctx.encrypt(VERIFY_OK_PLAINTEXT, VERIFY_OK_AAD) {
-                            let mut ok = Vec::with_capacity(6 + ct.len());
-                            ok.extend_from_slice(&FRAME_MAGIC);
-                            ok.push(VERIFY_OK_TAG);
-                            ok.extend_from_slice(&ct);
-                            let _ = socket.send_to(&ok, from);
+            match src.recv_from_peer(peer) {
+                Ok((payload, from)) => {
+                    let n = payload.len();
+                    let buf = payload.as_slice();
+                    if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == VERIFY_TAG {
+                        let opened = vctx
+                            .decrypt_at(&buf[5..n], VERIFY_AAD, 0)
+                            .map(|p| p == VERIFY_PLAINTEXT)
+                            .unwrap_or(false);
+                        if opened {
+                            // 用 av_key 封回执（与校验密文不同密钥，双密钥确认）。
+                            let mut okctx = verify_ctx(ctx.av_key(), ctx.session_id, ctx.cipher);
+                            if let Ok((ct, _)) = okctx.encrypt(VERIFY_OK_PLAINTEXT, VERIFY_OK_AAD) {
+                                let mut ok = Vec::with_capacity(6 + ct.len());
+                                ok.extend_from_slice(&FRAME_MAGIC);
+                                ok.push(VERIFY_OK_TAG);
+                                ok.extend_from_slice(&ct);
+                                let _ = src.send(&ok, from);
+                            }
+                            return VerifyOutcome::Ok;
                         }
-                        return VerifyOutcome::Ok;
+                        // 解不开 = 对端密钥不同 = PIN 不一致：明确告知后拒绝。
+                        // F-DIS-004：登记一次失败；达到阈值即锁定并回锁定帧（带剩余秒数）。
+                        let mut locked_secs = None;
+                        if let Some(guard) = &self.pin_guard {
+                            let mut g = guard.lock().unwrap_or_else(|e| e.into_inner());
+                            let outcome = g.record_failure(&from.ip(), std::time::Instant::now());
+                            if let hermitix_core::PinAttemptOutcome::Locked { retry_after_secs } =
+                                outcome
+                            {
+                                locked_secs = Some(retry_after_secs as u32);
+                            }
+                        }
+                        match locked_secs {
+                            Some(secs) => {
+                                let _ = src.send(&pin_locked_frame(secs), from);
+                                return VerifyOutcome::Locked(secs);
+                            }
+                            None => {
+                                let _ = src
+                                    .send(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
+                            }
+                        }
+                        return VerifyOutcome::Rejected;
                     }
-                    // 解不开 = 对端密钥不同 = PIN 不一致：明确告知后拒绝。
-                    // F-DIS-004：登记一次失败；达到阈值即锁定并回锁定帧（带剩余秒数）。
-                    let mut locked_secs = None;
-                    if let Some(guard) = &self.pin_guard {
-                        let mut g = guard.lock().unwrap_or_else(|e| e.into_inner());
-                        let outcome = g.record_failure(&from.ip(), std::time::Instant::now());
-                        if let hermitix_core::PinAttemptOutcome::Locked { retry_after_secs } =
-                            outcome
-                        {
-                            locked_secs = Some(retry_after_secs as u32);
-                        }
-                    }
-                    match locked_secs {
-                        Some(secs) => {
-                            let _ = socket.send_to(&pin_locked_frame(secs), from);
-                            return VerifyOutcome::Locked(secs);
-                        }
-                        None => {
-                            let _ = socket
-                                .send_to(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
-                        }
-                    }
-                    return VerifyOutcome::Rejected;
+                    // 其他包：继续等 ✓
                 }
-                Ok(_) => { /* 其他包：继续等 */ }
-                Err(ref e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut =>
-                { /* 继续等 */ }
+                Err(ref e) if is_wait_timeout(e) => { /* 继续等 */ }
                 Err(_) => return VerifyOutcome::Timeout,
             }
         }

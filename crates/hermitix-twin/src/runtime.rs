@@ -654,6 +654,8 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
+#[allow(dead_code)] // S1.1 先落地地基 ✓；S1.2/S2 接线后取消（见 R-53 ✓）
+mod router;
 #[cfg(test)]
 mod tests_a;
 #[cfg(test)]

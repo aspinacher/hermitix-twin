@@ -28,10 +28,12 @@
 
 pub mod identity;
 pub mod identity_store;
+pub mod packet_source;
 pub mod permissions;
 pub mod trust;
 
 pub use identity::DeviceIdentity;
+pub use packet_source::{PacketSource, UdpSource};
 pub use permissions::{PermissionBits, DEFAULT_PERMISSIONS};
 pub use trust::{TrustCheck, TrustLevel, TrustStore, TrustedDevice};
 
