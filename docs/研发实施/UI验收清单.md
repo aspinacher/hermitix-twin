@@ -69,3 +69,11 @@
 > - 各版本「待真人验收项」沿承列表 → [UI验收清单-待验收项沿承.md](UI验收清单-待验收项沿承.md)
 > - 设置页逐项详单（D 节）→ [UI验收清单-设置页详单.md](UI验收清单-设置页详单.md)
 > - 制品/批次记录存档 → [UI验收清单-制品记录存档.md](UI验收清单-制品记录存档.md)
+## 本轮制品记录（v0.14.0，2026-12-09）
+
+- 制品：`dist/hermitix-twin-v0.14.0-win64-portable.zip`（27,012,189 B，sha256 `45ffd55bf73f8ab4561d454ef981a7065c6178997254eef5baf728913d1bcbb9`）；`dist/hermitix-twin-v0.14.0-x64.msi`（21,250,848 B，sha256 `2373a8fbfdcfa4adbec86b13669e2988ec0a4f4dcbf514422e2f52d6d8ea0eae`）
+- ProductCode `{690061DD-5523-4BB8-848D-4A5F1BAC2E30}`（旧 `{AD1B3EAF-E046-44F7-A97E-280228AB8811}` 已落入 `packaging/windows/product_code.txt` 历史）
+- manifest latest=0.14.0；Gitee Release id **待回填**（本机令牌失效，API 401，未创建远端 Release）
+- 本版要点：协议 §12 授权能力开关（可选按钮/默认全位）、§10 密钥轮换闭环、§9 撤销黏性化、单控制者与接管请求、授权到期降级、Nack 稳定码呈现、诊断补授权现状
+- 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
+- 待真人验收：GUI 冒烟（解包 zip 启动、窗口标题/30s 超时/远程端残留）、MSI 安装路径可写与卸载链、双机联查（见本清单待验收项）
