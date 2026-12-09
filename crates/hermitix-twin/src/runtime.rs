@@ -379,9 +379,12 @@ impl Runtime {
                                     continue; // 残留包（旧会话尾巴）
                                 }
                                 Err(HermitixError::PinMismatch) => {
-                                    let _ = tx_cap.send_blocking(UiMessage::Status(
-                                        "有客户端配对码错误，已拒绝（继续等待）".into(),
-                                    ));
+                                    // 主机码每 N 秒轮换（默认 60 ✓）→ 对方可能用了过期码 ✓；
+                                    // 不说「客户端输错了」——主机用户会误怪对方 ✓。
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
+                                        "有客户端提交的配对码未被接受，已拒绝（继续等待）——注意本机配对码每 {} 秒轮换一次，对方可能用了过期码",
+                                        hermitix_core::config::PIN_REFRESH_DEFAULT_SECS
+                                    )));
                                     continue;
                                 }
                                 // F-DIS-004：来源已被限速锁定 → 如实告知剩余秒数。

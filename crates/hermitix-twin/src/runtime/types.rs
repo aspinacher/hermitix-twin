@@ -343,9 +343,15 @@ pub fn classify_failure_public(e: &HermitixError) -> (FailKind, String) {
 /// 把领域错误映射为 UI 失败分类与可读文案。
 pub(crate) fn classify_failure(e: &HermitixError) -> (FailKind, String) {
     let (kind, msg) = match e {
+        // 文案要点：主机配对码**会定时轮换**（默认 60 秒 ✓）→ 用户读码到提交
+        // 之间可能已换新码 ✓；只说「不一致」会让用户误以为自己输错 ✓（2026-12-10
+        // 用户报障：配对码正确却配对失败）。必须给出可执行的下一步 ✓。
         HermitixError::PinMismatch => (
             FailKind::PinMismatch,
-            "配对码不一致，握手被拒绝——请核对主机界面大字展示的 6 位配对码后重试".into(),
+            format!(
+                "配对码未被主机接受——主机配对码会定时轮换（默认 {} 秒，可在主机设置里调整），你读到的码可能已过期；请让主机点「刷新配对码」后用新码重试",
+                hermitix_core::config::PIN_REFRESH_DEFAULT_SECS
+            ),
         ),
         // F-DIS-004：已限速锁定 → 如实告知剩余秒数（不是「再试一次」）。
         HermitixError::PinLocked { retry_after_secs } => (

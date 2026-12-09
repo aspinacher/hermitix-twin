@@ -634,3 +634,18 @@ fn host_input_caps_bits_mirror_probe_win_bit() {
         "探测事实变化时接线必须同步（本测试防止位映射面悄悄漂移）"
     );
 }
+
+/// 并给出可执行动作 ✓——否则用户只会认为「我输对了却失败」✓。
+#[test]
+fn pin_mismatch_message_explains_rotation_and_next_action() {
+    let (kind, msg) = crate::runtime::types::classify_failure_public(&HermitixError::PinMismatch);
+    assert_eq!(kind, crate::runtime::types::FailKind::PinMismatch);
+    assert!(msg.contains("轮换"), "文案必须说明主机码会轮换: {msg}");
+    assert!(msg.contains("刷新配对码"), "文案必须给出下一步动作: {msg}");
+    assert!(
+        msg.contains(&hermitix_core::config::PIN_REFRESH_DEFAULT_SECS.to_string()),
+        "文案应带轮换周期: {msg}"
+    );
+    // 稳定码仍在（R-25 契约 ✓）。
+    assert!(msg.contains("0x1003"), "文案须保留稳定错误码: {msg}");
+}
