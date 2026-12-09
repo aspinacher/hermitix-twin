@@ -620,3 +620,5 @@ mod tests_reconnect_discovery;
 mod tests_revoke;
 #[cfg(test)]
 mod tests_rotation;
+#[cfg(test)]
+mod tests_two_viewers;
