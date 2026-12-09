@@ -586,6 +586,8 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
+#[allow(dead_code)] // S5.1：帧总线已落地并有正反例 ✓；S5.2 接线后取消（见 R-53 ✓）
+mod frame_bus;
 mod host_session;
 mod router;
 #[cfg(test)]
