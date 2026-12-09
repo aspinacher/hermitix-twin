@@ -305,6 +305,20 @@ impl TrustStore {
         self.permissions_for_fingerprint(&Self::fingerprint(pubkey))
     }
 
+    /// 信任库里**是否已有该设备**的记录 ✓。
+    ///
+    /// 与 `permissions_for` 的区别 ✓：那个问「有哪些权限」✓（未知 → 0 ✓），
+    /// 这个问「**是不是已授权过的设备**」✓（未知 → false ✓）。
+    /// 接入门用它区分「新客户端」与「已授权的只读观看者」✓（协议 §12 ✓）。
+    pub fn has_record(&self, pubkey: &[u8; 32]) -> bool {
+        self.devices.contains_key(&Self::fingerprint(pubkey))
+    }
+
+    /// 按**指纹**判断信任库里是否已有该设备 ✓（未知 → false ✓）。
+    pub fn has_record_by_fingerprint(&self, fingerprint: &str) -> bool {
+        self.devices.contains_key(fingerprint)
+    }
+
     /// 按指纹取权限位（未知指纹 → 无权限，fail closed）。
     pub fn permissions_for_fingerprint(&self, fingerprint: &str) -> PermissionBits {
         self.devices

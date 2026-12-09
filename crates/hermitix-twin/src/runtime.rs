@@ -6,6 +6,7 @@ use self::control_arbitration::ControlDecision;
 use self::frame::*;
 use self::host_cpu::*;
 use self::host_gpu::*;
+use self::host_session::*;
 use self::io::*;
 use self::pipe::*;
 use self::router::*;
@@ -398,6 +399,18 @@ impl Runtime {
                                     )));
                                     continue;
                                 }
+                                // **针对单个客户端**的拒绝 ✓ → 只拒这一位 ✓，主机**继续服务** ✓。
+                                // 旧实现把它们当致命错误 ✓ → 主机线程直接退出 ✓（外部可触发 DoS ✓：
+                                // 任意客户端发一个不兼容的加密套件 ✓ 或撞上只读路数上限 ✓，
+                                // 就能把整台主机的共享服务打死 ✓）。2026-12-10 端到端用例实测 ✓。
+                                Err(HermitixError::Protocol(m))
+                                    if m.contains("主机拒绝连接") || m.contains("加密算法协商失败") =>
+                                {
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
+                                        "{m}（该客户端已被拒绝，主机继续服务 ✓）"
+                                    )));
+                                    continue;
+                                }
                                 // v0.4.3：客户端声明互信但信任门未放行/令牌校验失败
                                 // （撤销/伪造）——非协议损坏，继续等待而非结束 accept。
                                 Err(HermitixError::Protocol(m))
@@ -462,56 +475,6 @@ impl Runtime {
                         // SetThreadExecutionState 只会刷新执行态标志，但屏保
                         // 原值会被第二次读到的「已禁用」态覆盖，退出恢复失效。
 
-                        // 每会话生命周期：session_stop 只结束本会话线程组；
-                        // last_seen 由输入线程随当前对端的认证包刷新（含 keepalive）。
-                        let session_stop = Arc::new(AtomicBool::new(false));
-                        let last_seen = Arc::new(AtomicU64::new(now_millis()));
-
-                        // R-11：会话期撤销监视——对端互信被撤销（记录已删）→
-                        // **立即**结束本会话（不等 8s 存活超时）。设计 §9：撤销后
-                        // 「立即删除会话密钥」。主机侧撤销入口（设备页列客户端）尚未
-                        // 接 UI，机制先就位（客户端侧删除主机记录走同一条路径）。
-                        {
-                            let rev = revoked_peers.clone();
-                            let fp = hermitix_session::TrustStore::fingerprint(&ctx.peer_pubkey);
-                            let sess = session_stop.clone();
-                            let st = stop_cap.clone();
-                            let tx_rev = tx_cap.clone();
-                            std::thread::Builder::new()
-                                .name("host-revoke-watch".into())
-                                .spawn(move || {
-                                    while !st.load(Ordering::Relaxed)
-                                        && !sess.load(Ordering::Relaxed)
-                                    {
-                                        let revoked = rev
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .contains(&fp);
-                                        if revoked {
-                                            let _ = tx_rev.send_blocking(UiMessage::Status(
-                                                "对端互信已撤销——正在断开当前会话".into(),
-                                            ));
-                                            sess.store(true, Ordering::Relaxed);
-                                            break;
-                                        }
-                                        std::thread::sleep(Duration::from_millis(500));
-                                    }
-                                })
-                                .map_err(|e| HermitixError::Network(e.to_string()))?;
-                        }
-
-                        // 输入注入子线程（同一 socket 同一 ctx；顺带维护对端存活时钟）。
-                        // v0.7.1 鼠标漂移修复：采集矩形按当前显示模式解析（与捕获
-                        // 循环同一裁决 resolve_effective_monitor），副屏采集时鼠标
-                        // 落点与推流画面一致。枚举失败 → None（注入退回主显示器）。
-                        // v0.14.0（R1）：切屏指令在输入线程里改共享 VideoSettings，
-                        // 因此要给该线程一份独立 Arc 引用（原 video_settings 仍归外层持有）。
-                        let video_settings_in = video_settings.clone();
-                        let inject_rect = {
-                            let settings = video_settings.lock().unwrap().clone();
-                            let eff = resolve_effective_monitor(&settings, &tx_cap);
-                            hermitix_capture::monitor_rect(eff)
-                        };
                         // S2：为该会话建独立收包队列并登记到路由表 ✓
                         // （之后该客户端的包只进这个队列 ✓ → 两个会话互不串台 ✓）。
                         let peer_addr: std::net::SocketAddr = peer.parse().map_err(|e| {
@@ -531,98 +494,35 @@ impl Runtime {
                             pending = router.pending_len(),
                             "已登记会话路由（D-01 多客户端调度 ✓）"
                         );
-                        let ctx_in = ctx.clone();
-                        let stop_in = stop_cap.clone();
-                        let sess_in = session_stop.clone();
-                        let seen_in = last_seen.clone();
-                        let tx_in = tx_cap.clone();
-                        let sock_in = socket.clone();
-                        let peer_in = peer.clone();
-                        let sess_done = session_stop.clone();
-                        let it = std::thread::Builder::new()
-                            .name("host-input".into())
-                            .spawn(move || {
-                                let result = run_host_input(
-                                    stop_in, sess_in, seen_in, sock_in, session_rx, ctx_in, &peer_in,
-                                    &tx_in, inject_rect, video_settings_in,
-                                );
-                                // 输入通道异常也意味着本会话不可用，主动结束捕获/音频，避免空推 8 秒。
-                                sess_done.store(true, Ordering::Relaxed);
-                                if let Err(e) = result {
-                                    let _ = tx_in.send_blocking(UiMessage::Error(format!(
-                                        "输入注入退出: {e}"
-                                    )));
-                                }
-                            })
-                            .map_err(|e| HermitixError::Network(e.to_string()))?;
-
-                        // 音频采集子线程（常驻；开关由 Runtime.audio_on 热门控）。
-                        let ctx_a = ctx.clone();
-                        let stop_a = stop_cap.clone();
-                        let sess_a = session_stop.clone();
-                        let tx_a = tx_cap.clone();
-                        let sock_a = socket.clone();
-                        let peer_a = peer.clone();
-                        let flag_a = audio_on.clone();
-                        let at = std::thread::Builder::new()
-                            .name("host-audio".into())
-                            .spawn(move || {
-                                if let Err(e) = run_host_audio(
-                                    stop_a, sess_a, sock_a, &peer_a, ctx_a, &tx_a, flag_a,
-                                ) {
-                                    let _ = tx_a.send_blocking(UiMessage::AudioStatus(format!(
-                                        "音频采集退出: {e}"
-                                    )));
-                                }
-                            })
-                            .map_err(|e| HermitixError::Network(e.to_string()))?;
-
-                        let r = run_host_capture(
-                            stop_cap.clone(),
-                            session_stop.clone(),
-                            last_seen.clone(),
-                            socket.clone(),
-                            &peer,
+                        // S3：会话整体挪进独立线程 ✓ → accept 循环立即继续 ✓
+                        // （第二个客户端可在第一个会话存活期间接入 ✓ → D-01 核心症状消除 ✓）。
+                        let session_params = HostSessionParams {
+                            stop_cap: stop_cap.clone(),
+                            socket: socket.clone(),
+                            router: router.clone(),
+                            host_clients: host_clients.clone(),
+                            revoked_peers: revoked_peers.clone(),
+                            tx_cap: tx_cap.clone(),
+                            video_settings: video_settings.clone(),
+                            audio_on: audio_on.clone(),
                             ctx,
-                            &tx_cap,
-                            video_settings.clone(),
-                        );
-                        // 无论正常超时还是捕获/网络错误，都先唤醒本 session 的输入与音频线程；
-                        // 否则 join 会永久等待，主机无法回到 accept。
-                        session_stop.store(true, Ordering::Relaxed);
-                        // S2：注销会话路由 ✓（此后该来源的包不再投递给已死会话 ✓）
-                        // 并清掉该来源残留的待握手包 ✓（如中断的校验往返 ✓）。
-                        router.unregister(peer_addr);
-                        let stale = router.clear_pending_for(peer_addr);
-                        tracing::info!(
-                            sessions = router.session_count(),
-                            stale_pending = stale,
-                            dropped_packets = router.dropped_packets(),
-                            "会话结束，已注销路由 ✓"
-                        );
-                        let _ = it.join();
-                        let _ = at.join();
-
-                        if stop_cap.load(Ordering::Relaxed) {
-                            return Ok(());
-                        }
-                        // R-14：会话结束 → 注销「已连接客户端」并同步 UI。
-                        if host_clients_unregister(&host_clients, &client_fp) {
-                            let _ = tx_cap.send_blocking(UiMessage::HostClients(
-                                host_clients_snapshot(&host_clients),
-                            ));
-                        }
-                        if let Err(e) = r {
-                            let _ = tx_cap.send_blocking(UiMessage::Error(format!(
-                                "会话异常结束（{e}）——等待下一个客户端连接…"
-                            )));
-                        } else {
-                            let _ = tx_cap.send_blocking(UiMessage::Status(
-                                "客户端断开，会话结束——等待下一个客户端连接…".into(),
-                            ));
-                        }
-                        let _ = tx_cap.send_blocking(UiMessage::Phase(Phase::HostWaiting));
-                    }
+                            peer: peer.clone(),
+                            peer_addr,
+                            client_fp: client_fp.clone(),
+                            session_rx,
+                        };
+                        // 报错通道单独克隆 ✓：会话线程的 move 闭包不得夺走外层的 tx_cap ✓。
+                        let tx_session_err = tx_cap.clone();
+                        std::thread::Builder::new()
+                            .name("host-session".into())
+                            .spawn(move || {
+                                if let Err(e) = run_host_session(session_params) {
+                                    let _ = tx_session_err.send_blocking(UiMessage::Error(format!(
+                                        "会话线程退出: {e}"
+                                    )));
+                                }
+                            })
+                            .map_err(|e| HermitixError::Network(e.to_string()))?;                    }
                 })();
                 if let Err(e) = result {
                     let _ = tx_cap.send_blocking(UiMessage::Error(format!("Host 线程退出: {e}")));
@@ -686,6 +586,7 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
+mod host_session;
 mod router;
 #[cfg(test)]
 mod tests_a;
@@ -707,6 +608,8 @@ mod tests_control_e2e;
 mod tests_host_clients;
 #[cfg(test)]
 mod tests_iso;
+#[cfg(test)]
+mod tests_multi_client_e2e;
 #[cfg(test)]
 mod tests_permissions;
 #[cfg(test)]

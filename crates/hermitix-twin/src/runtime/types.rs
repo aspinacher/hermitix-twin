@@ -183,7 +183,15 @@ pub const MAX_VIEWERS: usize = 4;
 /// 计数口径：当前**已连接**且**没有 INPUT 权限**的客户端数（共享同一编码帧的路数）。
 pub fn viewer_cap_gate(clients: HostClients) -> hermitix_session::AdmissionGate {
     std::sync::Arc::new(move |pubkey: &[u8; 32]| {
-        let bits = TrustStore::load().permissions_for(pubkey);
+        let store = TrustStore::load();
+        let bits = store.permissions_for(pubkey);
+        // **新客户端**（信任库里还没有它的记录 ✓）按默认全位处理 ✓（用户口径：
+        // 正常授权即为可信 ✓）→ 它将成为控制器 ✓ → 不占只读路数 ✓。
+        // 旧实现把「未知」一律当成只读观看者 ✓ → 4 路占满后**连控制器都接不进** ✓
+        //（2026-12-10 端到端用例实测 ✓）——与协议 §12「控制器不受此限」冲突 ✓。
+        if !store.has_record(pubkey) {
+            return None;
+        }
         if bits.allows_input() {
             // 控制器不受只读路数限制（它要的是控制权，不是多看一路）。
             return None;
