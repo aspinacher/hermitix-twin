@@ -9,8 +9,11 @@
 #     share/icons/{Adwaita,...}   Adwaita 图标主题（侧栏 symbolic 图标，app-local）
 #     lib/gdk-pixbuf-2.0/...      pixbuf 加载器（SVG 图标等）
 #     LICENSE.txt / THIRD-PARTY.txt / README.txt
+#     drivers/                       驱动载荷（ZakoVDD.inf/.cat/.cer/.dll + ZakoVirtualMouse.*）
 #
-# 用法：scripts/make_windows_bundle.sh
+# 用法：scripts/make_windows_bundle.sh [输出目录]
+#   输出目录默认为 dist/hermitix-twin-<版本>-win64；可传参另指定（默认目录被运行中的
+#   实例占用时 rm -rf 会报 Device or resource busy，2026-12-09 实测）。
 # 环境变量：GTK4_BIN（gvsbuild bin 目录；默认自动探测 WinGet 包）
 set -euo pipefail
 
@@ -41,9 +44,38 @@ echo "GTK 运行时: $GTK4_BIN"
 
 # ---- 版本与输出目录 ----
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-OUT="dist/hermitix-twin-$VERSION-win64"
+OUT=${1:-"dist/hermitix-twin-$VERSION-win64"}
 rm -rf "$OUT"
 mkdir -p "$OUT"
+
+# ---- 驱动载荷（协议功能的自包含安装依赖）----
+# 程序侧的「一键安装驱动」只认两种位置：发布形态 <exe>/drivers/*.inf，开发形态仓库 .driver/*。
+# 少了本段，发布包安装后必然报「找不到随包分发的 ZakoVDD.inf——无法自包含安装」（2026-12-09 实测）。
+# INF 用 SourceDiskFiles 引用同目录的 DLL、CatalogFile 引用同目录的 .cat，因此四件套必须同放。
+DRV_OUT="$OUT/drivers"
+mkdir -p "$DRV_OUT"
+copy_driver_set() {
+    local src_dir=$1 stem=$2 got=0 f
+    for f in "$stem.inf" "$stem.cat" "$stem.cer" "$stem.dll"; do
+        if [[ -f "$src_dir/$f" ]]; then
+            cp "$src_dir/$f" "$DRV_OUT/"
+            got=$((got+1))
+        fi
+    done
+    if [[ $got -ne 4 ]]; then
+        echo "驱动载荷不完整：$src_dir/$stem.*（找到 $got/4）——拒绝产出会装不上的包" >&2
+        exit 1
+    fi
+    echo "驱动载荷：$stem（$src_dir → $DRV_OUT）"
+}
+# 显示器驱动（ZakoVDD）与虚拟鼠标驱动（ZakoVirtualMouse）。
+# 注意：alt/ 里的 catalog 文件名是小写 zakovdd.cat，而 INF 写的是 ZakoVDD.cat；
+# Windows 文件名不区分大小写，但为了与 INF 引用一致，统一落成 INF 里的名字。
+if [[ -f "$ROOT/.driver/alt/zakovdd.cat" && ! -f "$ROOT/.driver/alt/ZakoVDD.cat" ]]; then
+    cp "$ROOT/.driver/alt/zakovdd.cat" "$ROOT/.driver/alt/ZakoVDD.cat"
+fi
+copy_driver_set "$ROOT/.driver/alt" ZakoVDD
+copy_driver_set "$ROOT/.driver/vmouse" ZakoVirtualMouse
 
 # ---- 主程序 ----
 cargo build -p hermitix-twin --release
