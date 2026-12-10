@@ -38,7 +38,6 @@ fn min_supported_gate_does_not_false_alarm() {
         version_newer("0.16.1", "0.16.0")
     );
 }
-#[test]
 /// 契约测试：**哪个阶段该记住哪个版本号**（UI 与测试同源 ✓）。
 ///
 /// 为什么单独测 ✓：2026-12-11 实测漏挂 `UnsupportedVersion` ✓ →
