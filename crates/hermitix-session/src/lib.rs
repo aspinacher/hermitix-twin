@@ -526,6 +526,8 @@ pub struct HandshakeOutcome {
 
 // 以下模块按规则 22（单代码文件 ≤800 行）拆出；父模块私有项对子模块可见。
 mod handshake;
+mod handshake_responder;
+pub use self::handshake_responder::*;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -390,6 +390,8 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
 mod ioctl;
 pub use self::ioctl::*;
 mod report;
+#[cfg(test)]
+mod report_tests;
 pub use self::report::*;
 mod cert;
 mod elevated;

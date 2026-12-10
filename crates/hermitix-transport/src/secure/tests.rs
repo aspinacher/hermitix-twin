@@ -1,50 +1,14 @@
 //! secure 的测试（按规则 22 拆出）。
 
 use super::*;
+// 公共辅助在兄弟模块 tests_helpers ✓（规则 22 拆出 ✓）→ 显式引入 ✓
+use super::tests_helpers::*;
 use hermitix_core::{DisplayInfo, HostCommandOutcome};
-use hermitix_crypto::{derive_session_keys, IdentityKeypair};
 use hermitix_session::{HandshakeInitiator, HandshakeResponder};
 use std::thread;
 use std::time::Duration;
 
-/// 构造一对相同的测试会话上下文（跳过网络握手，直接固定密钥）。
-fn paired_sessions() -> (SessionContext, SessionContext) {
-    let alice = IdentityKeypair::generate().unwrap();
-    let bob = IdentityKeypair::generate().unwrap();
-    let shared = alice.diffie_hellman(bob.public_bytes());
-    let keys = derive_session_keys(b"test-salt-000000", &shared).unwrap();
-    let mk = || SessionContext {
-        session_id: [1, 2, 3, 4],
-        epoch: 1,
-        keys: keys.clone(),
-        peer_pubkey: [0u8; 32],
-        protocol_version: hermitix_core::PROTOCOL_VERSION,
-        peer_caps: 0,
-        cipher: hermitix_crypto::CipherKind::Aes256Gcm,
-    };
-    (mk(), mk())
-}
-
-/// 通过真实发送器生成线格式分片，但不依赖接收端重组顺序。
-fn capture_video_packets(session: SessionContext, frames: &[Vec<u8>]) -> Vec<(u64, Vec<Vec<u8>>)> {
-    let raw = UdpSocket::bind("127.0.0.1:0").unwrap();
-    raw.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let target = raw.local_addr().unwrap().to_string();
-    let mut tx = SecureFrameSender::bind("127.0.0.1:0", session).unwrap();
-    let mut result = Vec::new();
-    for frame in frames {
-        let (fid, chunks) = tx.send_frame(frame, &target).unwrap();
-        let mut packets = Vec::new();
-        for _ in 0..chunks {
-            let mut buf = vec![0u8; 65535];
-            let (n, _) = raw.recv_from(&mut buf).unwrap();
-            buf.truncate(n);
-            packets.push(buf);
-        }
-        result.push((fid, packets));
-    }
-    result
-}
+// 公共辅助（paired_sessions / capture_video_packets）已拆到 tests_helpers.rs（规则 22）。
 
 /// 加密帧往返：单分片 + 多分片。
 #[test]

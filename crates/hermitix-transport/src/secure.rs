@@ -785,4 +785,6 @@ pub use self::display::*;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_helpers;
+#[cfg(test)]
 mod tests_replay;
