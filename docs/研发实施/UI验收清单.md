@@ -69,7 +69,17 @@
 > - 各版本「待真人验收项」沿承列表 → [UI验收清单-待验收项沿承.md](UI验收清单-待验收项沿承.md)
 > - 设置页逐项详单（D 节）→ [UI验收清单-设置页详单.md](UI验收清单-设置页详单.md)
 > - 制品/批次记录存档 → [UI验收清单-制品记录存档.md](UI验收清单-制品记录存档.md)
-## 本轮制品记录（v0.14.0，2026-12-09）
+## 本轮制品记录（v0.16.0，2026-12-10）
+
+- 制品：`dist/hermitix-twin-v0.16.0-win64-portable.zip`（27,261,485 字节，sha256 `c3cb21333586691ffd28fb259cde5370be9ac4a6a913470ca8988cb6e40c85af`）；`dist/hermitix-twin-v0.16.0-x64.msi`（21,459,880 字节，sha256 `8e8c8f820b06cb9208b1e6b5bbda08e8e54af92d27bcd0e68570511b97188867`）
+- ProductCode `{A597DB97-B553-4828-B1FA-59A00A338939}`（旧值已入 `packaging/windows/product_code.txt` 历史；UpgradeCode 未变）
+- **远端已发布** ✓：tag `v0.16.0` 已推送 ✓；Gitee Release **id 1434175** ✓（zip 附件 4084022 ✓ / MSI 附件 4084146 ✓）；**匿名下载复核通过** ✓（下载 sha256 与本地一致 ✓）
+- manifest latest=0.16.0 / min_supported=0.16.0
+- 本版要点：协议 §§9/§10/§12 缺失能力全部落地（设备页授权四开关）；**主机侧亦能发起密钥轮换**（角色对称）；客户端断开 → 主机**即时**释放；修复「配对码正确却连不上」与「连上了却没画面」；双人同时观看
+- 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
+- 待真人验收 → [UI验收清单-验收要点-v0.16.0-2026-12-10.md](UI验收清单-验收要点-v0.16.0-2026-12-10.md)（8 项，每项含步骤/预期/失败看哪）
+
+## 上轮制品记录（v0.14.0，2026-12-09）
 
 - 制品：`dist/hermitix-twin-v0.14.0-win64-portable.zip`（27,012,189 B，sha256 `2124397c73c7c1f385498c2fec771ea662f6de9c9219d6b870b10a65a7392bad`）；`dist/hermitix-twin-v0.14.0-x64.msi`（21,250,848 B，sha256 `1faeb2ea8b40eb8d43be8291f46715550d0e112053fc37dae2e3d441ca7c213f`）
 - ProductCode `{0D080817-8742-483D-AAFF-0EE72C426FA6}`（旧 `{AD1B3EAF-E046-44F7-A97E-280228AB8811}` 已落入 `packaging/windows/product_code.txt` 历史）
