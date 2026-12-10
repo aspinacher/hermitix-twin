@@ -278,6 +278,56 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let (r, _online) = auto_configure();
                 (r.detail, r.ok)
             }
+            // 用户实测（2026-12-10）：「驱动还是无法正常安装」✓ —— 根因是
+            // 「一键安装」只做到**注册驱动包 + 装设备**✓，**没有建虚拟屏**✓ →
+            // 帧通道仍离线 ✓ → 用户以为装好了 ✓ 实则看不到画面 ✓。
+            // 现把整条链合成**一个 op** ✓（一次 UAC ✓ 走完 ✓ 失败即停 ✓ 并说清卡在哪一步 ✓）。
+            "install_all" => {
+                let mut steps: Vec<String> = Vec::new();
+                // ① 显示器驱动：注册 + 装设备
+                let a = run_driver_op("install");
+                steps.push(format!("① 显示器驱动：{}", a.0));
+                if !a.1 {
+                    return (
+                        format!(
+                            "{}
+（卡在第 ① 步，后面未执行 ✓）",
+                            steps.join(
+                                "
+"
+                            )
+                        ),
+                        false,
+                    );
+                }
+                // ② 建虚拟屏 + 拓扑（此前缺失的一步 ✓）
+                let b = run_driver_op("config");
+                steps.push(format!("② 建虚拟屏：{}", b.0));
+                if !b.1 {
+                    return (
+                        format!(
+                            "{}
+（卡在第 ② 步，后面未执行 ✓）",
+                            steps.join(
+                                "
+"
+                            )
+                        ),
+                        false,
+                    );
+                }
+                // ③ 虚拟鼠标驱动
+                let c = crate::vmouse_bridge::install();
+                steps.push(format!("③ 虚拟鼠标驱动：{}", c.0));
+                let ok = c.1;
+                (
+                    steps.join(
+                        "
+",
+                    ),
+                    ok,
+                )
+            }
             other => (format!("未知操作：{other}"), false),
         }
     }

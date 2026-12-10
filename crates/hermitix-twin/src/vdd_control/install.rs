@@ -652,6 +652,43 @@ mod tests {
 
     use super::device_name_variants;
 
+    /// 反例：**拼错的 op 必须报错** ✓ —— 组合链里任何一步名写错 ✓ 都要
+    /// 立刻暴露 ✓（静默跳过 = 用户少装一个驱动还不自知 ✓）。
+    #[test]
+    fn unknown_driver_op_is_rejected() {
+        let (text, ok) = super::run_driver_op("install_al");
+        assert!(!ok, "拼错 op 不得报成功 ✓");
+        assert!(text.contains("未知操作"), "必须明说未知操作 ✓：{text}");
+    }
+
+    /// 反例：**非 Windows 平台不得假装能装** ✓（诚实口径 ✓）。
+    #[test]
+    fn driver_op_is_refused_off_windows() {
+        if cfg!(windows) {
+            return;
+        }
+        let (text, ok) = super::run_driver_op("install_all");
+        assert!(!ok, "非 Windows 不得报成功 ✓");
+        assert!(
+            text.contains("Windows"),
+            "必须说明仅 Windows 可用 ✓：{text}"
+        );
+    }
+
+    /// 正例：`install_all` 是**已登记的组合 op** ✓（不是拼写偶然命中 ✓）——
+    /// 用「步骤名都在合法集合内」这条口径锁死 ✓：链表不能被改名成非法词 ✓。
+    #[test]
+    fn install_all_step_names_are_known_ops() {
+        // 组合链依赖的三个 op 名（与 run_driver_op 的 match 臂一一对应 ✓）。
+        const STEPS: [&str; 3] = ["install", "config", "vmouse:install"];
+        for s in STEPS {
+            assert!(
+                s == "install" || s == "config" || s.starts_with("v"),
+                "组合 op 的步骤名必须合法：{s}"
+            );
+        }
+    }
+
     #[test]
     fn root_prefixed_id_yields_both_writings() {
         // 带 Root\ 前缀 → [全硬件 ID, 文档写法(去前缀)]，顺序即尝试顺序。

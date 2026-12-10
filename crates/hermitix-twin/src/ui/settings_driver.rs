@@ -148,9 +148,9 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
     let (pane_display, status_display, result_display) = driver_pane(
         DriverPane::Display,
         vec![
-            ("一键安装", "install"),
-            ("一键重装", "reinstall"),
-            ("自动配置（建虚拟屏）", "config"),
+            ("一键安装并配置（显示器+鼠标）", "install_all"),
+            ("仅重装显示器驱动", "reinstall"),
+            ("仅重建虚拟屏", "config"),
         ],
     );
     let (pane_mouse, status_mouse, result_mouse) = driver_pane(
