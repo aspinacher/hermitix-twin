@@ -392,8 +392,44 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
         }
     }
 }
-/// 为硬件 ID 安装驱动（UpdateDriverForPlugAndPlayDevices）。
 ///
+/// **等待控制接口就绪**（驱动真在跑的必要条件 ✓）。
+///
+/// 为什么必须等 ✓：2026-12-10 本机实测 —— 驱动包**已注册**（100.0.18.2 ✓）、
+/// 设备节点也在 ✓ → 但 `vdd info` 显示「控制接口：**不在**」✓、帧通道离线 ✓。
+/// 这种状态直接跑 `config`（建屏）**必然失败** ✓：控制接口是驱动用户态通道 ✓，
+/// 它不在 = 驱动没在跑 ✓ → 发什么命令都无人应答 ✓。
+///
+/// `install_device` 成功只代表**节点+绑定**完成 ✓，**不代表接口已就绪** ✓ ——
+/// 中间有驱动启动/枚举时延 ✓ → 组合链必须在这里**有界等待** ✓，
+/// 并如实回报等到了没有 ✓（等不到要明说 ✓ 不能让用户以为装好了 ✓）。
+pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, String) {
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut tried = 0u32;
+        loop {
+            tried += 1;
+            if super::control_interface_present() {
+                return (true, format!("控制接口已就绪（第 {tried} 次探测 ✓）"));
+            }
+            if std::time::Instant::now() >= deadline {
+                return (
+                    false,
+                    "控制接口迟迟未就绪（驱动包与设备节点都在，但驱动没在跑）——建议重启机器后再试"
+                        .into(),
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = timeout;
+        (false, "控制接口仅 Windows 可用".into())
+    }
+}
+
 /// 用随包 INF，不用系统里的——安装哪一版由我们说了算。
 pub fn install_device(hardware_id: &str) -> InstallOutcome {
     // 便捷包装：显示驱动路径（历史调用方）。INF 与类 GUID 都由本函数内定，
@@ -651,6 +687,24 @@ mod tests {
     use super::*;
 
     use super::device_name_variants;
+
+    /// 反例：**零超时必须立刻给出结论** ✓（不得挂死 ✓ —— 组合链卡住比失败更糟 ✓）。
+    #[test]
+    fn zero_timeout_wait_returns_immediately() {
+        let t0 = std::time::Instant::now();
+        let (ready, detail) = super::wait_control_interface_ready(std::time::Duration::ZERO);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(3),
+            "零超时不得挂死 ✓：{:?}",
+            t0.elapsed()
+        );
+        if !cfg!(windows) {
+            assert!(!ready, "非 Windows 不得报就绪 ✓");
+            assert!(detail.contains("Windows"), "必须说明平台限制 ✓：{detail}");
+        }
+        // Windows 下：就绪与否都**必须**给出一句人话结论（不返回空 ✓）。
+        assert!(!detail.is_empty(), "等不到也要说清等不到 ✓");
+    }
 
     /// 反例：**拼错的 op 必须报错** ✓ —— 组合链里任何一步名写错 ✓ 都要
     /// 立刻暴露 ✓（静默跳过 = 用户少装一个驱动还不自知 ✓）。

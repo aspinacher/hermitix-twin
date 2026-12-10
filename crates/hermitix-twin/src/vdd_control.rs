@@ -284,49 +284,43 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
             // 现把整条链合成**一个 op** ✓（一次 UAC ✓ 走完 ✓ 失败即停 ✓ 并说清卡在哪一步 ✓）。
             "install_all" => {
                 let mut steps: Vec<String> = Vec::new();
-                // ① 显示器驱动：注册 + 装设备
+                // ① 显示器驱动：注册驱动包 + 装设备节点。
                 let a = run_driver_op("install");
                 steps.push(format!("① 显示器驱动：{}", a.0));
                 if !a.1 {
                     return (
-                        format!(
-                            "{}
-（卡在第 ① 步，后面未执行 ✓）",
-                            steps.join(
-                                "
-"
-                            )
-                        ),
+                        format!("{}\n（卡在第 ① 步，后面未执行 ✓）", steps.join("\n")),
                         false,
                     );
                 }
-                // ② 建虚拟屏 + 拓扑（此前缺失的一步 ✓）
-                let b = run_driver_op("config");
-                steps.push(format!("② 建虚拟屏：{}", b.0));
-                if !b.1 {
+                // ② 等控制接口就绪（本机实测缺口 ✓：包在 ✓、节点在 ✓、接口不在 ✓）。
+                //    接口不在 = 驱动没在跑 ✓ → 此刻建虚拟屏必然无人应答 ✓。
+                let (ready, wdetail) =
+                    wait_control_interface_ready(std::time::Duration::from_secs(20));
+                steps.push(format!("② 控制接口：{}", wdetail));
+                if !ready {
                     return (
                         format!(
-                            "{}
-（卡在第 ② 步，后面未执行 ✓）",
-                            steps.join(
-                                "
-"
-                            )
+                            "{}\n（卡在第 ② 步：接口没就绪就没有后续 ✓）",
+                            steps.join("\n")
                         ),
                         false,
                     );
                 }
-                // ③ 虚拟鼠标驱动
+                // ③ 建虚拟屏 + 拓扑（此前完全缺失的一步 ✓）。
+                let b = run_driver_op("config");
+                steps.push(format!("③ 建虚拟屏：{}", b.0));
+                if !b.1 {
+                    return (
+                        format!("{}\n（卡在第 ③ 步，后面未执行 ✓）", steps.join("\n")),
+                        false,
+                    );
+                }
+                // ④ 虚拟鼠标驱动（与显示器驱动互相独立 ✓）。
                 let c = crate::vmouse_bridge::install();
-                steps.push(format!("③ 虚拟鼠标驱动：{}", c.0));
+                steps.push(format!("④ 虚拟鼠标驱动：{}", c.0));
                 let ok = c.1;
-                (
-                    steps.join(
-                        "
-",
-                    ),
-                    ok,
-                )
+                (steps.join("\n"), ok)
             }
             other => (format!("未知操作：{other}"), false),
         }
