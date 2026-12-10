@@ -580,10 +580,19 @@ mod tests {
             "应取到鼠标包：{vm}"
         );
         assert_ne!(vdd, vm, "两个包必须各自取到自己的 ✓ 不得混用 ✗");
+        // 便捷包装（DRIVER_STORE 真值 ✓）必须与可测变体同口径 ✓ —— 它现仅供
+        // 测试/诊断 ✓（生产走 unregister_all_copies ✓）→ 本断言守住它没烂 ✗。
+        let real = published_name_for("ZakoVirtualMouse");
+        assert!(
+            real.is_empty() || real.to_lowercase().contains("zakovirtualmouse.inf_"),
+            "便捷包装必须按 INF 名取 ✓（不得返回显示器包 ✗）：{real}"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    use super::{published_name_for_in, DriverReport, InstallVerdict, StartupCheck};
+    use super::{
+        published_name_for, published_name_for_in, DriverReport, InstallVerdict, StartupCheck,
+    };
 
     /// 全就绪（2026-12-07 之前的理想态）。
     const ALL_ON: StartupCheck = StartupCheck {
