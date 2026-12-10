@@ -201,10 +201,15 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
     }
     {
         if cfg!(windows) {
-            status_mouse.set_text(if crate::vmouse_bridge::VmouseBridge::probe() {
-                "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）"
+            // 用**带原因**的探测 ✓（2026-12-11 独立复核项 E ✓）：旧实现只拿
+            // 裸 bool ✓ → 失败时用户看到「未安装」✓ 但说不出为什么 ✓（设备节点
+            // 不在 / 打开被拒 / 驱动没装 ✓ 一律同一句 ✗）→ 无从排障 ✗。
+            // vdd 侧对称位置已用 `probe_driver().summary()` 带原因 ✓ → 对齐 ✓。
+            let (online, why) = crate::vmouse_bridge::VmouseBridge::probe_reason();
+            status_mouse.set_text(&if online {
+                "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）".to_string()
             } else {
-                "虚拟鼠标驱动：未安装（不影响画面；仅影响游戏内鼠标）"
+                format!("虚拟鼠标驱动：{why}（不影响画面；仅影响游戏内鼠标）")
             });
         } else {
             status_mouse.set_text("虚拟鼠标驱动仅 Windows 可用");

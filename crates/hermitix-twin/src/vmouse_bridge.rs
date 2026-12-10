@@ -208,16 +208,24 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     match sub.as_str() {
         "probe" => {
-            if VmouseBridge::probe() {
+            // 用**带原因**的探测 ✓（2026-12-11 独立复核项 F ✓）：旧实现只打裸
+            // bool 的「设备不在」✓ → 分不清「设备根本不存在」与「设备在但打不开」✗
+            // → 排障时无从下手 ✗。vdd 侧 `ping` 失败时 `ControlError` 三分支 ✓ → 对齐 ✓。
+            let (online, why) = VmouseBridge::probe_reason();
+            if online {
                 println!("虚拟鼠标设备在线");
                 0
             } else {
-                println!("虚拟鼠标设备不在（未见 VID 1ACE / PID 0002）");
+                println!("{why}");
                 1
             }
         }
         "info" => {
-            let online = VmouseBridge::probe();
+            let (online, why) = VmouseBridge::probe_reason();
+            if !online {
+                println!("后端     : 不在");
+                println!("原因     : {why}");
+            }
             println!(
                 "后端     : {}",
                 if online { "虚拟鼠标 HID" } else { "不在" }
