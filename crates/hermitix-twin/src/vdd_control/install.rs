@@ -32,6 +32,12 @@ impl InstallOutcome {
             2 => "（文件不存在）",
             50 => "（此请求在当前系统上不受支持）",
             87 => "（参数错误）",
+            // 调研差距 ① 保守方案 + ④ 排障路径（2026-12-11 ✓）：单列驱动域错误码 ✓
+            // —— 用户看到这三个码要知道**下一步动作** ✓ 不是一个十六进制数 ✗。
+            0xE000_0247 => "（驱动包加入驱动存储失败：多为签名/目录校验不过；请查看 %WINDIR%\\INF\\setupapi.dev.log）",
+            0xE000_023D => "（该驱动包仍被设备占用：请先停止共享或断开会话；仍无效请重启后再卸）",
+            0x800B_0109 => "（根证书不受信任：需确认证书已导入本机 localMachine 的 Root 库）",
+            0xE000_0205 => "（未能启用 SeLoadDriverPrivilege；请以管理员身份运行）",
             _ => "",
         }
     }
@@ -849,6 +855,41 @@ mod tests {
     use super::*;
 
     use super::device_name_variants;
+
+    /// 正例（调研差距 ① 保守方案 + ④ 排障路径 ✓）：驱动域错误码必须给出
+    /// **下一步动作** ✓（不是一个十六进制数 ✗ ✓）。
+    ///
+    /// 0xE000023D 是关键态 ✓：设备还占着本包 ✓ → 用户此刻最需要知道的是
+    /// 「先停止共享 / 断开会话」✓ 而不是「卸载失败」四个字 ✗。
+    #[test]
+    fn driver_error_codes_carry_next_action() {
+        assert!(
+            InstallOutcome::hint_for(0xE000_023D).contains("停止共享"),
+            "0xE000023D 必须指向停止共享/断开会话 ✓：{}",
+            InstallOutcome::hint_for(0xE000_023D)
+        );
+        assert!(
+            InstallOutcome::hint_for(0xE000_0247).contains("setupapi.dev.log"),
+            "0xE0000247 必须指向日志位置 ✓：{}",
+            InstallOutcome::hint_for(0xE000_0247)
+        );
+        assert!(
+            InstallOutcome::hint_for(0x800B_0109).contains("localMachine"),
+            "0x800B0109 必须指向 localMachine ✓：{}",
+            InstallOutcome::hint_for(0x800B_0109)
+        );
+        assert!(
+            InstallOutcome::hint_for(5).contains("管理员"),
+            "权限码仍须指向管理员 ✓：{}",
+            InstallOutcome::hint_for(5)
+        );
+        // 未知码不得编造 ✓（空串 = 请调用方用通用兜底 ✗ 不许瞎编 ✓ ✓）。
+        assert_eq!(
+            InstallOutcome::hint_for(0xDEAD_BEEF),
+            "",
+            "未知码不得编造提示 ✓"
+        );
+    }
 
     /// 反例（调研差距 ② ✓）：**零残留必须是两段** ✓ —— 只卸 INF 包不删 DLL
     /// 会在 `%SystemRoot%\\System32\\Drivers\\UMDF\\<版本>` 留下二进制 ✗
