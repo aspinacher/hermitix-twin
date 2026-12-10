@@ -658,6 +658,12 @@ impl App {
                     UpdatePhase::Staged { dir, .. } => {
                         *self.staged_dir.borrow_mut() = Some(dir.clone());
                     }
+                    // 低于最低支持版 ✓：把「至少要装到哪个版本」也记进 latest_known ✓
+                    // —— 不记的话 ✓ → 设置页「最新版本」行空着 ✗ → 而用户此刻
+                    // **最需要**的就是这个版本号 ✓（要手动装到它 ✓）。
+                    UpdatePhase::UnsupportedVersion { min_supported, .. } => {
+                        *self.latest_known.borrow_mut() = Some(min_supported.clone());
+                    }
                     _ => {}
                 }
                 self.update_status.set_text(&phase.describe());
