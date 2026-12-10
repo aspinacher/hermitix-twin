@@ -648,23 +648,13 @@ impl App {
             UiMessage::Update(phase) => {
                 logsink::push_ui(LogLevel::Info, &format!("更新：{}", phase.describe()));
                 // 缓存「最新版本」供设置页「最新版本」行与下载按钮联动。
-                match &phase {
-                    UpdatePhase::NewAvailable { latest } => {
-                        *self.latest_known.borrow_mut() = Some(latest.clone());
-                    }
-                    UpdatePhase::UpToDate => {
-                        *self.latest_known.borrow_mut() = Some(env!("CARGO_PKG_VERSION").into());
-                    }
-                    UpdatePhase::Staged { dir, .. } => {
-                        *self.staged_dir.borrow_mut() = Some(dir.clone());
-                    }
-                    // 低于最低支持版 ✓：把「至少要装到哪个版本」也记进 latest_known ✓
-                    // —— 不记的话 ✓ → 设置页「最新版本」行空着 ✗ → 而用户此刻
-                    // **最需要**的就是这个版本号 ✓（要手动装到它 ✓）。
-                    UpdatePhase::UnsupportedVersion { min_supported, .. } => {
-                        *self.latest_known.borrow_mut() = Some(min_supported.clone());
-                    }
-                    _ => {}
+                // 口径抽在 `updater::phase_known_latest` ✓（UI 与测试**同源** ✓）——
+                // 写在 match 里没人能单测 ✓ → 阶段一变多就漏挂 ✓（实测漏过 ✓）。
+                if let Some(v) = updater::phase_known_latest(&phase) {
+                    *self.latest_known.borrow_mut() = Some(v);
+                }
+                if let UpdatePhase::Staged { dir, .. } = &phase {
+                    *self.staged_dir.borrow_mut() = Some(dir.clone());
                 }
                 self.update_status.set_text(&phase.describe());
                 // v0.5.0 auto_apply：下载校验通过即自动安装并重启（可配置开关）。

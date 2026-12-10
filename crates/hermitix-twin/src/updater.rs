@@ -433,6 +433,28 @@ pub fn version_older(a: &str, b: &str) -> bool {
     version_newer(b, a)
 }
 
+/// 某阶段是否给出「**应记住的最新版本号**」，以及记哪个值 ✓。
+///
+/// 为什么抽成纯函数 ✓：UI（`app_runtime.rs` ✓）与测试必须**同源** ✓ ——
+/// 旧实现把这段判断写在 UI 的 match 里 ✓ → 无人能单测 ✓ → 阶段一变多
+/// 就会漏挂 ✓（2026-12-11 实测漏了 `UnsupportedVersion` ✓ →
+/// 设置页「最新版本」行空着 ✗ → 用户最需要知道「最低要装到哪一版」时反而看不到 ✗）。
+///
+/// 口径 ✓：
+/// - `NewAvailable{latest}` → `Some(latest)`（有新版本 ✓）✓；
+/// - `UpToDate` → `Some(当前版本)`（已最新 ✓）✓；
+/// - `UnsupportedVersion{min_supported}` → `Some(min_supported)`
+///   （**最低也要装到这一版** ✓ —— 这是该阶段最该显示给用户的数字 ✓）✓；
+/// - 其余 → `None`（不更新缓存 ✓ 保留上一次已知值 ✓）。
+pub fn phase_known_latest(phase: &UpdatePhase) -> Option<String> {
+    match phase {
+        UpdatePhase::NewAvailable { latest } => Some(latest.clone()),
+        UpdatePhase::UpToDate => Some(env!("CARGO_PKG_VERSION").to_string()),
+        UpdatePhase::UnsupportedVersion { min_supported, .. } => Some(min_supported.clone()),
+        _ => None,
+    }
+}
+
 /// 下载 + 校验全链路：zip 落 `app_data_dir()/tmp`（v0.3.2 起禁写 C 盘与
 /// %TEMP%，见 paths 总闸；早期文档写的 %TEMP%/hermitix-update/ 已作废），
 /// SHA-256 通过后解压到 `tmp/staging/`。

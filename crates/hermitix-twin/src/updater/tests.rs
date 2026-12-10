@@ -39,6 +39,49 @@ fn min_supported_gate_does_not_false_alarm() {
     );
 }
 #[test]
+/// 契约测试：**哪个阶段该记住哪个版本号**（UI 与测试同源 ✓）。
+///
+/// 为什么单独测 ✓：2026-12-11 实测漏挂 `UnsupportedVersion` ✓ →
+/// 设置页「最新版本」行空着 ✗ → 用户最需要知道「最低要装到哪一版」时反而看不到 ✗。
+/// 新增阶段若漏挂 → 本测试**变红** ✓（比等用户发现好得多 ✓）。
+#[test]
+fn phase_known_latest_covers_every_version_bearing_state() {
+    use super::phase_known_latest;
+    // 有新版本 → 记 latest ✓
+    assert_eq!(
+        phase_known_latest(&UpdatePhase::NewAvailable {
+            latest: "0.17.0".into()
+        }),
+        Some("0.17.0".to_string())
+    );
+    // 已最新 → 记当前版本 ✓
+    assert_eq!(
+        phase_known_latest(&UpdatePhase::UpToDate),
+        Some(env!("CARGO_PKG_VERSION").to_string())
+    );
+    // 低于最低支持版 → 记 min_supported ✓（**不是** None ✗ —— 这正是
+    // 用户此刻最该看到的数字 ✓：最低要装到这一版 ✓）
+    assert_eq!(
+        phase_known_latest(&UpdatePhase::UnsupportedVersion {
+            current: "0.15.0".into(),
+            min_supported: "0.16.1".into(),
+        }),
+        Some("0.16.1".to_string())
+    );
+    // 与版本号无关的阶段 → None（不更新缓存 ✓ 保留上次已知值 ✓）
+    for p in [
+        UpdatePhase::Idle,
+        UpdatePhase::Checking,
+        UpdatePhase::Verifying,
+        UpdatePhase::Failed {
+            reason: "网络不可达".into(),
+        },
+        UpdatePhase::Downloading { recv: 1, total: 2 },
+    ] {
+        assert_eq!(phase_known_latest(&p), None, "{p:?} 不该更新缓存");
+    }
+}
+
 fn http_failures_map_to_actionable_reasons() {
     let not_found = describe_http_failure("下载 hermitix-twin-v0.3.5-win64-portable.zip", 404);
     assert!(not_found.contains("404"), "应保留状态码: {not_found}");
