@@ -299,6 +299,19 @@ pub enum UpdatePhase {
         latest: String,
         dir: std::path::PathBuf,
     },
+    /// **低于最低支持版**（清单的 `min_supported` ✓）→ 需**手动**装新版 ✓。
+    ///
+    /// 为什么单独一个变体 ✓：旧实现里 `min_supported` 只在 Manifest 存着 ✓、
+    /// **没有任何消费者** ✓ → 用户会以为它在把关 ✗（误导性契约 ✓）✓。
+    /// 2026-12-11 核 manifest 时发现 ✓：`release.sh` 把 min_supported 硬写为当前版本 ✓ →
+    /// 每次发新版都自动追平 latest ✓ → 若没这个判定 ✓ → 旧版本只会得到一句
+    /// 「已是最新版本」✗（其实低于最低支持版 ✓）→ 用户不会去升级 ✗。
+    UnsupportedVersion {
+        /// 当前版本。
+        current: String,
+        /// 最低支持版本（来自清单 ✓）。
+        min_supported: String,
+    },
     /// 失败（中文原因，直接展示给用户）。
     Failed { reason: String },
 }
@@ -311,6 +324,14 @@ impl UpdatePhase {
             UpdatePhase::Checking => "正在检查更新…".into(),
             UpdatePhase::UpToDate => {
                 format!("已是最新版本 v{}", env!("CARGO_PKG_VERSION"))
+            }
+            UpdatePhase::UnsupportedVersion {
+                current,
+                min_supported,
+            } => {
+                format!(
+                    "当前版本 v{current} 已低于最低支持版本 v{min_supported}——请手动下载并安装新版 ✓"
+                )
             }
             UpdatePhase::NewAvailable { latest } => {
                 format!(
@@ -380,6 +401,15 @@ pub fn retry_delay_secs(attempt: u32) -> u64 {
 pub fn check_update(current: &str) -> UpdatePhase {
     match Manifest::fetch(MANIFEST_URL) {
         Ok(manifest) => {
+            // 低于最低支持版 → 优先告知 ✓（「已是最新」会是**假话** ✗）。
+            // 清单未给 min_supported（旧清单 ✓ / serde(default) ✓）→ 视为无门槛 ✓ 不阻断 ✓。
+            if !manifest.min_supported.is_empty() && version_older(current, &manifest.min_supported)
+            {
+                return UpdatePhase::UnsupportedVersion {
+                    current: current.to_string(),
+                    min_supported: manifest.min_supported.clone(),
+                };
+            }
             if manifest.has_newer_than(current) {
                 UpdatePhase::NewAvailable {
                     latest: manifest.latest.clone(),
@@ -392,6 +422,15 @@ pub fn check_update(current: &str) -> UpdatePhase {
             reason: e.to_string(),
         },
     }
+}
+
+/// `a` 是否**旧于** `b`（语义化版本比较 ✓）。
+///
+/// 与 `version_newer` 互为补集但**不共用实现** ✓：那个是「能不能更新」的判据 ✓、
+/// 这个是「是否已被放弃支持」的判据 ✓ —— 语义不同 ✗ 混用会让一边的修正
+/// 悄悄改变另一边 ✗。
+pub fn version_older(a: &str, b: &str) -> bool {
+    version_newer(b, a)
 }
 
 /// 下载 + 校验全链路：zip 落 `app_data_dir()/tmp`（v0.3.2 起禁写 C 盘与

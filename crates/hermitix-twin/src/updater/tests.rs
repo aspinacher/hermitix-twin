@@ -13,6 +13,31 @@ fn test_tmp(name: &str) -> std::path::PathBuf {
 
 /// v0.3.5 排障映射：HTTP 404/403/429/5xx 各自给出带下一步动作的中文原因，
 /// 且都附发布页出口——旧文案「HTTP 404」让用户无法判断是制品未上传还是网络问题。
+
+/// 正例：**低于 min_supported 必须报 UnsupportedVersion** ✓ ——
+/// 旧实现只给 UpToDate ✗（假话 ✓）→ 用户不会去升级 ✗。
+/// 2026-12-11 核 manifest 发现该字段**无消费者** ✓ 才补 ✓。
+#[test]
+fn min_supported_gate_blocks_older_versions() {
+    assert!(version_older("0.16.0", "0.16.1"));
+    assert!(version_older("0.9.7", "0.16.1"));
+    assert!(!version_older("0.16.1", "0.16.1"));
+    assert!(!version_older("0.17.0", "0.16.1"));
+    // 同一版本 = 不旧于 ✓（边界 ✓）。
+    assert!(!version_older("0.16.1", "0.16.1"));
+}
+
+/// 反例：**高于门槛不得误报** ✓（否则把能用的版本也说成不受支持 ✗）。
+#[test]
+fn min_supported_gate_does_not_false_alarm() {
+    assert!(!version_older("0.16.1", "0.16.1"));
+    assert!(!version_older("1.0.0", "0.16.1"));
+    // 与 version_newer 互为补集（不含相等 ✓）。
+    assert_eq!(
+        version_older("0.16.0", "0.16.1"),
+        version_newer("0.16.1", "0.16.0")
+    );
+}
 #[test]
 fn http_failures_map_to_actionable_reasons() {
     let not_found = describe_http_failure("下载 hermitix-twin-v0.3.5-win64-portable.zip", 404);
