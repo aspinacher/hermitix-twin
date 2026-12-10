@@ -134,6 +134,11 @@ pub(crate) fn run_client_frames(
     rotation_packets: Arc<AtomicU64>,
     // 协议 §10：epoch 跳变计数（第四个触发条件 ✓）。
     rotation_jumps: Arc<AtomicU64>,
+    // 协议 §10：主机发起轮换时 ✓（角色对称 ✓）客户端要**回确认** ✓ → 需要命令发送器 ✓
+    //（Command 方向 ✓ = client → host ✓）。
+    command_handle: Option<CommandHandle>,
+    // 协议 §10：回确认时需要主机的地址 ✓（client → host ✓）。
+    rekey_target: Option<String>,
 ) -> Result<()> {
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
     let mut audio_rx = jitter
@@ -317,10 +322,111 @@ pub(crate) fn run_client_frames(
                         }
                     }
                 }
-                // 结果方向不该收到「指令」载荷（协议方向错配 ✓）→ 明确告警 ✓。
-                Some(CommandPacket::Command(_)) => {
-                    tracing::warn!("§10：结果方向收到指令载荷（协议方向错配）");
-                }
+                // 协议 §10：主机发来的 **REKEY 请求** ✓（角色对称 ✓ → 主机也可发起 ✓）
+                // → 客户端响应 ✓（派生 ✓ → 回确认 ✓ → 登记待应用 ✓）。
+                Some(CommandPacket::Command(cmd)) => match cmd {
+                    HostCommand::Rekey { payload_hex } => {
+                        let payload =
+                            match hermitix_transport::secure::rekey::RekeyPayload::from_hex(
+                                payload_hex.as_str(),
+                            ) {
+                                Some(payload) => payload,
+                                None => {
+                                    tracing::warn!("§10：主机轮换请求载荷格式非法");
+                                    continue;
+                                }
+                            };
+                        let step = hermitix_transport::secure::rotation::handle_rekey_request(
+                            ctx.epoch, &payload,
+                        );
+                        match step {
+                            hermitix_transport::secure::rotation::RotationStep::Respond {
+                                epoch,
+                                switch_at_seq,
+                            } => {
+                                let own = match hermitix_crypto::IdentityKeypair::generate() {
+                                    Ok(kp) => kp,
+                                    Err(e) => {
+                                        tracing::warn!("§10：生成轮换临时身份失败: {e}");
+                                        continue;
+                                    }
+                                };
+                                let keys =
+                                    match hermitix_transport::secure::rotation::derive_rotation_keys(
+                                        ctx.session_id,
+                                        &own,
+                                        payload.new_pub,
+                                    ) {
+                                        Ok(keys) => keys,
+                                        Err(e) => {
+                                            tracing::warn!("§10：轮换密钥派生失败: {e}");
+                                            continue;
+                                        }
+                                    };
+                                let ack = hermitix_core::RekeyAck {
+                                    new_pub: own.public_bytes(),
+                                    switch_at_seq,
+                                };
+                                let mut acked = false;
+                                if let (Some(ch), Some(target)) = (&command_handle, &rekey_target) {
+                                    let mut guard = ch.lock().unwrap_or_else(|e| e.into_inner());
+                                    if let Some(sender) = guard.as_mut() {
+                                        match sender.send_rekey_ack_to_host(&ack, target) {
+                                            Ok(()) => acked = true,
+                                            Err(e) => tracing::warn!("§10：轮换确认发送失败: {e}"),
+                                        }
+                                    }
+                                }
+                                if !acked {
+                                    tracing::warn!(
+                                        "§10：无法回送轮换确认（命令通道不可用）——不切换 ✓"
+                                    );
+                                    continue;
+                                }
+                                let grace = hermitix_crypto::KEY_ROTATION_GRACE;
+                                receiver.switch_to(epoch, keys.av, grace);
+                                command_result_rx.switch_to(epoch, keys.av, grace);
+                                nack_rx.switch_to(epoch, keys.av, grace);
+                                display_result_rx.switch_to(epoch, keys.av, grace);
+                                if let Some(audio) = audio_rx.as_mut() {
+                                    audio.switch_to(epoch, keys.av, grace);
+                                }
+                                crate::runtime::set_pending_rotation(
+                                    crate::runtime::PendingRotation {
+                                        session_id: ctx.session_id,
+                                        new_epoch: epoch,
+                                        new_input_key: keys.input,
+                                        new_av_key: keys.av,
+                                        grace,
+                                        switch_at_seq,
+                                    },
+                                );
+                                tracing::info!(
+                                    "§10：客户端已响应主机轮换请求（纪元 {} → {}，切换点 seq {}）",
+                                    ctx.epoch,
+                                    epoch,
+                                    switch_at_seq,
+                                );
+                            }
+                            hermitix_transport::secure::rotation::RotationStep::Reject {
+                                reason,
+                            } => {
+                                tracing::warn!("§10：主机轮换请求被拒（{reason}）");
+                            }
+                            hermitix_transport::secure::rotation::RotationStep::Switch {
+                                ..
+                            } => {
+                                tracing::warn!("§10：客户端侧不应收到轮换确认（协议方向错配）");
+                            }
+                        }
+                    }
+                    HostCommand::RekeyAck { .. } => {
+                        tracing::warn!("§10：指令方向收到轮换确认（协议方向错配）");
+                    }
+                    _ => {
+                        tracing::warn!("§10：收到未支持的指令载荷（由会话控制流程处理）");
+                    }
+                },
                 None => {}
             }
             continue;

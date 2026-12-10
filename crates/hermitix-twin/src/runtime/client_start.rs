@@ -462,6 +462,10 @@ impl crate::runtime::Runtime {
                             Some(RevocationWatch::new(revoked_peers.clone(), &peer_pubkey)),
                             rotation_packets_loop,
                             rotation_jumps_loop,
+                            // 协议 §10：主机发起轮换时 ✓ 客户端要回确认 ✓ → 传命令发送器 ✓。
+                            Some(command_handle.clone()),
+                            // 回确认需要主机地址 ✓（client → host ✓）。
+                            Some(format!("{host}:{port}")),
                         );
                         session_done.store(true, Ordering::Relaxed);
                         for at in audio_handles {

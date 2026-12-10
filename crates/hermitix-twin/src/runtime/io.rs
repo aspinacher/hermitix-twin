@@ -86,6 +86,9 @@ pub(crate) fn run_host_input(
     }
     // S2：包由收包泵按源地址投递 ✓（队列里只有本会话的包 ✓）。
     // R-13：拒收计数与 Nack 节流时钟（首个拒收立即回执，之后每秒最多一条）。
+    // 协议 §10：主机侧轮换触发统计 ✓（密钥年龄 ✓ / 加密包数 ✓ / epoch 跳变 ✓）。
+    let key_started_at = std::time::Instant::now();
+    let mut encrypted_packets: u64 = 0;
     let mut denied_input_events: u64 = 0;
     let mut last_denied_nack = std::time::Instant::now() - Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
@@ -97,6 +100,31 @@ pub(crate) fn run_host_input(
         };
         let n = payload.len();
         let buf = payload.as_slice();
+        // 协议 §10：主机侧**轮换触发判定** ✓（四个条件任一 ✓）。
+        // 口径 ✓：加密包数取本会话**收到**的加密包数 ✓（客户端侧取发出数 ✓ ——
+        // 同一把密钥下加密过的包数 ✓，方向不同但同源 ✓）；密钥年龄自本会话建立起算 ✓；
+        // epoch 跳变取接收端计数 ✓（对端跳着换 ✓ → 触发核对 ✓）。
+        encrypted_packets = encrypted_packets.wrapping_add(1);
+        let triggers = hermitix_transport::secure::rotation::RotationTriggers {
+            age: key_started_at.elapsed(),
+            packets: encrypted_packets,
+            manual: false,
+            epoch_jump: receiver.epoch_jump_count() > 0,
+        };
+        if hermitix_transport::secure::rotation::should_rotate(&triggers).is_some()
+            && !crate::runtime::initiated_rotation_present()
+        {
+            match crate::runtime::request_rotation_from_host(&cmd_result_tx, peer) {
+                Ok(()) => {
+                    let _ = tx.send_blocking(UiMessage::Status(
+                        "已按协议触发会话密钥轮换，等待对端确认…".into(),
+                    ));
+                }
+                Err(e) => {
+                    tracing::warn!("§10：主机自动触发密钥轮换失败: {e}");
+                }
+            }
+        }
         // M4-E：显示模式切换请求（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
         if let Some(pkt) = disp_rx.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
@@ -175,6 +203,63 @@ pub(crate) fn run_host_input(
             // 「切换采集显示器」也走进重启路径：先回执「被控端正在重启」（假消息，
             // 用户以为对方在重启自己），随后又回一条「不支持」。
             match pkt.command() {
+                // 协议 §10：客户端回的**轮换确认** ✓（主机发起 ✓ → 角色对称 ✓）。
+                // 主机收到确认 ✓ → 派生新密钥 ✓ → 登记待应用 ✓（各端自行切换 ✓）。
+                Some(HostCommand::RekeyAck { ack }) => {
+                    let step =
+                        hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, ack);
+                    match step {
+                        hermitix_transport::secure::rotation::RotationStep::Switch {
+                            epoch,
+                            switch_at_seq,
+                        } => {
+                            let initiated = match crate::runtime::take_initiated_rotation() {
+                                Some(i) => i,
+                                None => {
+                                    tracing::warn!("§10：收到轮换确认但主机没有对应的已发起记录");
+                                    continue;
+                                }
+                            };
+                            if !crate::runtime::initiated_matches(&initiated, epoch, switch_at_seq)
+                            {
+                                tracing::warn!("§10：轮换确认与主机已发起记录不一致（拒绝切换）");
+                                continue;
+                            }
+                            let keys =
+                                match hermitix_transport::secure::rotation::derive_rotation_keys(
+                                    ctx.session_id,
+                                    &initiated.own,
+                                    ack.new_pub,
+                                ) {
+                                    Ok(keys) => keys,
+                                    Err(e) => {
+                                        tracing::warn!("§10：轮换密钥派生失败: {e}");
+                                        continue;
+                                    }
+                                };
+                            crate::runtime::set_pending_rotation(crate::runtime::PendingRotation {
+                                session_id: ctx.session_id,
+                                new_epoch: epoch,
+                                new_input_key: keys.input,
+                                new_av_key: keys.av,
+                                grace: hermitix_crypto::KEY_ROTATION_GRACE,
+                                switch_at_seq,
+                            });
+                            tracing::info!(
+                                "§10：主机已切换会话密钥（纪元 {} → {}，切换点 seq {}）",
+                                ctx.epoch,
+                                epoch,
+                                switch_at_seq,
+                            );
+                        }
+                        hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
+                            tracing::warn!("§10：轮换确认被拒（{reason}）");
+                        }
+                        hermitix_transport::secure::rotation::RotationStep::Respond { .. } => {
+                            tracing::warn!("§10：主机侧不应收到轮换请求（协议方向错配）");
+                        }
+                    }
+                }
                 Some(HostCommand::Reboot) => {
                     tracing::info!(peer = %peer, "R3：收到一键重启指令");
                     let _ = tx.send_blocking(UiMessage::Status(

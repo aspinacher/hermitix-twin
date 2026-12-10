@@ -8,7 +8,7 @@
 //!
 //! 与「主机侧单控制者」仲裁（`control_arbitration` ✓）同一层级：主机进程唯一 ✓。
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// 待应用的轮换（协议 §10）。
@@ -157,6 +157,40 @@ pub(crate) fn request_rotation(
     let result = sender.send_rekey(&payload.to_hex(), target);
     *command_handle.lock().unwrap() = Some(sender);
     result?;
+    set_initiated_rotation(InitiatedRotation {
+        own,
+        new_epoch,
+        switch_at_seq,
+    });
+    Ok(())
+}
+
+/// **发起一次密钥轮换（主机侧）**（协议 §10 角色对称 ✓）。
+///
+/// 与客户端版 [`request_rotation`] 的差别只在**方向** ✓：
+/// 主机走 `CommandFlow::Result` ✓（host → client ✓）→ 请求发给客户端 ✓。
+/// `result_handle` = 主机的回执/结果发送器句柄 ✓；`target` = 客户端地址 ✓。
+pub(crate) fn request_rotation_from_host(
+    result_sender: &Arc<Mutex<hermitix_transport::secure::SecureCommandSender>>,
+    target: &str,
+) -> Result<(), hermitix_core::HermitixError> {
+    if initiated_rotation_present() {
+        return Err(hermitix_core::HermitixError::Protocol(
+            "已有待确认的密钥轮换，请等待对端确认".into(),
+        ));
+    }
+    let own = hermitix_crypto::IdentityKeypair::generate().map_err(|e| {
+        hermitix_core::HermitixError::Protocol(format!("生成轮换临时身份失败: {e}"))
+    })?;
+    let mut sender = result_sender.lock().unwrap_or_else(|e| e.into_inner());
+    let new_epoch = sender.epoch().wrapping_add(1);
+    let switch_at_seq = sender.seq().wrapping_add(1);
+    let payload = hermitix_transport::secure::rekey::RekeyPayload {
+        epoch: new_epoch,
+        new_pub: own.public_bytes(),
+        switch_at_seq,
+    };
+    sender.send_rekey_to_client(&payload.to_hex(), target)?;
     set_initiated_rotation(InitiatedRotation {
         own,
         new_epoch,

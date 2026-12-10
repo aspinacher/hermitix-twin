@@ -30,6 +30,12 @@ pub fn execute(cmd: HostCommand) -> HostCommandReport {
             HostCommandOutcome::Unsupported,
             "密钥轮换请求需由会话控制流程处理，尚未在本动作通道执行",
         ),
+        // 协议 §10：轮换**确认**（客户端 → 主机 ✓）同样由控制通道处理 ✓，
+        // 不属于系统动作 ✓ → 走到这里说明调用方误投 ✓（如实回报 ✓）。
+        HostCommand::RekeyAck { .. } => HostCommandReport::new(
+            HostCommandOutcome::Unsupported,
+            "密钥轮换确认需由会话控制流程处理，尚未在本动作通道执行",
+        ),
         HostCommand::Reboot => {
             if reboot_machine() {
                 HostCommandReport::new(HostCommandOutcome::Accepted, "被控端正在重启")

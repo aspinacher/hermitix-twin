@@ -623,6 +623,11 @@ impl SecureInputReceiver {
         self.epoch_window.accepts(epoch, self.epoch())
     }
 
+    /// 检测到的纪元跳变次数（协议 §10 的触发条件 ✓；主机侧触发判定用 ✓）。
+    pub fn epoch_jump_count(&self) -> u64 {
+        self.epoch_window.jump_count()
+    }
+
     /// 开启纪元轮换窗口（协议 §10）：窗口内仍接受 `previous_epoch` 的包。
     pub fn open_rotation(&mut self, previous_epoch: u32, grace: std::time::Duration) {
         self.epoch_window.open(previous_epoch, grace);

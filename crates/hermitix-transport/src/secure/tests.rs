@@ -677,6 +677,85 @@ fn rekey_control_messages_travel_over_command_stream() {
     );
 }
 
+/// 协议 §10：**主机发起**轮换时的双向往返 ✓（角色对称 ✓ —— C0 是双向流 ✓）。
+///
+/// 旧实现只支持「客户端发起」✓ → 主机的请求**发不出去** ✓ → 主机无法主动轮换 ✓。
+#[test]
+fn host_initiated_rekey_travels_over_result_stream() {
+    let (host_ctx, client_ctx) = paired_sessions();
+    let rx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx_sock
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
+    let mut buf = vec![0u8; 1024];
+
+    // 主机 → 客户端：REKEY 请求 ✓（Result 方向 ✓ = host → client ✓）。
+    let payload_hex = "cd".repeat(44);
+    let mut req_tx =
+        SecureCommandSender::bind("127.0.0.1:0", host_ctx.clone(), CommandFlow::Result).unwrap();
+    req_tx.send_rekey_to_client(&payload_hex, &target).unwrap();
+    let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+    assert_eq!(stream_kind(&buf[..n]), StreamKind::CommandResult);
+    let mut client_rx = SecureCommandReceiver::detached(client_ctx.clone(), CommandFlow::Result);
+    let got = client_rx
+        .feed_packet(&buf[..n])
+        .expect("主机的 REKEY 请求必须解出");
+    assert_eq!(
+        got.command(),
+        Some(&HostCommand::Rekey {
+            payload_hex: payload_hex.clone(),
+        }),
+        "主机的 REKEY 请求必须原样到达客户端 ✓"
+    );
+
+    // 客户端 → 主机：REKEY 确认 ✓（Command 方向 ✓ = client → host ✓）。
+    let ack = RekeyAck {
+        new_pub: [5u8; 32],
+        switch_at_seq: 777,
+    };
+    let mut ack_tx =
+        SecureCommandSender::bind("127.0.0.1:0", client_ctx, CommandFlow::Command).unwrap();
+    ack_tx.send_rekey_ack_to_host(&ack, &target).unwrap();
+    let (n, _) = rx_sock.recv_from(&mut buf).unwrap();
+    assert_eq!(stream_kind(&buf[..n]), StreamKind::Command);
+    let mut host_rx = SecureCommandReceiver::detached(host_ctx, CommandFlow::Command);
+    let got = host_rx
+        .feed_packet(&buf[..n])
+        .expect("客户端的 REKEY 确认必须解出");
+    match got.command() {
+        Some(HostCommand::RekeyAck { ack: got_ack }) => {
+            assert_eq!(got_ack, &ack, "确认载荷必须原样到达主机 ✓")
+        }
+        other => panic!("应解出 RekeyAck 变体，实际 {other:?}"),
+    }
+}
+
+/// 反例：方向用错 ✓ → 必须**明确拒绝** ✓（绝不静默发到错误方向 ✓）。
+#[test]
+fn rekey_send_rejects_wrong_direction() {
+    let (host_ctx, client_ctx) = paired_sessions();
+    let target = "127.0.0.1:9";
+    let mut wrong =
+        SecureCommandSender::bind("127.0.0.1:0", host_ctx, CommandFlow::Command).unwrap();
+    assert!(
+        wrong
+            .send_rekey_to_client(&"ab".repeat(44), target)
+            .is_err(),
+        "主机发起必须走 Result 方向 ✓"
+    );
+    let mut wrong2 =
+        SecureCommandSender::bind("127.0.0.1:0", client_ctx, CommandFlow::Result).unwrap();
+    let ack = RekeyAck {
+        new_pub: [1u8; 32],
+        switch_at_seq: 1,
+    };
+    assert!(
+        wrong2.send_rekey_ack_to_host(&ack, target).is_err(),
+        "回确认必须走 Command 方向 ✓"
+    );
+}
+
 /// R3 指令流往返：stream=6/7 分类 + HostCommand/Reboot 载荷解出 +
 /// 回执方向互换 + 重放/异会话拒绝。
 #[test]
