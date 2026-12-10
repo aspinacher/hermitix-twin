@@ -97,3 +97,11 @@
 | 假的复检 | `driver_pane` 回调只写死一句「{label}：已执行，正在复核状态…」✓ —— **从不真探** ✗ → 点完看到的还是执行前的旧状态 ✗ |
 | 修法 | 回调里**当场真探一次** ✓（`StartupCheck::probe().install_verdict()` ✓）并刷新**顶部总状态** ✓ → 分栏按钮点完，顶部结论**立即**反映新事实 ✓ |
 | 连带 | 5 秒轮询保留 ✓（兜住由外部引起的变化 ✓ 如别处装了驱动 ✓）；分栏自己的状态行由真复检统一刷新 ✓（去掉占位 ✓） |
+
+## 十、CLI 与 UI 的 op 一致性（2026-12-11）
+
+| 项 | 内容 |
+|---|---|
+| 实测分裂 | CLI 白名单只有 `install / reinstall / config / restore` ✓ → **不含 `install_all`** ✗ → 命令行调用落「未知操作」✗ → 又是「一处有一处没有」✓ |
+| 修法 | 白名单纳入 `install_all` ✓ → 与 UI **同一实现** ✓（`run_driver_op` 的 match 臂 ✓）✓ |
+| 回归 | `driver_ops_consistent_across_ui_cli_and_dispatch` ✓ —— 源码级对照三处 ✓（UI 传的 op 必须同时出现在 CLI 白名单与分派处 ✓）；`install_all` 三处齐备 ✓ |

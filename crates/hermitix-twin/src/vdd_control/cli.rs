@@ -89,7 +89,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         // 四类驱动管理走 run_driver_op——CLI 与设置页 UI 同一实现，
         // 不在这两处各写一遍（改一处忘另一处必然漂移）。
-        "install" | "reinstall" | "config" | "restore" => {
+        // install_all = 组合链 (① 注册+装节点 → ② 等控制接口 → ③ 建虚拟屏
+        //   → ③b 帧通道复检 → ④ 装鼠标 → ⑤ 鼠标复检) —— 与设置页主按钮
+        //   **同一实现** (run_driver_op 的 match 臂)。
+        // 漏了它 = UI 能一键装、命令行不能 → 又是「一处有一处没有」的分裂。
+        "install" | "install_all" | "reinstall" | "config" | "restore" => {
             // 未提权：用 runas 重启自己干（UAC 弹给用户），本进程等结果文件。
             // 少了这一步，`vdd install` 在未提权时只会打印 NEED_ADMIN 就退出
             // （2026-12-07 实测：一键安装弹不出 UAC，功能实际不可用）。
@@ -734,5 +738,53 @@ mod tests {
             strip_result(&["CREATEMONITOR", "D:\\--result\\x.txt"]),
             vec!["CREATEMONITOR", "D:\\--result\\x.txt"]
         );
+    }
+    /// 反例：op 三处必须一致 (2026-12-11 实测分裂：UI 传 install_all,
+    /// 而 CLI 白名单只有 install/reinstall/config/restore → 命令行落未知操作)。
+    ///
+    /// 三处 = UI 按钮传的 op 串 / CLI 白名单 / run_driver_op 的 match 臂。
+    /// 只测运行时不抓这种分裂 (要真去装驱动) → 用源码级对照。
+    #[test]
+    fn driver_ops_consistent_across_ui_cli_and_dispatch() {
+        const Q: char = 34 as char;
+        let ui = include_str!("../ui/settings_driver.rs");
+        let cli = include_str!("cli.rs");
+        let dispatch = include_str!("../vdd_control.rs");
+        // UI 侧传的 vdd op (vmouse: 前缀走另一条分发，不在此列)。
+        let pair = format!("{Q}, {Q}");
+        let mut ui_ops: Vec<String> = Vec::new();
+        for line in ui.lines() {
+            let t = line.trim();
+            let Some(rest) = t.strip_prefix(&format!("({Q}")) else {
+                continue;
+            };
+            let Some(end) = rest.find(&pair) else {
+                continue;
+            };
+            let op = rest[end + pair.len()..].trim();
+            let op = op
+                .trim_end_matches("),")
+                .trim_end_matches(")")
+                .trim_end_matches(Q);
+            if !op.is_empty() && !op.starts_with("vmouse:") {
+                ui_ops.push(op.to_string());
+            }
+        }
+        assert!(
+            !ui_ops.is_empty(),
+            "应从 UI 解析到 op 列表 (解析逻辑坏了吗)"
+        );
+        for op in &ui_ops {
+            let quoted = format!("{Q}{op}{Q}");
+            assert!(
+                cli.contains(&quoted),
+                "CLI 白名单缺 op {op} -> 命令行用户用不到该功能"
+            );
+            let arm = format!("{Q}{op}{Q} =>");
+            assert!(dispatch.contains(&arm), "run_driver_op 分派处缺 op {op}");
+        }
+        for src in [ui, cli, dispatch] {
+            assert!(src.contains("install_all"), "install_all 三处齐备");
+        }
     }
 }
