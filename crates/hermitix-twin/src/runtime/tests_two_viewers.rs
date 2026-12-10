@@ -20,6 +20,25 @@ mod windows_only {
     /// 隔离数据根 ✓。
     use super::super::tests_iso::TestHome;
 
+    /// 收集若干帧 ✓（解密后的载荷 ✓）——用于比对「同一份编码结果到了两端」✓。
+    fn collect_frames(
+        sock: &Arc<UdpSocket>,
+        rx: &mut SecureFrameReceiver,
+        deadline: Instant,
+        want: usize,
+    ) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8192];
+        while Instant::now() < deadline && out.len() < want {
+            if let Ok((n, _)) = sock.recv_from(&mut buf) {
+                if let Some((_seq, payload)) = rx.feed_packet(&buf[..n]) {
+                    out.push(payload);
+                }
+            }
+        }
+        out
+    }
+
     /// 等这个客户端收到第一帧 ✓（返回帧号 ✓）。
     fn wait_first_frame(
         sock: &Arc<UdpSocket>,
@@ -103,6 +122,32 @@ mod windows_only {
         assert!(
             frame_b.is_some(),
             "客户端 B 也必须收到画面帧（多路推流 ✓）——第二路没画面就不能谈共享编码 ✓"
+        );
+
+        // S5.2b 验收：两端收到的应是**同一批编码结果** ✓（共享同一份编码 ✓）。
+        // 判据 = 两端帧集合有交集 ✓（同一份编码字节 ✓）；各自密钥不同 ✓ → 线上密文不同 ✓。
+        let frames_a = collect_frames(
+            &sock_a,
+            &mut frame_rx_a,
+            Instant::now() + Duration::from_secs(8),
+            12,
+        );
+        let frames_b = collect_frames(
+            &sock_b,
+            &mut frame_rx_b,
+            Instant::now() + Duration::from_secs(8),
+            12,
+        );
+        assert!(
+            !frames_a.is_empty() && !frames_b.is_empty(),
+            "两端都应收到帧 ✓"
+        );
+        let shared = frames_a.iter().filter(|f| frames_b.contains(f)).count();
+        assert!(
+            shared > 0,
+            "两端应收到同一批编码帧（共享同一份编码结果 ✓）——A={} 帧 B={} 帧，交集=0 ✗",
+            frames_a.len(),
+            frames_b.len()
         );
     }
 }
