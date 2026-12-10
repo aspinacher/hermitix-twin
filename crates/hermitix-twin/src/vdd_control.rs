@@ -326,6 +326,26 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                         false,
                     );
                 }
+                // ③b 帧通道复检 ✓：config 返回 ok 只代表**调用没报错** ✓，
+                // 不代表屏真的建起来并挂上了 ✓（2026-12-10 实测：包在、接口在、
+                // **通道不在** ✓ → 客户端依然看不到画面 ✗）✓。
+                // 判据 = 能否打开命名共享内存并校验魔数 ✓（VddChannel::probe ✓）
+                // —— 与驱动侧真实状态同源 ✓，不是另一套口径 ✓。
+                let chan = crate::vdd_channel::VddChannel::probe();
+                match chan {
+                    Some(slots) => {
+                        steps.push(format!("③b 帧通道复检：在线（{} 槽位）", slots));
+                    }
+                    None => {
+                        return (
+                            format!(
+                                "{}\n（卡在第 ③b 步：屏建了但帧通道不在线 → 客户端看不到画面）",
+                                steps.join("\n")
+                            ),
+                            false,
+                        );
+                    }
+                }
                 // ④ 虚拟鼠标驱动（与显示器驱动互相独立 ✓）。
                 // 鼠标的装/卸经 vmouse 自己的提权包装 ✓（其 op 集
                 // install / uninstall 与 vdd 不同 ✓ → 不复用同一分派 ✓）。
