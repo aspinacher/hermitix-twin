@@ -122,8 +122,7 @@ pub fn audit_version_chain(segments: &[String]) -> AuditProblems {
         let (a, b) = (pair[0], pair[1]);
         // 同一主次版本内必须连续 ✓；跨主次/次版本（如 0.16.x → 1.0.0 ✓）允许 ✓
         // —— 那种跳变是**发版决策** ✓ 不是漏段 ✓。
-        if a.0 == b.0 && a.1 == b.1 {
-            if b.2 != a.2 + 1 {
+        if a.0 == b.0 && a.1 == b.1 && b.2 != a.2 + 1 {
                 problems.push(format!(
                     "版本记录段断格：v{}.{}.{} 与 v{}.{}.{} 之间漏了修订号 
    （共同形态 = 补了新的、漏了中间的 ✓；请补中间版本的制品记录段 ✓）",
