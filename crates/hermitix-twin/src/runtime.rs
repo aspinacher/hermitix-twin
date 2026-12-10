@@ -41,6 +41,11 @@ impl Runtime {
         }
     }
 
+    /// 主机级产帧池句柄 ✓（诊断与测试观测产帧次数 ✓）。
+    pub(crate) fn producer_pool(&self) -> Arc<crate::runtime::producer_pool::ProducerPool> {
+        self.producer_pool.clone()
+    }
+
     /// 供 UI 获取输入发送句柄。
     pub fn input_handle(&self) -> InputHandle {
         self.input_handle.clone()

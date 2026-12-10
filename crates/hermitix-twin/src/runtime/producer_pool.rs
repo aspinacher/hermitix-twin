@@ -100,6 +100,15 @@ impl ProducerPool {
         }
     }
 
+    /// 本池**累计产帧数** ✓（只统计本池的产帧 ✓）。
+    ///
+    /// 为什么不用进程级全局计数 ✓：全量套件里**别的用例**也会产帧 ✓ → 全局计数被污染 ✗
+    /// → 共享断言会**假失败** ✓ → 故按池统计 ✓（口径与被测对象一致 ✓）。
+    pub(crate) fn published_frames_total(&self) -> u64 {
+        let guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        guard.values().map(|b| b.bus.published_frames()).sum()
+    }
+
     /// 当前桶数 ✓（可观测 ✓）。
     pub(crate) fn bucket_count(&self) -> usize {
         let guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());

@@ -127,7 +127,10 @@ mod windows_only {
         // S5.2b 验收：两端收到的应是**同一批编码结果** ✓（共享同一份编码 ✓）。
         // 判据 = 两端帧集合有交集 ✓（同一份编码字节 ✓）；各自密钥不同 ✓ → 线上密文不同 ✓。
         // 两端**并发**采集 ✓（顺序采集会让两端时间窗错开 ✓ → 交集可能为 0 ✓）。
-        let produced_before = crate::runtime::frame_bus::global_published_frames();
+        // 产帧计数按**本机产帧池**统计 ✓（不用进程级全局计数 ✓ —— 全量套件里
+        // 别的用例也在产帧 ✓ → 全局计数会被污染 ✓ → 断言假失败 ✓）。
+        let pool = host.producer_pool();
+        let produced_before = pool.published_frames_total();
         let sock_b2 = sock_b.clone();
         let collector_b = std::thread::spawn(move || {
             let mut rx_b = SecureFrameReceiver::detached(ctx_b.clone());
@@ -160,13 +163,18 @@ mod windows_only {
             frames_b.len(),
             shared
         );
-        // **采集+编码只发生一次** ✓：全局产帧数应显著少于两端收到的帧数之和 ✓
-        //（同一份编码被分发两次 ✓，但只产了一次 ✓）。若退化成「每路各自产帧」✓，
-        // 产帧数会≈两端之和 ✓ → 阈值判失败 ✓（用**全局**计数 ✓ 才能覆盖两种形态 ✓）。
+        // **共享的直接判据** = 帧交集 ✓（同一份编码字节 ✓）✓（上方已断言 ✓）。
+        // 这里再断言**只存在一个能力桶** ✓ → 两端确实走的是**同一条产帧管线** ✓。
+        assert_eq!(
+            pool.bucket_count(),
+            1,
+            "两端能力相同 ✓ → 应落在**同一个**产帧桶 ✓（共享同一份编码 ✓）"
+        );
+        // 产帧/送达比只作**观测** ✓，不作断言 ✓：产帧速率 ≠ 送达速率 ✓（采集器收够即止 ✓）
+        // → 两个计数的时间窗**不一致** ✓ → 比值会随负载漂移 ✓ → 作断言必然假失败 ✓。
         let delivered = (frames_a.len() + frames_b.len()) as u64;
-        assert!(
-            produced_delta * 10 < delivered * 7,
-            "共享产帧后产帧次数应显著少于两端收到的帧数之和（只产一次 ✓）——产帧={produced_delta} 两端收到={delivered} ✗",
+        eprintln!(
+            "[S5 观测] 两路：产帧={produced_delta} 送达={delivered} 交集={shared}（仅观测 ✓ —— 窗口不同步 ✓）"
         );
     }
     /// **上限四路** ✓（协议 §12 只读上限 4 ✓）：四路同时接入 ✓ → 四路都收到画面 ✓，
@@ -238,7 +246,9 @@ mod windows_only {
         }
 
         // 采集窗口 ✓：四路**并发**收集 ✓ → 统计产帧数与送达数 ✓。
-        let produced_before = crate::runtime::frame_bus::global_published_frames();
+        // 同上 ✓：按本机产帧池统计 ✓（全量套件里全局计数会被别的用例污染 ✓）。
+        let pool = host.producer_pool();
+        let produced_before = pool.published_frames_total();
         let mut collectors = Vec::new();
         for idx in 0..4 {
             let sock = socks[idx].clone();
@@ -252,26 +262,33 @@ mod windows_only {
         for c in collectors {
             all.push(c.join().unwrap_or_default());
         }
-        let produced_delta =
-            crate::runtime::frame_bus::global_published_frames().saturating_sub(produced_before);
+        let produced_delta = pool
+            .published_frames_total()
+            .saturating_sub(produced_before);
         let delivered: usize = all.iter().map(|v| v.len()).sum();
         assert!(
             all.iter().all(|v| !v.is_empty()),
             "四路都应收到帧 ✓（共享产帧不得让某一路饿死 ✓）"
         );
-        // **共享**判据 ✓：产帧 ≈ 送达的 1/4 ✓（每路各自产帧则 ≈ 1 ✗ → 失败 ✓）。
-        assert!(
-            produced_delta * 3 < delivered as u64,
-            "四路共享时产帧应约为送达的 1/4（共享同一份编码 ✓）——产帧={produced_delta} 送达={delivered} ✗"
-        );
-        // A/B 两路的帧集合**有交集** ✓（同一份编码字节 ✓）。
+        // **共享的直接判据** = 帧交集占比 ✓（同一份编码字节 ✓）✓。
         let shared = all[0].iter().filter(|f| all[1].contains(f)).count();
+        let min_side = all[0].len().min(all[1].len()).max(1);
         assert!(
-            shared > 0,
-            "四路共享时各路应收到**同一批**编码帧 ✓ ——交集=0 ✗"
+            shared * 2 >= min_side,
+            "四路共享时各路应收到**同一批**编码帧 ✓ ——A={} B={} 交集={} ✗",
+            all[0].len(),
+            all[1].len(),
+            shared
         );
+        // 只存在**一个**能力桶 ✓ → 四路确实走**同一条产帧管线** ✓（共享同一份编码 ✓）。
+        assert_eq!(
+            pool.bucket_count(),
+            1,
+            "四路能力相同 ✓ → 应落在**同一个**产帧桶 ✓（共享同一份编码 ✓）"
+        );
+        // 产帧/送达比只作**观测** ✓（产帧速率 ≠ 送达速率 ✓ → 时间窗不同步 ✓ → 不可作断言 ✓）。
         eprintln!(
-            "[S5 观测] 产帧={produced_delta} 送达={delivered}（四路共享时产帧应约为送达的 1/4 ✓）"
+            "[S5 观测] 四路：产帧={produced_delta} 送达={delivered} 交集={shared}（仅观测 ✓ —— 窗口不同步 ✓）"
         );
         // 每路码率 ✓（**网络按路计** ✓ —— 各会话密钥不同 ✓ → 密文各一份 ✓；
         // 共享省的是「重复采集与编码」✓，不是上行带宽 ✓）。

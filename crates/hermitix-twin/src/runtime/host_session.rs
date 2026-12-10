@@ -272,6 +272,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
     tracing::info!(
         published_frames = frame_bus.published_frames(),
         global_published = crate::runtime::frame_bus::global_published_frames(),
+        pool_published = producer_pool.published_frames_total(),
         subscribers = frame_bus.subscriber_count(),
         "会话结束：共享产帧统计 ✓"
     );
