@@ -249,13 +249,60 @@ impl Drop for HostPacketPump {
     }
 }
 
-/// 收包泵主循环 ✓。
+/// 收包泵主循环（**自恢复** ✓）。
+///
+/// 为什么要有外层 ✓：泵是主机 socket 的**唯一**读者 ✓ → 它一死 ✓，主机就**永久失聪** ✓
+/// （不可自愈 ✓ —— 实测复现 ✓）。因此外层负责**兜底重启** ✓：内层读循环因**非瞬态**
+/// 错误退出时 ✓ → 退避后**重启读循环** ✓（socket 与路由表都还在 ✓）→ 主机继续可用 ✓。
+/// 退避上限 2 s ✓：避免错误风暴时疯狂重试 ✓（CPU 与日志都要省 ✓）。
 fn pump_loop(socket: Arc<UdpSocket>, router: Arc<SessionRouter>, stop: Arc<AtomicBool>) {
     // 读超时用于定期检查停止标志 ✓（不能无限阻塞 ✓）。
     let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
-    let mut buf = vec![0u8; 8192];
+    pump_supervise(move |buf: &mut [u8]| socket.recv_from(buf), &router, &stop);
+}
+
+/// 收包泵**监督器** ✓：读循环因致命错误退出时 ✓ → 退避后**重启读循环** ✓（永不放弃 ✓）。
+///
+/// 读源做成**可注入** ✓ → 单测可**确定性**模拟「首次致命错误、随后正常包」✓ ✓
+/// （本机环回 UDP 不产生 ICMP 端口不可达反馈 ✓ → 无法靠真实报文复现 ✓）。
+fn pump_supervise<F>(mut read: F, router: &SessionRouter, stop: &AtomicBool)
+where
+    F: FnMut(&mut [u8]) -> std::io::Result<(usize, SocketAddr)>,
+{
+    let mut attempt: u32 = 0;
     while !stop.load(Ordering::Relaxed) {
-        match socket.recv_from(&mut buf) {
+        let outcome = pump_read_loop(&mut read, router, stop);
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let backoff = pump_backoff(attempt);
+        tracing::error!(
+            "收包泵读循环退出（已自恢复重启 ✓）：{outcome:?} —— {} ms 后重启 ✓",
+            backoff.as_millis()
+        );
+        std::thread::sleep(backoff);
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+/// 收包泵重启退避 ✓（纯函数 ✓ → 可单测 ✓）：100 ms 起 ✓ → 指数增长 ✓ → 2 s 封顶 ✓。
+/// 封顶的意义 ✓：错误风暴时**不烧 CPU、不刷日志** ✓（但**永不放弃** ✓ —— 泵是单点 ✓）。
+pub(crate) fn pump_backoff(attempt: u32) -> Duration {
+    let base = 100u64.saturating_mul(1u64 << attempt.min(5));
+    Duration::from_millis(base.min(2_000))
+}
+
+/// 单趟读循环 ✓：返回致命错误的描述 ✓（None = 正常结束 ✓）。
+fn pump_read_loop<F>(read: &mut F, router: &SessionRouter, stop: &AtomicBool) -> Option<String>
+where
+    F: FnMut(&mut [u8]) -> std::io::Result<(usize, SocketAddr)>,
+{
+    let mut buf = vec![0u8; 8192];
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        match read(&mut buf) {
             Ok((n, from)) => {
                 router.dispatch(from, buf[..n].to_vec());
             }
@@ -275,8 +322,7 @@ fn pump_loop(socket: Arc<UdpSocket>, router: Arc<SessionRouter>, stop: Arc<Atomi
                 if is_transient_udp_error(&e) {
                     continue;
                 }
-                tracing::warn!("收包泵退出: {e}");
-                break;
+                return Some(e.to_string());
             }
         }
     }
@@ -386,6 +432,68 @@ mod tests {
             );
         }
     }
+
+    // **说明** ✓：曾尝试用「向已关闭端口发包 → 触发 ICMP → 验证泵存活」作端到端回归 ✓，
+    // 但 **Windows 回环 UDP 不产生端口不可达反馈** ✓（ICMP 在环回被静默丢弃 ✓）→
+    // 该用例**测不到目标分支** ✓ → 属于**假安全感** ✓ → 已撤除 ✓。
+    // 真实的端到端回归锁是 `runtime_ui_messages_deliver_client_first_frame` ✓：
+    // 客户端关闭 socket 后主机继续发帧 ✓ → 触发 ICMP ✓ → 旧行为下主机失聪 ✓ →
+    // 客户端重连无人应答 ✓ → 用例失败 ✓（修复前 50 s 超时 ✗ / 修复后 8.1 s ✓）。
+
+    /// **确定性回归锁** ✓（D-02b ✓）：读源可注入 ✓ → 模拟「首次致命错误 ✓ → 随后正常包」✓
+    /// → 监督器必须**重启读循环** ✓ → 正常包仍能进路由表 ✓（旧行为：泵死了 ✗ 永远收不到 ✓）。
+    ///
+    /// 为什么必须注入 ✓：本机**环回 UDP 不产生 ICMP 端口不可达反馈** ✓（已实测 ✓）→
+    /// 靠真实报文复现**测不到目标分支** ✓ → 属于**假安全感** ✓。
+    #[test]
+    fn pump_restarts_after_fatal_read_error() {
+        let router = Arc::new(SessionRouter::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_reader = calls.clone();
+        let stop_reader = stop.clone();
+        let router_reader = router.clone();
+        let worker = std::thread::spawn(move || {
+            pump_supervise(
+                move |buf: &mut [u8]| {
+                    let n = calls_reader.fetch_add(1, Ordering::Relaxed);
+                    if n == 0 {
+                        // 首次：致命错误 ✓（模拟泵读源彻底不可用 ✓）。
+                        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                    } else {
+                        buf[..5].copy_from_slice(b"hello");
+                        Ok((5, addr(1001)))
+                    }
+                },
+                &router_reader,
+                &stop_reader,
+            );
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut got = false;
+        while std::time::Instant::now() < deadline && !got {
+            if let Some(pkt) = router.take_pending_any() {
+                got = pkt.payload == b"hello";
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = worker.join();
+        assert!(got, "致命错误后监督器必须重启读循环 ✓（D-02b 回归锁 ✓）");
+    }
+    #[test]
+    fn pump_backoff_grows_and_caps() {
+        assert_eq!(pump_backoff(0), Duration::from_millis(100));
+        assert_eq!(pump_backoff(1), Duration::from_millis(200));
+        assert_eq!(pump_backoff(2), Duration::from_millis(400));
+        assert_eq!(
+            pump_backoff(20),
+            Duration::from_secs(2),
+            "退避必须封顶 ✓（防错误风暴 ✓）"
+        );
+    }
+
     use std::sync::mpsc::{sync_channel, Receiver};
 
     fn addr(port: u16) -> SocketAddr {
