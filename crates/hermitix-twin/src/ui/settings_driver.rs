@@ -36,10 +36,10 @@ impl DriverPane {
 /// - 成功 = 两个驱动都到位 ✓（只装一个**不算成功** ✓）✓；
 /// - 部分完成 = 缺的那个要**点名** ✓（含糊的“已安装”会被误解 ✓）✓；
 /// - 失败 = 两个都没到位 ✓。
-/// 安装结论的一行文案 + 样式类 ✓。
 ///
-/// `pub(crate)` 的理由 ✓：**两处 UI 入口共用** ✓（设置页分栏 ✓ 与远程协助页横幅 ✓）。
-/// —— 不共用就会漂移 ✓（一处说“安装成功”另一处说“未完成”✗）。
+/// 返回（文案 ✓, 样式类 ✓）。`pub(crate)` 是为了让**两处 UI 入口共用** ✓
+///（设置页分栏 ✓ 与远程协助页横幅 ✓）—— 不共用就会漂移 ✓
+///（一处说“安装成功”另一处说“未完成”✗）。
 pub(crate) fn verdict_line(v: crate::vdd_control::InstallVerdict) -> (String, &'static str) {
     match v {
         crate::vdd_control::InstallVerdict::Succeeded => (
