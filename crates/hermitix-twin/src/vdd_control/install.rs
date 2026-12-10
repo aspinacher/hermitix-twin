@@ -364,6 +364,31 @@ fn try_create_root_devnode(
 ///
 /// `certutil -delstore Root <指纹>` / `-delstore TrustedPublisher <指纹>`
 /// 可移除；指纹随导入结果打印。
+///
+/// # 边界（调研实证，2026-12-11，规则 32）
+///
+/// 导证书**只解决 staging 时的签名校验**。证书进 Root / TrustedPublisher 让
+/// `SetupCopyOEMInf` 与 `DIF_INSTALLDEVICE` 的签名验证通过；但**驱动的加载
+/// 策略**是另一套：随包驱动是测试签名（WDKTestCert），要让驱动真正跑起来
+/// 仍需 **testmode** 或 EV / attestation 签名。这与设计文档「不做 testmode、
+/// 不关 Secure Boot」的取向一致。
+///
+/// 因此 **导证书成功 ≠ 驱动一定能装 / 能跑**；调用方与用户文案都不得把二者
+/// 混为一谈。（2026-12-07 真机 158 处签名错误正是这条边界的实证。）
+/// # 排障路径（调研实证，2026-12-11，规则 32）
+///
+/// 安装失败时错误码的**归因表**（给文案与日志用 ✓）：
+///
+/// - `0xE0000247`（ERROR_DRIVER_STORE_ADD_FAILED ✓）= 往 Driver Store 加包失败 ✓
+///   → 多因签名/目录校验不过 ✓ → 看 `%WINDIR%\INF\setupapi.dev.log` 与
+///   `DPINST.LOG` ✓（SetupCopyOEMInf 的现场 ✓）；
+/// - `0x800B0109`（CERT_E_UNTRUSTEDROOT ✓）= 根证书不在**本机**受信任根库 ✓
+///   → 导入 user store ≠ localMachine ✓ → 确认导入目标是 localMachine ✓；
+/// - `0x00000002`（ERROR_FILE_NOT_FOUND ✓）= 传入的 FullInfPath 不存在 ✓
+///   → 发布包漏带 `drivers/` 或自包含路径推导错 ✓。
+///
+/// 这三条与 `InstallOutcome::hint_for` 的错误码文案同源 ✓ —— 文案必须指向
+/// **具体的下一步动作** ✓，不是只报一个十六进制数 ✗。
 #[cfg(windows)]
 pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
     use windows::Win32::Security::Cryptography::{
