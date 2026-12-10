@@ -298,6 +298,25 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                         false,
                     );
                 }
+                // ①b store 核对 ✓（调研差距 ⑤ ✓）：第 ① 步 ok 只代表调用没报错 ✓，不保证
+                // 驱动存储里真有本包副本 ✓（升级场景尤其 ✗）✓。行业口径 = 「store 有包 +
+                // devnode 已启动 + 通道到位」三者齐判 ✓ —— 本步补第一项 ✓。
+                let copies = store_copies_in(std::path::Path::new(DRIVER_STORE), "ZakoVDD");
+                if copies.is_empty() {
+                    return (
+                        format!(
+                            "{}\n（卡在第 ①b 步：驱动存储里没有 ZakoVDD 副本）",
+                            steps.join("\n")
+                        ),
+                        false,
+                    );
+                }
+                let dirs: Vec<&str> = copies.iter().map(|c| c.dir_name.as_str()).collect();
+                steps.push(format!(
+                    "①b store 核对：{} 个副本 {}",
+                    copies.len(),
+                    dirs.join("、")
+                ));
                 // ② 等控制接口就绪（本机实测缺口 ✓：包在 ✓、节点在 ✓、接口不在 ✓）。
                 //    接口不在 = 驱动没在跑 ✓ → 此刻建虚拟屏必然无人应答 ✓。
                 let (ready, wdetail) =
