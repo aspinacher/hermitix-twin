@@ -286,7 +286,14 @@ impl StartupCheck {
     /// - `PartlyDone` ✓：至少一个驱动到位 ✓（还剩的如实列出 ✓）✓；
     /// - `Failed` ✓：两个都没到位 ✓。
     pub fn install_verdict(&self) -> InstallVerdict {
-        let display_ok = self.display_installed && self.display_channel_online;
+        // **display_ok 必须含 display_control_ready** ✓（2026-12-11 独立复核
+        // 抓到的高危缺口 ✓）：只用 installed+channel 会把「包在 ✓、节点在 ✓、
+        // **接口不在** ✗」也判成显示器侧就绪 ✗ → 界面说「部分完成：还差虚拟
+        // 显示器驱动」✓ 而 banner body 同时说「已注册但未激活——需先重装一次」✗
+        // → **两条结论自相矛盾** ✓ → 用户被误导去点「安装虚拟鼠标驱动」✗。
+        // 加 control_ready 后该状态归入「未到位」✓ 与 prompt_body 口径一致 ✓。
+        let display_ok =
+            self.display_installed && self.display_control_ready && self.display_channel_online;
         let mouse_ok = self.mouse_installed;
         match (display_ok, mouse_ok) {
             (true, true) => InstallVerdict::Succeeded,
@@ -585,6 +592,31 @@ mod tests {
             ..ALL_ON
         };
         assert_ne!(missing_mouse.install_verdict(), InstallVerdict::Succeeded);
+    }
+
+    /// 反例（2026-12-11 独立复核高危 A ✓）：**控制接口不在时不得判显示器侧就绪** ✓
+    /// —— 否则界面说「还差虚拟鼠标驱动」✓ 而 banner body 说「已注册但未激活
+    /// 需先重装」✗ → 自相矛盾 ✓ → 用户被误导点错按钮 ✗。
+    #[test]
+    fn verdict_requires_control_ready_not_just_registered() {
+        let c = StartupCheck {
+            display_installed: true,
+            display_can_install: true,
+            display_channel_online: false,
+            mouse_installed: true,
+            display_control_ready: false,
+        };
+        assert_eq!(
+            c.install_verdict(),
+            InstallVerdict::PartlyDone("虚拟显示器驱动".into()),
+            "接口不在 = 显示器侧未就绪 ✓ 不得因为鼠标装好就报成功 ✗"
+        );
+        // 同一状态的提示必须指向重装/激活 ✓ 而不是建屏 ✗。
+        let body = c.prompt_body();
+        assert!(
+            body.contains("重装") || body.contains("激活"),
+            "prompt_body 必须指向重装/激活 ✓：{body}"
+        );
     }
 
     #[test]
