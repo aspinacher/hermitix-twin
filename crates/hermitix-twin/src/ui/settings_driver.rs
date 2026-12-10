@@ -90,7 +90,11 @@ fn driver_pane(
             result_ref.set_text(&format!("{label}：执行中…"));
             let (tx, rx) = async_channel::unbounded::<(String, bool)>();
             std::thread::spawn(move || {
-                let outcome = crate::vdd_control::run_driver_op_elevated(kind);
+                let outcome = if let Some(sub) = kind.strip_prefix("vmouse:") {
+                    crate::vmouse_bridge::run_elevated_op(sub)
+                } else {
+                    crate::vdd_control::run_driver_op_elevated(kind)
+                };
                 let _ = tx.send_blocking(outcome);
             });
             let result_in = result_ref.clone();

@@ -327,6 +327,8 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                     );
                 }
                 // ④ 虚拟鼠标驱动（与显示器驱动互相独立 ✓）。
+                // 鼠标的装/卸经 vmouse 自己的提权包装 ✓（其 op 集
+                // install / uninstall 与 vdd 不同 ✓ → 不复用同一分派 ✓）。
                 let c = crate::vmouse_bridge::install();
                 steps.push(format!("④ 虚拟鼠标驱动：{}", c.0));
                 let ok = c.1;

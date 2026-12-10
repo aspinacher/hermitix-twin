@@ -53,45 +53,29 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     b.set_visible(false);
                 });
             }
-            // 一键执行：子线程按序跑 ops（每个 op 内部自行提权），完成后重探刷新。
+            // 一键执行：走**组合 op** `install_all` ✓ —— 与设置页主按钮**同一条实现** ✓
+            // （UI 不自己拼流程 ✓ 否则两处必然漂移 ✓）。
+            // 为什么必须组合 ✓：旧实现按 `ops()` 分步跑 ✓ → 每条 op 各自提权 ✗ →
+            // 用户要连点 3 次 UAC ✗；而设置页已是「一次 UAC 走完四步」✓ →
+            // **两条入口行为分裂** ✓（2026-12-11 发现并修正 ✓）。
             {
                 let b_for_future = banner.clone();
                 let t_for_future = b_title.clone();
                 let body_for_future = b_body.clone();
                 let cta_for_future = b_cta.clone();
-                let ops_seq = check.ops();
                 b_cta.connect_clicked(move |btn| {
                     if !btn.is_sensitive() {
                         return;
                     }
                     btn.set_sensitive(false);
-                    body_for_future.set_text("正在执行，请留意 UAC 弹窗并点「是」…");
+                    body_for_future
+                        .set_text("正在一键安装并配置（一次管理员授权）…请留意 UAC 弹窗并点「是」");
                     let (tx, rx) = async_channel::unbounded::<(String, bool)>();
-                    let ops_for_thread = ops_seq.clone();
                     std::thread::spawn(move || {
-                        let mut ok_all = true;
-                        let mut lines: Vec<String> = Vec::new();
-                        for op in ops_for_thread {
-                            let (text, ok) = match op {
-                                "vdd:install" | "vdd:config" => {
-                                    let sub = op.strip_prefix("vdd:").unwrap_or(op);
-                                    // v0.43.7：走带提权的包装——未提权时自己弹 UAC，
-                                    // 否则一键安装只会得到一句 NEED_ADMIN（真机实测缺口）。
-                                    crate::vdd_control::run_driver_op_elevated(sub)
-                                }
-                                "vmouse:install" => {
-                                    let sub = op.strip_prefix("vmouse:").unwrap_or(op);
-                                    crate::vmouse_bridge::run_elevated_op(sub)
-                                }
-                                other => (format!("未知操作：{other}"), false),
-                            };
-                            lines.push(format!("{op}：{text}"));
-                            if !ok {
-                                ok_all = false;
-                                break;
-                            }
-                        }
-                        let _ = tx.send_blocking((lines.join("\n"), ok_all));
+                        // 提权包装内部自行弹 UAC 并等待结果 ✓；组合链在提权后端内
+                        // 依次执行 ✓ → 用户全程只面对一次授权 ✓。
+                        let outcome = crate::vdd_control::run_driver_op_elevated("install_all");
+                        let _ = tx.send_blocking(outcome);
                     });
                     let b2 = b_for_future.clone();
                     let t2 = t_for_future.clone();
@@ -102,7 +86,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             if ok {
                                 let again = crate::vdd_control::StartupCheck::probe();
                                 if again.needs_prompt() {
-                                    t2.set_text(&again.prompt_title());
+                                    t2.set_text("驱动操作未完成");
                                     bd2.set_text(&format!("仍有未就绪项——{}", again.prompt_body()));
                                     cta2.set_sensitive(true);
                                 } else {
