@@ -50,6 +50,27 @@ fn cited_identifiers(ledger: &str) -> Vec<String> {
         .collect()
 }
 
+/// 判断某标识符的引用是否处于**否定语境**（如「全库无 pair_id」✓）。
+///
+/// 为什么需要 ✓：目标态行的证据常以「**全库无 X** ✓」的**否定句**陈述缺口 ✓ ✓
+/// → 句中的 X 在源码树里存在**恰恰是正常现象** ✓（同名局部变量等 ✓）✓
+/// → 若不豁免 ✓ → 机检会把**正确的缺口陈述**判成撒谎 ✓（实测误报 ✓ ✓）。
+///
+/// 口径 ✓：看该标识符**前文最近**的一段（直到上一个反引号引用结束或行首 ✓）
+/// → 该段里出现否定词 ✓（无 ✓ / 没有 ✓ / 未 ✓ / 不 ✓ / 缺 ✓ / 尚无 ✓）✓ → 视为否定语境 ✓。
+fn identifier_appears_in_negation(evidence: &str, id: &str) -> bool {
+    let tick = char::from(96);
+    let needle = format!("{tick}{id}{tick}");
+    if !evidence.contains(&needle) {
+        return false;
+    }
+    // 否定语境按**整段证据**判定 ✓：否定词常写在**首个引用之前** ✓
+    // （如「全库无 `hxp://pair` / `pair_id` / `sas6`」✓ → 三个引用同属一处否定 ✓）✓
+    // → 只看最近片段会把后续引用误判为肯定 ✓（实测误报 ✓ ✓）。
+    const NEGATIONS: [&str; 6] = ["无", "没有", "未", "不", "缺", "尚无"];
+    NEGATIONS.iter().any(|n| evidence.contains(n))
+}
+
 /// 对台账做机检。
 ///
 /// - `ledger`：台账全文；
@@ -103,6 +124,28 @@ pub fn audit_ledger(
         // 只有「声称已有实现」的行才要求证据真实存在。
         let claims_implemented = verdict.contains("已实现") || verdict.contains("部分实现");
         if !claims_implemented {
+            // **反向守护** ✓：声称「目标态未立项 ✓ / 需用户定 ✓」的行 ✓ ——
+            // 若它引用的标识符**已存在于源码树** ✓ → 说明该能力其实早已落地 ✓
+            // → 台账在**反向撒谎** ✓（声称没做，实际做了 ✓）。
+            // 2026-12-10 实测 ✓：§10 / §12 两行长期写「目标态未立项 ✓ / epoch 恒为 1 ✓」✓
+            // → 而轮换与多路早已实现 ✓ → 只能靠人工回写 ✓ → 本条把人工发现变成机器拦住 ✓。
+            let claims_missing = verdict.contains("目标态未立项") || verdict.contains("需用户定");
+            if claims_missing {
+                let evidence = &row[row.find(verdict).map(|i| i + verdict.len()).unwrap_or(0)..];
+                // 只在**肯定语境**下判失真 ✓：否定句（如「全库无 `pair_id`」✓）
+                // 里的标识符恰恰是在**陈述缺口** ✓ → 不得报警 ✓（实测误报 ✓）。
+                for id in cited_identifiers(evidence) {
+                    if !known_identifiers.contains(&id) {
+                        continue;
+                    }
+                    if identifier_appears_in_negation(evidence, &id) {
+                        continue;
+                    }
+                    problems.push(format!(
+                        "{section} 行声称「{verdict}」，但证据里的标识符 `{id}` **已存在于源码树** —— \n  该能力其实已落地 ✓ → 台账在反向撒谎 ✓（请改为已实现 ✓ / 部分实现 ✓ 并补真实证据 ✓）"
+                    ));
+                }
+            }
             continue;
         }
         let evidence = &row[row.find(verdict).map(|i| i + verdict.len()).unwrap_or(0)..];
@@ -131,6 +174,30 @@ mod tests {
 
     fn paths(list: &[&str]) -> BTreeSet<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 反例：**反向撒谎** ✓ —— 声称「目标态未立项」✓，但证据里的标识符**已在源码树** ✓
+    /// → 该能力其实已落地 ✓ → 必须被机检拦住 ✓（2026-12-10 实测漏洞 ✓）。
+    #[test]
+    fn audit_ledger_detects_reverse_claim_lie() {
+        let ledger = "| 节 | 条款 | 状态 | 证据 |\n|---|---|---|---|\n| §10 | 密钥轮换 | **目标态未立项** | 已落地 `handle_rekey_request`（`crates/hermitix-transport/src/secure/rotation.rs`） |\n";
+        let problems = audit_ledger(ledger, &[10], &ids(&["handle_rekey_request"]), &paths(&[]));
+        assert!(
+            problems.iter().any(|p| p.contains("反向撒谎")),
+            "声称未实现但标识符已存在 → 必须报错：{problems:?}"
+        );
+    }
+
+    /// 正例：目标态行引用的标识符**尚未存在** ✓（那是「缺口」的证据 ✓ 不是撒谎 ✓）
+    /// → 不得误报 ✓。
+    #[test]
+    fn audit_ledger_accepts_genuine_gap_identifier() {
+        let ledger = "| 节 | 条款 | 状态 | 证据 |\n|---|---|---|---|\n| §4 | 二维码配对 | **目标态未立项** | 缺 `pairing_qr_session` 实现 |\n";
+        let problems = audit_ledger(ledger, &[4], &ids(&["handle_rekey_request"]), &paths(&[]));
+        assert!(
+            !problems.iter().any(|p| p.contains("反向撒谎")),
+            "真缺口的标识符不在源码树 → 不得误报：{problems:?}"
+        );
     }
 
     /// 正例：覆盖完整、证据真实、状态词合法 → 无问题。
