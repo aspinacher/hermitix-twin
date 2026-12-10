@@ -15,6 +15,7 @@
 #   scripts/release.sh                  # 本地全流程 + 有 token 才发布
 #   GITEE_TOKEN=xxxx scripts/release.sh # 完整发布（token 需含 releases 权限）
 #   SKIP_TESTS=1 scripts/release.sh     # 跳过测试门禁（不建议）
+#   RELEASE_BUILD_ONLY=1 scripts/release.sh  # 只重建本地制品（不打 tag、不推送）
 #   NOTES_FILE=path.md scripts/release.sh  # 自定义发布说明
 #
 # 环境：Git Bash（Windows）；GTK4_BIN 指向 gvsbuild bin 目录（默认自动探测）。
@@ -35,14 +36,20 @@ BRANCH=main
 STAGE_LOCAL_EXIT=42
 
 # 远端判定：RELEASE_REMOTE 优先，否则按 origin → gitee → aspinacher 取第一个存在的。
+# RELEASE_BUILD_ONLY=1：**只重建本地制品** ✓（不要求远端 ✓ / 不打 tag ✓ / 不推送 ✓）——
+# 用于「发布通道受阻（令牌无效 ✓）但制品必须随修复更新」✓ 的场景 ✓（2026-12-10 实测 ✓）。
 REMOTE=${RELEASE_REMOTE:-}
-if [[ -z $REMOTE ]]; then
-  for candidate in origin gitee "$OWNER"; do
-    if git remote | grep -qx "$candidate"; then REMOTE=$candidate; break; fi
-  done
+if [[ "${RELEASE_BUILD_ONLY:-0}" != "1" ]]; then
+  if [[ -z $REMOTE ]]; then
+    for candidate in origin gitee "$OWNER"; do
+      if git remote | grep -qx "$candidate"; then REMOTE=$candidate; break; fi
+    done
+  fi
+  [[ -n $REMOTE ]] || die "找不到可推送的 git remote（设置 RELEASE_REMOTE 指定）"
+  log "远端=$REMOTE  仓库=$OWNER/$REPO  分支=$BRANCH"
+else
+  log "RELEASE_BUILD_ONLY=1 ✓：只重建本地制品 ✓（跳过 tag 与推送 ✓）"
 fi
-[[ -n $REMOTE ]] || die "找不到可推送的 git remote（设置 RELEASE_REMOTE 指定）"
-log "远端=$REMOTE  仓库=$OWNER/$REPO  分支=$BRANCH"
 
 # JSON 字符串转义（manifest 的 notes 可能含换行/引号/中文）；不依赖 python。
 json_escape() {
@@ -202,10 +209,14 @@ mkdir -p dist/releases
 # （manifest 是自动更新的单一事实源，updater 从 dist/manifest.json 读取）。
 git add -f dist/manifest.json "dist/releases/$TAG.md"
 git commit -q -m "release: $TAG manifest 与发布记录"
-git tag -a "$TAG" -m "Release $VERSION"
-git push "$REMOTE" "$BRANCH"
-git push "$REMOTE" "$TAG"
-log "已推送 $REMOTE:$BRANCH 与 tag $TAG"
+if [[ "${RELEASE_BUILD_ONLY:-0}" == "1" ]]; then
+  log "RELEASE_BUILD_ONLY=1 ✓：已提交发布记录 ✓（跳过 tag 与推送 ✓）"
+else
+  git tag -a "$TAG" -m "Release $VERSION"
+  git push "$REMOTE" "$BRANCH"
+  git push "$REMOTE" "$TAG"
+  log "已推送 $REMOTE:$BRANCH 与 tag $TAG"
+fi
 
 # ---- 7. Gitee Release + 附件（无 token 到此为止）---------------------------------
 if [[ -z ${GITEE_TOKEN:-} ]]; then
