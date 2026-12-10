@@ -184,6 +184,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
             .expect("启动产帧线程失败")
     });
     let (frame_sub_id, frame_rx) = frame_bus.subscribe();
+
     tracing::info!(
         buckets = producer_pool.bucket_count(),
         subscribers = frame_bus.subscriber_count(),
@@ -252,6 +253,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
     };
     tracing::info!(
         published_frames = frame_bus.published_frames(),
+        global_published = crate::runtime::frame_bus::global_published_frames(),
         subscribers = frame_bus.subscriber_count(),
         "会话结束：共享产帧统计 ✓"
     );

@@ -74,20 +74,29 @@ impl ProducerPool {
 
     /// 会话离开能力桶 ✓（末个会话离开则停止产帧线程 ✓）。
     pub(crate) fn leave(&self, gates: HdrGates) {
-        let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(bucket) = guard.get_mut(&gates) else {
-            return;
+        // **必须先出锁再 join 产帧线程** ✓（2026-12-10 实测缺陷 ✓）。
+        // 持锁 join 时 ✓：产帧线程收尾可能要一会儿 ✓（采集/GPU 初始化 ✓）→
+        // 期间任何 `join`/`leave` 都被堵住 ✓ → accept 循环卡住 ✓ →
+        // 主机对客户端表现为「无响应」✓（客户端重连 10060 ✓、零视频分片 ✓）。
+        let to_stop: Option<Bucket> = {
+            let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(bucket) = guard.get_mut(&gates) else {
+                return;
+            };
+            bucket.subs = bucket.subs.saturating_sub(1);
+            if bucket.subs == 0 {
+                bucket.stop.store(true, Ordering::Relaxed);
+                guard.remove(&gates)
+            } else {
+                tracing::info!(subs = bucket.subs, "会话离开产帧桶 ✓");
+                None
+            }
         };
-        bucket.subs = bucket.subs.saturating_sub(1);
-        if bucket.subs == 0 {
-            bucket.stop.store(true, Ordering::Relaxed);
+        if let Some(mut bucket) = to_stop {
             if let Some(handle) = bucket.producer.take() {
                 let _ = handle.join();
             }
-            guard.remove(&gates);
             tracing::info!("末个会话离开，产帧管线已停止 ✓");
-        } else {
-            tracing::info!(subs = bucket.subs, "会话离开产帧桶 ✓");
         }
     }
 
@@ -154,6 +163,43 @@ mod tests {
         assert!(!Arc::ptr_eq(&bus_a, &bus_b), "能力不同不得共用总线 ✓");
         assert_eq!(pool.bucket_count(), 2, "两种能力应有两个桶 ✓");
         pool.leave(gates(true, HdrMode::Auto));
+        pool.leave(gates(false, HdrMode::Sdr));
+    }
+
+    /// 反例（2026-12-10 实测缺陷的回归锁）：**慢产帧线程不得阻塞其他会话入池** ✓。
+    /// 旧实现持锁 join ✓ → 产帧线程收尾期间 accept 循环被堵 ✓ → 主机无响应 ✓。
+    #[test]
+    fn slow_producer_stop_does_not_block_other_buckets() {
+        let pool = Arc::new(ProducerPool::new());
+        let spawn_slow = |_bus: Arc<FrameBus>, stop: Arc<AtomicBool>| {
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                // 模拟「采集/GPU 初始化收尾慢」✓：停标志后再磨蹭一会儿 ✓。
+                std::thread::sleep(Duration::from_millis(1500));
+            })
+        };
+        pool.join(gates(true, HdrMode::Auto), spawn_slow);
+        // 后台线程执行「末个会话离开」✓（会等产帧线程收尾 ✓）。
+        let pool_bg = pool.clone();
+        let leaving = std::thread::spawn(move || pool_bg.leave(gates(true, HdrMode::Auto)));
+        std::thread::sleep(Duration::from_millis(200)); // 等它进入 join 阶段 ✓
+                                                        // 此刻**另一个桶**的入池必须立即返回 ✓。
+        let t = Instant::now();
+        pool.join(gates(false, HdrMode::Sdr), |_bus, stop| {
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        });
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "产帧线程收尾期间不得阻塞其他会话入池（回归锁：持锁 join 会把 accept 循环堵死 ✓）——入池耗时={:?} ✗",
+            t.elapsed()
+        );
+        let _ = leaving.join();
         pool.leave(gates(false, HdrMode::Sdr));
     }
 

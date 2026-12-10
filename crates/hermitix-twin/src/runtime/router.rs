@@ -184,6 +184,29 @@ impl SessionRouter {
     }
 }
 
+/// 该 UDP 错误是否属于「**按报文**级」瞬态错误 ✓（跳过即可 ✓，不得退出 ✓）。
+///
+/// - `ConnectionReset` ✓：Windows 上对**已关闭端口**发包后，ICMP 端口不可达
+///   会在**下一次** `recv_from` 报出 ✓（WSAECONNRESET/10054 ✓）——只影响那一条报文 ✓。
+/// - `ConnectionRefused` ✓ / `HostUnreachable` ✓ / `NetworkUnreachable` ✓：同类 ICMP 反馈 ✓。
+/// - `Interrupted` ✓：被信号打断 ✓ → 重试即可 ✓。
+///
+/// **反例** ✓：`PermissionDenied` / `InvalidInput` 等**不是**按报文级 ✓ → 必须退出 ✓
+///（继续读只会空转 ✓）。
+pub(crate) fn is_transient_udp_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::NetworkDown
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+    )
+}
+
 /// 主机 socket 的**唯一**读者线程（收包 → 路由表 ✓）。
 ///
 /// 为什么必须唯一：UDP 单 socket 多读者 = 谁先读到谁处理 ✓ → 会话线程会
@@ -243,6 +266,15 @@ fn pump_loop(socket: Arc<UdpSocket>, router: Arc<SessionRouter>, stop: Arc<Atomi
                 continue;
             }
             Err(e) => {
+                // Windows：向**已关闭端口**发包后，ICMP 端口不可达会在**下一次**
+                // `recv_from` 上以 WSAECONNRESET(10054) 报出 ✓ —— 它只针对**上一条**
+                // 出错的报文 ✓，**socket 本身仍然可用** ✓。
+                // 若把它当致命错误退出 ✓ → 主机**唯一**的收包线程就此死亡 ✓ →
+                // 主机永久失聪 ✓（之后任何客户端都连不上 ✓ —— 实测复现 ✓）。
+                // ⇒ 这类**按报文**错误必须跳过并继续读 ✓。
+                if is_transient_udp_error(&e) {
+                    continue;
+                }
                 tracing::warn!("收包泵退出: {e}");
                 break;
             }
@@ -317,6 +349,43 @@ impl PacketSource for RouterSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 正例：D-02b 的根因错误 ✓（Windows 向已关闭端口发包后的 ICMP 反馈 ✓）
+    /// **不得**导致收包泵退出 ✓（退出 = 主机永久失聪 ✓）。
+    #[test]
+    fn transient_udp_errors_are_not_fatal() {
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::ConnectionRefused,
+            std::io::ErrorKind::HostUnreachable,
+            std::io::ErrorKind::NetworkUnreachable,
+            std::io::ErrorKind::Interrupted,
+            std::io::ErrorKind::WouldBlock,
+            std::io::ErrorKind::TimedOut,
+        ] {
+            let err = std::io::Error::from(kind);
+            assert!(
+                is_transient_udp_error(&err),
+                "{kind:?} 属按报文级瞬态错误 ✓ → 收包泵必须继续读 ✓"
+            );
+        }
+    }
+
+    /// 反例：非按报文级错误**必须**终止泵 ✓（继续读只会空转 ✓）。
+    #[test]
+    fn non_transient_udp_errors_stay_fatal() {
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::InvalidInput,
+            std::io::ErrorKind::InvalidData,
+        ] {
+            let err = std::io::Error::from(kind);
+            assert!(
+                !is_transient_udp_error(&err),
+                "{kind:?} 非按报文级 ✓ → 必须终止 ✓"
+            );
+        }
+    }
     use std::sync::mpsc::{sync_channel, Receiver};
 
     fn addr(port: u16) -> SocketAddr {

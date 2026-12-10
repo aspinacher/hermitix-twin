@@ -781,6 +781,8 @@ pub struct Runtime {
     ///
     /// UI 设备页据此显示「谁正在看本机画面」，并对已连接设备提供一键撤销
     /// （删互信记录 + 登记撤销 → 在途会话立即断开、不自动重连，R-11 机制）。
+    /// S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
+    pub(crate) producer_pool: Arc<crate::runtime::producer_pool::ProducerPool>,
     pub(crate) host_clients: HostClients,
 }
 

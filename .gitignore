@@ -16,3 +16,6 @@ cabi_probe.exe
 .workbuddy/*.png
 .workbuddy/update-e2e/
 .driver/
+
+# 测试运行时生成的身份/信任夹具（每次运行都会重建 ? → 不得入库 ?）
+crates/hermitix-twin/target/runtime-ui-test-home/

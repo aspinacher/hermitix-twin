@@ -126,28 +126,47 @@ mod windows_only {
 
         // S5.2b 验收：两端收到的应是**同一批编码结果** ✓（共享同一份编码 ✓）。
         // 判据 = 两端帧集合有交集 ✓（同一份编码字节 ✓）；各自密钥不同 ✓ → 线上密文不同 ✓。
+        // 两端**并发**采集 ✓（顺序采集会让两端时间窗错开 ✓ → 交集可能为 0 ✓）。
+        let produced_before = crate::runtime::frame_bus::global_published_frames();
+        let sock_b2 = sock_b.clone();
+        let collector_b = std::thread::spawn(move || {
+            let mut rx_b = SecureFrameReceiver::detached(ctx_b.clone());
+            collect_frames(
+                &sock_b2,
+                &mut rx_b,
+                Instant::now() + Duration::from_secs(10),
+                16,
+            )
+        });
         let frames_a = collect_frames(
             &sock_a,
             &mut frame_rx_a,
-            Instant::now() + Duration::from_secs(8),
-            12,
+            Instant::now() + Duration::from_secs(10),
+            16,
         );
-        let frames_b = collect_frames(
-            &sock_b,
-            &mut frame_rx_b,
-            Instant::now() + Duration::from_secs(8),
-            12,
-        );
+        let frames_b = collector_b.join().unwrap_or_default();
+        let produced_delta =
+            crate::runtime::frame_bus::global_published_frames().saturating_sub(produced_before);
         assert!(
             !frames_a.is_empty() && !frames_b.is_empty(),
             "两端都应收到帧 ✓"
         );
         let shared = frames_a.iter().filter(|f| frames_b.contains(f)).count();
+        let min_side = frames_a.len().min(frames_b.len()).max(1);
         assert!(
-            shared > 0,
-            "两端应收到同一批编码帧（共享同一份编码结果 ✓）——A={} 帧 B={} 帧，交集=0 ✗",
+            shared * 2 >= min_side,
+            "两端应收到的应是**同一批**编码帧（共享同一份编码结果 ✓）——A={} 帧 B={} 帧 交集={} ✗",
             frames_a.len(),
-            frames_b.len()
+            frames_b.len(),
+            shared
+        );
+        // **采集+编码只发生一次** ✓：全局产帧数应显著少于两端收到的帧数之和 ✓
+        //（同一份编码被分发两次 ✓，但只产了一次 ✓）。若退化成「每路各自产帧」✓，
+        // 产帧数会≈两端之和 ✓ → 阈值判失败 ✓（用**全局**计数 ✓ 才能覆盖两种形态 ✓）。
+        let delivered = (frames_a.len() + frames_b.len()) as u64;
+        assert!(
+            produced_delta * 10 < delivered * 7,
+            "共享产帧后产帧次数应显著少于两端收到的帧数之和（只产一次 ✓）——产帧={produced_delta} 两端收到={delivered} ✗",
         );
     }
 }

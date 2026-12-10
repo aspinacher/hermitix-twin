@@ -161,6 +161,12 @@ impl HostGpu {
     }
 }
 
+/// GPU 管线**首帧上限** ✓（D-02a ✓）：超过此时限仍未交出首帧 ✓ → 交回 CPU 兜底 ✓。
+/// 取值依据：客户端首帧宽限 10 s ✓（`GUIDE_FIRST_FRAME_GRACE` 常规档 ✓）——
+/// 主机必须**留足余量**在客户端放弃前交出画面 ✓，否则用户观感是「连上了却没画面」✓。
+#[cfg(windows)]
+pub(crate) const GPU_FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(4);
+
 /// GPU 静止桌面「保活帧」重发间隔：活跃观看端在静止期间至少每 2s
 /// 收到一次当前画面（防丢包/解码器漂移；桌面一旦变化即恢复正常推流）。
 #[cfg(windows)]
@@ -266,7 +272,20 @@ pub(crate) fn host_gpu_loop(
     let mut uniform_probe_at = Instant::now();
     let mut uniform_since: Option<std::time::Instant> = None;
     let mut uniform_alerted = false;
+    // D-02a：GPU **首帧上限** ✓ —— 客户端首帧宽限只有 10 s ✓（types.rs GUIDE_FIRST_FRAME_GRACE 常规档 ✓），
+    // 而 DXGI 桌面复制在「无新画面 / 远程会话 / 驱动异常」时可能**迟迟不吐首帧** ✓。
+    // 不限时的话 ✓：客户端先放弃并断开 ✓ → 主机还在推流 ✓ → 用户观感=「连上了却没画面」✓。
+    // ⇒ GPU 管线必须在**上限内**交出首帧 ✓，否则交回 CPU 兜底 ✓（CPU 首帧是即时的 ✓）。
+    let gpu_started = Instant::now();
+    let mut gpu_first_frame_done = false;
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
+        // D-02a：首帧超时 → 交回 CPU 兜底 ✓（不拖过客户端宽限 ✓）。
+        if !gpu_first_frame_done && gpu_started.elapsed() >= GPU_FIRST_FRAME_DEADLINE {
+            return Err(HermitixError::Capture(format!(
+                "GPU 管线 {:.1}s 未交出首帧",
+                GPU_FIRST_FRAME_DEADLINE.as_secs_f32()
+            )));
+        }
         if settings_changed(&video_settings, &settings) {
             let _ = tx.send_blocking(UiMessage::Status(
                 "视频设置已变化，正在重建 GPU 管线（客户端保持连接）".into(),
@@ -570,6 +589,7 @@ pub(crate) fn host_gpu_loop(
             }
             // 发布给所有订阅者 ✓（加密与发送归会话侧 ✓）。
             bus.publish(Arc::new(payload));
+            gpu_first_frame_done = true;
             if last_hdr_refresh.elapsed() >= Duration::from_secs(1) {
                 last_hdr_refresh = Instant::now();
                 bus.set_producer_info(&pipe.encoder.name(), &(hdr_detect)());

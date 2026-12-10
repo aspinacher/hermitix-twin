@@ -36,6 +36,17 @@ pub(crate) struct ProducerInfo {
     pub(crate) hdr: String,
 }
 
+/// 全进程累计产帧数 ✓（跨所有总线 ✓）。
+///
+/// 用途：验证「多路共享时采集+编码只发生一次」✓ —— 用**全局**计数 ✓
+/// 才能同时覆盖「共享一条总线」与「每路各自产帧」两种形态 ✓。
+static GLOBAL_PUBLISHED: AtomicU64 = AtomicU64::new(0);
+
+/// 全进程累计产帧数 ✓。
+pub(crate) fn global_published_frames() -> u64 {
+    GLOBAL_PUBLISHED.load(Ordering::Relaxed)
+}
+
 /// 一份编码后的帧载荷（多个观看者共享同一份 ✓）。
 pub(crate) type SharedFrame = Arc<Vec<u8>>;
 
@@ -110,6 +121,7 @@ impl FrameBus {
     /// 已发布帧数 ✓（可观测 ✓ —— 排查「主机没画面」先看它 ✓）。
     pub(crate) fn publish(&self, frame: SharedFrame) {
         self.published_frames.fetch_add(1, Ordering::Relaxed);
+        GLOBAL_PUBLISHED.fetch_add(1, Ordering::Relaxed);
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for tx in guard.subscribers.values() {
             if tx.try_send(frame.clone()).is_err() {

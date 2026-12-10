@@ -32,6 +32,8 @@ impl Runtime {
             discovered_hosts: Arc::new(Mutex::new(HashMap::new())),
             // R-11：撤销的对端指纹集合（设计 §9 撤销语义）。
             revoked_peers: Arc::new(Mutex::new(HashSet::new())),
+            // S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
+            producer_pool: Arc::new(crate::runtime::producer_pool::ProducerPool::new()),
             // R-14：主机侧已连接客户端（UI 设备页显示「谁正在看」+ 一键撤销）。
             host_clients: Arc::new(Mutex::new(BTreeMap::new())),
         }
@@ -215,6 +217,8 @@ impl Runtime {
         let revoked_peers = self.revoked_peers.clone();
         // R-14：主机侧已连接客户端登记表（UI 设备页显示 + 一键撤销）。
         let host_clients = self.host_clients.clone();
+        // S5.2b：产帧池句柄在线程外克隆 ✓（闭包是 move 的 ✓ → 不能在闭包内取 self ✓）。
+        let producer_pool = self.producer_pool.clone();
         let h = std::thread::Builder::new()
             .name("host-capture".into())
             .spawn(move || {
@@ -261,8 +265,7 @@ impl Runtime {
                     // 握手与会话都从路由表取包 ✓ → 新客户端的 HELLO 不会被会话线程抢读 ✓。
                     let router = Arc::new(SessionRouter::new());
                     // S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
-                    let producer_pool =
-                        Arc::new(crate::runtime::producer_pool::ProducerPool::new());
+
 
                     let _pump = HostPacketPump::start(socket.clone(), router.clone());
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
@@ -384,6 +387,7 @@ impl Runtime {
                             let mut src = RouterSource::new(router.clone(), socket.clone());
                             match responder.accept_from(&mut src) {
                                 Ok(v) => break v,
+
                                 Err(HermitixError::Protocol(m)) if m.contains("非法 HELLO") => {
                                     continue; // 残留包（旧会话尾巴）
                                 }
