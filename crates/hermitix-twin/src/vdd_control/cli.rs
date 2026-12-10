@@ -119,11 +119,18 @@ pub fn run_cli(args: &[String]) -> i32 {
             if !is_elevated() {
                 return elevate_self(args);
             }
-            let r = unregister_driver_package("");
-            println!("{}", r.detail);
+            // 零残留两段 ✓：① 枚举卸全部 INF 包副本 ✓ ② 删已安装的 UMDF DLL ✓
+            // （SetupUninstallOEMInf 只删 INF 包 ✓ **不删二进制** ✓ —— 调研差距 ② ✓）。
+            let r = unregister_all_copies("ZakoVDD");
+            let mut lines: Vec<String> = vec![r.detail.clone()];
+            if r.ok {
+                let d = remove_installed_dll("ZakoVDD.dll");
+                lines.push(d.detail);
+            }
+            let text = lines.join("\n");
+            println!("{text}");
             if let Some(rp) = result_path {
-                let _ =
-                    std::fs::write(&rp, format!("{}\n{}\n", if r.ok { 1 } else { 0 }, r.detail));
+                let _ = std::fs::write(&rp, format!("{}\n{}\n", if r.ok { 1 } else { 0 }, text));
             }
             if r.ok {
                 0

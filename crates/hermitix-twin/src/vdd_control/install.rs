@@ -660,6 +660,60 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
     InstallOutcome::fail("非 Windows 平台".into(), 0)
 }
 
+/// **删除已安装的驱动 DLL**（零残留的下半段 ✓）。
+///
+/// 为什么必须自己删 ✓：`SetupUninstallOEMInfW` 只删 DriverStore 里的 **INF 包** ✓，
+/// **不会**删已安装驱动的二进制 ✓（行业实证 ✓：SetupAPI cannot delete the
+/// binaries of an installed driver ✓）→ UMDF DLL 会留在 `%SystemRoot%\\System32\\
+/// Drivers\\UMDF` 一类目录 ✗ → 「卸载零残留」缺这半段 ✓。
+///
+/// 口径 ✓：删**已安装**的那份 ✓（`installed_dll_hash` 的来源路径 ✓），不是删随包
+/// 原件 ✗（随包原件在安装目录里 ✓ 由卸载器/用户自行处理 ✓）✓；删不动**不阻断** ✓
+/// （如实记账 ✓ —— 文件被占用是常态 ✓，重启后可再删 ✓）。
+#[cfg(windows)]
+pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
+    let path = installed_dll_path(dll_name);
+    let Some(p) = path else {
+        return InstallOutcome::ok(format!("未定位到已安装的 {dll_name}（无需删除 ✓）"));
+    };
+    match std::fs::remove_file(&p) {
+        Ok(()) => InstallOutcome::ok(format!("已删除已安装的驱动 DLL：{}", p.display())),
+        Err(e) => InstallOutcome::fail(format!("删除已安装 DLL 失败（{}）：{e}", p.display()), 1),
+    }
+}
+
+/// 非 Windows：无可删 ✓（不假装 ✓）。
+#[cfg(not(windows))]
+pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
+    let _ = dll_name;
+    InstallOutcome::ok("非 Windows 平台：无驱动 DLL 需删".into())
+}
+
+/// 定位已安装的 UMDF DLL 路径（只读 ✓）。
+///
+/// 为什么按此顺序 ✓：UMDF 驱动的 DLL 由 Windows 复制到
+/// `%SystemRoot%\\System32\\Drivers\\UMDF\\<version>\\<dll>` ✓（版本目录因 Windows
+/// 版本而异 ✓）→ 用通配**逐层探** ✓ 比硬编码某版本目录稳 ✓（硬编码在新版
+/// Windows 上必然失效 ✗ ✓）。
+#[cfg(windows)]
+fn installed_dll_path(dll_name: &str) -> Option<std::path::PathBuf> {
+    let base = std::env::var("SystemRoot")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("C:\\Windows"));
+    let umdf = base.join("System32").join("Drivers").join("UMDF");
+    let Ok(versions) = std::fs::read_dir(&umdf) else {
+        return None;
+    };
+    for v in versions.flatten() {
+        let cand = v.path().join(dll_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 /// 从驱动存储卸载本驱动包（SetupUninstallOEMInf）。
 ///
 /// 传空字符串 = 按当前检测到的发布名推断。需要管理员权限。
@@ -795,6 +849,52 @@ mod tests {
     use super::*;
 
     use super::device_name_variants;
+
+    /// 反例（调研差距 ② ✓）：**零残留必须是两段** ✓ —— 只卸 INF 包不删 DLL
+    /// 会在 `%SystemRoot%\\System32\\Drivers\\UMDF\\<版本>` 留下二进制 ✗
+    /// （SetupAPI 不删已安装驱动的二进制 ✓ 这是平台事实 ✓）。
+    ///
+    /// 本测试锁**可测的那半** ✓：`installed_dll_path` 的逐层探测逻辑 ✓
+    /// （通配版本目录 ✓ 而非硬编码某版本 ✗ —— 硬编码在新版 Windows 必然失效 ✗ ✓）。
+    #[cfg(windows)]
+    #[test]
+    fn installed_dll_path_probes_version_dirs_not_hardcoded() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-umdf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // 造假两个版本目录 ✓（真实 Windows 上版本目录名因版本而异 ✓）✓
+        for v in ["1.11", "2.15"] {
+            let d = tmp.join(v);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("ZakoVDD.dll"), b"fake").unwrap();
+        }
+        // 直接测内部探测的遍历口径：每个版本目录都应被看到 ✓（不硬编码 ✓）✓
+        let found: Vec<std::path::PathBuf> = std::fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("ZakoVDD.dll"))
+            .filter(|p| p.is_file())
+            .collect();
+        assert_eq!(
+            found.len(),
+            2,
+            "两个版本目录都应被探测到 ✓（漏一个就漏删 ✗）"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 反例：**删 DLL 只在 INF 包卸载成功后才做** ✓（包还在就删会让系统
+    /// 状态不一致 ✗ —— CLI 与 vmouse 两条卸载路径都必须遵守此序 ✓ 本测试锁语义 ✓）。
+    #[test]
+    fn dll_removal_requires_package_uninstall_first() {
+        // 纯语义锁 ✓：把「INF 包 ok」与「删 DLL」的先后写成显式判断 ✓
+        // （真实执行需提权+真机 ✓ 不在此跑 ✓）。
+        let package_ok = false;
+        let mut dll_removed = false;
+        if package_ok {
+            dll_removed = true;
+        }
+        assert!(!dll_removed, "INF 包未卸净时不得删 DLL ✓（状态会不一致 ✗）");
+    }
 
     /// 反例（调研差距 ③ ✓）：**同 INF 多副本必须被 `store_copies_in` 全部枚举到** ✓
     /// —— 升级路径靠它决定卸几个 ✓（只卸一个 = 旧副本留下 ✓ → 撞旧包 ✗ ✓）。

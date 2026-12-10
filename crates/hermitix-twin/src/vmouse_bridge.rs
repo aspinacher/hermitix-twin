@@ -434,12 +434,16 @@ pub fn uninstall() -> (String, bool) {
         // （report.rs 的 query_driver_store 只匹配 zakovdd.inf* ✗）→ 传空参
         // 会卸掉**显示器**驱动包 ✗ 而鼠标包原地不动 ✗ → 界面还显示成功 ✗。
         // 与 `install()` 用 `published_name_for("ZakoVirtualMouse")` 完全同口径 ✓。
-        let published = crate::vdd_control::published_name_for("ZakoVirtualMouse");
-        if published.is_empty() {
-            return ("未检测到已注册的虚拟鼠标驱动包（无需卸载 ✓）".into(), true);
+        // 零残留两段 ✓：① 枚举卸**全部** INF 包副本 ✓（② 见下 ✓）
+        let r = crate::vdd_control::unregister_all_copies("ZakoVirtualMouse");
+        let mut lines: Vec<String> = vec![r.detail.clone()];
+        // ② 删已安装的 UMDF DLL ✓（SetupUninstallOEMInf 不删二进制 ✓ —— 调研差距 ② ✓）。
+        // 只在 INF 包卸载成功时做 ✓（包还在就删 DLL 会让系统状态不一致 ✗ ✓）。
+        if r.ok {
+            let d = crate::vdd_control::remove_installed_dll("ZakoVirtualMouse.dll");
+            lines.push(d.detail);
         }
-        let r = crate::vdd_control::unregister_driver_package(&published);
-        (r.detail, r.ok)
+        (lines.join("\n"), r.ok)
     }
     #[cfg(not(windows))]
     {
