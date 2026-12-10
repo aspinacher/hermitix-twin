@@ -203,6 +203,15 @@ pub(crate) fn run_host_input(
             // 「切换采集显示器」也走进重启路径：先回执「被控端正在重启」（假消息，
             // 用户以为对方在重启自己），随后又回一条「不支持」。
             match pkt.command() {
+                // 客户端**主动结束**会话 ✓ → 立即释放本会话 ✓（不等 8 s 存活超时 ✓）。
+                // 返回后输入线程退出 ✓ → sess_done ✓ → 会话整体收尾 ✓（路由注销 ✓ /
+                // 设备页「已连接」撤掉 ✓ / 线程与队列回收 ✓）。
+                Some(HostCommand::SessionClose { reason }) => {
+                    tracing::info!(peer = %peer, "客户端主动结束会话：{reason}");
+                    let _ =
+                        tx.send_blocking(UiMessage::Status(format!("客户端已结束会话：{reason}")));
+                    return Ok(());
+                }
                 // 协议 §10：客户端回的**轮换确认** ✓（主机发起 ✓ → 角色对称 ✓）。
                 // 主机收到确认 ✓ → 派生新密钥 ✓ → 登记待应用 ✓（各端自行切换 ✓）。
                 Some(HostCommand::RekeyAck { ack }) => {

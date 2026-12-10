@@ -649,3 +649,76 @@ fn pin_mismatch_message_explains_rotation_and_next_action() {
     // 稳定码仍在（R-25 契约 ✓）。
     assert!(msg.contains("0x1003"), "文案须保留稳定错误码: {msg}");
 }
+
+/// 协议 §12：客户端**主动结束**会话 ✓ → 主机**立即**感知 ✓（不等 8 s 存活超时 ✓）。
+#[cfg(windows)]
+#[test]
+fn client_close_notifies_host_immediately() {
+    use crate::runtime::tests_iso::TestHome;
+    use std::time::Instant;
+
+    let _home = TestHome::new();
+    let (_port_guard, test_port) = use_free_test_port();
+    let device = DeviceInfo {
+        id: "close-host".into(),
+        name: "close-host".into(),
+        addr: "127.0.0.1".into(),
+        port: test_port,
+        caps: String::new(),
+        last_seen: 0,
+    };
+    let (host_tx, host_rx) = async_channel::unbounded();
+    let mut host = Runtime::new();
+    host.start_host(host_tx, device, VideoSettings::default(), "246813", false)
+        .unwrap();
+    let _ = next_ui_pin(
+        &host_rx,
+        "主机 Pin（等待端口就绪）",
+        std::time::Duration::from_secs(15),
+        &mut Vec::new(),
+    );
+
+    let (client_tx, client_rx) = async_channel::unbounded();
+    let mut client = Runtime::new();
+    client
+        .start_client(
+            client_tx,
+            "127.0.0.1",
+            0,
+            "close-host",
+            "246813",
+            false,
+            "close-client",
+            8,
+        )
+        .unwrap();
+    // 先确认会话真的建立 ✓（否则测的是「没连上」✓ 而非「关闭通知」✓）。
+    let _ = next_ui_frame(
+        &client_rx,
+        "客户端首帧（确认已连接）",
+        std::time::Duration::from_secs(30),
+        None,
+        &mut Vec::new(),
+    );
+
+    // 客户端主动结束 ✓。
+    client.stop();
+
+    // 主机应**立即**收到关闭通知 ✓（而不是等 8 s 存活超时 ✓）。
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    let mut seen = false;
+    while Instant::now() < deadline && !seen {
+        while let Ok(msg) = host_rx.try_recv() {
+            if let UiMessage::Status(text) = msg {
+                if text.contains("客户端已结束会话") {
+                    seen = true;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        seen,
+        "客户端关闭后主机必须立即感知 ✓（不得只靠 8 s 存活超时 ✓）"
+    );
+}

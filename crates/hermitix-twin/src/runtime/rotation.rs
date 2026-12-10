@@ -199,6 +199,44 @@ pub(crate) fn request_rotation_from_host(
     Ok(())
 }
 
+/// **通知主机：客户端已主动结束会话**（协议 §12 ✓；尽力而为 ✓）。
+///
+/// 为什么需要 ✓：客户端已走时 ✓，主机若只等 8 s 存活超时 ✓ → 设备页仍显示「已连接」✓
+/// → 用户看到的状态与事实不符 ✓；会话资源（路由 ✓ / 队列 ✓ / 线程 ✓）也被拖住 ✓。
+///
+/// 语义边界 ✓：UDP 可能丢 ✓ → 主机仍有存活超时兜底 ✓（崩溃/断网场景 ✓ 仍能回收 ✓）。
+pub(crate) fn notify_host_session_close(
+    socket: &std::net::UdpSocket,
+    ctx: &hermitix_session::SessionContext,
+    address: &str,
+    reason: &str,
+) {
+    if address.is_empty() {
+        return;
+    }
+    // 现场构造一次性发送器 ✓：**不依赖 Runtime 的 command_handle** ✓ ——
+    // 客户端主动断开时 ✓，Runtime::stop() 会**先**把该句柄清空 ✓（实测 ✓），
+    // 若依赖它 ✓ → 通知必然发不出去 ✓ → 主机仍要等 8 s 存活超时 ✓。
+    let socket = match socket.try_clone() {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            tracing::warn!("§12：会话关闭通知无法复制 socket（尽力而为 ✓）: {e}");
+            return;
+        }
+    };
+    let mut sender = hermitix_transport::secure::SecureCommandSender::shared(
+        socket.clone(),
+        ctx.clone(),
+        hermitix_transport::secure::CommandFlow::Command,
+    );
+    let cmd = hermitix_core::HostCommand::SessionClose {
+        reason: reason.to_string(),
+    };
+    if let Err(e) = sender.send_command(&cmd, address) {
+        tracing::warn!("§12：会话关闭通知发送失败（尽力而为 ✓）: {e}");
+    }
+}
+
 /// 是否已有**待确认**的轮换（避免重复发起 ✓）。
 pub(crate) fn initiated_rotation_present() -> bool {
     INITIATED

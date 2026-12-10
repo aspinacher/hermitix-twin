@@ -532,7 +532,18 @@ impl crate::runtime::Runtime {
                             continue;
                         }
                     };
+                    // 关闭通知要用会话的 socket/ctx ✓（Runtime 的句柄会被 stop 清空 ✓）。
+                    let close_socket = result.0.try_clone().ok();
+                    let close_ctx = result.1.clone();
                     let r = run_session(Ok(result), &mut ever_watched);
+                    // 协议 §12：客户端**主动结束**会话 → 通知主机**立即**释放 ✓
+                    // （不等 8 s 存活超时 ✓ → 设备页的「已连接」及时撤销 ✓）。
+                    if stop.load(Ordering::Relaxed) {
+                        let address = input_target_for_client.lock().unwrap().clone();
+                        if let Some(sock) = close_socket.as_ref() {
+                            notify_host_session_close(sock, &close_ctx, &address, "客户端结束会话");
+                        }
+                    }
                     // 会话线程已结束：立即释放输入句柄（keepalive 线程据此退出），
                     // 每轮重连都会重建输入发送器/音频线程/抖动缓冲。
                     *input_handle.lock().unwrap() = None;

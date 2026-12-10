@@ -36,6 +36,12 @@ pub fn execute(cmd: HostCommand) -> HostCommandReport {
             HostCommandOutcome::Unsupported,
             "密钥轮换确认需由会话控制流程处理，尚未在本动作通道执行",
         ),
+        // 会话关闭通知 ✓（客户端 → 主机 ✓）由会话控制流程处理 ✓，
+        // 不属于系统动作 ✓ → 走到这里说明调用方误投 ✓（如实回报 ✓）。
+        HostCommand::SessionClose { .. } => HostCommandReport::new(
+            HostCommandOutcome::Unsupported,
+            "会话关闭通知需由会话控制流程处理，尚未在本动作通道执行",
+        ),
         HostCommand::Reboot => {
             if reboot_machine() {
                 HostCommandReport::new(HostCommandOutcome::Accepted, "被控端正在重启")
