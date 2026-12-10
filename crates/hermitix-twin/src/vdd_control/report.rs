@@ -29,6 +29,15 @@ pub struct DriverReport {
     pub bundled_inf_path: String,
     /// 帧通道是否在线（有活动虚拟屏）。
     pub frame_channel_online: bool,
+    /// 显示驱动控制接口是否就绪（驱动**真在跑** ✓）。
+    ///
+    /// 为什么必须单独一列 ✓：2026-12-11 独立复核（driver-audit 中等项 ✓）指出 ——
+    /// 「包已注册 ✓ + 设备节点在 ✓ + **接口不在** ✗」时旧 `summary()` 只有二分 ✓ →
+    /// 落进「尚无活动虚拟屏，可在设置页一键创建」✗ → 而那条路（config/建屏 ✓）
+    /// 在该状态下**必然失败** ✗（控制接口是驱动用户态通道 ✓ 不在=没在跑 ✓）✓ →
+    /// **误导用户反复点一个注定失败的动作** ✗。（`StartupCheck` 早有
+    /// `display_control_ready` ✓ → 这是「一处有一处没有」的同型补齐 ✓）
+    pub control_ready: bool,
 }
 
 impl DriverReport {
@@ -47,6 +56,10 @@ impl DriverReport {
         };
         if self.frame_channel_online {
             format!("驱动已注册（{ver}）且帧通道在线")
+        } else if !self.control_ready {
+            // 第三档 ✓：包在、节点在，但驱动没在跑 —— 建屏必败 ✓ →
+            // 指向**重装/重启** ✓ 而不是「一键创建」✗（那条路此刻打不开控制接口 ✗）。
+            "驱动包已注册，但控制接口未就绪（驱动未在跑）——请点「一键重装」把它拉起来；仍无效则重启机器".into()
         } else {
             format!("驱动已注册（{ver}），但尚无活动虚拟屏（可在设置页一键创建）")
         }
@@ -467,6 +480,9 @@ pub fn probe_driver() -> DriverReport {
         query_driver_store(&mut report);
         report.installed_dll_hash = installed_dll_hash();
         report.frame_channel_online = crate::vdd_channel::VddChannel::probe().is_some();
+        // 控制接口就绪态 ✓（real probe ✓ 不是猜 ✓）—— 与 `StartupCheck::probe()`
+        // 的 `display_control_ready` **同一事实源** ✓（`control_interface_present()` ✓）。
+        report.control_ready = control_interface_present();
     }
 
     report
@@ -497,6 +513,45 @@ mod tests {
         std::fs::write(d.join(format!("{inf}.inf")), content).unwrap();
     }
 
+    /// 反例（2026-12-11 独立复核中等项 ✓）：「包在 + 节点在 + **接口不在**」时
+    /// `summary()` **不得**建议「一键创建」✓ —— 那条路此刻打不开控制接口 ✗ 必败 ✗。
+    /// 必须指向重装/重启 ✓。（`StartupCheck` 早有 control_ready ✓ 本处补齐同源 ✓）
+    #[test]
+    fn summary_blames_control_not_channel_when_interface_absent() {
+        let r = DriverReport {
+            package_registered: true,
+            driver_version: "1.0.0".into(),
+            bundled_inf_present: true,
+            frame_channel_online: false,
+            control_ready: false,
+            ..Default::default()
+        };
+        let s = r.summary();
+        assert!(
+            s.contains("控制接口") && (s.contains("重装") || s.contains("重启")),
+            "接口不在必须指向重装/重启 ✓：{s}"
+        );
+        assert!(
+            !s.contains("一键创建"),
+            "接口不在时不得建议一键创建 ✓（那条路必败 ✗）：{s}"
+        );
+    }
+
+    /// 正例：接口就绪 + 通道不在 → 才建议建屏 ✓（这条路此刻**有效** ✓）。
+    #[test]
+    fn summary_suggests_create_when_control_ready() {
+        let r = DriverReport {
+            package_registered: true,
+            driver_version: "1.0.0".into(),
+            bundled_inf_present: true,
+            frame_channel_online: false,
+            control_ready: true,
+            ..Default::default()
+        };
+        let s = r.summary();
+        assert!(s.contains("一键创建"), "接口就绪才建议建屏 ✓：{s}");
+    }
+
     /// 正例：`published_name_for_in` 按 INF 名取**该包自己的**发布名 ✓ ——
     /// 不得把 zakovdd 的发布名返给 zakovirtualmouse ✗（2026-12-11 vmouse 侧
     /// 同型缺陷的根因 ✓：不同驱动包必须各自探测 ✓）。
@@ -520,7 +575,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    use super::{published_name_for_in, InstallVerdict, StartupCheck};
+    use super::{published_name_for_in, DriverReport, InstallVerdict, StartupCheck};
 
     /// 全就绪（2026-12-07 之前的理想态）。
     const ALL_ON: StartupCheck = StartupCheck {
