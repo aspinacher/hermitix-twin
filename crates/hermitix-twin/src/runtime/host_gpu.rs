@@ -195,9 +195,11 @@ pub(crate) fn host_gpu_loop(
     mut pipe: HostGpu,
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
-    last_seen: Arc<AtomicU64>,
+    // 共享产帧下无「单会话存活时钟」✓（会话存活判定归会话侧 ✓）→ None = 不判 ✓。
+    last_seen: Option<Arc<AtomicU64>>,
     // S5：共享产帧的总线 ✓。
     bus: &Arc<crate::runtime::frame_bus::FrameBus>,
+
     settings: VideoSettings,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
@@ -253,7 +255,10 @@ pub(crate) fn host_gpu_loop(
     // v0.5.3 静止期保活帧状态：CPU 捕获器/编码器惰性创建，桌面静止期间复用；
     // refreshed_seen 记录上次保活时见到的对端活动量（更小值 = 期间有新活动）。
     let mut standby: Option<(Capturer, Box<dyn VideoEncoder>)> = None;
-    let mut standby_refreshed_seen: u64 = last_seen.load(Ordering::Relaxed);
+    let mut standby_refreshed_seen: u64 = last_seen
+        .as_ref()
+        .map(|v| v.load(Ordering::Relaxed))
+        .unwrap_or(0);
     let mut standby_last_refresh: Option<Instant> = None;
     // GPU 路径周期性纯色质检（v0.3.2）：Tier1 零 CPU 设计无法逐帧校验，
     // 每 2s 借一帧 staging 只读采样（frame_is_uniform），连续纯色 ≥2s 告警
@@ -380,11 +385,13 @@ pub(crate) fn host_gpu_loop(
                 "GPU 连续 {frames_since_encode} 帧无编码输出（编码器卡死），切换 CPU"
             )));
         }
-        if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
-            let _ = tx.send_blocking(UiMessage::Status(
-                "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
-            ));
-            return Ok(CaptureFlow::Stop);
+        if let Some(seen) = &last_seen {
+            if now_millis().saturating_sub(seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
+                let _ = tx.send_blocking(UiMessage::Status(
+                    "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
+                ));
+                return Ok(CaptureFlow::Stop);
+            }
         }
         let t0 = Instant::now();
         let tex = match pipe.dx.frame_texture() {
@@ -405,7 +412,10 @@ pub(crate) fn host_gpu_loop(
                 // v0.5.3 静止期保活帧：DXGI 复制在画面不变时无帧可吐，活跃
                 // 观看端（尤其新接入）会黑屏等到画面变化。借 CPU(GDI BitBlt)
                 // 补发当前桌面一帧，随后继续 GPU 待机——只补发不常采。
-                let seen_now = last_seen.load(Ordering::Relaxed);
+                let seen_now = last_seen
+                    .as_ref()
+                    .map(|v| v.load(Ordering::Relaxed))
+                    .unwrap_or(0);
                 let peer_active = now_millis().saturating_sub(seen_now) <= PEER_STALE_MS;
                 let since_refresh = standby_last_refresh.map(|t| t.elapsed());
                 if standby_refresh_due(

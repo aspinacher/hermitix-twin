@@ -539,10 +539,12 @@ pub(crate) fn capture_failure_retryable(err: &HermitixError, elapsed: Duration) 
 pub(crate) fn run_host_capture(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
-    last_seen: Arc<AtomicU64>,
+    // 共享产帧下无「单会话存活时钟」✓（会话存活判定归会话侧 ✓）→ None = 不判 ✓。
+    last_seen: Option<Arc<AtomicU64>>,
     // S5：共享产帧总线 ✓（产帧侧发布 ✓ / 会话侧订阅并按各自密钥发送 ✓）。
     bus: &Arc<crate::runtime::frame_bus::FrameBus>,
-    ctx: SessionContext,
+    // 客户端能力门 ✓（主机级产帧按能力分桶 ✓）。
+    gates: HdrGates,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
 ) -> Result<()> {
@@ -581,7 +583,7 @@ pub(crate) fn run_host_capture(
             // R1 v0.7 HDR 管线裁决输入（来自握手上下文，整个会话不变）：
             // 对端 HEVC 能力位 + 协议版本协商 v2。客户端 v0.6 及以下不上报
             // 能力位 → 全链路 H.264 SDR，行为与 v0.6 完全一致。
-            let gates = HdrGates::from_ctx(&ctx);
+            // 能力门由调用方传入 ✓（主机级产帧按能力分桶 ✓）。
             if let (Some(HdrMode::Hdr), Some(reason)) = (
                 gates.client_hdr_request,
                 hdr_pipeline_decision(
@@ -655,7 +657,7 @@ pub(crate) fn run_host_capture(
             last_seen.clone(),
             bus,
             settings,
-            ctx.clone(),
+            gates,
             tx,
             video_settings.clone(),
             gpu_retry,

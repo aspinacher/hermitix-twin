@@ -24,6 +24,8 @@ pub(crate) struct HostSessionParams {
     pub(crate) stop_cap: Arc<AtomicBool>,
     pub(crate) socket: Arc<UdpSocket>,
     pub(crate) router: Arc<SessionRouter>,
+    /// S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶会话共享同一份编码 ✓）。
+    pub(crate) producer_pool: Arc<crate::runtime::producer_pool::ProducerPool>,
 
     pub(crate) host_clients: Arc<Mutex<BTreeMap<String, HostClientInfo>>>,
     pub(crate) revoked_peers: Arc<Mutex<HashSet<String>>>,
@@ -45,6 +47,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         stop_cap,
         socket,
         router,
+        producer_pool,
 
         host_clients,
         revoked_peers,
@@ -152,10 +155,40 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
 
     // S5：会话订阅共享产帧总线 ✓ → 收到同一份编码结果 ✓ →
     // **用本会话的密钥**加密并发送 ✓（密文与其它观看者不同 ✓ —— 安全边界 ✓）。
-    // S5.2a：总线**每会话一条** ✓（产帧仍每会话一条 ✓ → 行为与重构前完全一致 ✓）；
-    // S5.2b 把产帧提升到主机级 ✓ → 多路共享同一条总线 ✓（协议 §12「共享同一编码帧」✓）。
-    let frame_bus = Arc::new(crate::runtime::frame_bus::FrameBus::new());
+    // S5.2b：加入**主机级产帧池** ✓（按客户端能力分桶 ✓）→ 同桶会话共享同一条总线 ✓
+    // → 采集与编码只发生一次 ✓（协议 §12「共享同一编码帧 ✓」✓）。
+    let gates = HdrGates::from_ctx(&ctx);
+    let frame_bus = producer_pool.join(gates, |bus, stop| {
+        // 产帧线程：主机级 ✓（不再随会话起停 ✓ —— 由「桶内还有没有订阅者」决定 ✓）。
+        // 停止条件 = 桶空 ✓（主机停 → 会话结束 → 离开桶 ✓ → 产帧随之停 ✓）。
+        let session_stop = Arc::new(AtomicBool::new(false));
+        let tx_cap = tx_cap.clone();
+        let settings = video_settings.clone();
+        std::thread::Builder::new()
+            .name("host-capture".into())
+            .spawn(move || {
+                // 产帧线程的错误**必须上报** ✓（吞掉会让「主机没画面」无从查证 ✓）。
+                if let Err(e) = crate::runtime::pipe::run_host_capture(
+                    stop,
+                    session_stop,
+                    None,
+                    &bus,
+                    gates,
+                    &tx_cap,
+                    settings,
+                ) {
+                    let _ = tx_cap.send_blocking(UiMessage::Error(format!("产帧线程退出: {e}")));
+                    tracing::error!("产帧线程退出: {e}");
+                }
+            })
+            .expect("启动产帧线程失败")
+    });
     let (frame_sub_id, frame_rx) = frame_bus.subscribe();
+    tracing::info!(
+        buckets = producer_pool.bucket_count(),
+        subscribers = frame_bus.subscriber_count(),
+        "已加入主机级产帧池并订阅帧总线（S5.2b ✓）"
+    );
     tracing::info!(
         subscribers = frame_bus.subscriber_count(),
         "已订阅共享产帧总线（S5 产帧/发送解耦 ✓）"
@@ -186,6 +219,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 };
+                tracing::debug!(len = frame.len(), "发送线程取到帧 ✓");
                 match sender.send_frame(&frame, &peer_send) {
                     Ok((fid, chunk_n)) => {
                         ticker.tick(frame.len(), chunk_n, fid, &tx_send);
@@ -202,21 +236,32 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         })
         .map_err(|e| HermitixError::Network(e.to_string()))?;
 
-    let bus_for_capture = frame_bus.clone();
-    let r = run_host_capture(
-        stop_cap.clone(),
-        session_stop.clone(),
-        last_seen.clone(),
-        &bus_for_capture,
-        ctx,
-        &tx_cap,
-        video_settings.clone(),
+    // S5.2b：采集已在**主机级产帧池**里跑 ✓ → 本会话只负责订阅 ✓ / 加密发送 ✓ / 收尾 ✓。
+    // 会话存活判定归本会话 ✓（共享产帧不再看单会话时钟 ✓）。
+    let r: Result<()> = loop {
+        if stop_cap.load(Ordering::Relaxed) || session_stop.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
+            let _ = tx_cap.send_blocking(UiMessage::Status(
+                "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
+            ));
+            break Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    tracing::info!(
+        published_frames = frame_bus.published_frames(),
+        subscribers = frame_bus.subscriber_count(),
+        "会话结束：共享产帧统计 ✓"
     );
     // 无论正常超时还是捕获/网络错误，都先唤醒本 session 的输入与音频线程；
     // 否则 join 会永久等待，主机无法回到 accept。
     session_stop.store(true, Ordering::Relaxed);
     // S5：退订共享总线 ✓（会话结束后不再给它发帧 ✓）。
     frame_bus.unsubscribe(frame_sub_id);
+    // S5.2b：离开产帧桶 ✓（末个会话离开 → 该桶产帧线程停止 ✓）。
+    producer_pool.leave(gates);
     tracing::info!(
         dropped_frames = frame_bus.dropped_frames(),
         "已退订共享产帧总线（S5 ✓）"

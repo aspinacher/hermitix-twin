@@ -46,6 +46,8 @@ pub(crate) struct FrameBus {
     next_id: AtomicU64,
     /// 因订阅者队列满而丢弃的帧数（可观测 ✓）。
     dropped_frames: AtomicU64,
+    /// 已发布帧数 ✓（可观测 ✓ —— 排查「主机没画面」先看它 ✓）。
+    published_frames: AtomicU64,
     /// 产帧侧最新信息 ✓（会话侧统计读取 ✓）。
     producer: Mutex<ProducerInfo>,
 }
@@ -94,14 +96,20 @@ impl FrameBus {
         guard.hdr = hdr.to_string();
     }
 
+    /// 已发布帧数 ✓（可观测 ✓）。
+    pub(crate) fn published_frames(&self) -> u64 {
+        self.published_frames.load(Ordering::Relaxed)
+    }
+
     /// 读取产帧侧信息 ✓（会话侧统计用 ✓）。
     pub(crate) fn producer_info(&self) -> ProducerInfo {
         let guard = self.producer.lock().unwrap_or_else(|e| e.into_inner());
         guard.clone()
     }
 
-    /// 发布一帧 ✓：交给所有订阅者 ✓（队列满者**丢帧**✓，绝不阻塞 ✓）。
+    /// 已发布帧数 ✓（可观测 ✓ —— 排查「主机没画面」先看它 ✓）。
     pub(crate) fn publish(&self, frame: SharedFrame) {
+        self.published_frames.fetch_add(1, Ordering::Relaxed);
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for tx in guard.subscribers.values() {
             if tx.try_send(frame.clone()).is_err() {

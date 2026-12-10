@@ -51,7 +51,7 @@ impl std::fmt::Display for Resolution {
 }
 
 /// HDR 策略。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum HdrMode {
     /// 跟随源（默认）：源是 HDR 就 HDR，否则 SDR。

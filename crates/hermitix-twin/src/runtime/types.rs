@@ -62,7 +62,7 @@ pub(crate) const FRAME_GAP_TIMEOUT: Duration = Duration::from_secs(12);
 ///
 /// 收拢这些「同属握手事实」的参数，避免管线函数参数膨胀到 8 个
 /// （clippy too_many_arguments 门槛 7）——参数打包本身也是可维护性负债。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct HdrGates {
     /// 对端是否上报 HEVC Main10 解码能力。
     pub peer_supports_hevc: bool,
