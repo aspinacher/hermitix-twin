@@ -1,4 +1,4 @@
-PRODUCT_CODE {A597DB97-B553-4828-B1FA-59A00A338939}
+PRODUCT_CODE {8E5430FE-53C3-45B8-84F0-410737E65599}
 v0.16.0 (0.16.0.0) per-user x64（最终发布构建 ✓ —— 前次 70233868 为构建态 ✓ 已入历史 ✓）
 来源：dist/hermitix-twin-v0.16.0-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证；scripts/build_msi.sh 复建同值不变——每次 build 仍会变）
 UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8}（固定，见 upgrade_code.txt）
