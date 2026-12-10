@@ -11,12 +11,12 @@ fn test_tmp(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// v0.3.5 排障映射：HTTP 404/403/429/5xx 各自给出带下一步动作的中文原因，
-/// 且都附发布页出口——旧文案「HTTP 404」让用户无法判断是制品未上传还是网络问题。
-
 /// 正例：**低于 min_supported 必须报 UnsupportedVersion** ✓ ——
 /// 旧实现只给 UpToDate ✗（假话 ✓）→ 用户不会去升级 ✗。
 /// 2026-12-11 核 manifest 发现该字段**无消费者** ✓ 才补 ✓。
+///
+/// v0.3.5 排障映射 ✓：HTTP 404/403/429/5xx 各自给出带下一步动作的中文原因 ✓
+/// 且都附发布页出口 ✓ —— 旧文案「HTTP 404」让用户无法判断是制品未上传还是网络问题 ✓。
 #[test]
 fn min_supported_gate_blocks_older_versions() {
     assert!(version_older("0.16.0", "0.16.1"));
