@@ -435,13 +435,24 @@ pub enum InstallVerdict {
     Failed,
 }
 
-/// 按 INF 名在某目录里取发布名（目录名 `<inf>_amd64_*` 才是 SetupAPI 真实身份 ✓）。
+/// **按 INF 名探测其在 DriverStore 的发布名**（真实身份 = FileRepository 目录名 ✓）。
 ///
-/// `#[cfg(test)]` 的理由 ✓：2026-12-11 起生产路径已统一走 `unregister_all_copies`
-/// ✓（按目录名枚举全部副本 ✓ 不需要「单个发布名」这个中间量 ✗）→ 本函数现仅
-/// 测试与诊断用 ✓（真值探测另有 `probe_driver().published_name` ✓）。
+/// 为什么必须泛化 ✓：`probe_driver` 只匹配 `zakovdd.inf*` ✓ —— 驱动**鼠标**包的
+/// 发布名要用它去推 ✓ 会得到**显示器**包的发布名 ✗ → 卸错包 ✗（语义错配 ✓）。
+/// 2026-12-11 修 vmouse 侧同型缺陷时发现 ✓：不同驱动包必须各自探测 ✓。
+/// 按 INF 名取发布名（**便捷包装** ✓，现仅供测试/诊断 ✓）。
+///
+/// 2026-12-11 起生产路径已统一走 `unregister_all_copies` ✓（按目录名枚举 ✓ 不
+/// 需要「单个发布名」这个中间量 ✗）→ 本函数保留仅为测试与诊断 ✓（删掉会让
+/// `published_name_for_in` 失去可测入口 ✗）。
 #[cfg(test)]
-pub fn published_name_for_in(store_dir: &std::path::Path, inf_basename: &str) -> String {
+pub fn published_name_for(inf_basename: &str) -> String {
+    published_name_for_in(std::path::Path::new(DRIVER_STORE), inf_basename)
+}
+
+/// 可测变体：按 INF 名在某目录里取发布名（目录名 `<inf>_amd64_*` 才是真实身份 ✓）。
+/// 可测变体 ✓（`published_name_for` 的实体 ✓）。`#[cfg(test)]` 的理由同上 ✓。
+#[cfg(test)]
 pub fn published_name_for_in(store_dir: &std::path::Path, inf_basename: &str) -> String {
     let prefix = format!("{}.inf_", inf_basename.to_ascii_lowercase());
     let Ok(entries) = std::fs::read_dir(store_dir) else {
