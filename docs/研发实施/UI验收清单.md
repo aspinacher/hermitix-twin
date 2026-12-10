@@ -79,6 +79,12 @@
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
 - 待真人验收 → [UI验收清单-验收要点-v0.16.0-2026-12-10.md](UI验收清单-验收要点-v0.16.0-2026-12-10.md)（8 项，每项含步骤/预期/失败看哪）
 
+## 历史制品记录（v0.16.1，2026-12-11 01:16 构建，已被 v0.16.2 取代）
+
+- 制品：`dist/hermitix-twin-v0.16.1-win64-portable.zip`（27271758 字节，sha256 `2253fb7877b358bb55b09cafdf8a66e4fd718090764ea9328273b8d9baabb941`）；`dist/hermitix-twin-v0.16.1-x64.msi`（21472168 字节，sha256 `de8284af92d8650983f4e08bb46b67826ccbbf8cec49efb1e9761865be06c4b7`）
+- ProductCode `{8E5430FE-53C3-45B8-84F0-410737E65599}`；Gitee Release id **1435007** ✓（附件 zip ✓ / MSI 4087038 ✓ 匿名复核通过 ✓）
+- 本版要点：驱动安装链路**十二处断裂修复** ✓（缺建屏 ✓ / 不等控制接口 ✓ / 卸错发布名×2 ✓ / 绑定不补证书 ✓ / 检测丢原因 ✓ / 缺帧通道复检 ✓ / 两入口行为分裂 ✓ / 假刷新 ✓ / 横幅无成功提示 ✓ / CLI 白名单漏挂 ✓ / help 未列 ✓）✓；UI 改为**两个驱动分栏** ✓ + **安装三态成功提示** ✓
+- **已知局限（v0.16.2 已修 ✓）**：本版的「卸载虚拟鼠标驱动」会**卸错包**（卸掉显示器驱动包 ✗）✓；「安装成功」判定不看**控制接口就绪态** ✗ → 会与提示自相矛盾 ✓
 ## 本轮制品记录（v0.16.2，2026-12-11）
 
 - 制品：`dist/hermitix-twin-v0.16.2-win64-portable.zip`（27270456 字节，sha256 `ef5b6372376f4d730cdb929fb2ace606ad32ed44244af91a1e78a7c03996b2b2`）；`dist/hermitix-twin-v0.16.2-x64.msi`（21468072 字节，sha256 `7dbdd7cc058db1b9f5be3dd7f4d50c5f407d9a871de2a806aee5aa8f3df48f73`）
