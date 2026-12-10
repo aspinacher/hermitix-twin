@@ -34,6 +34,8 @@ impl Runtime {
             revoked_peers: Arc::new(Mutex::new(HashSet::new())),
             // S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
             producer_pool: Arc::new(crate::runtime::producer_pool::ProducerPool::new()),
+            // 会话线程句柄表 ✓（主机线程内部派生 ✓ → 与 Runtime 共享 ✓）。
+            session_handles: Arc::new(Mutex::new(Vec::new())),
             // R-14：主机侧已连接客户端（UI 设备页显示「谁正在看」+ 一键撤销）。
             host_clients: Arc::new(Mutex::new(BTreeMap::new())),
         }
@@ -215,6 +217,8 @@ impl Runtime {
         let stop_cap = stop.clone();
         // R-11：撤销集合句柄（主机会话期的撤销监视用；在线程外克隆）。
         let revoked_peers = self.revoked_peers.clone();
+        // 会话线程句柄表 ✓（主机线程内部派生会话 ✓ → 需要与 Runtime 共享 ✓）。
+        let session_handles = self.session_handles.clone();
         // R-14：主机侧已连接客户端登记表（UI 设备页显示 + 一键撤销）。
         let host_clients = self.host_clients.clone();
         // S5.2b：产帧池句柄在线程外克隆 ✓（闭包是 move 的 ✓ → 不能在闭包内取 self ✓）。
@@ -523,7 +527,8 @@ impl Runtime {
                         };
                         // 报错通道单独克隆 ✓：会话线程的 move 闭包不得夺走外层的 tx_cap ✓。
                         let tx_session_err = tx_cap.clone();
-                        std::thread::Builder::new()
+                        let session_handles = session_handles.clone();
+                        let session_thread = std::thread::Builder::new()
                             .name("host-session".into())
                             .spawn(move || {
                                 if let Err(e) = run_host_session(session_params) {
@@ -532,7 +537,14 @@ impl Runtime {
                                     )));
                                 }
                             })
-                            .map_err(|e| HermitixError::Network(e.to_string()))?;                    }
+                            .map_err(|e| HermitixError::Network(e.to_string()))?;
+                        // 会话线程句柄入共享表 ✓ → Runtime::stop() 统一 join ✓
+                        // （此前就地丢弃 ✓ → 线程游离 ✓ → stop() 等不到它退出 ✓）。
+                        session_handles
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(session_thread);
+                    }
                 })();
                 if let Err(e) = result {
                     let _ = tx_cap.send_blocking(UiMessage::Error(format!("Host 线程退出: {e}")));
@@ -555,6 +567,15 @@ impl Runtime {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+        // 会话线程一并回收 ✓（句柄在共享表 ✓ → 主机线程退出后仍能 join ✓）。
+        for h in self
+            .session_handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
             let _ = h.join();
         }
     }

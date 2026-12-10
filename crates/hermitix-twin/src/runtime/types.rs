@@ -783,6 +783,11 @@ pub struct Runtime {
     /// （删互信记录 + 登记撤销 → 在途会话立即断开、不自动重连，R-11 机制）。
     /// S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
     pub(crate) producer_pool: Arc<crate::runtime::producer_pool::ProducerPool>,
+    /// **会话线程**句柄表 ✓（主机线程内部派生 ✓ → 与 Runtime 共享 ✓）→ stop() 统一回收 ✓。
+    ///
+    /// 为什么需要 ✓：会话线程在**主机 accept 线程内部**派生 ✓ → 它拿不到 `&mut self` ✓
+    /// → 句柄若就地丢弃 ✓，`Runtime::stop()` 就**等不到它退出** ✓（线程游离 ✓）。
+    pub(crate) session_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     pub(crate) host_clients: HostClients,
 }
 
