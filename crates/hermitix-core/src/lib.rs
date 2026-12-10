@@ -12,6 +12,8 @@ pub mod hdr_policy;
 pub mod keybinding;
 pub mod keys;
 pub mod model;
+#[cfg(test)]
+mod model_tests;
 pub mod paths;
 pub mod pin_guard;
 pub mod port_policy;

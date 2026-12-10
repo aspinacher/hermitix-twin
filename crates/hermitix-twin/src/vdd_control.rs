@@ -391,8 +391,16 @@ mod ioctl;
 pub use self::ioctl::*;
 mod report;
 pub use self::report::*;
+mod cert;
+mod elevated;
 mod install;
+#[cfg(test)]
+mod install_tests;
+mod uninstall;
+pub use self::cert::*;
+pub use self::elevated::*;
 pub use self::install::*;
+pub use self::uninstall::*;
 mod cli;
 pub use self::cli::*;
 
