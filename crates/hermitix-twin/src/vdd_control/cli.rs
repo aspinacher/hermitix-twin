@@ -20,6 +20,8 @@ pub fn cli_usage() -> String {
         "  list            后端探测详情（含驱动版本/虚拟屏数）",
         "  driver          驱动安装态（是否注册/版本/DLL哈希/随包INF/帧通道）",
         "  install         一键安装（注册驱动包 + 装设备，需管理员）",
+        "  install_all     一键安装并配置（① 装设备 → ② 等控制接口 → ③ 建虚拟屏",
+        "                     → ③b 帧通道复检 → ④ 装鼠标 → ⑤ 鼠标复检；一次 UAC ✓）",
         "  reinstall       一键重装（先卸后装，需管理员）",
         "  uninstall       卸载驱动（需管理员）",
         "  config          自动配置：建虚拟显示器 + 克隆拓扑（需管理员）",
@@ -785,6 +787,30 @@ mod tests {
         }
         for src in [ui, cli, dispatch] {
             assert!(src.contains("install_all"), "install_all 三处齐备");
+        }
+        // 用法文本与白名单互覆盖：列出的每个 op 必须可执行；可执行的每个 op 必须列出。
+        // 漏列 = 用户看 help 找不到该功能（变相不存在）。
+        let usage = cli_usage();
+        for op in [
+            "install",
+            "install_all",
+            "reinstall",
+            "config",
+            "restore",
+            "uninstall",
+        ] {
+            assert!(
+                usage.contains(&format!("  {op} ")) || usage.contains(&format!("  {op}  ")),
+                "用法文本未列 op `{op}` -> 用户看不到它"
+            );
+            // 分派口径分两种 ✓（不是都走 run_driver_op ✓）：
+            //   - install/install_all/reinstall/config/restore → run_driver_op 的臂 ✓
+            //   - uninstall → CLI 自己有独立分支（不经 run_driver_op ✓）
+            // 所以这里按**各自实际路由**判 ✓，不能一律要求 dispatch 有臂 ✗。
+            let routed = dispatch.contains(&format!("{Q}{op}{Q} =>"))
+                || dispatch.contains(&format!("{Q}{op}{Q} |"))
+                || cli.contains(&format!("{Q}{op}{Q} =>"));
+            assert!(routed, "op `{op}` 在用法文本里但两处路由都没有 -> 虚列");
         }
     }
 }
