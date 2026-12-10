@@ -81,6 +81,7 @@ fn phase_known_latest_covers_every_version_bearing_state() {
     }
 }
 
+#[test]
 fn http_failures_map_to_actionable_reasons() {
     let not_found = describe_http_failure("下载 hermitix-twin-v0.3.5-win64-portable.zip", 404);
     assert!(not_found.contains("404"), "应保留状态码: {not_found}");
