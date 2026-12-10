@@ -531,6 +531,8 @@ mod tests;
 #[cfg(test)]
 mod tests_admission;
 #[cfg(test)]
+mod tests_helpers;
+#[cfg(test)]
 mod tests_identity_store;
 #[cfg(test)]
 mod tests_permissions;

@@ -402,6 +402,8 @@ pub use self::elevated::*;
 pub use self::install::*;
 pub use self::uninstall::*;
 mod cli;
+#[cfg(test)]
+mod cli_tests;
 pub use self::cli::*;
 
 /// 以管理员身份重启自己（runas），把当前参数（含 --result）原样带上。
