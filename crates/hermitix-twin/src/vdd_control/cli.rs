@@ -788,6 +788,25 @@ mod tests {
         for src in [ui, cli, dispatch] {
             assert!(src.contains("install_all"), "install_all 三处齐备");
         }
+        // ---- 发布脚本的唯一性守护 ✓ ----
+        // manifest 的 min_supported 口径只在 release.sh 一处生成 ✓：
+        // 别处若也写 manifest → 门槛口径就会漂移 ✓（2026-12-11 踩过 ✓）✓。
+        let release_sh = include_str!("../../../../scripts/release.sh");
+        let publish_sh = include_str!("../../../../scripts/publish.sh");
+        assert!(
+            release_sh.contains("MIN_SUPPORTED"),
+            "release.sh 必须用 MIN_SUPPORTED 生成 min_supported（不得硬写 $VERSION ✗）"
+        );
+        let q = char::from(34);
+        let want = format!("{q}min_supported{q}: {q}$MIN_SUPPORTED{q}");
+        assert!(
+            release_sh.contains(&want),
+            "manifest 生成处必须引用 MIN_SUPPORTED 变量 ✓"
+        );
+        assert!(
+            !publish_sh.contains("min_supported"),
+            "publish.sh 是远端编排 ✓ 不得自己生成 manifest ✗（否则口径漂移 ✓）"
+        );
         // 用法文本与白名单互覆盖：列出的每个 op 必须可执行；可执行的每个 op 必须列出。
         // 漏列 = 用户看 help 找不到该功能（变相不存在）。
         let usage = cli_usage();
