@@ -41,7 +41,11 @@ impl Runtime {
         }
     }
 
-    /// 主机级产帧池句柄 ✓（诊断与测试观测产帧次数 ✓）。
+    /// 主机级产帧池句柄 ✓（**测试**观测产帧次数与桶数 ✓）。
+    ///
+    /// 仅测试用 ✓：生产侧统计走帧总线自身的信息 ✓（FrameBus ✓）与产帧池的
+    /// 累计计数 ✓（会话收尾日志 ✓）→ 无需从 Runtime 暴露 ✓。
+    #[cfg(test)]
     pub(crate) fn producer_pool(&self) -> Arc<crate::runtime::producer_pool::ProducerPool> {
         self.producer_pool.clone()
     }
