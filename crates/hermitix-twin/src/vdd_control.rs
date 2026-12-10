@@ -213,17 +213,12 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 的包（2026-12-07 真机实测：旧签名 oem62 + 新签名 oem65 并存，
                 // setupapi 日志还报「旧包用的服务需要重新配置」）。卸不动不阻断。
                 if install_is_upgrade(std::path::Path::new(DRIVER_STORE), "ZakoVDD", &inf) {
-                    // 必须传**发布名**（oemXX.inf ✓）：SetupUninstallOEMInfW 只认驱动
-                    // 存储里的发布名 ✓。传原始 INF 名（"ZakoVDD.inf" ✓）会得到
-                    // 「Cannot find INF … 0x00000002」✓ —— 2026-12-10 setupapi.dev.log
-                    // 实测这条错误**连续出现 4 次** ✓ → 卸载从未成功 ✓ →
-                    // 升级/重装路径实际是坏的 ✓（用户回报「驱动还是装不上」的根因之一 ✓）。
-                    let published = probe_driver().published_name;
-                    if published.is_empty() {
-                        let _ = unregister_driver_package("");
-                    } else {
-                        let _ = unregister_driver_package(&published);
-                    }
+                    // **枚举并卸载全部副本** ✓（调研差距 ③ ✓）：只卸单个 published_name
+                    // 会留下其余副本 ✓ —— 2026-12-07 真机实测 oem62 + oem65 并存 ✗ →
+                    // Store 不干净 ✓ 下次升级判定与安装都可能撞旧包 ✗。
+                    // 内部按**目录名**（<inf>_amd64_* ✓）枚举 ✓ 才是 SetupAPI 真实身份 ✓；
+                    // 卸不动不阻断 ✓（如实记账 ✓）。
+                    let _ = unregister_all_copies("ZakoVDD");
                 }
                 let r1 = register_driver_package(&inf.display().to_string());
                 if !r1.ok {

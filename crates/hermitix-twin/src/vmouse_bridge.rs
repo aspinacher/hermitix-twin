@@ -398,18 +398,9 @@ pub fn install() -> (String, bool) {
             "ZakoVirtualMouse",
             &inf,
         ) {
-            // 与 vdd install 同口径 ✓：卸载必须用**发布名**（oemXX.inf ✓）。
-            // 传原始 INF 名会得到 0x00000002（2026-12-10 setupapi 日志实证 ✓）。
-            // 虚拟鼠标与显示器是两个不同的驱动包 → 各自的发布名要各自探测 ✓，
-            // 不能复用 display 的 published_name ✗。
-            let published = crate::vdd_control::published_name_for("ZakoVirtualMouse");
-            // probe_driver 只认 ZakoVDD 的发布名；鼠标包的发布名需按此包自身探测。
-            // 取不到就退回空参（由 unregister 内部按其自身探测逻辑处理 ✓）。
-            let _ = if published.is_empty() {
-                crate::vdd_control::unregister_driver_package("")
-            } else {
-                crate::vdd_control::unregister_driver_package(&published)
-            };
+            // 与 vdd 同口径 ✓：**枚举并卸载全部副本** ✓（调研差距 ③ ✓）。
+            // 只卸单个发布名会留下其余副本 ✗ → Store 不干净 ✓ → 撞旧包 ✗。
+            let _ = crate::vdd_control::unregister_all_copies("ZakoVirtualMouse");
         }
         let r1 = crate::vdd_control::register_driver_package(&inf.display().to_string());
         if !r1.ok {

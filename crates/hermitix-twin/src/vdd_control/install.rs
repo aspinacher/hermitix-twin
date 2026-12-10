@@ -605,6 +605,61 @@ pub fn install_device_with(
         InstallOutcome::fail("非 Windows 平台".into(), 0)
     }
 }
+/// **枚举并卸载同一 INF 的全部副本** ✓（调研差距 ③ ✓ 2026-12-11 ✓）。
+///
+/// 为什么必须逐个卸 ✓：重新签名 / 重打包会产生**新的 oemNN 号** ✓ → DriverStore
+/// 里会并存多个副本 ✓（2026-12-07 真机实测：oem62 + oem65 并存 ✗）✓。旧实现
+/// 只卸 `published_name` **单个** ✗ → 其余副本留下 ✓ → 下次升级判定与 Store
+/// 状态都不干净 ✓（可能撞到旧包 ✗）。
+///
+/// 口径 ✓：目录名（`<inf>_amd64_*` ✓）才是 SetupAPI 的真实身份 ✓（oemNN.inf
+/// 只是别名 ✓）→ 枚举目录再逐个 `SetupUninstallOEMInfW` ✓。
+/// 卸不动的**不阻断** ✓（如实记账 ✓）；全部失败才返回失败 ✓。
+#[cfg(windows)]
+pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
+    let copies = crate::vdd_control::store_copies_in(
+        std::path::Path::new(crate::vdd_control::DRIVER_STORE),
+        inf_basename,
+    );
+    if copies.is_empty() {
+        return InstallOutcome::ok(format!("驱动存储里没有 {inf_basename} 的副本（无需卸载）"));
+    }
+    let mut done: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for c in &copies {
+        let r = unregister_driver_package(&c.dir_name);
+        if r.ok {
+            done.push(c.dir_name.clone());
+        } else {
+            failed.push(format!("{}（{}）", c.dir_name, r.detail));
+        }
+    }
+    if failed.is_empty() {
+        InstallOutcome::ok(format!(
+            "已卸载全部 {} 个副本：{}",
+            done.len(),
+            done.join("、")
+        ))
+    } else if done.is_empty() {
+        InstallOutcome::fail(format!("全部副本卸载失败：{}", failed.join("；")), 1)
+    } else {
+        InstallOutcome::fail(
+            format!(
+                "部分副本卸载失败（已卸 {} 个）：{}",
+                done.len(),
+                failed.join("；")
+            ),
+            1,
+        )
+    }
+}
+
+#[cfg(not(windows))]
+pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
+    let _ = inf_basename;
+    InstallOutcome::fail("非 Windows 平台".into(), 0)
+}
+
 /// 从驱动存储卸载本驱动包（SetupUninstallOEMInf）。
 ///
 /// 传空字符串 = 按当前检测到的发布名推断。需要管理员权限。
@@ -740,6 +795,49 @@ mod tests {
     use super::*;
 
     use super::device_name_variants;
+
+    /// 反例（调研差距 ③ ✓）：**同 INF 多副本必须被 `store_copies_in` 全部枚举到** ✓
+    /// —— 升级路径靠它决定卸几个 ✓（只卸一个 = 旧副本留下 ✓ → 撞旧包 ✗ ✓）。
+    ///
+    /// 2026-12-07 真机实测的形态 ✓：oem62 + oem65 并存 ✓（两个 sha 不同 ✓）。
+    #[test]
+    fn store_copies_enumeration_finds_all_copies() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-multicopy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fake_store(&tmp, "ZakoVirtualMouse", "aaa111", "one");
+        fake_store(&tmp, "ZakoVirtualMouse", "bbb222", "two");
+        fake_store(&tmp, "ZakoVirtualMouse", "ccc333", "three");
+        let copies = super::super::report::store_copies_in(&tmp, "ZakoVirtualMouse");
+        assert_eq!(
+            copies.len(),
+            3,
+            "三个副本必须全部枚举到 ✓（漏一个就留旧包 ✗）"
+        );
+        let hashes: std::collections::BTreeSet<&str> =
+            copies.iter().map(|c| c.inf_hash.as_str()).collect();
+        assert_eq!(
+            hashes.len(),
+            3,
+            "三个副本哈希互异 ✓（同内容会误判为已是最新 ✗）"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 正例：**不同 INF 名不得串味** ✓（ZakoVDD 与 ZakoVirtualMouse 的副本
+    /// 必须分开枚举 ✓ —— 否则会把显示器包当鼠标包卸 ✗ ✓）。
+    #[test]
+    fn store_copies_enumeration_does_not_cross_inf_names() {
+        let tmp = std::env::temp_dir().join(format!("hermitix-crossinf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fake_store(&tmp, "ZakoVDD", "vdd111", "d");
+        fake_store(&tmp, "ZakoVirtualMouse", "mse222", "m");
+        let vdd = super::super::report::store_copies_in(&tmp, "ZakoVDD");
+        let mse = super::super::report::store_copies_in(&tmp, "ZakoVirtualMouse");
+        assert_eq!(vdd.len(), 1, "只应枚举到 VDD 的副本 ✓");
+        assert_eq!(mse.len(), 1, "只应枚举到鼠标的副本 ✓");
+        assert_ne!(vdd[0].dir_name, mse[0].dir_name, "两个包的目录名不得混 ✓");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// 反例：**零超时必须立刻给出结论** ✓（不得挂死 ✓ —— 组合链卡住比失败更糟 ✓）。
     #[test]
