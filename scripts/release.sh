@@ -79,6 +79,17 @@ zip_first_entry() {
 # ---- 0. 前置校验 --------------------------------------------------------------
 [[ -f Cargo.toml ]] || die "必须在仓库根目录运行"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+# 鏈€浣庢敮鎸佺増鏈細蹇呴』鐙珛浜?VERSION锛堟棫瀹炵幇纭啓 $VERSION - 闂ㄦ鎭掔瓑浜庡綋鍓嶇増锛?,
+  
+# 銆屼綆浜庢渶浣庢敮鎸佺増銆嶅鑷存棤娉曞崌绾э級銆?,
+  
+# 鍙栧€煎彛寰勶細MIN_SUPPORTED 浼樺厛锛堝彂鐗堣€呮樉寮忔寚瀹氾級锛屽惁鍒欏彇 manifest 閲岀殑涓婁竴涓?,
+  
+if [[ -z ${MIN_SUPPORTED:-} ]]; then
+  PREV=$(sed -n 's/.*"latest": *"\([^"]*\)".*/\1/p' dist/manifest.json 2>/dev/null | head -1)
+  MIN_SUPPORTED=${PREV:-$VERSION}
+fi
+export MIN_SUPPORTED
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Cargo.toml version 不是三段式: $VERSION"
 TAG="v$VERSION"
 ZIP_NAME="hermitix-twin-$TAG-win64-portable.zip"
@@ -174,7 +185,7 @@ cat > dist/manifest.json <<JSON
 {
   "schema": 1,
   "latest": "$VERSION",
-  "min_supported": "$VERSION",
+  "min_supported": "$MIN_SUPPORTED",
   "published_at": "$PUBLISHED_AT",
   "channel": "stable",
   "notes": "$(json_escape "$NOTES")",
