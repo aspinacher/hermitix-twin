@@ -89,6 +89,26 @@ impl VmouseBridge {
         hermitix_vmouse_client::probe()
     }
 
+    /// **带原因**的探测 ✓（2026-12-11 补：安装链需要它 ✓）。
+    ///
+    /// 为什么必须给原因 ✓：旧 `probe()` 只回布尔 ✓ → 探测失败时**原因被丢光** ✓
+    /// → 用户在「明明按了一键安装却仍不可用」时**无从判断卡在哪** ✓
+    /// → 只能看到一句没有任何信息量的 false ✗。
+    ///
+    /// 与 `open()` 复用同一条打开路径 ✓（探测 = 打开后立即关 ✓）→ 拿到的是
+    /// **同一套真实原因** ✓（含驱动未安装 / 设备节点不在线等 ✓），不是另造口径 ✓。
+    ///
+    /// 用途 ✓：驱动面板状态行 ✓ 与安装后的复检 ✓ 都应该显示这句话 ✓。
+    pub fn probe_reason() -> (bool, String) {
+        match Self::open() {
+            Ok(b) => {
+                drop(b);
+                (true, "虚拟鼠标 HID 设备在线".into())
+            }
+            Err(e) => (false, e),
+        }
+    }
+
     /// 打开虚拟鼠标。失败返回人话原因（含驱动未安装的提示）。
     pub fn open() -> Result<Self, String> {
         match hermitix_vmouse_client::Vmouse::open() {

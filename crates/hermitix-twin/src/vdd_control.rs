@@ -331,8 +331,16 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // install / uninstall 与 vdd 不同 ✓ → 不复用同一分派 ✓）。
                 let c = crate::vmouse_bridge::install();
                 steps.push(format!("④ 虚拟鼠标驱动：{}", c.0));
-                let ok = c.1;
-                (steps.join("\n"), ok)
+                if !c.1 {
+                    return (steps.join("\n"), false);
+                }
+                // ⑤ 复检 ✓：装完**当场再探一次** ✓ —— install() 返回 ok 只代表
+                // 调用没报错 ✓，**不代表设备真的在线** ✓（2026-12-10 实测：包装成功
+                // 但设备节点不在 → 控制接口与 HID 都摸不着 ✗）✓。
+                // 用**带原因**的探测 ✓：不在线也要说清为什么不在线 ✓（不是一句 false ✗）。
+                let (online, why) = crate::vmouse_bridge::VmouseBridge::probe_reason();
+                steps.push(format!("⑤ 虚拟鼠标复检：{}", why));
+                (steps.join("\n"), online)
             }
             other => (format!("未知操作：{other}"), false),
         }
