@@ -5,7 +5,7 @@
 //!
 //! 失败信息必须说清**怎么修**：改台账（补对账/改证据），或改规格（加勘误说明）。
 
-use crate::doc_audit::{audit_ledger, AuditProblems};
+use crate::doc_audit::{audit_ledger, audit_version_chain, AuditProblems};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -93,6 +93,78 @@ fn spec_sections(root: &Path) -> Vec<u32> {
     sections
 }
 
+/// 机检：`UI验收清单` 的版本记录段必须**连续** ✓（2026-12-11 连踩两次
+/// 「补了新的、漏了中间的」✓ → 用机器拦住 ✓）。
+///
+/// 口径 ✓：相邻两版若同主次版本 ✓ 则修订号必须 +1 ✓；跨主次/次版本的跳变
+/// 是**发版决策** ✓ 不算漏段 ✓。
+#[test]
+fn ui_acceptance_version_segments_are_continuous() {
+    let root = workspace_root();
+    let rel = "docs/研发实施/UI验收清单.md";
+    let text =
+        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("读 {rel} 失败：{e}"));
+    // 抽出所有 `## *制品记录…` 段标题行 ✓（历史段也抽 ✓ —— 漏的正是历史段 ✗）。
+    let segments: Vec<String> = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("## ") && l.contains("制品记录"))
+        .map(|l| l.to_string())
+        .collect();
+    assert!(
+        segments.len() >= 3,
+        "至少应有 3 个版本记录段（v0.16.0 / v0.16.1 / v0.16.2 ✓）→ 实得 {}",
+        segments.len()
+    );
+    let problems = audit_version_chain(&segments);
+    assert!(
+        problems.is_empty(),
+        "版本记录段断格（{problems:?}）。\n         修法：① 发了新版却漏补中间版本段 → 补上（含制品 sha/ProductCode/Release id ✓）；\n         ② 段标题里没有版本号 → 按 `（vX.Y.Z，日期）` 格式补 ✓。"
+    );
+}
+
+/// 正例：版本链连续 ✓ → 不报 ✓。
+#[test]
+fn version_chain_accepts_consecutive_segments() {
+    let segs: Vec<String> = [
+        "## 历史制品记录（v0.16.0，2026-12-10）",
+        "## 历史制品记录（v0.16.1，2026-12-11）",
+        "## 本轮制品记录（v0.16.2，2026-12-11）",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert!(audit_version_chain(&segs).is_empty());
+}
+
+/// 反例：**中间漏段**必须报 ✓（2026-12-11 实踩 ✓）。
+#[test]
+fn version_chain_rejects_gap_in_the_middle() {
+    let segs: Vec<String> = [
+        "## 历史制品记录（v0.16.0，2026-12-10）",
+        "## 本轮制品记录（v0.16.2，2026-12-11）",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let problems = audit_version_chain(&segs);
+    assert!(
+        problems.iter().any(|p| p.contains("断格")),
+        "漏 v0.16.1 必须报断格 ✓：{problems:?}"
+    );
+}
+
+/// 反例：跨**主次版本**的跳变不算漏段 ✓（那是发版决策 ✓）→ 不得误报 ✓。
+#[test]
+fn version_chain_allows_major_minor_jumps() {
+    let segs: Vec<String> = [
+        "## 历史制品记录（v0.16.2，2026-12-11）",
+        "## 本轮制品记录（v1.0.0，2026-12-12）",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert!(audit_version_chain(&segs).is_empty());
+}
 /// 校验真实台账：覆盖全部规格节、证据路径存在、证据标识符存在、状态词合法。
 ///
 /// 这是「台账不许撒谎」的守门用例——台账与规格不同步时**测试变红**。

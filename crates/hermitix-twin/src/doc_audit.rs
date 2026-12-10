@@ -71,6 +71,82 @@ fn identifier_appears_in_negation(evidence: &str, id: &str) -> bool {
     NEGATIONS.iter().any(|n| evidence.contains(n))
 }
 
+/// **版本记录段连续性机检** ✓（`UI验收清单` 一类「按版本追加」的文档 ✓）。
+///
+/// 为什么需要 ✓：2026-12-11 连踩两次同型失误 ✓ —— ① 补 v0.16.2 段时**漏了
+/// v0.16.1** ✗ → 版本链断格 ✓ → 用户按版本查不到该版验收项 ✗；② 此前 v0.16.0
+/// 之后的两个版本**连段都没有** ✗。共同形态 =「**补了新的、漏了中间的**」✓。
+///
+/// 口径 ✓：抽出所有 `## *制品记录（vX.Y.Z…）` 段的版本号 ✓ → 按语义版本排序 ✓
+/// → **相邻两版必须只差一个修订号** ✓（跳号 = 中间漏段 ✓）。
+///
+/// 边界 ✓：允许同一段标题并列多个版本（`.123`/.win ✓）✓；不要求段按时间升序 ✓
+/// （文档里历史段常插在中间 ✓）→ 只查**集合完整性** ✓。
+pub fn audit_version_chain(segments: &[String]) -> AuditProblems {
+    let mut problems = AuditProblems::new();
+    let mut versions: Vec<(u32, u32, u32)> = Vec::new();
+    for seg in segments {
+        // 从段标题里抓第一个形如 `v1.2.3` 的版本号。
+        // 按**字符扫描**找 `v` 后紧跟数字的位置 ✓（不依赖 token 边界 ✓ ——
+        // 段标题里的版本号常被全角括号包裹 ✓ 如 「（v0.16.0，2026-12-11）」✓，
+        // split_whitespace 拿到的 token 以「（」开头 ✗ → strip_prefix('v') 必失败 ✗）。
+        let bytes: Vec<char> = seg.chars().collect();
+        let mut found = None;
+        let mut k = 0usize;
+        while k + 1 < bytes.len() {
+            if bytes[k] == 'v' || bytes[k] == 'V' {
+                // 收集后续的数字与点 ✓
+                let mut num = String::new();
+                let mut j = k + 1;
+                while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == '.') {
+                    num.push(bytes[j]);
+                    j += 1;
+                }
+                if let Some(v) = parse_version_triplet(&num) {
+                    found = Some(v);
+                    break;
+                }
+            }
+            k += 1;
+        }
+        if let Some(v) = found {
+            if !versions.contains(&v) {
+                versions.push(v);
+            }
+        } else {
+            problems.push(format!("版本记录段标题里没有可解析的版本号：{seg}"));
+        }
+    }
+    versions.sort_unstable();
+    for pair in versions.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        // 同一主次版本内必须连续 ✓；跨主次/次版本（如 0.16.x → 1.0.0 ✓）允许 ✓
+        // —— 那种跳变是**发版决策** ✓ 不是漏段 ✓。
+        if a.0 == b.0 && a.1 == b.1 {
+            if b.2 != a.2 + 1 {
+                problems.push(format!(
+                    "版本记录段断格：v{}.{}.{} 与 v{}.{}.{} 之间漏了修订号 
+   （共同形态 = 补了新的、漏了中间的 ✓；请补中间版本的制品记录段 ✓）",
+                    a.0, a.1, a.2, b.0, b.1, b.2
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// 解析 `1.2.3` 形式的三段式版本号（残缺/非法 → None ✓）。
+fn parse_version_triplet(s: &str) -> Option<(u32, u32, u32)> {
+    let mut it = s.split('.');
+    let a = it.next()?.parse::<u32>().ok()?;
+    let b = it.next()?.parse::<u32>().ok()?;
+    let c = it.next()?.parse::<u32>().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((a, b, c))
+}
+
 /// 对台账做机检。
 ///
 /// - `ledger`：台账全文；
