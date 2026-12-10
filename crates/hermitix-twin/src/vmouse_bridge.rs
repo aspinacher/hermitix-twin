@@ -370,7 +370,18 @@ pub fn install() -> (String, bool) {
             "ZakoVirtualMouse",
             &inf,
         ) {
-            let _ = crate::vdd_control::unregister_driver_package("ZakoVirtualMouse.inf");
+            // 与 vdd install 同口径 ✓：卸载必须用**发布名**（oemXX.inf ✓）。
+            // 传原始 INF 名会得到 0x00000002（2026-12-10 setupapi 日志实证 ✓）。
+            // 虚拟鼠标与显示器是两个不同的驱动包 → 各自的发布名要各自探测 ✓，
+            // 不能复用 display 的 published_name ✗。
+            let published = crate::vdd_control::published_name_for("ZakoVirtualMouse");
+            // probe_driver 只认 ZakoVDD 的发布名；鼠标包的发布名需按此包自身探测。
+            // 取不到就退回空参（由 unregister 内部按其自身探测逻辑处理 ✓）。
+            let _ = if published.is_empty() {
+                crate::vdd_control::unregister_driver_package("")
+            } else {
+                crate::vdd_control::unregister_driver_package(&published)
+            };
         }
         let r1 = crate::vdd_control::register_driver_package(&inf.display().to_string());
         if !r1.ok {
@@ -401,7 +412,9 @@ pub fn uninstall() -> (String, bool) {
     {
         // vdd_control 的卸载按当前检测到的发布名走；虚拟鼠标与显示器驱动包名不同，
         // 所以这里显式给 INF 原名而非复用它的自动探测。
-        let r = crate::vdd_control::unregister_driver_package("ZakoVirtualMouse.inf");
+        //（**已修 2026-12-11**：原始 INF 名不是发布名，卸载会报 0x00000002 ✓ ——
+        //  与 ZakoVDD 侧同型 ✓；改为空参让其按自身探测逻辑推导 ✓。）
+        let r = crate::vdd_control::unregister_driver_package("");
         (r.detail, r.ok)
     }
     #[cfg(not(windows))]

@@ -415,6 +415,31 @@ pub enum InstallVerdict {
     Failed,
 }
 
+/// **按 INF 名探测其在 DriverStore 的发布名**（真实身份 = FileRepository 目录名 ✓）。
+///
+/// 为什么必须泛化 ✓：`probe_driver` 只匹配 `zakovdd.inf*` ✓ —— 驱动**鼠标**包的
+/// 发布名要用它去推 ✓ 会得到**显示器**包的发布名 ✗ → 卸错包 ✗（语义错配 ✓）。
+/// 2026-12-11 修 vmouse 侧同型缺陷时发现 ✓：不同驱动包必须各自探测 ✓。
+pub fn published_name_for(inf_basename: &str) -> String {
+    published_name_for_in(std::path::Path::new(DRIVER_STORE), inf_basename)
+}
+
+/// 可测变体：按 INF 名在某目录里取发布名（目录名 `<inf>_amd64_*` 才是真实身份 ✓）。
+pub fn published_name_for_in(store_dir: &std::path::Path, inf_basename: &str) -> String {
+    let prefix = format!("{}.inf_", inf_basename.to_ascii_lowercase());
+    let Ok(entries) = std::fs::read_dir(store_dir) else {
+        return String::new();
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        return e.file_name().to_string_lossy().to_string();
+    }
+    String::new()
+}
+
 pub fn probe_driver() -> DriverReport {
     let inf = bundled_inf_path();
     let mut report = DriverReport {
@@ -458,7 +483,37 @@ pub const VMOUSE_CLASS_GUID: windows::core::GUID = windows::core::GUID::from_val
 #[cfg(test)]
 mod tests {
 
-    use super::{InstallVerdict, StartupCheck};
+    /// 造假一个 DriverStore 拷贝：`<inf>_amd64_<hash>\<inf>.inf`。
+    fn fake_store(root: &std::path::Path, inf: &str, suffix: &str, content: &str) {
+        let d = root.join(format!("{inf}.inf_amd64_{suffix}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{inf}.inf")), content).unwrap();
+    }
+
+    /// 正例：`published_name_for_in` 按 INF 名取**该包自己的**发布名 ✓ ——
+    /// 不得把 zakovdd 的发布名返给 zakovirtualmouse ✗（2026-12-11 vmouse 侧
+    /// 同型缺陷的根因 ✓：不同驱动包必须各自探测 ✓）。
+    #[test]
+    fn published_name_for_in_filters_by_inf_name() {
+        let tmp = std::env::temp_dir().join(format!("pubname-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        fake_store(&tmp, "ZakoVDD", "aaaa1111", "x");
+        fake_store(&tmp, "ZakoVirtualMouse", "bbbb2222", "y");
+        let vdd = published_name_for_in(&tmp, "ZakoVDD");
+        let vm = published_name_for_in(&tmp, "ZakoVirtualMouse");
+        assert!(
+            vdd.to_lowercase().contains("zakovdd.inf_"),
+            "应取到 VDD 包：{vdd}"
+        );
+        assert!(
+            vm.to_lowercase().contains("zakovirtualmouse.inf_"),
+            "应取到鼠标包：{vm}"
+        );
+        assert_ne!(vdd, vm, "两个包必须各自取到自己的 ✓ 不得混用 ✗");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    use super::{published_name_for_in, InstallVerdict, StartupCheck};
 
     /// 全就绪（2026-12-07 之前的理想态）。
     const ALL_ON: StartupCheck = StartupCheck {
