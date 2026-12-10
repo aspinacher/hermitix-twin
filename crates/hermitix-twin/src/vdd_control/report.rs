@@ -275,6 +275,33 @@ impl StartupCheck {
         !self.mouse_installed
     }
 
+    /// **安装是否成功**（给 UI 的成功提示用 ✓；三态而非布尔 ✓）。
+    ///
+    /// 为什么不能只回一个 ok 位 ✓：用户实测提过「驱动装完没提示」✓ ——
+    /// 根因之一是把「包注册成功 ✓」当成「安装成功 ✓」✓，而设备装不上 ✓ / 虚拟屏没建 ✓
+    /// 时界面同样显示「完成」✓ → 用户以为成功了 ✓ → 实际不可用 ✓。
+    ///
+    /// 现在按**两个驱动各自的最终态**判 ✓：
+    /// - `Succeeded` ✓：两个驱动都装好且显示驱动帧通道在线 ✓（真正能用 ✓）✓；
+    /// - `PartlyDone` ✓：至少一个驱动到位 ✓（还剩的如实列出 ✓）✓；
+    /// - `Failed` ✓：两个都没到位 ✓。
+    pub fn install_verdict(&self) -> InstallVerdict {
+        let display_ok = self.display_installed && self.display_channel_online;
+        let mouse_ok = self.mouse_installed;
+        match (display_ok, mouse_ok) {
+            (true, true) => InstallVerdict::Succeeded,
+            (false, false) => InstallVerdict::Failed,
+            _ => InstallVerdict::PartlyDone(
+                if !display_ok {
+                    "虚拟显示器驱动"
+                } else {
+                    "虚拟鼠标驱动"
+                }
+                .to_string(),
+            ),
+        }
+    }
+
     /// 首屏是否需要提示（纯函数）。
     pub fn needs_prompt(&self) -> bool {
         (self.display_missing() && self.display_can_install)
@@ -374,6 +401,20 @@ impl StartupCheck {
         )
     }
 }
+/// 安装结论（三态 ✓）。
+///
+/// 布尔位在这里不够用 ✓：「部分完成」必须说清**缺哪一个驱动** ✓
+/// （用户要求两驱动分开看 ✓）——含糊的「已安装」会被当成两个都装好了 ✓。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallVerdict {
+    /// 两驱动都到位 ✓ 且显示驱动帧通道在线 ✓（真的能用 ✓）✓。
+    Succeeded,
+    /// 一个到位 ✓，另一个没有 ✓；附带**未到位**的那个 ✓。
+    PartlyDone(String),
+    /// 两个都没到位 ✓。
+    Failed,
+}
+
 pub fn probe_driver() -> DriverReport {
     let inf = bundled_inf_path();
     let mut report = DriverReport {
@@ -417,7 +458,7 @@ pub const VMOUSE_CLASS_GUID: windows::core::GUID = windows::core::GUID::from_val
 #[cfg(test)]
 mod tests {
 
-    use super::StartupCheck;
+    use super::{InstallVerdict, StartupCheck};
 
     /// 全就绪（2026-12-07 之前的理想态）。
     const ALL_ON: StartupCheck = StartupCheck {
@@ -427,6 +468,69 @@ mod tests {
         mouse_installed: true,
         display_control_ready: true,
     };
+
+    #[test]
+    fn all_ready_install_verdict_is_success() {
+        // 两驱动齐备且帧通道在线 ✓ → 才配得上「安装成功」✓。
+        assert_eq!(ALL_ON.install_verdict(), InstallVerdict::Succeeded);
+    }
+
+    /// 反例：**只注册了包、设备没起来、鼠标也没装** ✓ → 必须判失败 ✓。
+    ///
+    /// 这条正是用户实测缺口 ✓：旧逻辑在这里也显示「完成」✓ → 用户以为装好了 ✓。
+    #[test]
+    fn registered_but_device_absent_is_not_success() {
+        let c = StartupCheck {
+            display_installed: true,
+            display_can_install: true,
+            display_channel_online: false,
+            mouse_installed: false,
+            display_control_ready: false,
+        };
+        assert_eq!(
+            c.install_verdict(),
+            InstallVerdict::Failed,
+            "包注册 ≠ 安装成功 ✓：设备不在线 ✓ → 不得显示成功 ✓"
+        );
+    }
+
+    /// 反例：一个到位、另一个没到位 ✓ → 部分完成 ✓ 并指明缺哪个 ✓。
+    #[test]
+    fn one_driver_in_place_is_partly_done() {
+        let only_mouse = StartupCheck {
+            display_installed: false,
+            display_can_install: true,
+            display_channel_online: false,
+            mouse_installed: true,
+            display_control_ready: false,
+        };
+        assert_eq!(
+            only_mouse.install_verdict(),
+            InstallVerdict::PartlyDone("虚拟显示器驱动".into())
+        );
+        let only_display = StartupCheck {
+            display_installed: true,
+            display_can_install: true,
+            display_channel_online: true,
+            mouse_installed: false,
+            display_control_ready: true,
+        };
+        assert_eq!(
+            only_display.install_verdict(),
+            InstallVerdict::PartlyDone("虚拟鼠标驱动".into())
+        );
+    }
+
+    /// 正例：显示驱动齐但缺鼠标 ✓ 也不得报成功 ✓（用户要求两驱动分开看 ✓）。
+    #[test]
+    fn success_requires_both_drivers() {
+        assert_ne!(ALL_ON.install_verdict(), InstallVerdict::Failed);
+        let missing_mouse = StartupCheck {
+            mouse_installed: false,
+            ..ALL_ON
+        };
+        assert_ne!(missing_mouse.install_verdict(), InstallVerdict::Succeeded);
+    }
 
     #[test]
     fn all_ready_needs_no_prompt() {

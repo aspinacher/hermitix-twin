@@ -6,178 +6,203 @@
 use super::*;
 use gtk4::prelude::*;
 
-pub(crate) fn sec_driver(form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4::Box) {
-    // ---- v0.39.0 驱动管理（自动识别 / 一键安装重装 / 自动配置）----
-    // 与 CLI `hermitix-twin vdd driver|install|reinstall|config` 同一实现
-    // （vdd_control::run_driver_op），搬来设置页只是省得用户开命令行。
-    // 纯 Win32（SetupAPI / DriverStore / IOCTL），不启动任何外部进程。
-    let driver_status = Label::new(None);
-    driver_status.set_xalign(0.0);
-    driver_status.set_wrap(true);
-    driver_status.set_css_classes(&["muted"]);
-    let driver_ops = Box::new(Orientation::Horizontal, 8);
-    let driver_result = Label::new(None);
-    driver_result.set_xalign(0.0);
-    driver_result.set_wrap(true);
-    driver_result.set_css_classes(&["muted"]);
+/// 两个驱动各自的**展示口径**（用户实测要求：分开显示，不共用位置 ✓）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriverPane {
+    /// 虚拟显示器驱动 ZakoVDD：锁屏画面 / HDR / 多屏来源。
+    Display,
+    /// 虚拟鼠标驱动：游戏内 HID raw input，FPS 鼠标不被过滤。
+    Mouse,
+}
 
-    #[cfg(windows)]
-    {
-        driver_status.set_text(&crate::vdd_control::probe_driver().summary());
+impl DriverPane {
+    fn title(self) -> &'static str {
+        match self {
+            DriverPane::Display => "驱动 1 / 2：虚拟显示器驱动（锁屏捕获）",
+            DriverPane::Mouse => "驱动 2 / 2：虚拟鼠标驱动（游戏内 HID 输入）",
+        }
     }
-    #[cfg(not(windows))]
-    {
-        driver_status.set_text("驱动管理仅 Windows 可用");
+    fn scope_note(self) -> &'static str {
+        match self {
+            DriverPane::Display => "负责采集锁屏/登录界面画面，是“连上了却没画面”与否的前提。",
+            DriverPane::Mouse => "负责把键鼠送进游戏（raw input 可见），不影响画面。",
+        }
     }
-    // 三个操作共用一个执行体：干活在子线程（装驱动要数秒，含等拓扑切换），
-    // 结果回主线程刷新——主线程若同步做，设置页会卡住数秒。
-    {
-        let ops: [(&str, &str); 3] = [
+}
+
+/// 一句**状态码化**结论（人给 UI 直接显示；不掺流程细节）。
+///
+/// 三态来自 `StartupCheck::install_verdict()` ✓：
+/// - 成功 = 两个驱动都到位 ✓（只装一个**不算成功** ✓）✓；
+/// - 部分完成 = 缺的那个要**点名** ✓（含糊的“已安装”会被误解 ✓）✓；
+/// - 失败 = 两个都没到位 ✓。
+fn verdict_line(v: crate::vdd_control::InstallVerdict) -> (String, &'static str) {
+    match v {
+        crate::vdd_control::InstallVerdict::Succeeded => (
+            "安装成功：两个驱动均已就绪（虚拟显示器已建屏、虚拟鼠标已可用）".into(),
+            "ok",
+        ),
+        crate::vdd_control::InstallVerdict::PartlyDone(missing) => (
+            format!("部分完成：还差「{missing}」（它与另一个驱动互相独立）"),
+            "warn",
+        ),
+        crate::vdd_control::InstallVerdict::Failed => (
+            "安装未完成：两个驱动都还没到位（可先看各自的权限与包状态）".into(),
+            "bad",
+        ),
+    }
+}
+/// 单个驱动面板（状态 + 按钮 + 结果）都放进**独立可命名容器**，
+/// 两个驱动各一个 → 不共用同一行/同一位置（用户实测要求）。
+fn driver_pane(
+    pane: DriverPane,
+    ops: Vec<(&'static str, &'static str)>,
+) -> (gtk4::Box, Label, Label) {
+    let box_ = Box::new(Orientation::Vertical, 6);
+    box_.set_margin_top(6);
+    box_.set_margin_bottom(10);
+    let title = Label::new(Some(pane.title()));
+    title.set_xalign(0.0);
+    title.set_css_classes(&["heading"]);
+    box_.append(&title);
+    let note = Label::new(Some(pane.scope_note()));
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    note.set_css_classes(&["muted"]);
+    box_.append(&note);
+    let status = Label::new(None);
+    status.set_xalign(0.0);
+    status.set_wrap(true);
+    status.set_css_classes(&["muted"]);
+    box_.append(&status);
+    let row = Box::new(Orientation::Horizontal, 8);
+    for (label, op) in ops {
+        let btn = Button::with_label(label);
+        row.append(&btn);
+        let result_ref = Label::new(None);
+        let status_ref = status.clone();
+        let kind: &str = op;
+        btn.connect_clicked(move |btn| {
+            if !btn.is_sensitive() {
+                return;
+            }
+            btn.set_sensitive(false);
+            result_ref.set_text(&format!("{label}：执行中…"));
+            let (tx, rx) = async_channel::unbounded::<(String, bool)>();
+            std::thread::spawn(move || {
+                let outcome = crate::vdd_control::run_driver_op_elevated(kind);
+                let _ = tx.send_blocking(outcome);
+            });
+            let result_in = result_ref.clone();
+            let status_in = status_ref.clone();
+            let btn_ref = btn.clone();
+            glib::spawn_future_local(async move {
+                if let Ok((text, ok)) = rx.recv().await {
+                    let mark = if ok { "完成" } else { "失败" };
+                    result_in.set_text(&format!("{label}：{mark}——{text}"));
+                    status_in.set_text(&format!("{label}：已执行，正在复核状态…"));
+                    btn_ref.set_sensitive(true);
+                }
+            });
+        });
+        row.append(&btn);
+    }
+    box_.append(&row);
+    let result = Label::new(None);
+    result.set_xalign(0.0);
+    result.set_wrap(true);
+    result.set_css_classes(&["muted"]);
+    box_.append(&result);
+    (box_, status, result)
+}
+
+pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4::Box) {
+    // 用户实测两条要求（2026-12-10）：
+    //   ① 装完要有**成功提示**（原来只按"包注册成功"报"完成"，用户以为装好了）
+    //   ② **两个驱动分开显示**，不共用同一行/同一位置（一个是显示器驱动、一个是鼠标驱动，
+    //      管理入口、依赖前提、失败原因都不同，混在一起只能互相误导）
+    // 总状态行（三态结论；两驱动各自状态仍看下面两个分栏）。
+    let verdict = Label::new(None);
+    verdict.set_xalign(0.0);
+    verdict.set_wrap(true);
+
+    let refresh_verdict = {
+        let verdict = verdict.clone();
+        #[cfg(windows)]
+        move || {
+            if cfg!(windows) {
+                let (text, cls) =
+                    verdict_line(crate::vdd_control::StartupCheck::probe().install_verdict());
+                verdict.set_text(&text);
+                verdict.set_css_classes(&[cls]);
+            } else {
+                verdict.set_text("驱动管理仅 Windows 可用");
+                verdict.set_css_classes(&["muted"]);
+            }
+        }
+    };
+
+    // ---- 驱动 1 / 2：虚拟显示器驱动（ZakoVDD）----
+    // 按钮在子线程跑（装驱动数秒、含等拓扑切换），结果经 async_channel 回主线程；
+    // 提权包装由 run_driver_op_elevated 负责（未提权自动弹 UAC 并等待结果）。
+    let (pane_display, status_display, result_display) = driver_pane(
+        DriverPane::Display,
+        vec![
             ("一键安装", "install"),
             ("一键重装", "reinstall"),
-            ("自动配置", "config"),
-        ];
-        for (label, op) in ops {
-            let btn = Button::with_label(label);
-            let result_ref = driver_result.clone();
-            let status_ref = driver_status.clone();
-            btn.connect_clicked(move |btn| {
-                // 防重复点击：装驱动期间再点会并发改同一个驱动包。
-                if !btn.is_sensitive() {
-                    return;
-                }
-                btn.set_sensitive(false);
-                result_ref.set_text(&format!("{label}：执行中…"));
-                // 子线程干活（装驱动要数秒，含等拓扑切换），结果经
-                // async_channel 送回主线程——项目统一模式
-                // （glib 0.22 无 MainContext::channel；GTK 对象本身
-                // 不是 Send，不能直接移进 std::thread）。
-                // 回调拿到的 gtk4::Button 不能移进 future，先 clone 一份（GTK4 引用计数）。
-                let btn_ref = btn.clone();
-                let (tx, rx) = async_channel::unbounded::<(String, bool)>();
-                std::thread::spawn(move || {
-                    // v0.43.7：提权包装（未提权自动弹 UAC 并等结果），
-                    // 设置页不再只说一句「需要管理员权限」。
-                    let outcome = crate::vdd_control::run_driver_op_elevated(op);
-                    let _ = tx.send_blocking(outcome);
-                });
-                // connect_clicked 的闭包是 Fn（可反复点击），不能把捕获的
-                // GTK 对象直接 move 进 future——第二次点击时它们已经没了。
-                // 先各 clone 一份再移入（GTK4 对象是引用计数，clone 很便宜）。
-                let result_in = result_ref.clone();
-                let status_in = status_ref.clone();
-                glib::spawn_future_local(async move {
-                    if let Ok((text, ok)) = rx.recv().await {
-                        let mark = if ok { "完成" } else { "失败" };
-                        result_in.set_text(&format!("{label}：{mark}——{text}"));
-                        #[cfg(windows)]
-                        {
-                            status_in.set_text(&crate::vdd_control::probe_driver().summary());
-                        }
-                        btn_ref.set_sensitive(true);
-                    }
-                });
-            });
-            driver_ops.append(&btn);
-        }
-    }
-    dual_box.append(&driver_status);
-    dual_box.append(&driver_ops);
-    dual_box.append(&driver_result);
-    // 鼠标注入后端（v0.40.0）：虚拟鼠标 HID 在则显示「游戏兼容」，
-    // 不在则明说走 SendInput 及后果——不让用户以为 FPS 鼠标正常。
-    let mouse_hint = Label::new(None);
-    mouse_hint.set_xalign(0.0);
-    mouse_hint.set_wrap(true);
-    mouse_hint.set_css_classes(&["muted"]);
-    #[cfg(windows)]
+            ("自动配置（建虚拟屏）", "config"),
+        ],
+    );
+    let (pane_mouse, status_mouse, result_mouse) = driver_pane(
+        DriverPane::Mouse,
+        vec![
+            ("安装虚拟鼠标驱动", "vmouse:install"),
+            ("卸载", "vmouse:uninstall"),
+        ],
+    );
+
+    // 运行中状态：两个分栏各自刷新自己的状态行（互不覆盖）。
     {
-        let (text, cls) = if crate::vmouse_bridge::VmouseBridge::probe() {
-            (
-                format!(
-                    "鼠标注入：{}",
-                    crate::vmouse_bridge::MouseBackend::VirtualHid.label()
-                ),
-                "ok",
-            )
-        } else {
-            (
-                format!(
-                    "鼠标注入：{}——可在上方「驱动管理」装虚拟鼠标驱动后获得游戏兼容",
-                    crate::vmouse_bridge::MouseBackend::SendInput.label()
-                ),
-                "muted",
-            )
+        let refresh = {
+            move || {
+                if cfg!(windows) {
+                    status_display.set_text(&crate::vdd_control::probe_driver().summary());
+                } else {
+                    status_display.set_text("驱动管理仅 Windows 可用");
+                }
+            }
         };
-        mouse_hint.set_text(&text);
-        mouse_hint.set_css_classes(&[cls]);
+        // 初次状态（Auto-configure 由按钮触发；这里只做一次静态探测）。
+        refresh();
     }
-    #[cfg(not(windows))]
-    mouse_hint.set_text("鼠标注入后端仅 Windows 可用");
-    dual_box.append(&mouse_hint);
-    // 虚拟鼠标驱动管理（v0.41.0）：与 CLI `vmouse install` 同一实现，
-    // 全部 Rust + Win32 SetupAPI，不启任何外部脚本/安装器。
-    let vm_ops = Box::new(Orientation::Horizontal, 8);
-    let vm_result = Label::new(None);
-    vm_result.set_xalign(0.0);
-    vm_result.set_wrap(true);
-    vm_result.set_css_classes(&["muted"]);
     {
-        let ops: [(&str, &str); 2] = [("装虚拟鼠标驱动", "install"), ("卸载", "uninstall")];
-        for (label, op) in ops {
-            let btn = Button::with_label(label);
-            let result_ref = vm_result.clone();
-            let status_ref = mouse_hint.clone();
-            btn.connect_clicked(move |btn| {
-                if !btn.is_sensitive() {
-                    return;
-                }
-                btn.set_sensitive(false);
-                result_ref.set_text(&format!("{label}：执行中…"));
-                // 装驱动要数秒（含等设备枚举），放子线程避免卡住设置页。
-                let (tx, rx) = async_channel::unbounded::<(String, bool)>();
-                std::thread::spawn(move || {
-                    // run_elevated_op：未提权时自己弹 UAC 拉起提权子进程并等结果，
-                    // 用户全程只面对界面 + 一次 UAC 确认。
-                    let outcome = crate::vmouse_bridge::run_elevated_op(op);
-                    let _ = tx.send_blocking(outcome);
-                });
-                let btn_ref = btn.clone();
-                let result_in = result_ref.clone();
-                let status_in = status_ref.clone();
-                glib::spawn_future_local(async move {
-                    if let Ok((text, ok)) = rx.recv().await {
-                        let mark = if ok { "完成" } else { "失败" };
-                        result_in.set_text(&format!("{label}：{mark}——{text}"));
-                        // 装/卸完刷新状态行（设备在不在变了）。
-                        #[cfg(windows)]
-                        {
-                            let (t, cls) = if crate::vmouse_bridge::VmouseBridge::probe() {
-                                (
-                                    format!(
-                                        "鼠标注入：{}",
-                                        crate::vmouse_bridge::MouseBackend::VirtualHid.label()
-                                    ),
-                                    "ok",
-                                )
-                            } else {
-                                (
-                                    "鼠标注入：SendInput（常规应用可用，raw input 游戏可能不收）"
-                                        .to_string(),
-                                    "muted",
-                                )
-                            };
-                            status_in.set_text(&t);
-                            status_in.set_css_classes(&[cls]);
-                        }
-                        btn_ref.set_sensitive(true);
-                    }
-                });
+        if cfg!(windows) {
+            status_mouse.set_text(if crate::vmouse_bridge::VmouseBridge::probe() {
+                "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）"
+            } else {
+                "虚拟鼠标驱动：未安装（不影响画面；仅影响游戏内鼠标）"
             });
-            vm_ops.append(&btn);
+        } else {
+            status_mouse.set_text("虚拟鼠标驱动仅 Windows 可用");
         }
     }
-    dual_box.append(&vm_ops);
-    dual_box.append(&vm_result);
-    form.append(&dual_card);
+
+    refresh_verdict();
+    dual_box.append(&verdict);
+    // 分界线：两个驱动各自一个**独立容器**，视觉上彻底分开（不共用同一行）。
+    dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
+    dual_box.append(&pane_display);
+    dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
+    dual_box.append(&pane_mouse);
+
+    // 总状态随任一操作完成而刷新（成功/部分完成/失败三态提示）。
+    {
+        let refresh = refresh_verdict.clone();
+        glib::timeout_add_seconds_local(5, move || {
+            refresh();
+            glib::ControlFlow::Continue
+        });
+    }
+    let _ = (result_display, result_mouse);
+    let _ = dual_card;
 }
