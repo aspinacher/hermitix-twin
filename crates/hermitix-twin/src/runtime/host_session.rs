@@ -167,18 +167,36 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         std::thread::Builder::new()
             .name("host-capture".into())
             .spawn(move || {
-                // 产帧线程的错误**必须上报** ✓（吞掉会让「主机没画面」无从查证 ✓）。
-                if let Err(e) = crate::runtime::pipe::run_host_capture(
-                    stop,
-                    session_stop,
-                    None,
-                    &bus,
-                    gates,
-                    &tx_cap,
-                    settings,
-                ) {
-                    let _ = tx_cap.send_blocking(UiMessage::Error(format!("产帧线程退出: {e}")));
-                    tracing::error!("产帧线程退出: {e}");
+                // 产帧线程**监督器** ✓：产帧管线意外退出时 ✓ → 退避后**重启** ✓。
+                // 为什么必须重启 ✓：共享产帧是**每桶一条** ✓ → 它一死 ✓，池里
+                // `bucket.producer` 仍握着已结束的句柄 ✓ → `is_none()` 恒假 ✓ →
+                // **该桶永久无产帧** ✓（会话还在 ✓ → 客户端全黑屏 ✓）。
+                // 处置与收包泵同款 ✓（退避上限 2 s ✓ → 防错误风暴 ✓）。
+                let mut attempt: u32 = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    let outcome = crate::runtime::pipe::run_host_capture(
+                        stop.clone(),
+                        session_stop.clone(),
+                        None,
+                        &bus,
+                        gates,
+                        &tx_cap,
+                        settings.clone(),
+                    );
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let reason = match outcome {
+                        Ok(()) => "产帧管线正常结束".to_string(),
+                        Err(e) => e.to_string(),
+                    };
+                    let backoff = crate::runtime::router::pump_backoff(attempt);
+                    tracing::error!(
+                        "产帧管线退出（将自恢复重启 ✓）：{reason} —— {} ms 后重启 ✓",
+                        backoff.as_millis()
+                    );
+                    attempt = attempt.saturating_add(1);
+                    std::thread::sleep(backoff);
                 }
             })
             .expect("启动产帧线程失败")

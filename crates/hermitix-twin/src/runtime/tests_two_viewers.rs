@@ -169,4 +169,119 @@ mod windows_only {
             "共享产帧后产帧次数应显著少于两端收到的帧数之和（只产一次 ✓）——产帧={produced_delta} 两端收到={delivered} ✗",
         );
     }
+    /// **上限四路** ✓（协议 §12 只读上限 4 ✓）：四路同时接入 ✓ → 四路都收到画面 ✓，
+    /// 且**产帧只发生一次** ✓（共享同一份编码 ✓）——送达 ≈ 4 × 产帧 ✓。
+    ///
+    /// 判据 ✓：① 四路各自收到可解密帧 ✓；② 采集窗口内**产帧数**显著少于**送达总数** ✓
+    ///（共享则 ≈ 1/4 ✓；若退化为「每路各自产帧」✓ → ≈ 1 ✗ → 本断言即失败 ✓）；
+    /// ③ A/B 两路的帧集合**有交集** ✓（同一份编码字节 ✓）。
+    #[test]
+    fn four_clients_share_one_producer() {
+        let _home = TestHome::new();
+        let (_port_guard, test_port) = super::super::tests_b::use_free_test_port();
+        let mk_device = |name: &str| DeviceInfo {
+            id: name.into(),
+            name: name.into(),
+            addr: "127.0.0.1".into(),
+            port: test_port,
+            caps: String::new(),
+            last_seen: 0,
+        };
+        let settings = VideoSettings {
+            capture_backend: CaptureBackend::Cpu,
+            gpu_adapter: 0,
+            fps: 10,
+            quality: 60,
+            ..VideoSettings::default()
+        };
+
+        let (host_tx, host_rx) = async_channel::unbounded();
+        let mut host = Runtime::new();
+        host.start_host(host_tx, mk_device("s5-host-4"), settings, "135791", false)
+            .unwrap();
+        let _ = super::super::tests_b::next_ui_pin(
+            &host_rx,
+            "主机 Pin（等待端口就绪）",
+            Duration::from_secs(15),
+            &mut Vec::new(),
+        );
+        let host_addr = format!("127.0.0.1:{test_port}");
+
+        // 四路客户端 ✓（第一路为控制端 ✓，其余为只读观看端 ✓ —— 上限 4 ✓）。
+        let mut socks = Vec::new();
+        let mut ctxs = Vec::new();
+        for idx in 0..4 {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("绑定客户端失败"));
+            sock.set_read_timeout(Some(Duration::from_millis(300)))
+                .expect("设置读超时失败");
+            let ident = DeviceIdentity::ephemeral();
+            let ctx = HandshakeInitiator::with_identity(ident, "135791")
+                .expect("发起方初始化失败")
+                .handshake(&sock, &host_addr, &format!("观看者{idx}"))
+                .expect("握手失败");
+            socks.push(sock);
+            ctxs.push(ctx);
+        }
+
+        // 四路都应收到画面 ✓。
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut firsts = Vec::new();
+        for (idx, sock) in socks.iter().enumerate() {
+            let mut rx = SecureFrameReceiver::detached(ctxs[idx].clone());
+            firsts.push(wait_first_frame(sock, &mut rx, deadline));
+        }
+        for (idx, got) in firsts.iter().enumerate() {
+            assert!(
+                got.is_some(),
+                "客户端 {idx} 必须收到画面帧 ✓（四路上限场景 ✓）"
+            );
+        }
+
+        // 采集窗口 ✓：四路**并发**收集 ✓ → 统计产帧数与送达数 ✓。
+        let produced_before = crate::runtime::frame_bus::global_published_frames();
+        let mut collectors = Vec::new();
+        for idx in 0..4 {
+            let sock = socks[idx].clone();
+            let ctx = ctxs[idx].clone();
+            collectors.push(std::thread::spawn(move || {
+                let mut rx = SecureFrameReceiver::detached(ctx);
+                collect_frames(&sock, &mut rx, Instant::now() + Duration::from_secs(8), 10)
+            }));
+        }
+        let mut all: Vec<Vec<Vec<u8>>> = Vec::new();
+        for c in collectors {
+            all.push(c.join().unwrap_or_default());
+        }
+        let produced_delta =
+            crate::runtime::frame_bus::global_published_frames().saturating_sub(produced_before);
+        let delivered: usize = all.iter().map(|v| v.len()).sum();
+        assert!(
+            all.iter().all(|v| !v.is_empty()),
+            "四路都应收到帧 ✓（共享产帧不得让某一路饿死 ✓）"
+        );
+        // **共享**判据 ✓：产帧 ≈ 送达的 1/4 ✓（每路各自产帧则 ≈ 1 ✗ → 失败 ✓）。
+        assert!(
+            produced_delta * 3 < delivered as u64,
+            "四路共享时产帧应约为送达的 1/4（共享同一份编码 ✓）——产帧={produced_delta} 送达={delivered} ✗"
+        );
+        // A/B 两路的帧集合**有交集** ✓（同一份编码字节 ✓）。
+        let shared = all[0].iter().filter(|f| all[1].contains(f)).count();
+        assert!(
+            shared > 0,
+            "四路共享时各路应收到**同一批**编码帧 ✓ ——交集=0 ✗"
+        );
+        eprintln!(
+            "[S5 观测] 产帧={produced_delta} 送达={delivered}（四路共享时产帧应约为送达的 1/4 ✓）"
+        );
+        // 每路码率 ✓（**网络按路计** ✓ —— 各会话密钥不同 ✓ → 密文各一份 ✓；
+        // 共享省的是「重复采集与编码」✓，不是上行带宽 ✓）。
+        for (idx, v) in all.iter().enumerate() {
+            let bytes: usize = v.iter().map(|f| f.len()).sum();
+            eprintln!(
+                "[S5 观测] 客户端 {idx}: {} 帧 / {} 字节（8s 窗口 ✓）",
+                v.len(),
+                bytes
+            );
+        }
+    }
 }
