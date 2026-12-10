@@ -313,7 +313,35 @@ fn try_create_root_devnode(
             if upd.is_ok() {
                 return Ok(());
             }
-            let upd_msg = format!("UpdateDriver：{:?}", upd.as_ref().err());
+            let mut upd_msg = format!("UpdateDriver：{:?}", upd.as_ref().err());
+            // 签名类失败（0xE0000247 包不兼容 / 0x800B0109 证书不受信任）在
+            // **设备绑定阶段**也会出现——随包驱动是测试签名（WDKTestCert），
+            // 新机器上只在 SetupCopyOEMInf（register）阶段导证书**不够**：
+            // 类安装器与 UpdateDriver 同样要过签名校验。这里按错误码补导一次
+            // 证书再重试（有界：只补一次 ✓，且只在命中签名码时才做 ✓）。
+            let upd_code = upd.as_ref().err().map(|e| e.code().0 as u32).unwrap_or(0);
+            if matches!(upd_code, 0xE000_0247 | 0x800B_0109) {
+                let cer = std::path::Path::new(inf).with_extension("cer");
+                match super::import_driver_cert(&cer.display().to_string()) {
+                    Ok(fp) => {
+                        let mut rb3 = BOOL(0);
+                        let retry = UpdateDriverForPlugAndPlayDevicesW(
+                            HWND::default(),
+                            PCWSTR(hw2.as_ptr()),
+                            PCWSTR(inf_w.as_ptr()),
+                            INSTALLFLAG_NONINTERACTIVE,
+                            Some(&mut rb3),
+                        );
+                        if retry.is_ok() {
+                            return Ok(());
+                        }
+                        upd_msg = format!("{upd_msg}（已导证书 {fp} 后重试仍失败）");
+                    }
+                    Err(cerr) => {
+                        upd_msg = format!("{upd_msg}；且随包证书导入失败：{cerr}");
+                    }
+                }
+            }
             if let Err(e) = SetupDiCallClassInstaller(DIF_INSTALLDEVICE, set, Some(&dev)) {
                 return Err((format!("{upd_msg}；DIF_INSTALLDEVICE：{e}"), false));
             }
