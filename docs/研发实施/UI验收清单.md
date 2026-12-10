@@ -79,6 +79,16 @@
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
 - 待真人验收 → [UI验收清单-验收要点-v0.16.0-2026-12-10.md](UI验收清单-验收要点-v0.16.0-2026-12-10.md)（8 项，每项含步骤/预期/失败看哪）
 
+## 本轮制品记录（v0.16.2，2026-12-11）
+
+- 制品：`dist/hermitix-twin-v0.16.2-win64-portable.zip`（27270456 字节，sha256 `ef5b6372376f4d730cdb929fb2ace606ad32ed44244af91a1e78a7c03996b2b2`）；`dist/hermitix-twin-v0.16.2-x64.msi`（21468072 字节，sha256 `7dbdd7cc058db1b9f5be3dd7f4d50c5f407d9a871de2a806aee5aa8f3df48f73`）
+- ProductCode `{E4273287-B555-40A1-9698-4FF382162883}`（wix msi decompile 回读存证 ✓）；UpgradeCode 未变 ✓
+- **远端已发布** ✓：tag v0.16.2 ✓；Gitee Release **id 1435195** ✓（zip + MSI 附件 ✓ 均经**匿名下载复核** ✓）；GitHub 同同步 ✓
+- manifest latest=0.16.2 / **min_supported=0.16.1** ✓（门槛取上一版 ✓ 不追平 ✓ → 0.16.1 用户不被挡 ✓）
+- 本版要点：修掉独立复核抓出的**两处高危** ✓（卸载鼠标驱动**不再卸错显示器包** ✓ / 安装成功判定**纳入控制接口就绪态** ✓）+ **四处中等奖** ✓（鼠标状态与 CLI **带原因** ✓ / `summary()` 增第三档「包在但接口不在→指重装/重启」✓ / 更新闸门 `min_supported` ✓ 判定与文案 ✓）✓
+- 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
+- 待真人验收 → [UI验收清单-验收要点-v0.16.0-2026-12-10.md](UI验收清单-验收要点-v0.16.0-2026-12-10.md) §四~§十 ✓（**驱动安装六步链** ✓ / **两驱动分栏** ✓ / **三态成功提示** ✓ / **卸载鼠标驱动应显示 zakovirtualmouse 发布名** ✓ —— 本轮高危修复的真体验证点 ✓）
+
 ## 上轮制品记录（v0.14.0，2026-12-09）
 
 - 制品：`dist/hermitix-twin-v0.14.0-win64-portable.zip`（27,012,189 B，sha256 `2124397c73c7c1f385498c2fec771ea662f6de9c9219d6b870b10a65a7392bad`）；`dist/hermitix-twin-v0.14.0-x64.msi`（21,250,848 B，sha256 `1faeb2ea8b40eb8d43be8291f46715550d0e112053fc37dae2e3d441ca7c213f`）
