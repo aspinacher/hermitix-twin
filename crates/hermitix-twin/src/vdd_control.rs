@@ -213,7 +213,17 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 的包（2026-12-07 真机实测：旧签名 oem62 + 新签名 oem65 并存，
                 // setupapi 日志还报「旧包用的服务需要重新配置」）。卸不动不阻断。
                 if install_is_upgrade(std::path::Path::new(DRIVER_STORE), "ZakoVDD", &inf) {
-                    let _ = unregister_driver_package("ZakoVDD.inf");
+                    // 必须传**发布名**（oemXX.inf ✓）：SetupUninstallOEMInfW 只认驱动
+                    // 存储里的发布名 ✓。传原始 INF 名（"ZakoVDD.inf" ✓）会得到
+                    // 「Cannot find INF … 0x00000002」✓ —— 2026-12-10 setupapi.dev.log
+                    // 实测这条错误**连续出现 4 次** ✓ → 卸载从未成功 ✓ →
+                    // 升级/重装路径实际是坏的 ✓（用户回报「驱动还是装不上」的根因之一 ✓）。
+                    let published = probe_driver().published_name;
+                    if published.is_empty() {
+                        let _ = unregister_driver_package("");
+                    } else {
+                        let _ = unregister_driver_package(&published);
+                    }
                 }
                 let r1 = register_driver_package(&inf.display().to_string());
                 if !r1.ok {
@@ -410,6 +420,30 @@ fn elevate_self(_args: &[String]) -> i32 {
 mod tests {
 
     use super::frame_channel_hint;
+
+    /// 反例（2026-12-10 setupapi 实测回归 ✓）：卸载驱动包必须传**发布名** ✓
+    /// （oemXX.inf ✓）。传原始 INF 名（ZakoVDD.inf ✓）会得到
+    /// 「Cannot find INF … 0x00000002」✓ —— 实测该错误连续出现 4 次 ✓ →
+    /// 卸载从未成功 ✓ → 升级/重装路径整体失效 ✓ → 用户回报「驱动还是装不上」✓。
+    ///
+    /// 这里锁死**调用点口径**：源码里不得出现用原始 INF 名去卸的调用 ✓。
+    #[test]
+    fn unregister_calls_must_use_published_name() {
+        let src = include_str!("vdd_control.rs");
+        let bad = src
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                t.starts_with("unregister_driver_package(")
+                    && !t.contains("&published")
+                    && !t.contains("unregister_driver_package(\"\")")
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            bad.is_empty(),
+            "卸载驱动包只能用发布名或空参（由 probe 推导）✓，不得传原始 INF 名 ✓：{bad:?}"
+        );
+    }
 
     #[test]
     fn online_gives_no_hint() {
