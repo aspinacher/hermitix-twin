@@ -57,6 +57,8 @@ fn verdict_line(v: crate::vdd_control::InstallVerdict) -> (String, &'static str)
 fn driver_pane(
     pane: DriverPane,
     ops: Vec<(&'static str, &'static str)>,
+    // 顶部总状态标签 ✓（分栏操作完成后**真复检一次** ✓ 并刷新它 ✓）。
+    verdict_for_panes: Label,
 ) -> (gtk4::Box, Label, Label) {
     let box_ = Box::new(Orientation::Vertical, 6);
     box_.set_margin_top(6);
@@ -81,6 +83,8 @@ fn driver_pane(
         row.append(&btn);
         let result_ref = Label::new(None);
         let status_ref = status.clone();
+        // 顶部总状态标签：每次点击 clone 一份（GTK4 引用计数，clone 便宜 ✓）
+        let verdict_ref = verdict_for_panes.clone();
         let kind: &str = op;
         btn.connect_clicked(move |btn| {
             if !btn.is_sensitive() {
@@ -98,13 +102,23 @@ fn driver_pane(
                 let _ = tx.send_blocking(outcome);
             });
             let result_in = result_ref.clone();
-            let status_in = status_ref.clone();
+            // 分栏自己的状态行由「真复检」统一刷新 ✓（不再需要占位 ✓）。
+            let _status_in = status_ref.clone();
             let btn_ref = btn.clone();
+            let verdict_in = verdict_ref.clone();
             glib::spawn_future_local(async move {
                 if let Ok((text, ok)) = rx.recv().await {
                     let mark = if ok { "完成" } else { "失败" };
                     result_in.set_text(&format!("{label}：{mark}——{text}"));
-                    status_in.set_text(&format!("{label}：已执行，正在复核状态…"));
+                    // **真复检** ✓（2026-12-11 修：旧实现只写死一句「正在复核状态…」✓
+                    // 从不真探 ✗ → 点完看到的还是执行前的旧状态 ✗）✓。
+                    if cfg!(windows) {
+                        let (vtext, cls) = verdict_line(
+                            crate::vdd_control::StartupCheck::probe().install_verdict(),
+                        );
+                        verdict_in.set_text(&vtext);
+                        verdict_in.set_css_classes(&[cls]);
+                    }
                     btn_ref.set_sensitive(true);
                 }
             });
@@ -156,6 +170,7 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
             ("仅重装显示器驱动", "reinstall"),
             ("仅重建虚拟屏", "config"),
         ],
+        verdict.clone(),
     );
     let (pane_mouse, status_mouse, result_mouse) = driver_pane(
         DriverPane::Mouse,
@@ -163,6 +178,7 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
             ("安装虚拟鼠标驱动", "vmouse:install"),
             ("卸载", "vmouse:uninstall"),
         ],
+        verdict.clone(),
     );
 
     // 运行中状态：两个分栏各自刷新自己的状态行（互不覆盖）。
