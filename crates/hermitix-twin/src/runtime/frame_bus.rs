@@ -26,6 +26,16 @@ use std::sync::{Arc, Mutex};
 /// 每个订阅者的队列容量 ✓（满则丢帧 ✓）。
 pub(crate) const SUBSCRIBER_QUEUE_LIMIT: usize = 8;
 
+/// 产帧侧的最新信息 ✓（会话侧统计上报要用 ✓）。
+///
+/// `encoder` = 当前生效编码器名 ✓（设置页实况 ✓）；
+/// `hdr` = 采集显示器的 HDR 桌面实况 ✓（每秒由产帧侧刷新 ✓）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProducerInfo {
+    pub(crate) encoder: String,
+    pub(crate) hdr: String,
+}
+
 /// 一份编码后的帧载荷（多个观看者共享同一份 ✓）。
 pub(crate) type SharedFrame = Arc<Vec<u8>>;
 
@@ -36,6 +46,8 @@ pub(crate) struct FrameBus {
     next_id: AtomicU64,
     /// 因订阅者队列满而丢弃的帧数（可观测 ✓）。
     dropped_frames: AtomicU64,
+    /// 产帧侧最新信息 ✓（会话侧统计读取 ✓）。
+    producer: Mutex<ProducerInfo>,
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +85,19 @@ impl FrameBus {
     /// 因队列满而丢弃的帧数 ✓（可观测 ✓）。
     pub(crate) fn dropped_frames(&self) -> u64 {
         self.dropped_frames.load(Ordering::Relaxed)
+    }
+
+    /// 更新产帧侧信息 ✓（编码器名 ✓ / HDR 实况 ✓）。
+    pub(crate) fn set_producer_info(&self, encoder: &str, hdr: &str) {
+        let mut guard = self.producer.lock().unwrap_or_else(|e| e.into_inner());
+        guard.encoder = encoder.to_string();
+        guard.hdr = hdr.to_string();
+    }
+
+    /// 读取产帧侧信息 ✓（会话侧统计用 ✓）。
+    pub(crate) fn producer_info(&self) -> ProducerInfo {
+        let guard = self.producer.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
     }
 
     /// 发布一帧 ✓：交给所有订阅者 ✓（队列满者**丢帧**✓，绝不阻塞 ✓）。

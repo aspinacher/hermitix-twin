@@ -29,6 +29,8 @@ pub(crate) struct HostTicker {
     pub(crate) last: Instant,
     pub(crate) encoder: String,
     pub(crate) hdr_detect: Box<dyn Fn() -> String + Send>,
+    /// 产帧侧信息源 ✓（共享产帧时编码器名/HDR 实况由产帧侧提供 ✓）。
+    pub(crate) producer: Option<Arc<crate::runtime::frame_bus::FrameBus>>,
 }
 
 impl HostTicker {
@@ -40,7 +42,14 @@ impl HostTicker {
             last: Instant::now(),
             encoder,
             hdr_detect,
+            producer: None,
         }
+    }
+
+    /// 挂上产帧侧信息源 ✓（共享产帧后统计不再依赖本会话的产帧侧探测 ✓）。
+    pub(crate) fn with_producer(mut self, bus: Arc<crate::runtime::frame_bus::FrameBus>) -> Self {
+        self.producer = Some(bus);
+        self
     }
 
     pub(crate) fn tick(
@@ -59,13 +68,21 @@ impl HostTicker {
             return;
         }
         let secs = elapsed.as_secs_f64().max(1e-6);
+        // 共享产帧时 ✓：编码器名与 HDR 实况以**产帧侧**为准 ✓（会话侧探测不到 ✓）。
+        let (encoder, hdr) = match &self.producer {
+            Some(bus) => {
+                let info = bus.producer_info();
+                (info.encoder, info.hdr)
+            }
+            None => (self.encoder.clone(), (self.hdr_detect)()),
+        };
         let _ = tx.send_blocking(UiMessage::Stats(StreamStats {
             host: true,
             fps: self.frames as f64 / secs,
             mbps: self.bytes as f64 * 8.0 / secs / 1e6,
             chunks: self.chunks,
-            encoder: self.encoder.clone(),
-            hdr: (self.hdr_detect)(),
+            encoder,
+            hdr,
             ..Default::default()
         }));
         // 诊断行走 HostTick 而非 Status：UI 只写日志面板，不刷状态行摘要。

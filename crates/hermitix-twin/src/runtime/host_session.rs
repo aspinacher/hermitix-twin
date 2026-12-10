@@ -24,6 +24,7 @@ pub(crate) struct HostSessionParams {
     pub(crate) stop_cap: Arc<AtomicBool>,
     pub(crate) socket: Arc<UdpSocket>,
     pub(crate) router: Arc<SessionRouter>,
+
     pub(crate) host_clients: Arc<Mutex<BTreeMap<String, HostClientInfo>>>,
     pub(crate) revoked_peers: Arc<Mutex<HashSet<String>>>,
     pub(crate) tx_cap: async_channel::Sender<UiMessage>,
@@ -44,6 +45,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         stop_cap,
         socket,
         router,
+
         host_clients,
         revoked_peers,
         tx_cap,
@@ -148,12 +150,64 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         })
         .map_err(|e| HermitixError::Network(e.to_string()))?;
 
+    // S5：会话订阅共享产帧总线 ✓ → 收到同一份编码结果 ✓ →
+    // **用本会话的密钥**加密并发送 ✓（密文与其它观看者不同 ✓ —— 安全边界 ✓）。
+    // S5.2a：总线**每会话一条** ✓（产帧仍每会话一条 ✓ → 行为与重构前完全一致 ✓）；
+    // S5.2b 把产帧提升到主机级 ✓ → 多路共享同一条总线 ✓（协议 §12「共享同一编码帧」✓）。
+    let frame_bus = Arc::new(crate::runtime::frame_bus::FrameBus::new());
+    let (frame_sub_id, frame_rx) = frame_bus.subscribe();
+    tracing::info!(
+        subscribers = frame_bus.subscriber_count(),
+        "已订阅共享产帧总线（S5 产帧/发送解耦 ✓）"
+    );
+    let sender_ctx = ctx.clone();
+    let sess_stop_send = session_stop.clone();
+    let stop_send = stop_cap.clone();
+    let tx_send = tx_cap.clone();
+    let sock_send = socket.clone();
+    let peer_send = peer.clone();
+    let bus_send = frame_bus.clone();
+    let ft = std::thread::Builder::new()
+        .name("host-video-send".into())
+        .spawn(move || {
+            let sender_session_id = sender_ctx.session_id;
+            let mut sender = SecureFrameSender::shared(sock_send, sender_ctx);
+            // 协议 §10：轮换切换 —— 发送端消费「待应用轮换」✓（本会话的纪元 ✓）。
+            if crate::runtime::apply_pending_to(&mut sender, sender_session_id) {
+                tracing::info!("§10：视频发送端已切换到新纪元 {}", sender.epoch());
+            }
+            let mut ticker = HostTicker::new(String::new(), Box::new(String::new))
+                .with_producer(bus_send.clone());
+            while !stop_send.load(Ordering::Relaxed)
+                && !sess_stop_send.load(Ordering::Relaxed)
+            {
+                let frame = match frame_rx.recv_timeout(Duration::from_millis(DISPATCH_TIMEOUT_MS)) {
+                    Ok(f) => f,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                match sender.send_frame(&frame, &peer_send) {
+                    Ok((fid, chunk_n)) => {
+                        ticker.tick(frame.len(), chunk_n, fid, &tx_send);
+                    }
+                    Err(e) => {
+                        let _ = tx_send.send_blocking(UiMessage::Error(format!(
+                            "发送视频分片失败（目标 {peer_send}）：{e}——本会话结束，客户端将自动重连或报错"
+                        )));
+                        sess_stop_send.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|e| HermitixError::Network(e.to_string()))?;
+
+    let bus_for_capture = frame_bus.clone();
     let r = run_host_capture(
         stop_cap.clone(),
         session_stop.clone(),
         last_seen.clone(),
-        socket.clone(),
-        &peer,
+        &bus_for_capture,
         ctx,
         &tx_cap,
         video_settings.clone(),
@@ -161,6 +215,12 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
     // 无论正常超时还是捕获/网络错误，都先唤醒本 session 的输入与音频线程；
     // 否则 join 会永久等待，主机无法回到 accept。
     session_stop.store(true, Ordering::Relaxed);
+    // S5：退订共享总线 ✓（会话结束后不再给它发帧 ✓）。
+    frame_bus.unsubscribe(frame_sub_id);
+    tracing::info!(
+        dropped_frames = frame_bus.dropped_frames(),
+        "已退订共享产帧总线（S5 ✓）"
+    );
     // S2：注销会话路由 ✓（此后该来源的包不再投递给已死会话 ✓）
     // 并清掉该来源残留的待握手包 ✓（如中断的校验往返 ✓）。
     router.unregister(peer_addr);
@@ -173,6 +233,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
     );
     let _ = it.join();
     let _ = at.join();
+    let _ = ft.join();
 
     if stop_cap.load(Ordering::Relaxed) {
         return Ok(());

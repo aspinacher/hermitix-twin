@@ -7,8 +7,8 @@ pub(crate) fn host_cpu_loop(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
     last_seen: Arc<AtomicU64>,
-    socket: Arc<UdpSocket>,
-    target: &str,
+    // S5：共享产帧的总线 ✓（产帧侧发布 ✓ / 会话侧订阅并发送 ✓）。
+    bus: &Arc<crate::runtime::frame_bus::FrameBus>,
     settings: VideoSettings,
     ctx: SessionContext,
     tx: &async_channel::Sender<UiMessage>,
@@ -102,12 +102,6 @@ pub(crate) fn host_cpu_loop(
     ));
     let mut encoder_started = Instant::now();
     let mut encoder_has_output = false;
-    let session_id = ctx.session_id;
-    let mut sender = SecureFrameSender::shared(socket, ctx);
-    // 协议 §10：轮换切换 —— 本线程持有的发送端消费「待应用轮换」✓。
-    if crate::runtime::apply_pending_to(&mut sender, session_id) {
-        tracing::info!("§10：视频发送端已切换到新纪元 {}", sender.epoch());
-    }
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
     // R1 P1：HDR 桌面实况按显示器索引每秒重探（与 Capturer::new_for 同一
     // 索引语义；探测失败保守按 SDR，不影响推流）。
@@ -118,7 +112,10 @@ pub(crate) fn host_cpu_loop(
     };
     #[cfg(not(windows))]
     let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
-    let mut ticker = HostTicker::new(encoder.name(), hdr_detect);
+    // S5：产帧侧**只发布** ✓（共享同一份编码结果 ✓）；加密与发送归会话侧 ✓。
+    // 编码器名与桌面 HDR 实况挂在总线上 ✓ → 会话侧统计直接取 ✓（无需各自探测 ✓）。
+    bus.set_producer_info(&encoder.name(), &(hdr_detect)());
+    let mut last_hdr_refresh = Instant::now();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let _ = tx.send_blocking(UiMessage::Status(format!(
         "加密捕获开始: {}x{}，编码器 {}（能力: {}；会话环境: {}）",
@@ -243,16 +240,13 @@ pub(crate) fn host_cpu_loop(
                     },
                 );
             }
-            let (fid, chunk_n) = match sender.send_frame(&payload, target) {
-                Ok(v) => v,
-                Err(e) => {
-                    let _ = tx.send_blocking(UiMessage::Error(format!(
-                        "发送视频分片失败（目标 {target}）：{e}——本会话结束，客户端将自动重连或报错"
-                    )));
-                    return Err(e);
-                }
-            };
-            ticker.tick(payload.len(), chunk_n, fid, tx);
+            // 发布给所有订阅者 ✓（每个观看者用**自己的**会话密钥加密发送 ✓）。
+            bus.publish(Arc::new(payload));
+            // HDR 实况每秒刷新一次 ✓（探测有成本 ✓，不能每帧做 ✓）。
+            if last_hdr_refresh.elapsed() >= Duration::from_secs(1) {
+                last_hdr_refresh = Instant::now();
+                bus.set_producer_info(&encoder.name(), &(hdr_detect)());
+            }
         }
         if used < interval {
             std::thread::sleep(interval - used);

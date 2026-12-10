@@ -196,16 +196,15 @@ pub(crate) fn host_gpu_loop(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
     last_seen: Arc<AtomicU64>,
-    socket: Arc<UdpSocket>,
-    target: &str,
+    // S5：共享产帧的总线 ✓。
+    bus: &Arc<crate::runtime::frame_bus::FrameBus>,
     settings: VideoSettings,
-    ctx: SessionContext,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
     demoted: Arc<Mutex<Vec<u32>>>,
 ) -> Result<CaptureFlow> {
     let interval = Duration::from_millis(1000 / settings.fps.clamp(1, 240) as u64);
-    let mut sender = SecureFrameSender::shared(socket, ctx);
+
     // R1 P1：HDR 桌面实况按 GPU 管线实际生效的 DXGI（适配器，输出）每秒
     // 重探——自动切换后与设置值可能不同（探测失败保守按 SDR）。
     // R1 P2：编码链档位由管线裁决（pipe.hdr）决定：HDR 桌面 + 对端能力
@@ -224,7 +223,9 @@ pub(crate) fn host_gpu_loop(
     };
     #[cfg(not(windows))]
     let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
-    let mut ticker = HostTicker::new(pipe.encoder.name(), hdr_detect);
+    // S5：产帧侧**只发布** ✓；编码器名与 HDR 实况挂总线 ✓（会话侧统计取用 ✓）。
+    bus.set_producer_info(&pipe.encoder.name(), &(hdr_detect)());
+    let mut last_hdr_refresh = Instant::now();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let path = if pipe.texture {
         "GPU 纹理直送"
@@ -454,19 +455,9 @@ pub(crate) fn host_gpu_loop(
                             Ok((rgba, w, h)) => match enc.encode(&rgba, w, h) {
                                 Ok((kind, media)) if !media.is_empty() => {
                                     let payload = tag_payload(kind, &media);
-                                    match sender.send_frame(&payload, target) {
-                                        Ok((fid, chunk_n)) => {
-                                            ticker.tick(payload.len(), chunk_n, fid, tx);
-                                            standby_refreshed_seen = seen_now;
-                                            standby_last_refresh = Some(Instant::now());
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send_blocking(UiMessage::Error(format!(
-                                                "静止期保活帧发送失败（目标 {target}）：{e}"
-                                            )));
-                                            return Err(e);
-                                        }
-                                    }
+                                    bus.publish(Arc::new(payload));
+                                    standby_refreshed_seen = seen_now;
+                                    standby_last_refresh = Some(Instant::now());
                                 }
                                 Ok(_) => {}
                                 Err(e) => {
@@ -567,16 +558,12 @@ pub(crate) fn host_gpu_loop(
                 };
                 payload = append_frame_meta(&payload, &meta);
             }
-            let (fid, chunk_n) = match sender.send_frame(&payload, target) {
-                Ok(v) => v,
-                Err(e) => {
-                    let _ = tx.send_blocking(UiMessage::Error(format!(
-                        "发送视频分片失败（目标 {target}）：{e}——本会话结束，客户端将自动重连或报错"
-                    )));
-                    return Err(e);
-                }
-            };
-            ticker.tick(payload.len(), chunk_n, fid, tx);
+            // 发布给所有订阅者 ✓（加密与发送归会话侧 ✓）。
+            bus.publish(Arc::new(payload));
+            if last_hdr_refresh.elapsed() >= Duration::from_secs(1) {
+                last_hdr_refresh = Instant::now();
+                bus.set_producer_info(&pipe.encoder.name(), &(hdr_detect)());
+            }
         }
         if used < interval {
             std::thread::sleep(interval - used);

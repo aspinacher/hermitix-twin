@@ -260,6 +260,7 @@ impl Runtime {
                     // D-01（S1.1/S1.2）：收包泵是主机 socket 的**唯一**读者 ✓。
                     // 握手与会话都从路由表取包 ✓ → 新客户端的 HELLO 不会被会话线程抢读 ✓。
                     let router = Arc::new(SessionRouter::new());
+
                     let _pump = HostPacketPump::start(socket.clone(), router.clone());
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
                     // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
@@ -500,6 +501,7 @@ impl Runtime {
                             stop_cap: stop_cap.clone(),
                             socket: socket.clone(),
                             router: router.clone(),
+
                             host_clients: host_clients.clone(),
                             revoked_peers: revoked_peers.clone(),
                             tx_cap: tx_cap.clone(),
@@ -586,7 +588,6 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
-#[allow(dead_code)] // S5.1：帧总线已落地并有正反例 ✓；S5.2 接线后取消（见 R-53 ✓）
 mod frame_bus;
 mod host_session;
 mod router;
