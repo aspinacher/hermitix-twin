@@ -77,7 +77,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                         let outcome = crate::vdd_control::run_driver_op_elevated("install_all");
                         let _ = tx.send_blocking(outcome);
                     });
-                    let b2 = b_for_future.clone();
+                    // b3：成功提示停留数秒后隐藏横幅用 ✓（b2 已无调用点 ✓ 移除 ✓）
+                    let b3 = b_for_future.clone();
                     let t2 = t_for_future.clone();
                     let bd2 = body_for_future.clone();
                     let cta2 = cta_for_future.clone();
@@ -90,7 +91,23 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                                     bd2.set_text(&format!("仍有未就绪项——{}", again.prompt_body()));
                                     cta2.set_sensitive(true);
                                 } else {
-                                    b2.set_visible(false);
+                                    // **先给成功提示再隐藏** ✓（2026-12-11 补 ✓）：
+                                    // 旧实现全就绪时**直接隐藏横幅** ✗ → 用户
+                                    // 「按完没有任何反馈」✗ → 正是用户最初反馈
+                                    // 「安装成功之后应该有提示」的最后一处 ✓。
+                                    let (vtext, cls) =
+                                        settings_driver::verdict_line(again.install_verdict());
+                                    t2.set_text("驱动就绪");
+                                    bd2.set_text(&vtext);
+                                    bd2.set_css_classes(&[cls]);
+                                    cta2.set_sensitive(false);
+                                    // 提示**停留数秒再隐藏** ✓（不是立刻隐 ✗）
+                                    // —— 用户要能看见「装好了」这个结论 ✓。
+                                    // 复用外层已 clone 的 b2 ✓（Fn 闭包不能再 move 捕获 ✓）
+                                    glib::timeout_add_seconds_local(4, move || {
+                                        b3.set_visible(false);
+                                        glib::ControlFlow::Break
+                                    });
                                 }
                             } else {
                                 t2.set_text("驱动操作未完成");
