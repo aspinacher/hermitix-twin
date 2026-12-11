@@ -60,11 +60,11 @@ if [[ ${1:-} == "status" ]]; then
   fi
   echo "--- 明细 ---"
   git -c safe.directory=* log --oneline "$latest_tag"..HEAD | sed 's/^/  /'
-  # 只数「改了产品行为」的提交 ✓（docs/release 纯记录类不算 ✓ —— 它们不改变用户所得 ✗）✓
-  productive=$(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD | grep -cE "^(fix|feat|refactor|perf)\(|^(fix|feat|refactor|perf)[:(]" || true)
+  # **按 scope 分档**（2026-12-11 refinement）：feat(release) 是发布工具改进，不改变用户所得 → 不能判「该发版」
+  productive=$(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD | grep -cE "^(fix|feat|refactor|perf)\((updater|ui|driver|vdd|vmouse|core|transport|media|display|session|bindings|security|protocol|audio|video|input)\)[:(]" || true)
   echo "--- 判定 ---"
   if [[ $productive -gt 0 ]]; then
-    echo "结论         : ⚠️  有 $productive 个**改变产品行为**的提交未随版（fix/feat/refactor/perf ✓）"
+    echo "结论         : ⚠️  有 $productive 个**改变产品行为**的提交未随版（产品 scope 的 fix/feat/refactor/perf ✓）"
     echo "               该发版了 ✓ —— 用户手上仍是旧版 ✗（发布链：scripts/release.sh ✓）"
     exit 1
   fi
