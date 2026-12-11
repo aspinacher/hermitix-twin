@@ -425,7 +425,7 @@ pub(crate) fn load_css() {
          .pin-code { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 32px; \
            font-weight: 700; letter-spacing: 12px; } \
          .pin-code-lg { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 48px; \
-           font-weight: 700; letter-spacing: 16px; margin: 6px 0; } \
+           font-weight: 700; letter-spacing: 16px; margin: 8px 0; } \
          .pin-address { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 13px; \
            opacity: 0.95; } \
          .stat-mono { font-family: 'Cascadia Mono','Consolas',monospace; font-size: 13px; } \

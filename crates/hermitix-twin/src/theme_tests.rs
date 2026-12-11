@@ -35,3 +35,120 @@ fn layout_red_lines_are_in_generated_css() {
         }
     }
 }
+
+/// **结构间距必须归 4pt 网格**（2026-12-13 增设 ✓ —— 用户口径②「4/8pt 网格」✓）。
+///
+/// 治什么 ✓：watch_panel 的注释写着「改动前 8 处脱网格 ✓ 已全部归位」✓
+/// —— 但「已归位」**没有机检可证** ✗ → 将来改回去没人知道 ✗ → 补 Guard ✓ ✓。
+///
+/// 口径（要紧 ✓ —— 判错就全是误报 ✗）✓：
+/// - **只查结构间距** ✓（margin / padding ✓ 不含 gap ✓ 仓里目前无用例 ✓）✓；
+/// - **排除字距** ✓ `letter-spacing`（0.2px 之类 ✓ 不属网格 ✓ 首版误报 14 处 ✗ ✓）✓；
+/// - **排除圆角/描边** ✓ `border-radius` / `border-width`（型值 ✓ 按视觉取值 ✓）✓；
+/// - **紧凑内距豁免** ✓ combo 家族（胶囊/toast/状态/按钮的 2/4/6/10px ✓）——
+///   结构间距归网格 ✓ **紧凑控件按视觉** ✓ 这是令牌系统的既定分界 ✓ 不是放过 ✓ ✓。
+#[test]
+fn structural_spacing_stays_on_the_4pt_grid() {
+    let css = build_css_for_test();
+    // 4pt 网格令牌集 ✓（4 的倍数 ✓ 覆盖仓内实际用量 ✓）✓。
+    const GRID: [u32; 10] = [4, 8, 12, 16, 20, 24, 28, 32, 40, 48];
+    let mut checked = 0usize;
+    for raw in css.lines() {
+        let line = raw.trim();
+        // 逐条声明切（`;` 分隔 ✓）✓ —— 避免把整行当一条误判 ✗ ✓。
+        for decl in line.split(';') {
+            let d = decl.trim();
+            let is_spacing = d.starts_with("margin:") || d.starts_with("padding:");
+            if !is_spacing {
+                continue;
+            }
+            let compact = d.contains("padding: 2px")
+                || d.contains("padding: 4px 10px")
+                || d.contains("padding: 6px")
+                || d.contains("padding: 6px 10px");
+            if compact {
+                continue; // 紧凑控件豁免 ✓（显式列出 ✓ 不是放过 ✓ ✓）
+            }
+            checked += 1;
+            for num in d.match_indices("px").flat_map(|(i, _)| {
+                let head = &d[..i];
+                let digits: String = head
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                digits.parse::<u32>().ok()
+            }) {
+                assert!(
+                    GRID.contains(&num),
+                    "结构间距脱 4pt 网格 ✓：{num}px 出现在「{d}」✓ —— 归位到 4 的倍数 ✓ 或显式加入豁免 ✓（并说明为何 ✓）✓"
+                );
+            }
+        }
+    }
+    // 期望值说明 ✓：theme.rs 的 margin/padding **只有 combo 家族 4 条** ✓（全豁免 ✓）
+    // → checked 可能为 0 ✓ **不是解析坏** ✓ —— 结构间距大头在 watch_panel 静态 CSS ✓
+    // 那份由下一条黑名单守卫守 ✓。这里只验「**解析器本身没坏**」✓（R-136 补 ✓）✓。
+    let probe = "padding: 16px 20px;";
+    let nums: Vec<u32> = probe
+        .match_indices("px")
+        .filter_map(|(i, _)| {
+            let head: String = probe[..i]
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            head.chars().rev().collect::<String>().parse::<u32>().ok()
+        })
+        .collect();
+    assert_eq!(
+        nums,
+        vec![16, 20],
+        "解析器应能从样本取 16/20 ✓ 实为 {nums:?} ✗"
+    );
+    let _ = checked;
+}
+
+/// **watch_panel 静态 CSS 不得含已知脱网格间距**（2026-12-13 增设 ✓）。
+///
+/// 为什么用黑名单而不是全量解析 ✓：那份 CSS 是函数内字符串字面量 ✓ 没有
+/// `include_str!` 可用的落点 ✓ —— 全量解析要么搬字符串（有风险 ✓）要么复制一份（必腐 ✗）✓
+/// → 改用**已知脱网格形态黑名单** ✓：把历史上真出现过、且**只可能出现在 CSS 里**的
+/// 串列出来 ✓ 出现即红 ✓（注释里提到不会误报 ✗ —— 形态带 `margin:`/`padding:` 前缀 ✓ ✓）✓。
+///
+/// 已知脱网格史（watch_panel 注释自记 ✓）✓：3px / 7px / 10px / 2px / 22px 共 8 处 ✓
+/// 已归位 ✓ → 本守卫保证「归位」这个状态**不回退** ✓ ✓。
+#[test]
+fn watch_panel_css_has_no_known_off_grid_spacing() {
+    let src = include_str!("ui/watch_panel.rs");
+    // 只查 CSS 串本体 ✓（load_from_data( ... ) 之间 ✓）✓。
+    let start = src
+        .find("css.load_from_data(")
+        .expect("应能定位 watch_panel 的 CSS 挂载点 ✓");
+    let end = src[start..]
+        .find(");")
+        .map(|p| p + start)
+        .expect("应能定位 CSS 串结束 ✓");
+    let css = &src[start..end];
+    // 形态级黑名单 ✓（带属性前缀 ✓ 注释提及不会命中 ✗ ✓）✓。
+    const BANNED: [&str; 8] = [
+        "margin: 3px",
+        "margin: 6px 0",
+        "margin: 7px",
+        "padding: 3px",
+        "padding: 7px",
+        "padding: 10px;",
+        "padding: 10px ",
+        "margin: 22px",
+    ];
+    for b in BANNED {
+        assert!(
+            !css.contains(b),
+            "watch_panel CSS 含已知脱网格间距「{b}」✓ —— 4pt 网格回退了 ✗
+             （改前 8 处已归位 ✓ 归位状态不许回退 ✓ 若确有例外请先改本黑名单并说明 ✓）✓"
+        );
+    }
+}
