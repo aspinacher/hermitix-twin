@@ -430,13 +430,13 @@ fn release_records_track_current_version() {
         readme.contains(&format!("v{ver}")),
         "README 未提及当前版本 v{ver} ✓ —— 发布后必须同步 README 版本行（用户入口 ✗ ✓）"
     );
+    // product_code.txt 的**版本段**（`v{ver} ({ver}.0)` ✓）**不在这里查** ✓
+    // —— 它是 **MSI 构建后**才知道的值 ✓（ProductCode 由 WiX 生成 ✓ 提前写就是编造 GUID ✗）✓
+    // → 已移到 `scripts/release.sh` 的 MSI 构建之后断言 ✓（职责分层 ✓ 与 R-77/R-190 同型 ✓）✓。
+    // 这里只查**与构建无关**的两条 ✓：文件可读 ✓ + `PRODUCT_CODE {…}` 行存在 ✓。
     let pc_rel = "packaging/windows/product_code.txt";
     let pc = std::fs::read_to_string(root.join(pc_rel))
         .unwrap_or_else(|e| panic!("读 {pc_rel} 失败：{e}"));
-    assert!(
-        pc.contains(&format!("v{ver} ({ver}.0)")),
-        "product_code.txt 未跟上当前版本 v{ver} ✓ —— 每次 MSI 构建后必须回写（v{ver} ({ver}.0) ✓）"
-    );
     assert!(
         pc.lines()
             .any(|l| l.starts_with("PRODUCT_CODE {") && l.ends_with("}")),

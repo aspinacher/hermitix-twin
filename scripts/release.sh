@@ -288,7 +288,19 @@ cat > dist/manifest.json <<JSON
 JSON
 log "manifest 已生成（latest=$VERSION）"
 
-# ---- 5b. 发布态一致性断言（2026-12-11 增设 ✓）----------------------------------
+# ---- 5b. 发布态一致性断言（2026-12-11 增设 ✓）------------------------
+
+# ---- 5c. 构建产物回写断言（2026-12-12 增设 ✓）------------------------------
+# 为什么放这里 ✓：product_code.txt 的版本段是 MSI 构建后才知道的值 ✓
+#（ProductCode 由 WiX 生成 ✓）→ 放进构建前门禁就会逼人编造 GUID ✗
+#（R-120 踩过 ✓：门禁放错时点 = 逼人造假 ✗）→ 分层 ✓（与 R-77/R-190 同型 ✓）✓。
+# 此时点：zip/manifest 已成 ✓ 但记录尚未 git 提交 ✓ → 还有机会补 ✓ 不是马后炮 ✓。
+PC_FILE="packaging/windows/product_code.txt"
+grep -q "v$VERSION ($VERSION.0)" "$PC_FILE" ||
+  die "product_code 必须跟上当前版本 v$VERSION ✓ —— MSI 构建后请回写"
+grep -qE "^PRODUCT_CODE \{[^}]+\}" "$PC_FILE" ||
+  die "product_code 必须有 PRODUCTCODE 行 ✓（否则装机侧无从回退 ✗）"
+log "product_code 已跟上 v$VERSION ✓（构建产物回写 ✓）"----------
 # 为什么放在这里而不是单元测试 ✓：单元测试在「升版已提交、manifest 未重生」的
 # **发布中间态**会误报 ✗（zip 的 sha256 要等产物出来才算得出 ✓ 鸡蛋问题 ✓）✓；
 # 而此处 manifest 刚生成、产物刚就绪 ✓ 正是断言「三处同版」的正确时点 ✓。
