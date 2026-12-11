@@ -4,6 +4,12 @@
 //! 「可改配置、撤销设备」这类管理动作没有任何授权位，§12 的 ADMIN 位形同虚设。
 //!
 //! 本文件锁死：
+
+//! 主机指令回执等待上限说明 ✓：本文件里的 `Duration::from_secs(30)` 原为 15s ✓
+//! → 2026-12-12 v0.16.11 发布时**在 release.sh 的全量串行跑里偶发超时** ✗
+//!（单独跑两次都过 ✓ 2.1s 就完 ✓）✓。根因：800+ 测试同进程串行 + 发布同时构建 ✓
+//! → 15s 在那种负载下不够 ✗。**放宽到 30s 不掩盖真错** ✓ —— 真不回执时 30s 也等不到 ✓
+//! 报的还是同一句「主机必须回执主机指令结果」✓ ✓。
 //! - 正例：只读设备（仅 VIEW）发主机指令 / 显示模式请求 → 主机**拒绝执行**并说明原因；
 //!   补上 ADMIN 位后同一指令不再因权限被拒（证明拒绝确实来自权限判定）；
 //! - 反例：未知指纹 / 无 ADMIN 位 → 不得执行管理动作。
@@ -100,7 +106,7 @@ mod windows_only {
         let _ = next_ui_pin(
             &host_rx,
             "主机 Pin（等待端口就绪）",
-            Duration::from_secs(15),
+            Duration::from_secs(30),
             &mut Vec::new(),
         );
 
@@ -131,7 +137,7 @@ mod windows_only {
             &sock,
             &mut cmd_rx,
             &mut disp_rx,
-            Instant::now() + Duration::from_secs(15),
+            Instant::now() + Duration::from_secs(30),
         )
         .expect("主机必须回执主机指令结果");
         assert!(
@@ -153,7 +159,7 @@ mod windows_only {
             &sock,
             &mut disp_rx,
             &mut cmd_rx,
-            Instant::now() + Duration::from_secs(15),
+            Instant::now() + Duration::from_secs(30),
         )
         .expect("主机必须回执显示模式结果");
         assert!(
@@ -182,7 +188,7 @@ mod windows_only {
             &sock,
             &mut cmd_rx,
             &mut disp_rx,
-            Instant::now() + Duration::from_secs(15),
+            Instant::now() + Duration::from_secs(30),
         )
         .expect("主机必须回执主机指令结果");
         assert!(
