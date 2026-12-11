@@ -126,7 +126,10 @@ fn ui_acceptance_version_segments_are_continuous() {
             std::fs::read_to_string(f).unwrap_or_else(|e| panic!("读 {} 失败：{e}", f.display()));
         segments.extend(
             t.lines()
-                .filter(|l| l.trim_start().starts_with("## ") && l.contains("制品记录"))
+                .filter(|l| {
+                    let t = l.trim_start();
+                    t.starts_with("## ") && t.contains("制品记录") && !t.contains("已迁出")
+                })
                 .map(|l| l.to_string()),
         );
     }
