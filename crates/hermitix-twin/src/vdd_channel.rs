@@ -315,7 +315,13 @@ impl RawChannel {
             self.staging = staging;
             self.staging_for = key;
         }
-        let staging = self.staging.as_ref().unwrap();
+        // 不变量 unwrap → 明确错误 ✓（2026-12-12 修 ✓）：采集线程 panic = 画面直接断 ✗；
+        // 而 VddError::Reinit 会走**重试路径** ✓（本文件的既有错误语义 ✓）✓。
+        let Some(staging) = self.staging.as_ref() else {
+            return Err(VddError::Reinit(
+                "staging 纹理未就绪（不变量被破坏）".into(),
+            ));
+        };
 
         unsafe {
             ctx.CopyResource(staging, src);
@@ -472,7 +478,9 @@ impl VddChannel {
             }
         }
         self.ensure_device()?;
-        let device = self.device.as_ref().unwrap().clone();
+        let Some(device) = self.device.as_ref().cloned() else {
+            return Err(VddError::Reinit("device 未就绪（不变量被破坏）".into()));
+        };
 
         let deadline = Instant::now() + DISCOVERY_WINDOW;
         loop {
@@ -507,8 +515,12 @@ impl VddChannel {
         if self.channel.is_none() {
             self.discover()?;
         }
-        let device = self.device.as_ref().unwrap().clone();
-        let ctx = self.ctx.as_ref().unwrap().clone();
+        let Some(device) = self.device.as_ref().cloned() else {
+            return Err(VddError::Reinit("device 未就绪（不变量被破坏）".into()));
+        };
+        let Some(ctx) = self.ctx.as_ref().cloned() else {
+            return Err(VddError::Reinit("ctx 未就绪（不变量被破坏）".into()));
+        };
         let ch = self.channel.as_mut().unwrap();
 
         match ch.next_frame(&device, &ctx, timeout) {

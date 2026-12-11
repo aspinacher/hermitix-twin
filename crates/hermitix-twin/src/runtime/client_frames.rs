@@ -501,14 +501,18 @@ pub(crate) fn run_client_frames(
             if kind == MediaKind::H264 {
                 let annexb = hermitix_media::annexb::lp_to_annexb(data);
                 if let Some(size) = hermitix_media::sps::frame_size(&annexb) {
-                    if h264_size.is_some_and(|old| old != size) {
-                        // MS H.264 MFT 热改输入/输出类型后可能持续 NEED_MORE_INPUT。
-                        // 先释放旧 MFT，再创建新实例；socket、握手和输入线程均保持。
-                        h264_dec = None;
-                        let _ = tx.send_blocking(UiMessage::Status(format!(
-                            "H.264 分辨率变化 {:?} → {size:?}，正在重建解码器",
-                            h264_size.unwrap(),
-                        )));
+                    // 同一守卫内直接取旧值 ✓（2026-12-12 修 ✓）：原先 is_some_and + unwrap
+                    // 虽然安全 ✓ 但属「靠不变量兜底」✓ → 改成 if let 直接把旧值拿出来 ✓ 无 panic 点 ✓
+                    if let Some(old) = h264_size {
+                        if old != size {
+                            // MS H.264 MFT 热改输入/输出类型后可能持续 NEED_MORE_INPUT。
+                            // 先释放旧 MFT，再创建新实例；socket、握手和输入线程均保持。
+                            h264_dec = None;
+                            let _ = tx.send_blocking(UiMessage::Status(format!(
+                                "H.264 分辨率变化 {:?} → {size:?}，正在重建解码器",
+                                old,
+                            )));
+                        }
                     }
                     h264_size = Some(size);
                 }
