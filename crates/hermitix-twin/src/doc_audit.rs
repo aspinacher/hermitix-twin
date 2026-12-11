@@ -203,6 +203,54 @@ pub fn guard_shaped_tests(src: &str) -> Vec<String> {
     }
     out
 }
+/// **仓库内不得残留本会话的临时脚本** ✓（2026-12-12 增设 ✓ —— 对应目标硬约束「禁止临时脚本」✓）✓。
+///
+/// 为什么值得守 ✓：我整会话都做到「用完即删」✓ 但**没有机检兜底** ✗；
+/// 实测本轮就抓到 **14 个遗留** ✗（`target/` 下的 rel-*/vg*/fix-*/verify-* 等 ✓）✓ ——
+/// 成因 ✓：后台跑的脚本**先 unlink 再执行** ✗ / 失败路径没走到清理 ✗ → **必留** ✓ ✓。
+///
+/// 口径 ✓：扫仓库（排除 `.git` ✓）→ 命中 `.sh/.ps1/.py/.bat/.cmd` 且**不在白名单**的即红 ✓
+/// 白名单 ✓：`scripts/`（正式发布链 ✓）/ `.driver/`（上游驱动源码自带 ✓）/
+/// `target/updater-test/`（测试夹具 ✓ —— 由测试自建自删 ✓）✓。
+pub fn stray_script_files(root: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == ".git" {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ["sh", "ps1", "py", "bat", "cmd"].contains(&ext))
+            {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace("\\", "/");
+                let ok = rel.starts_with("scripts/")
+                    || rel.starts_with(".driver/")
+                    || rel.starts_with("target/updater-test/");
+                if !ok {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 容错取锁点计数 ✓ —— 与 [`bare_lock_unwrap_lines`] 成对 ✓
 ///（证明「不是把错误吞了」✓ 而是「panic 后仍可取到数据」✓）✓。
 pub fn poison_tolerant_lock_count(src: &str) -> usize {

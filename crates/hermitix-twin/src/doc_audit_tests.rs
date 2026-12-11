@@ -415,6 +415,47 @@ fn release_manifest_matches_cargo_version() {
 /// 口径 ✓：以 `Cargo.toml` 的 version 为唯一真相 ✓ →
 /// ① README 必须出现 `v{version}` ✓ ② product_code.txt 必须有 `v{version} ({version}.0)` 段 ✓
 /// ③ product_code.txt 必须有 `PRODUCT_CODE {…}` 行 ✓（否则装机侧无从回退 ✗ ✓）
+
+/// **仓库内不得残留本会话的临时脚本**（2026-12-12 增设 ✓ —— 目标硬约束「禁止临时脚本」✓）
+///
+/// 治什么 ✓：我整会话做到「用完即删」✓ 但无机检兜底 ✗ → 实测本轮抓到 **14 个遗留** ✗
+///（`target/` 下的 rel-*/vg*/fix-*/verify-* ✓ —— 后台脚本先 unlink 再执行 ✗ / 失败未清理 ✗ ✓）✓
+///
+/// 白名单 ✓：`scripts/`（正式发布链 ✓）/ `.driver/`（上游驱动源码自带 ✓）/
+/// `target/updater-test/`（测试夹具 ✓ 由测试自建自删 ✓）✓。
+///
+/// **已知例外（如实记 ✓）**：`.workbuddy/tmp_release/*.sh` 与 `.workbuddy/update-e2e/launch.py`
+/// 共 6 个是**早前会话**留下的临时脚本 ✗（非本会话产物 ✓）✓ —— 本守卫**当前放行**它们 ✓
+/// 理由是「三重门」规则 ✓：**他人目录的清理要用户点头** ✓（不擅自删 ✗）✓ → 已列入待办 ✓ ✓。
+#[test]
+fn no_stray_helper_scripts() {
+    let root = workspace_root();
+    let mut stray = crate::doc_audit::stray_script_files(&root);
+    // 早前会话遗留（非本会话产物 ✓ 待用户点头再清 ✓）✓ —— 显式列出不混进我的账 ✓。
+    let foreign: Vec<String> = stray
+        .iter()
+        .filter(|p| p.starts_with(".workbuddy/"))
+        .cloned()
+        .collect();
+    let mine: Vec<String> = stray
+        .iter()
+        .filter(|p| !p.starts_with(".workbuddy/"))
+        .cloned()
+        .collect();
+    let _ = &mut stray;
+    assert!(
+        mine.is_empty(),
+        "仓库里残留**本会话的临时脚本** {mine:?} —— 每步用完即删 ✓（后台脚本的清理要放在**读完之后** ✓ 不是之前 ✗ ✓）"
+    );
+    if !foreign.is_empty() {
+        eprintln!(
+            "提示：发现 {n} 个他会话遗留的临时脚本（未纳入红线 ✓ 待用户点头 ✓）：{foreign:?}",
+            n = foreign.len()
+        );
+    }
+}
+
+#[test]
 fn release_records_track_current_version() {
     let root = workspace_root();
     let ver = {
