@@ -201,6 +201,17 @@ cat > dist/manifest.json <<JSON
 JSON
 log "manifest 已生成（latest=$VERSION）"
 
+# ---- 5b. 发布态一致性断言（2026-12-11 增设 ✓）----------------------------------
+# 为什么放在这里而不是单元测试 ✓：单元测试在「升版已提交、manifest 未重生」的
+# **发布中间态**会误报 ✗（zip 的 sha256 要等产物出来才算得出 ✓ 鸡蛋问题 ✓）✓；
+# 而此处 manifest 刚生成、产物刚就绪 ✓ 正是断言「三处同版」的正确时点 ✓。
+GEN_LATEST=$(sed -n 's/.*"latest"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' dist/manifest.json)
+GEN_MIN=$(sed -n 's/.*"min_supported"[[:space:]]*:[[:space:]]*"\([0-9.]*\)".*/\1/p' dist/manifest.json)
+[[ $GEN_LATEST == "$VERSION" ]] || die "manifest.latest=$GEN_LATEST 与本次版本 $VERSION 不一致"
+[[ -n $GEN_MIN && $GEN_MIN != "$VERSION" ]] || die "min_supported=$GEN_MIN 不得为空或追平 latest（追平=把上一版用户全部挡死）"
+[[ -f "dist/release-notes-$TAG.md" ]] || die "缺发布说明 dist/release-notes-$TAG.md——升版必须同步写"
+log "发布态一致：latest=$GEN_LATEST min_supported=$GEN_MIN（说明齐全 ✓）"
+
 # ---- 6. git 提交 + tag + 推送 ---------------------------------------------------
 log "提交发布记录并打 tag"
 mkdir -p dist/releases
