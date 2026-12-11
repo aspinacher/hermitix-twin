@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.7",
-  "min_supported": "0.16.6",
-  "published_at": "2026-12-11T13:31:12+08:00",
+  "latest": "0.16.8",
+  "min_supported": "0.16.7",
+  "published_at": "2026-12-11T14:35:34+08:00",
   "channel": "stable",
-  "notes": "# v0.16.7 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**安全与数据完整性修复版**（零新功能、零配置变更）：修掉三处\n> 「半途崩溃即造成用户可见损失」的缺陷 ✓ + 一条 HTTP 挂死 + 两条明文口令滞留 ✓。\n\n## 一、三处原子写（半途崩溃 ⇒ 数据损坏/丢失 ✗）\n\n- **`config.json`** ✓：旧实现 `fs::write` 会**先截断再写** ✓ → 崩溃/断电/磁盘满在半途\n  ⇒ 配置只剩半截 JSON ✗ → **用户全部设置丢失** ✗。修为 `.tmp` + `rename` ✓\n  （与 `信任库` v0.4.3 起就用的同一范式对齐 ✓ —— 本次补上漏掉的那一处 ✓）✓。\n- **`identity.key`（设备身份私钥 ✓）** ✓：同样非原子 ✗ → 文件损坏 ⇒ 下次启动按设计\n  「不静默复用可疑字节」**重建新身份** ✓ → **全部互信设备失效、用户要逐一重新配对** ✗。\n  即：**一次崩溃被放大成「全量重新配对」** ✗ → 现已原子 ✓。\n- **`信任库 trust.json`** ✓：本就已原子 ✓（v0.4.3 ✓）→ 本次**未改** ✓ 仅记录以说明三处齐备 ✓。\n\n## 二、一条 HTTP 挂死\n\n- 更新检查的 `http_agent()` 现已**显式配置** `timeout_connect(10s)` + `timeout_read(30s)` ✓\n  —— ureq 的 `timeout_read` **默认为「永不超时」** ✓ → 网络半死（防火墙丢包/对端假死 ✓）\n  时检查线程会**永久挂起** ✓ 用户只看到设置页一直转圈 ✗ → 现已修 ✓（并加了机检防回归 ✓）✓。\n\n## 三、两条明文口令滞留（开机自启暂存）\n\n- 背景 ✓：口令需跨权限边界递交给提权子进程 ✓ → 按**写死在实现里的安全契约**短暂暂存于\n  `tmp/autostart-pw-<pid>.txt`（读后即删 ✓ 不写 config/日志/manifest ✓）✓；原有清理覆盖\n  UAC 取消 / 超时 / 收到结果三条 path ✓。\n- **缝 ①** ✓：结果路径未定时**提前 return 却没删已暂存口令** ✗ → 已补删 ✓；\n- **缝 ②** ✓：**进程被杀 / 断电 / 崩溃**不在任何清理 path 上 ✓ → 残留会**无限期滞留** ✗\n  （磁盘上躺着用户 Windows 登录口令 ✗）→ 新增**开机清扫**并在启动期接线 ✓（只认\n  `autostart-pw-*.txt` 前缀 ✓ 不扫别的手术文件 ✓）✓。\n\n## 四、防线（本版新增机检 ✓）\n\n- 配置原子写三条判据 ✓（完整可解析 / 不留 `.tmp` / 源码含 `.tmp`+`rename` ✓）✓；\n- 身份私钥原子写 ✓ + 过时注释订正断言 ✓；\n- HTTP 双超时 ✓（connect + read 都必须配 ✓）✓；\n- 口令清扫存在性 + **窄作用域**（前缀 ✓ + 后缀 ✓ + 启动期接线 ✓）✓；\n- 「修完即发」只读体检 ✓（`scripts/release.sh status` ✓：未随版提交分档判定 ✓）✓。\n\n## 五、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "# v0.16.8 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**可靠性修复版**（零新功能、零配置变更）：修掉一个会让「一次 panic 演变成\n> 级联失败」的锁用法不一致 ✓ + 顺带修掉发布体检工具自身两个判定缺陷 ✓。\n\n## 一、锁 poison 容错统一（一个 panic 不再级联 ✗）\n\nRust 的 `Mutex` 在线程持锁 panic 后会进入 **poisoned** 状态 —— 此后**每次**\n`.lock().unwrap()` 都会 panic ✓ → **级联失败**（串流应用里可能直接搞死进程 ✗）✓。\n\n- 全仓 **69 处**取锁里，**47 处**已用容错范式 ✓ 但**仍有 22 处**裸 unwrap ✗\n  —— 同一份代码两种做法 ✓ 属「一处有一处没有」✓；\n- 修为全部统一：`.lock().unwrap_or_else(|e| e.into_inner())` ✓（7 个文件 ✓）✓；\n- 并发锁序面已**全面核清** ✓：45 处「两锁相近」告警逐处读过 ✓ 全部是**连续取锁立即释放** ✓\n  **无「持锁再取锁」的死锁模式** ✓（其中 `game_mode.rs` 的键盘钩子还主动容 poison ✓）✓。\n\n## 二、发布体检工具自身两缺陷（`scripts/release.sh status`）\n\n① **scope 白名单漏项** ✓：旧实现按「产品 scope 白名单」判定 ✓ —— `fix(concurrency)`\n不在名单 ✗ → **真实修复被判「可收口」**✗ 差点漏发 ✗ → 修为**反转口径** ✓\n（默认算行为类 ✓ 只有 docs/release/ci/test/chore/build/deps 才排除 ✓ 漏新 scope 只多报不漏报 ✓）✓。\n\n② **正则写法不稳定** ✓：MSYS grep 对 `[:(]` 括号表达式行为不确定 ✓（同形模式两种命运 ✓）✓\n→ 这种不确定性**不能进发布门禁** ✗ → 一律改用 `[(]` / `[)]` 字符类 ✓（7 条样本矩阵验证 ✓）✓。\n\n> 意义 ✓：本版的锁修复**正是被这个工具漏判的那一个** ✓ —— 修工具与修产品**同源** ✓。\n\n## 三、防线（本版新增/加固机检 ✓）\n\n- 锁 poison 三条 ✓：纯函数给行号 ✓ / 全合规返空 ✓ / **真实文件集成**（runtime 等三文件 ✓）✓；\n- status 判定反转口径 + 确定性正则 ✓（fail-safe 方向 ✓）✓；\n- 既有 16 条守护全部保持 ✓（配置/身份/信任原子写 ✓ / 口令不落配置 ✓ / zip 路径穿越 ✓ /\n  COM 不 panic ✓ / HTTP 双超时 ✓ / FFI 0 panic ✓ / 版本链按文档族取段 ✓ 等 ✓）✓。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.7-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.7/hermitix-twin-v0.16.7-win64-portable.zip",
-      "sha256": "bb2ed8925c002b0bd7e4672883a495276bd1a5d888b90c776aaba83e208c7766",
-      "size_bytes": 27270845
+      "name": "hermitix-twin-v0.16.8-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.8/hermitix-twin-v0.16.8-win64-portable.zip",
+      "sha256": "37753a8ee0d5af3d2788343c4b9d5276b8484d917da381cd8ad7f5605c905be7",
+      "size_bytes": 27271533
     }
   ]
 }
