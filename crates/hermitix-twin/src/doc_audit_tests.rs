@@ -389,6 +389,59 @@ fn release_manifest_matches_cargo_version() {
 ///
 /// 口径 ✓：从源码抽守卫形状测试名 ✓ → 逐个断言**明细件里出现该名** ✓ → 缺一个即红 ✓
 ///（并说清「补明细」✓ 不是「删测试」✓ —— 我们是要**更多守护** ✓ 不是更少 ✓ ✓）。
+/// **索引点名的守卫必须真实存在**（2026-12-12 增设 ✓）。
+///
+/// 治什么 ✓：索引第三节给每域点几个「代表守卫」✓ —— 手写就会**点到不存在的名字** ✗
+///（本轮就抓到 ✓：`locks_are_poison_tolerant` 是 R-93 一次失败插入的残留名 ✗ 从未在源码里 ✓）✓。
+/// 后果 ✓：读者按名去查 → **查无此测** ✗ 却以为有守护 ✗ = **假信心**（比没有更糟 ✓）✓。
+///
+/// 口径 ✓：只解析索引里「`名字` / `名字`」这种**三个代表守卫单元格** ✓（每行第二节之后 ✓）✓ →
+/// 逐个断言**明细件里出现该名** ✓（明细已被 `defense_inventory_covers_all_guards` 逐名核对 ✓）✓。
+#[test]
+fn defense_index_cites_only_real_guards() {
+    let root = workspace_root();
+    let idx_rel = "docs/方案文档/防线清单-2026-12-12.md";
+    let det_rel = "docs/方案文档/防线清单-明细-2026-12-12.md";
+    let idx = std::fs::read_to_string(root.join(idx_rel))
+        .unwrap_or_else(|e| panic!("读 {idx_rel} 失败：{e}"));
+    let det = std::fs::read_to_string(root.join(det_rel))
+        .unwrap_or_else(|e| panic!("读 {det_rel} 失败：{e}"));
+    let mut cited: Vec<String> = Vec::new();
+    for line in idx.lines() {
+        // 只取表格里「第二格以反引号开头」的行（= 代表守卫单元格 ✓）✓。
+        let Some(pos) = line.find("| `") else {
+            continue;
+        };
+        let rest = &line[pos..];
+        for seg in rest.split("`") {
+            // 反引号切分后奇数段是内容 ✓；只留蛇形名 ✓（排除 len_guard_* / 路径 / 中文 ✓）✓。
+            if !seg.is_empty()
+                && seg.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && seg.contains('_')
+                && !seg.contains('*')
+            {
+                cited.push(seg.to_string());
+            }
+        }
+    }
+    assert!(
+        !cited.is_empty(),
+        "应从索引里解析出代表守卫名 ✓ 一个都没解析到说明格式变了 ✗"
+    );
+    let missing: Vec<String> = cited
+        .iter()
+        .filter(|n| !det.contains(n.as_str()))
+        .cloned()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "索引点名的守卫**不在明细里** {missing:?} —— 要么改索引换成真守卫 ✓ 要么去明细补行 ✓（点不存在的名字 = 假信心 ✗ ✓）"
+    );
+}
+
 #[test]
 fn defense_inventory_covers_all_guards() {
     use crate::doc_audit::guard_shaped_tests;
