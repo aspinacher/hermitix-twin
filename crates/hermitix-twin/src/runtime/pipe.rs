@@ -560,7 +560,10 @@ pub(crate) fn run_host_capture(
     // 同进程其他线程（音频/输入/登录校验）反压拖出节奏抖动。
     raise_thread_priority(ThreadPriority::Media);
     loop {
-        let settings = video_settings.lock().unwrap().clone();
+        let settings = video_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         // R6 P1：显示模式决定推流源（resolve_effective_monitor 与输入注入
         // 循环共用同一裁决——副屏采集时鼠标注入落点才对得上采集画面）。
         let effective_monitor = resolve_effective_monitor(&settings, tx);
@@ -618,7 +621,7 @@ pub(crate) fn run_host_capture(
                     crate::winsession::session_kind()
                 );
             } else {
-                let demoted_snapshot = demoted.lock().unwrap().clone();
+                let demoted_snapshot = demoted.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 match start_gpu_pipe(&settings, &demoted_snapshot, effective_monitor, gates) {
                     Ok(pipe) => {
                         match host_gpu_loop(

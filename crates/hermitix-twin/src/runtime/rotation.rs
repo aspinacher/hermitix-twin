@@ -144,9 +144,13 @@ pub(crate) fn request_rotation(
     let own = hermitix_crypto::IdentityKeypair::generate().map_err(|e| {
         hermitix_core::HermitixError::Protocol(format!("生成轮换临时身份失败: {e}"))
     })?;
-    let mut sender = command_handle.lock().unwrap().take().ok_or_else(|| {
-        hermitix_core::HermitixError::Protocol("会话未就绪，无法发起密钥轮换".into())
-    })?;
+    let mut sender = command_handle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .ok_or_else(|| {
+            hermitix_core::HermitixError::Protocol("会话未就绪，无法发起密钥轮换".into())
+        })?;
     let new_epoch = sender.epoch().wrapping_add(1);
     let switch_at_seq = sender.seq().wrapping_add(1);
     let payload = hermitix_transport::secure::rekey::RekeyPayload {
@@ -155,7 +159,7 @@ pub(crate) fn request_rotation(
         switch_at_seq,
     };
     let result = sender.send_rekey(&payload.to_hex(), target);
-    *command_handle.lock().unwrap() = Some(sender);
+    *command_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
     result?;
     set_initiated_rotation(InitiatedRotation {
         own,

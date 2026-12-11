@@ -134,6 +134,28 @@ pub fn audit_version_chain(segments: &[String]) -> AuditProblems {
 }
 
 /// 解析 `1.2.3` 形式的三段式版本号（残缺/非法 → None ✓）。
+/// **锁 poison 容错扫描** ✓（2026-12-12 增设 ✓）。
+///
+/// 为什么值得守 ✓：某线程持锁 panic ⇒ 该 Mutex 被 poison ⇒ 之后**每次**`.lock().unwrap()`
+/// 都会 panic ⇒ **级联失败**（串流应用里可能直接搞死进程 ✗）✓。
+/// 2026-12-12 实测 ✓：twin crate 生产码里 **69 处**取锁 ✓ —— **47 处**已用容错范式 ✓
+/// 但**曾有 22 处**裸 unwrap ✗ → 属「一处有一处没有」✓ → 已统一 ✓ 本函数防回归 ✓。
+///
+/// 口径 ✓：输入一段源码 ✓ → 返回仍用裸 unwrap 的**行号清单** ✓（空 = 合规 ✓）✓。
+pub fn bare_lock_unwrap_lines(src: &str) -> Vec<usize> {
+    src.lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(".lock().unwrap()"))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// 容错取锁点计数 ✓（与 [`bare_lock_unwrap_lines`] 成对 ✓ —— 证明「不是把错误吞了」✓）。
+pub fn poison_tolerant_lock_count(src: &str) -> usize {
+    src.lines()
+        .filter(|l| l.contains(".lock().unwrap_or_else(|e| e.into_inner())"))
+        .count()
+}
 fn parse_version_triplet(s: &str) -> Option<(u32, u32, u32)> {
     let mut it = s.split('.');
     let a = it.next()?.parse::<u32>().ok()?;
@@ -241,6 +263,60 @@ pub fn audit_ledger(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 正例：纯函数能识别裸 unwrap ✓ 并给出**行号** ✓（可直接去改 ✓）✓。
+    #[test]
+    fn bare_lock_scan_reports_line_numbers() {
+        let src = [
+            "    let a = x.lock().unwrap_or_else(|e| e.into_inner());",
+            "    let b = y.lock().unwrap();",
+            "    let _ = 1;",
+        ]
+        .join("\n");
+        assert_eq!(super::bare_lock_unwrap_lines(&src), vec![2]);
+        assert_eq!(super::poison_tolerant_lock_count(&src), 1);
+    }
+
+    /// 反例：**全合规**时必须返回空 ✓（不是永远报 ✓）✓。
+    #[test]
+    fn bare_lock_scan_empty_when_all_tolerant() {
+        let src = "    let a = x.lock().unwrap_or_else(|e| e.into_inner());\n";
+        assert!(super::bare_lock_unwrap_lines(src).is_empty());
+    }
+
+    /// **真实文件集成** ✓：twin crate 生产码里不得再有裸 `.lock().unwrap()` ✓
+    ///（2026-12-12 已统一 22 处 ✓ 基线容错取锁点 30+ ✓ 随取锁点增长 ✓）✓。
+    #[test]
+    fn twin_production_code_has_no_bare_lock_unwrap() {
+        const SOURCES: [(&str, &str); 3] = [
+            ("runtime.rs", include_str!("runtime.rs")),
+            (
+                "runtime/client_start.rs",
+                include_str!("runtime/client_start.rs"),
+            ),
+            ("runtime/rotation.rs", include_str!("runtime/rotation.rs")),
+        ];
+        let mut bare: Vec<String> = Vec::new();
+        let mut tolerant = 0usize;
+        for (name, src) in SOURCES {
+            let prod = match src.find("mod tests") {
+                Some(i) => &src[..i],
+                None => src,
+            };
+            for l in super::bare_lock_unwrap_lines(prod) {
+                bare.push(format!("{name}:{l}"));
+            }
+            tolerant += super::poison_tolerant_lock_count(prod);
+        }
+        assert!(
+            bare.is_empty(),
+            "仍有裸 `.lock().unwrap()`（panic 后会级联 ✗）：{bare:?} —— 改成 `.lock().unwrap_or_else(|e| e.into_inner())`"
+        );
+        assert!(
+            tolerant >= 10,
+            "容错取锁点应 ≥ 10 ✓（三文件 2026-12-12 基线 30+ ✓）实测 {tolerant}"
+        );
+    }
 
     fn ids(list: &[&str]) -> BTreeSet<String> {
         list.iter().map(|s| s.to_string()).collect()

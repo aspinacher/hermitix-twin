@@ -314,26 +314,30 @@ impl crate::runtime::Runtime {
                         // 输入发送器（目标 = host 的会话端口，与视频同一端口，共享同一 socket）。
                         let sock = Arc::new(socket);
                         let sender = SecureInputSender::shared(sock.clone(), ctx.clone());
-                        *input_handle.lock().unwrap() = Some(sender);
+                        *input_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
                         // M4-E：显示模式切换发送器（Client → Host，input_key 域）。
                         // 观看页选择「复制/仅第二屏幕/扩展/仅电脑屏幕」时经此加密发出。
-                        *display_handle.lock().unwrap() = Some(SecureDisplaySender::shared(
-                            sock.clone(),
-                            ctx.clone(),
-                            DisplayFlow::Mode,
-                        ));
+                        *display_handle.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(SecureDisplaySender::shared(
+                                sock.clone(),
+                                ctx.clone(),
+                                DisplayFlow::Mode,
+                            ));
                         // R3：主机指令发送器（Client → Host，input_key 域）。
-                        *command_handle.lock().unwrap() = Some(SecureCommandSender::shared(
-                            sock.clone(),
-                            ctx.clone(),
-                            CommandFlow::Command,
-                        ));
+                        *command_handle.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(SecureCommandSender::shared(
+                                sock.clone(),
+                                ctx.clone(),
+                                CommandFlow::Command,
+                            ));
                         // 输入/凭证/指令/回执通道的对端地址 = 本次握手的
                         // 真实端口（静态主机可自定义端口，F-DIS-003）——
                         // 不得回退默认端口：那会让自定义端口主机的输入、keepalive
                         // 与凭证登录包全部发往无人监听的端口（v0.9.7 报障：
                         // 画面正常但键鼠失效、数秒后断、登录永远等不到回执）。
-                        *input_target_for_client.lock().unwrap() = format!("{}:{}", host, port);
+                        *input_target_for_client
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = format!("{}:{}", host, port);
                         let _ = tx_recv.send_blocking(UiMessage::Status(format!(
                             "输入回传已就绪 → {host}:{port}"
                         )));
@@ -405,7 +409,8 @@ impl crate::runtime::Runtime {
                                     {
                                         break;
                                     }
-                                    let target = target_k.lock().unwrap().clone();
+                                    let target =
+                                        target_k.lock().unwrap_or_else(|e| e.into_inner()).clone();
                                     // 协议 §10：自动触发（连续 24h / 单密钥 2²⁴ 包 ✓）。
                                     let triggers =
                                         hermitix_transport::secure::rotation::RotationTriggers {
@@ -539,18 +544,21 @@ impl crate::runtime::Runtime {
                     // 协议 §12：客户端**主动结束**会话 → 通知主机**立即**释放 ✓
                     // （不等 8 s 存活超时 ✓ → 设备页的「已连接」及时撤销 ✓）。
                     if stop.load(Ordering::Relaxed) {
-                        let address = input_target_for_client.lock().unwrap().clone();
+                        let address = input_target_for_client
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
                         if let Some(sock) = close_socket.as_ref() {
                             notify_host_session_close(sock, &close_ctx, &address, "客户端结束会话");
                         }
                     }
                     // 会话线程已结束：立即释放输入句柄（keepalive 线程据此退出），
                     // 每轮重连都会重建输入发送器/音频线程/抖动缓冲。
-                    *input_handle.lock().unwrap() = None;
+                    *input_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     // M4-E：显示模式句柄同步释放；重连后重建（主机回报新拓扑）。
-                    *display_handle.lock().unwrap() = None;
+                    *display_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     // R3：主机指令句柄同步释放；重连后重建。
-                    *command_handle.lock().unwrap() = None;
+                    *command_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     if let Err(ref e) = r {
                         if stop.load(Ordering::Relaxed) {
                             return;

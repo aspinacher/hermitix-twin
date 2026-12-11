@@ -28,7 +28,7 @@ fn settings_snapshot_changes_are_detected_atomically() {
     let applied = VideoSettings::default();
     let shared = Arc::new(Mutex::new(applied.clone()));
     assert!(!settings_changed(&shared, &applied));
-    *shared.lock().unwrap() = VideoSettings {
+    *shared.lock().unwrap_or_else(|e| e.into_inner()) = VideoSettings {
         stream_width: 640,
         stream_height: 360,
         fps: 60,

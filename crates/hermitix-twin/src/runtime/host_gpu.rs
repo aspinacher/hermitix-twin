@@ -363,14 +363,17 @@ pub(crate) fn host_gpu_loop(
                         &alternatives,
                         settings.gpu_adapter,
                     );
-                    let banned = demoted.lock().unwrap().clone();
+                    let banned = demoted.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let next = plan
                         .candidates
                         .iter()
                         .copied()
                         .find(|a| !banned.contains(a) && *a != pipe.adapter_index);
                     if let Some(next_adapter) = next {
-                        demoted.lock().unwrap().push(pipe.adapter_index);
+                        demoted
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(pipe.adapter_index);
                         let _ = tx.send_blocking(UiMessage::Status(format!(
                             "GPU 采集画面持续 8 秒为纯色（显卡 #{} 输出 {}）——试采证据判定该适配器未产出真实桌面（虚拟显示驱动/输出未激活常见），已禁选并自动切换到显卡 #{}",
                             pipe.adapter_index, pipe.output_index, next_adapter

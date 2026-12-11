@@ -105,7 +105,10 @@ impl Runtime {
 
     /// 设置页保存后调用：主机在下一帧边界重建采集/编码管线，客户端无需重连。
     pub fn set_video_settings(&self, settings: VideoSettings) {
-        *self.video_settings.lock().unwrap() = settings;
+        *self
+            .video_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = settings;
     }
 
     /// v0.4.0「刷新配对码」：UI 的手动刷新按钮与 30s 自动轮换调用。
@@ -211,7 +214,10 @@ impl Runtime {
         pin: &str,
         audio_enabled: bool,
     ) -> Result<()> {
-        *self.video_settings.lock().unwrap() = settings;
+        *self
+            .video_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = settings;
         let video_settings = self.video_settings.clone();
         let stop = self.stop.clone();
         let audio_on = self.audio_on.clone();
@@ -567,10 +573,16 @@ impl Runtime {
     /// 停止所有线程。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        *self.input_handle.lock().unwrap() = None;
-        *self.display_handle.lock().unwrap() = None;
+        *self.input_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .display_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         // R3：主机指令句柄同步释放。
-        *self.command_handle.lock().unwrap() = None;
+        *self
+            .command_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         // v0.4.0：配对码随会话清空（下次启动必是新码，绝不复用旧码）。
         self.host_pin
             .lock()

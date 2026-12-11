@@ -101,7 +101,10 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
     // 因此要给该线程一份独立 Arc 引用（原 video_settings 仍归外层持有）。
     let video_settings_in = video_settings.clone();
     let inject_rect = {
-        let settings = video_settings.lock().unwrap().clone();
+        let settings = video_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let eff = resolve_effective_monitor(&settings, &tx_cap);
         hermitix_capture::monitor_rect(eff)
     };
