@@ -222,7 +222,17 @@ else
   # 放最前 ✓：口径坏了就没必要继续跑测试门禁 ✓（省时间 ✓ 也避免用坏口径做判断 ✗ ✓）。
   bash "$ROOT/scripts/lib/commit_class.sh" --selftest ||
     die "提交分类自测未过 ✓ —— 判定口径回归了 ✓ 先修 scripts/lib/commit_class.sh ✓"
-  cargo test --workspace --all-targets -- --test-threads=1 | tail -3
+  # **失败时留全文** ✓（2026-12-12 修 ✓）：旧写法 `| tail -3` 把 panicked/断言文案
+  # 全截掉 ✗ → 只看到「1 failed」✓ 不知道**为什么** ✗ → 每次都要重跑一次才能定位 ✗
+  #（本轮 v0.16.11 连发三次 ✗ 三次都在瞎猜原因 ✗ ✓）✓。
+  if ! cargo test --workspace --all-targets -- --test-threads=1 > /tmp/gates-full.log 2>&1; then
+    tail -3 /tmp/gates-full.log
+    echo "---- 失败详情（全文见 /tmp/gates-full.log ✓）----"
+    grep -n -A6 "panicked at\|^failures:" /tmp/gates-full.log | head -30
+    die "测试门禁未过 ✓ —— 先看上面的断言文案 ✓ 全文在 /tmp/gates-full.log ✓"
+  else
+    tail -3 /tmp/gates-full.log
+  fi
 fi
 
 # ---- 2. 构建 bundle -----------------------------------------------------------
