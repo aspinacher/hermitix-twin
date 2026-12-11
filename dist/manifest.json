@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.9",
-  "min_supported": "0.16.8",
-  "published_at": "2026-12-11T15:41:46+08:00",
+  "latest": "0.16.10",
+  "min_supported": "0.16.9",
+  "published_at": "2026-12-11T16:11:25+08:00",
   "channel": "stable",
-  "notes": "# v0.16.9 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**收包解析加固版**（零新功能、零行为变化）：把串流主路径上 27 处\n> 「攻击者可控输入上的 panic 点」改成**失败安全**。\n\n## 一、问题：解析靠「守卫刚好对齐」而不是「错了也炸不起来」\n\n`hermitix-transport` 的收包解析（视频分片 / 音频分片 / 输入 / 指令 / 显示）原先写\n`pkt[5..9].try_into().unwrap()` 共 **27 处**：\n\n- 当前**有长度守卫兜底**，所以不会炸；\n- 但守卫与字段一旦不同步（加字段忘同步长度检查）→ **恶意包一触即 panic**，\n  串流线程崩、画面卡死，而**当时的代码看着是\"安全\"的**（更危险）。\n\n## 二、修法\n\n新增三个 `Option` 读数助手 `be_u16 / be_u32 / be_u64` —— **位数不够即 None**：\n\n| 位置 | 处理 |\n|---|---|\n| secure 解析路径（返回 Option） | 直接 `?` 传播 |\n| `lib.rs` 的 `recv_*`（返回 Result） | `.ok_or_else(HermitixError::Protocol)`，**不吞错**，明确报「位数不足」 |\n\n> 效果：**守卫漂移也炸不起来** —— fail-safe，与 R-76 的载荷长度守卫同一思路。\n\n## 三、验证\n\n- 正例：位数足够时读数正确（be_u64 8 字节 → Some(7)）；\n- 反例（fail-safe 实测）：对 **0..8 / 0..4 / 0..2** 全长度遍历，必须**全部返回 None**\n  且**一个都没 panic** —— 是**测出来的**，不是「应该不会」；\n- 另断言「位数过多也不算对」（be_u16 收 3 字节 → None，宁少勿错）。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "# v0.16.10 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**采集/解码主路径加固版**（零新功能、零行为变化）：把 6 处「当前不会炸、\n> 但靠不变量兜底」的 panic 点改成**明确错误 + 重试** ✓。\n\n## 一、问题：崩掉 vs 重试\n\n`vdd_channel.rs` 的 5 处 `self.staging/device/ctx.as_ref().unwrap()` 与\n`client_frames.rs` 的 1 处 `is_some_and + unwrap()`（H.264 分辨率变化提示 ✓）：\n\n- 当前**有前置保证** ✓ 所以不会炸 ✓；\n- 但**全靠不变量兜底** ✓ —— `ensure_device()?` 之后若哪天不在 Ok 路径上设 `self.device` ✓\n  或 `frame_size` 与 `h264_size` 的组合变了 ✓ → 一触即 panic ✗；\n- 而这些点位全在**采集 / 解码线程**上 ✓ → panic = **画面直接断** ✗。\n\n## 二、修法\n\n| 位置 | 修为 |\n|---|---|\n| `vdd_channel.rs` ×5 | `let Some(x) = … else { return Err(VddError::Reinit(...)) }` —— 走**既有重试路径** ✓ |\n| `client_frames.rs` ×1 | `if let Some(old) = h264_size { if old != size { … } }` —— 同一守卫内直接取旧值 ✓ 无 panic 点 ✓ |\n\n> 语义变化 ✓：**崩掉** → **明确报错 + 重试** ✓（`VddError::Reinit` 本就是本文件的失败语义 ✓）✓。\n\n## 三、验证\n\n- `cargo build` 0 告警 ✓；`vdd_channel` 生产码 `as_ref().unwrap()` = **0** ✓；\n- 三门禁全绿 ✓（cargo test / clippy / fmt ✓）；`release.sh status` RC=0 ✓；\n- 反例 = **修前的可复现路径** ✓：这 6 处现在都不会炸 ✓ 但只要对应不变量漂移即 panic ✗\n>  → 修后同类漂移也炸不起来 ✓。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.9-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.9/hermitix-twin-v0.16.9-win64-portable.zip",
-      "sha256": "9eb1ad95080a3b77960b3970b6d3348678581588cd5013764e9cf4bb5003b25f",
-      "size_bytes": 27272179
+      "name": "hermitix-twin-v0.16.10-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.10/hermitix-twin-v0.16.10-win64-portable.zip",
+      "sha256": "f79b579ecf72034111c86649fd16c35217e94ebc216c9b72ad61d42d4a23be38",
+      "size_bytes": 27275542
     }
   ]
 }
