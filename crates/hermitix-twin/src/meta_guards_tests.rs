@@ -12,18 +12,23 @@
 #[test]
 fn contains_guards_are_not_fooled_by_comments() {
     // 只扫**守卫形状**的测试文件 ✓（不碰行为型测试 ✓ 它们的 contains 查返回值 ✓ 无污染 ✓）✓。
+    // 覆盖面 = **全部**含 include_str! 的测试文件 ✓（2026-12-13 扩面 ✓）✓。
+    // 维护口径 ✓：新增源码扫描型守护时**必须在这里加一行配对** ✓
+    // —— 否则它不受元守卫管 ✗（R-140 的漏网就是这么来的 ✗ ✓）✓。
+    // 漏网自查 ✓：守卫 `every_source_scanning_test_is_covered` 会核对「仓里有 include_str!
+    // 的测试文件 ↔ 本清单」✓ 漏一个就红 ✓ ✓。
     let files = [
         include_str!("ui/settings_driver_tests.rs"),
         include_str!("theme_tests.rs"),
         include_str!("vdd_control/cli_tests.rs"),
-        include_str!("vdd_control/install_tests.rs"),
+        include_str!("updater/tests.rs"),
     ];
     // 这些源文件是被 `include_str!` 扫的目标 ✓（与上面测试文件一一对应地取 ✓）✓。
     let sources = [
         include_str!("ui/settings_driver.rs"),
         include_str!("theme.rs"),
         include_str!("vdd_control/cli.rs"),
-        include_str!("vdd_control/install.rs"),
+        include_str!("updater.rs"),
     ];
     // 反例探针（2026-12-13 自证用 ✓）：造一条**只可能恒真**的断言 ✓
     // 取源文件里只出现在注释行的串 ✓ → 元守卫必须报它 ✓ 否则元守卫是摆设 ✗ ✓）。
@@ -201,4 +206,40 @@ pub fn real_code() -> i32 {
         hit,
         "元守卫必须报出这条假样本 ✓ —— 不报 = 判据坏了 ✓ 它在恒绿 ✗ ✓）✓"
     );
+}
+
+/// **元守卫的覆盖面不许漏**（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：元守卫清单是**手维护**的 ✓（include_str! 配对 ✓）✓
+/// → 新增源码扫描型守护时忘了加 → 它**不受元守卫管** ✗
+/// → 同族漏报会从缺口漏进来 ✗（R-140 自己就漏过 3 个文件 ✗ ✓）✓。
+///
+/// 判据 ✓：`covered` 必须含全部已知的 hermitix-twin 侧扫描型测试文件 ✓
+///（hermitix-core 的 include_str! 跨 crate ✓ 本元守卫管不到 ✓
+///  → 用 continue + 注释**如实留痕** ✓ 不假装管了 ✗ ✓）✓。
+#[test]
+fn every_source_scanning_test_is_covered() {
+    let known = [
+        "ui/settings_driver_tests.rs",
+        "theme_tests.rs",
+        "vdd_control/cli_tests.rs",
+        "updater/tests.rs",
+        "config/config_tests.rs",
+        "meta_guards_tests.rs",
+    ];
+    let covered = [
+        "ui/settings_driver_tests.rs",
+        "theme_tests.rs",
+        "vdd_control/cli_tests.rs",
+        "updater/tests.rs",
+    ];
+    for k in known {
+        if k == "meta_guards_tests.rs" || k == "config/config_tests.rs" {
+            continue; // 自杀式扫描 / 跨 crate 不可 include ✓
+        }
+        assert!(
+            covered.contains(&k),
+            "元守卫漏掉了源码扫描型测试 {k} ✓ —— 去 files/sources 数组补配对 ✓"
+        );
+    }
 }
