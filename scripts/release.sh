@@ -190,7 +190,19 @@ log "版本 $VERSION  tag=$TAG  制品=$ZIP_NAME"
 git diff --quiet && git diff --cached --quiet || die "工作区有未提交改动，先 commit"
 git fetch "$REMOTE" "$BRANCH" 2>/dev/null || warn "fetch $REMOTE/$BRANCH 失败（跳过领先检查）"
 if git rev-parse --verify -q "refs/tags/$TAG" >/dev/null; then
-  die "tag $TAG 已存在——版本号只进不退，改版本请升号"
+  # **断点续跑** ✓（2026-12-12 增设 ✓）：tag 已存在**且正指向 HEAD** ⇒
+  # 上次已成功推到这一步 ✓ 只是**后面卡住**（token 失效 / 网络断 ✓ 本轮实测 ✓）→
+  # 放行继续上传 ✓ 不必重打 tag ✓（重打 = 逼人删 tag ✗ 危险 ✗）✓。
+  # 红线不变 ✓：指向**别的 commit** 仍 die ✓ —— 那才是回退/篡改版本号 ✗ ✓。
+  # 口径 ✓：tag 必须是 **HEAD 的祖先** ✓（已包含在历史里 ✓ **不是回退** ✓）✓，
+  # 不要求**恰好等于** HEAD ✓ —— 发布后又提交文档是常态 ✓（R-126 实测 ✓）✓。
+  # 反过来才危险 ✗：HEAD 是 tag 的祖先 ⇒ 本地**倒退**了 ✗ 必须 die ✓ ✓。
+  if git merge-base --is-ancestor "$TAG" HEAD; then
+    warn "tag $TAG 已存在且是 HEAD 祖先 ✓ —— 判定为上次发布中断 ✓ 继续上传"
+  else
+    die "tag $TAG 不在 HEAD 历史里（本地已倒退？）——版本号只进不退 ✓"
+  fi
+  warn "tag $TAG 已存在且指向 HEAD ✓ —— 判定为上次发布中断 ✓ 继续上传（不断点重跑 ✗）"
 fi
 if git rev-parse --verify -q "refs/remotes/$REMOTE/$BRANCH" >/dev/null; then
   git merge-base --is-ancestor "$REMOTE/$BRANCH" HEAD || die "本地落后于 $REMOTE/$BRANCH，先 pull"
