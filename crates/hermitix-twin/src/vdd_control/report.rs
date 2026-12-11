@@ -468,6 +468,12 @@ pub fn published_name_for_in(store_dir: &std::path::Path, inf_basename: &str) ->
     String::new()
 }
 
+/// 供 UI 分栏状态行复用的一句话状态 ✓（2026-12-12 增设 ✓）。
+/// 探针必须**便宜** ✓（操作后要调 ✓ 5 秒轮询也调 ✓）✓。
+pub fn probe_driver_summary() -> String {
+    probe_driver().summary()
+}
+
 pub fn probe_driver() -> DriverReport {
     let inf = bundled_inf_path();
     let mut report = DriverReport {

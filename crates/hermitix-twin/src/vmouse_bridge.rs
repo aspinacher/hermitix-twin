@@ -597,6 +597,16 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
 pub fn run_elevated_op(op: &str) -> (String, bool) {
     (format!("驱动管理仅 Windows 可用（{op}）"), false)
 }
+
+/// 供 UI 分栏状态行复用的一句话状态 ✓（2026-12-12 增设 ✓ 与 probe_reason 同源 ✓）。
+pub fn probe_summary() -> String {
+    let (online, why) = VmouseBridge::probe_reason();
+    if online {
+        "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）".to_string()
+    } else {
+        format!("虚拟鼠标驱动：{why}（不影响画面；仅影响游戏内鼠标）")
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

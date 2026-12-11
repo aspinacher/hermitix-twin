@@ -58,9 +58,26 @@ pub(crate) fn verdict_line(v: crate::vdd_control::InstallVerdict) -> (String, &'
 }
 /// 单个驱动面板（状态 + 按钮 + 结果）都放进**独立可命名容器**，
 /// 两个驱动各一个 → 不共用同一行/同一位置（用户实测要求）。
+/// 驱动操作结果的**三态判定** ✓（2026-12-12 增设 ✓ 纯函数 ✓ 便于单测 ✓）✓。
+///
+/// 口径 ✓：detail 以「部分完成」开头 ⇒ 中间态 ✓（不等同 ok ✓ —— 部分完成时 ok=false ✓）；
+/// 否则二值 ✓（完成 / 失败 ✓）✓。
+pub(crate) fn result_mark(text: &str, ok: bool) -> &'static str {
+    if text.starts_with("部分完成") {
+        "部分完成"
+    } else if ok {
+        "完成"
+    } else {
+        "失败"
+    }
+}
+
 fn driver_pane(
     pane: DriverPane,
     ops: Vec<(&'static str, &'static str)>,
+    // 本分栏的状态探针 ✓（2026-12-12 补：旧实现**点完从不刷新分栏状态行** ✗
+    // → 结果行说「完成」✓ 状态行还写着装之前的「未安装」✗ 自相矛盾 ✓）。
+    probe: fn() -> String,
     // 顶部总状态标签 ✓（分栏操作完成后**真复检一次** ✓ 并刷新它 ✓）。
     verdict_for_panes: Label,
 ) -> (gtk4::Box, Label, Label) {
@@ -106,14 +123,22 @@ fn driver_pane(
                 let _ = tx.send_blocking(outcome);
             });
             let result_in = result_ref.clone();
-            // 分栏自己的状态行由「真复检」统一刷新 ✓（不再需要占位 ✓）。
-            let _status_in = status_ref.clone();
             let btn_ref = btn.clone();
             let verdict_in = verdict_ref.clone();
+            // 分栏自己的状态行：**点完必须真复检** ✓（2026-12-12 修 ✓）。
+            // 旧实现把它 clone 出来就 `_` 掉 ✗ 注释还写着「由真复检统一刷新」✓ 是骗人的 ✗
+            // → 用户看到：结果行「完成」✓ 状态行还是装前的「未安装」✗ → 完全没法判断 ✗。
+            let status_in = status_ref.clone();
             glib::spawn_future_local(async move {
                 if let Ok((text, ok)) = rx.recv().await {
-                    let mark = if ok { "完成" } else { "失败" };
+                    // **三态** ✓（2026-12-12 修 ✓）：部分完成不得压成「完成」✗。
+                    // 口径：detail 以「部分完成」开头 ⇒ 中间态 ✓（run_driver_op 已按此前缀写 ✓）✓；
+                    // 否则二值 ✓（完成 / 失败 ✓ —— 失败时 detail 里带「到哪一步成的」✓ ✓）。
+                    let mark = result_mark(&text, ok);
                     result_in.set_text(&format!("{label}：{mark}——{text}"));
+                    if cfg!(windows) {
+                        status_in.set_text(&probe());
+                    }
                     // **真复检** ✓（2026-12-11 修：旧实现只写死一句「正在复核状态…」✓
                     // 从不真探 ✗ → 点完看到的还是执行前的旧状态 ✗）✓。
                     if cfg!(windows) {
@@ -167,13 +192,22 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
     // ---- 驱动 1 / 2：虚拟显示器驱动（ZakoVDD）----
     // 按钮在子线程跑（装驱动数秒、含等拓扑切换），结果经 async_channel 回主线程；
     // 提权包装由 run_driver_op_elevated 负责（未提权自动弹 UAC 并等待结果）。
+    // ---- 驱动 1 / 2：虚拟显示器驱动（ZakoVDD）----
+    // 按钮在子线程跑（装驱动数秒、含等拓扑切换），结果经 async_channel 回主线程；
+    // 提权包装由 run_driver_op_elevated 负责（未提权自动弹 UAC 并等待结果）。
+    //
+    // **两个驱动彻底分开** ✓（2026-12-12 按用户要求修 ✓）：显示器栏只放**显示器**操作 ✓
+    // 鼠标栏只放**鼠标**操作 ✓ —— 旧实现把「一键安装并配置（显示器+鼠标）」当显示器栏
+    // 的**主按钮** ✗ → 点一次装两个 ✓ 结果混成一句 ✓ 分不清是谁成的 ✗（用户原话：
+    // 「我要求的两个驱动分开为什么不分开」✓）✓。混装改为**底部独立一行** ✓ 并明标 ✓。
     let (pane_display, status_display, result_display) = driver_pane(
         DriverPane::Display,
         vec![
-            ("一键安装并配置（显示器+鼠标）", "install_all"),
+            ("安装显示器驱动", "install"),
             ("仅重装显示器驱动", "reinstall"),
             ("仅重建虚拟屏", "config"),
         ],
+        crate::vdd_control::probe_driver_summary,
         verdict.clone(),
     );
     let (pane_mouse, status_mouse, result_mouse) = driver_pane(
@@ -182,6 +216,17 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
             ("安装虚拟鼠标驱动", "vmouse:install"),
             ("卸载", "vmouse:uninstall"),
         ],
+        crate::vmouse_bridge::probe_summary,
+        verdict.clone(),
+    );
+
+    // ---- 混装（方便向）✓：独立一行 + 明确标注「一次动两个驱动」✓ ----
+    // 保留它是为了「全新机器一把装完」的场景 ✓；但它**不再是任何一栏的主按钮** ✓，
+    // 也不再与显示器/鼠标的结果混述 ✓（自己的 result 行 ✓）✓。
+    let (pane_all, _status_all, result_all) = driver_pane(
+        DriverPane::Display,
+        vec![("一次装两个（显示器 + 鼠标）", "install_all")],
+        crate::vdd_control::probe_driver_summary,
         verdict.clone(),
     );
 
@@ -223,6 +268,10 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
     dual_box.append(&pane_display);
     dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
     dual_box.append(&pane_mouse);
+    dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
+    dual_box.append(&pane_all); // 混装（方便向）独立一栏，明标「一次动两个」
+    dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
+    dual_box.append(&pane_all); // 混装（方便向）✓ 独立一栏 ✓ 明标「一次动两个」✓
 
     // 总状态随任一操作完成而刷新（成功/部分完成/失败三态提示）。
     {
@@ -232,6 +281,6 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
             glib::ControlFlow::Continue
         });
     }
-    let _ = (result_display, result_mouse);
+    let _ = (result_display, result_mouse, result_all);
     let _ = dual_card;
 }

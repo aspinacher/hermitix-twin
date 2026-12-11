@@ -226,7 +226,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 }
                 let r2 = install_device("Root\\ZakoVDD");
                 if !r2.ok {
-                    return (format!("{}；但{}", r1.detail, r2.detail), false);
+                    // **部分完成** ✓（2026-12-12 修 ✓）：包注册成功、设备没建成 ✓
+                    // 旧实现把它压成 `false` + 文案无前缀 ✓ → UI 只能显示「失败」✗
+                    // 用户看不出「其实装了一半」✓ → 现在前缀即中间态 ✓（UI 三态 ✓）✓。
+                    return (format!("部分完成：{}；但{}", r1.detail, r2.detail), false);
                 }
                 (format!("{}；{}", r1.detail, r2.detail), true)
             }

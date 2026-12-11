@@ -698,6 +698,8 @@ pub(crate) use self::settings_display::*;
 mod settings_vdd;
 pub(crate) use self::settings_vdd::*;
 mod settings_driver;
+#[cfg(test)]
+mod settings_driver_tests;
 pub(crate) use self::settings_driver::*;
 mod settings_watch;
 pub(crate) use self::settings_watch::*;
