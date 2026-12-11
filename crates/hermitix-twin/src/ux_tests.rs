@@ -102,3 +102,63 @@ fn empty_states_carry_next_action() {
         "静态主机空态须带**下一步** ✓ —— 告诉用户怎么加 ✓"
     );
 }
+
+/// 所有 set_text/set_label 的字符串字面量必须是人话（2026-12-13 增设）。
+/// 治什么：R-142 只守了 Err(...) 的错误文案，而任意 set_text 也面向用户。
+/// 判据：只认紧邻字符串字面量（set_text(" 后紧跟引号）；坏形态 = 纯 ASCII 且无空格且长度 >= 3。
+/// 预扫教训：首版从 set_text( 后找第一个引号，抓到别的串误报 chk.play_audio，故改为紧邻判据。
+#[test]
+fn ui_labels_are_human_readable() {
+    let files = [
+        include_str!("ui/settings_save.rs"),
+        include_str!("ui/settings_static.rs"),
+        include_str!("ui/settings_keymap.rs"),
+        include_str!("ui/settings_video.rs"),
+        include_str!("ui/settings_port.rs"),
+        include_str!("ui/settings_share.rs"),
+        include_str!("ui/settings_cipher.rs"),
+        include_str!("ui/settings_display.rs"),
+        include_str!("ui/settings_game.rs"),
+        include_str!("ui/settings_general.rs"),
+        include_str!("ui/settings_driver.rs"),
+        include_str!("ui/settings_update.rs"),
+        include_str!("ui/settings_watch.rs"),
+        include_str!("ui/settings_vdd.rs"),
+        include_str!("ui/settings_header.rs"),
+        include_str!("ui/settings_helpers.rs"),
+        include_str!("ui/devices_panel.rs"),
+        include_str!("ui/ra_panel.rs"),
+        include_str!("ui/watch_panel.rs"),
+        include_str!("ui/app_panel.rs"),
+        include_str!("ui/app_runtime.rs"),
+        include_str!("ui/app_session.rs"),
+        include_str!("ui/host_clients.rs"),
+        include_str!("ui/permission_switch.rs"),
+        include_str!("ui/diagnostics.rs"),
+    ];
+    let q = char::from(34);
+    let mut bad: Vec<String> = Vec::new();
+    for src in files {
+        for line in src.lines() {
+            let t = line.trim();
+            if t.starts_with("//") {
+                continue;
+            }
+            for kw in ["set_text(", "set_label("] {
+                let needle = [kw, &q.to_string()].concat();
+                let Some(at) = t.find(&needle) else { continue };
+                let rest = &t[at + needle.len()..];
+                let Some(close) = rest.find(q) else { continue };
+                let s = &rest[..close];
+                if s.is_ascii() && !s.contains(char::from(32)) && s.chars().count() >= 3 {
+                    bad.push(format!("{kw}{s} 非人话"));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "非人话 UI 文案 {n} 处 {bad:?}",
+        n = bad.len()
+    );
+}
