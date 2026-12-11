@@ -34,6 +34,8 @@ mod runtime;
 mod secure_desktop;
 mod single_instance;
 mod theme;
+#[cfg(test)]
+mod theme_tests; // 布局红线守护 ✓
 mod tray;
 mod trust_actions;
 mod trust_cli;

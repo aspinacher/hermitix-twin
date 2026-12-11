@@ -126,7 +126,11 @@ fn driver_pane(
                     crate::vdd_control::run_driver_op_elevated(kind)
                 };
                 // 同一线程内算完两个探针 ✓（不占主线程 ✓ ✓）✓。
-                let pane_status = if cfg!(windows) { probe() } else { String::new() };
+                let pane_status = if cfg!(windows) {
+                    probe()
+                } else {
+                    String::new()
+                };
                 let verdict_text = if cfg!(windows) {
                     verdict_line(crate::vdd_control::StartupCheck::probe().install_verdict()).0
                 } else {
@@ -324,8 +328,7 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
         // 而接收端是 glib future ✓ 它和线程的生命周期不一定一致 ✗ → 显式停止位最可靠 ✓ ✓。
         let stop_for_destroy = stop.clone();
         dual_box.connect_destroy(move |_| {
-            stop_for_destroy
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            stop_for_destroy.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         let verdict_for_poll = verdict.clone();
         glib::spawn_future_local(async move {

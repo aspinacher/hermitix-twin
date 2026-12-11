@@ -195,8 +195,7 @@ fn each_driver_pane_mounted_exactly_once() {
         let needle = format!("dual_box.append(&{name})");
         let n = ui.matches(&needle).count();
         assert_eq!(
-            n,
-            1,
+            n, 1,
             "{name} 被 dual_box.append 了 {n} 次 ✓ —— 每个驱动栏只能挂**一次** ✓\n\
              挂两次 = UI 上出现重复栏 ✗（本轮实测踩过 ✗ 用户会以为有两个功能 ✗ ✓）✓。"
         );

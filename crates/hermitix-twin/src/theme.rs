@@ -35,6 +35,8 @@ use std::cell::{Cell, RefCell};
 /// 一套主题在一种系统亮度下的完整色板。
 /// 字段序与推导脚本输出一致；`card_bg`/`chip_bg` 在物化时映射到
 /// surface_2/surface_3（GTK 控件命名对齐用）。
+mod palettes; // 按规则 22 拆出（九套配色常量 ✓）✓
+
 pub struct Palette {
     /// true = 暗板（暗系统亮度）。
     pub dark: bool,
@@ -85,207 +87,6 @@ pub struct Palette {
     pub danger_hover: &'static str,
 }
 
-const P_SAAS_LIGHT: Palette = Palette {
-    dark: false,
-    bg: "#f4f6fb",
-    bg_subtle: "#edf0f7",
-    surface_2: "#f8f9fd",
-    surface_3: "#eef1f8",
-    border: "#e5e9f3",
-    border_strong: "#ccd4e4",
-    brand_50: "#e9efff",
-    brand_200: "#adc0ff",
-    brand_300: "#859dff",
-    brand_500: "#3d5afe",
-    btn_bg: "#2b46d9",
-    btn_fg: "#ffffff",
-    text_1: "#141b2e",
-    text_2: "#3e4762",
-    text_dim: "#737e9a",
-    success_fg: "#0a7a4f",
-    warning_fg: "#a05706",
-    danger_fg: "#bb3b3f",
-    info_fg: "#2b64d6",
-    canvas: "#0a0f22",
-    btn_hover: "#243bb8",
-    danger_hover: "#a12f33",
-};
-const P_MOBILE_LIGHT: Palette = Palette {
-    dark: false,
-    bg: "#f5f6f8",
-    bg_subtle: "#eef0f3",
-    surface_2: "#f7f8fa",
-    surface_3: "#eef0f3",
-    border: "#e9ebef",
-    border_strong: "#d3d7de",
-    brand_50: "#e5f8f0",
-    brand_200: "#93e4c6",
-    brand_300: "#57d4a8",
-    brand_500: "#00b578",
-    btn_bg: "#007c53",
-    btn_fg: "#ffffff",
-    text_1: "#10161f",
-    text_2: "#3d4453",
-    text_dim: "#6e7787",
-    success_fg: "#007850",
-    warning_fg: "#a05600",
-    danger_fg: "#c23f3f",
-    info_fg: "#126bcd",
-    canvas: "#08171a",
-    btn_hover: "#006745",
-    danger_hover: "#a83434",
-};
-const P_COMMERCE_LIGHT: Palette = Palette {
-    dark: false,
-    bg: "#f7f5f3",
-    bg_subtle: "#f1eeeb",
-    surface_2: "#faf8f6",
-    surface_3: "#f1eeeb",
-    border: "#eee8e2",
-    border_strong: "#dccfc4",
-    brand_50: "#ffe9e7",
-    brand_200: "#ffb3ac",
-    brand_300: "#ff8d84",
-    brand_500: "#ff4d4f",
-    btn_bg: "#bd2226",
-    btn_fg: "#ffffff",
-    text_1: "#241a16",
-    text_2: "#4d4038",
-    text_dim: "#857568",
-    success_fg: "#1f7953",
-    warning_fg: "#a15521",
-    danger_fg: "#bb393a",
-    info_fg: "#2b64d6",
-    canvas: "#1c1016",
-    btn_hover: "#a31c20",
-    danger_hover: "#a02f31",
-};
-const P_BRAND_LIGHT: Palette = Palette {
-    dark: false,
-    bg: "#ececfb",
-    bg_subtle: "#e5e7f7",
-    surface_2: "#e9e8fc",
-    surface_3: "#e0e1f8",
-    border: "#d0d0f3",
-    border_strong: "#bcbfe7",
-    brand_50: "#efedfe",
-    brand_200: "#e2dffd",
-    brand_300: "#8f7ff0",
-    brand_500: "#7c6cf5",
-    btn_bg: "#6a58e8",
-    btn_fg: "#ffffff",
-    text_1: "#24274c",
-    text_2: "#454b74",
-    text_dim: "#747da1",
-    success_fg: "#0a744b",
-    warning_fg: "#985306",
-    danger_fg: "#b2383c",
-    info_fg: "#295fcb",
-    canvas: "#0e1220",
-    btn_hover: "#5947cf",
-    danger_hover: "#992e32",
-};
-const P_BRAND_DARK: Palette = Palette {
-    dark: true,
-    bg: "#0a0c14",
-    bg_subtle: "#0e111c",
-    surface_2: "#171b28",
-    surface_3: "#1e2333",
-    border: "#262d40",
-    border_strong: "#38415c",
-    brand_50: "#1a1633",
-    brand_200: "#3f3579",
-    brand_300: "#6a5cd6",
-    brand_500: "#7c6cf5",
-    btn_bg: "#8f7ff0",
-    btn_fg: "#0a0c14",
-    text_1: "#f2f4ff",
-    text_2: "#c2c9dd",
-    text_dim: "#8a93ab",
-    success_fg: "#34d399",
-    warning_fg: "#fbbf24",
-    danger_fg: "#fb7185",
-    info_fg: "#60a5fa",
-    canvas: "#04060c",
-    btn_hover: "#a396f4",
-    danger_hover: "#fc8b9c",
-};
-const P_SAAS_DARK: Palette = Palette {
-    dark: true,
-    bg: "#0f142b",
-    bg_subtle: "#131833",
-    surface_2: "#1c2342",
-    surface_3: "#222a4b",
-    border: "#29335b",
-    border_strong: "#39467c",
-    brand_50: "#3d5afe",
-    brand_200: "#3d5afe",
-    brand_300: "#546efe",
-    brand_500: "#3d5afe",
-    btn_bg: "#5b73fe",
-    btn_fg: "#0a0c14",
-    text_1: "#f2f4ff",
-    text_2: "#c2c9dd",
-    text_dim: "#8a93ab",
-    success_fg: "#34d399",
-    warning_fg: "#fbbf24",
-    danger_fg: "#fb7185",
-    info_fg: "#60a5fa",
-    canvas: "#070a16",
-    btn_hover: "#7b8efe",
-    danger_hover: "#fc8b9c",
-};
-const P_MOBILE_DARK: Palette = Palette {
-    dark: true,
-    bg: "#091d1e",
-    bg_subtle: "#0d2125",
-    surface_2: "#142d32",
-    surface_3: "#1a353b",
-    border: "#214048",
-    border_strong: "#2d5862",
-    brand_50: "#00794f",
-    brand_200: "#00b578",
-    brand_300: "#1fbe88",
-    brand_500: "#00b578",
-    btn_bg: "#00b578",
-    btn_fg: "#0a0c14",
-    text_1: "#f2f4ff",
-    text_2: "#c2c9dd",
-    text_dim: "#8a93ab",
-    success_fg: "#34d399",
-    warning_fg: "#fbbf24",
-    danger_fg: "#fb7185",
-    info_fg: "#60a5fa",
-    canvas: "#050f10",
-    btn_hover: "#1fc78c",
-    danger_hover: "#fc8b9c",
-};
-const P_COMMERCE_DARK: Palette = Palette {
-    dark: true,
-    bg: "#22121a",
-    bg_subtle: "#261721",
-    surface_2: "#33212d",
-    surface_3: "#392836",
-    border: "#443142",
-    border_strong: "#604359",
-    brand_50: "#c73c3e",
-    brand_200: "#ff4d4f",
-    brand_300: "#ff6264",
-    brand_500: "#ff4d4f",
-    btn_bg: "#ff4d4f",
-    btn_fg: "#0a0c14",
-    text_1: "#f2f4ff",
-    text_2: "#c2c9dd",
-    text_dim: "#8a93ab",
-    success_fg: "#34d399",
-    warning_fg: "#fbbf24",
-    danger_fg: "#fb7185",
-    info_fg: "#60a5fa",
-    canvas: "#150b10",
-    btn_hover: "#ff6f70",
-    danger_hover: "#fc8b9c",
-};
-
 thread_local! {
     /// 当前挂载的 theme provider（切换时先移除旧的，避免叠加残留）。
     static THEME_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
@@ -297,14 +98,14 @@ thread_local! {
 /// Auto 是「未显式选择时的默认（跟随系统亮暗 + 紫罗兰色相）」入口。
 pub fn palette_for(choice: ThemeChoice, dark: bool) -> &'static Palette {
     match (choice, dark) {
-        (ThemeChoice::Auto, false) | (ThemeChoice::Brand, false) => &P_BRAND_LIGHT,
-        (ThemeChoice::Auto, true) | (ThemeChoice::Brand, true) => &P_BRAND_DARK,
-        (ThemeChoice::Saas, false) => &P_SAAS_LIGHT,
-        (ThemeChoice::Saas, true) => &P_SAAS_DARK,
-        (ThemeChoice::Mobile, false) => &P_MOBILE_LIGHT,
-        (ThemeChoice::Mobile, true) => &P_MOBILE_DARK,
-        (ThemeChoice::Commerce, false) => &P_COMMERCE_LIGHT,
-        (ThemeChoice::Commerce, true) => &P_COMMERCE_DARK,
+        (ThemeChoice::Auto, false) | (ThemeChoice::Brand, false) => &palettes::P_BRAND_LIGHT,
+        (ThemeChoice::Auto, true) | (ThemeChoice::Brand, true) => &palettes::P_BRAND_DARK,
+        (ThemeChoice::Saas, false) => &palettes::P_SAAS_LIGHT,
+        (ThemeChoice::Saas, true) => &palettes::P_SAAS_DARK,
+        (ThemeChoice::Mobile, false) => &palettes::P_MOBILE_LIGHT,
+        (ThemeChoice::Mobile, true) => &palettes::P_MOBILE_DARK,
+        (ThemeChoice::Commerce, false) => &palettes::P_COMMERCE_LIGHT,
+        (ThemeChoice::Commerce, true) => &palettes::P_COMMERCE_DARK,
     }
 }
 
@@ -361,6 +162,18 @@ fn destructive_fg(p: &Palette) -> &'static str {
 /// `gtk/theme/Default/_drawing.scss` 的 button() mixin：normal 态只有
 /// background-image，没有 background-color）。因此所有按钮/开关/滑杆/
 /// 滚动条覆盖必须显式 `background-image: none` 方能让色板底色显形。
+/// 全色板 CSS 组装（含**布局治理**两条 ✓ 说明放这里 = 不进产物 ✓）。
+///
+/// 为什么说明必须放 Rust 注释而不是 CSS 注释 ✓：2026-12-13 首版把中文说明写进了
+/// 本 `format!` 串 ✓ → 注释被**原样生成进 CSS** ✓ → ① 撑大产物 ✓
+/// ② 更要命 ✓ 让「扫 CSS 验红线」的守卫**扫到说明文字里的示例数字** ✗ 误报 ✗ ✓。
+/// → 规则 ✓ **CSS 里只留声明** ✓ 说明一律放这里 ✓（守卫 `layout_red_lines_*` 保障 ✓）✓。
+///
+/// 布局治理两条（2026-12-13 用户「界面布局需要重新设计」✓）✓：
+/// - ① 侧栏定宽 `min-width:208px; max-width:240px` ✓ —— 旧实现**零宽度治理** ✗
+///   宽度由图标+文字自然撑开 ✓ → 随字号/语言漂 ✓ → 「主内容 ≥60%」分母不定 ✗ ✓。
+/// - ② 控件最小尺寸 `min-height:32px; min-width:24px` ✓ —— 旧实现全用 GTK 默认 ✗
+///   （全仓仅 combo-btn 一条 26px ✓）→ 用户红线（≥24×24 WCAG 2.2 AA ✓ 桌面 ~32px ✓）未落地 ✗ ✓。
 fn build_css(p: &Palette) -> String {
     let destructive_fg = destructive_fg(p);
     format!(
@@ -375,6 +188,10 @@ fn build_css(p: &Palette) -> String {
          entry text placeholder, entry > text > placeholder {{ opacity: 0.55; }} \
          .section-card {{ background-color: {surface_2}; border-color: {border}; }} \
          .guide-card {{ background-color: {surface_3}; border-color: {border_strong}; }} \
+         list.nav-sidebar {{ min-width: 208px; max-width: 240px; }} \
+         button, button.text-button, button.pill, .combo-buttons > button.combo-btn {{ \
+           min-height: 32px; }} \
+         button {{ min-width: 24px; }} \
          list.nav-sidebar {{ background-color: {bg_subtle}; border-right-color: {border}; }} \
          list.nav-sidebar > row {{ border-left-color: transparent; }} \
          list.nav-sidebar > row:hover {{ background-color: {surface_2}; }} \
@@ -389,7 +206,7 @@ fn build_css(p: &Palette) -> String {
          .immersive-exit:hover {{ background-color: {brand_50}; border-color: {accent}; }} \
          .combo-bar {{ background-color: {surface_3}; border-color: {border_strong}; \
            border-radius: 999px; padding: 6px; }} \
-         .combo-buttons > button.combo-btn {{ padding: 4px 10px; min-height: 26px; \
+         .combo-buttons > button.combo-btn {{ padding: 4px 10px; min-height: 32px; \
            border-color: {border}; }} \
          .combo-buttons > button.combo-btn:hover {{ background-color: {brand_50}; \
            border-color: {accent}; }} \
@@ -506,6 +323,14 @@ fn build_css(p: &Palette) -> String {
 /// 移除旧 theme provider、挂新的（同优先级后加载者胜）。
 /// 可在 build() 期（亮度未解析时）与 present 后重复调用：后者拿到真实
 /// 系统亮度并同步刷新全部控件与日志 TextTag 前景。
+/// 仅供测试取「当前色板生成的 CSS」✓（不走窗口挂载 ✓）✓。
+/// 为什么值得单独开洞 ✓：布局红线（侧栏定宽/按钮尺寸 ✓）是**生成结果**的属性 ✓，
+/// 只有在 `build_css` 出口断言才能防「改别的板时把治理规则改丢」✗ ✓。
+#[cfg(test)]
+pub(crate) fn build_css_for_test() -> String {
+    build_css(current_palette())
+}
+
 pub fn apply_theme(win: &ApplicationWindow, choice: ThemeChoice) {
     let dark = detect_dark(win);
     CURRENT.with(|c| c.set((choice, dark)));
