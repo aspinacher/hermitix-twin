@@ -217,6 +217,11 @@ if [[ ${SKIP_TESTS:-0} == 1 ]]; then
   warn "SKIP_TESTS=1：跳过测试门禁"
 else
   log "运行测试门禁（cargo test --workspace --all-targets）"
+  # **发布工具自身门禁** ✓（2026-12-12 增设 ✓）：status 的判定口径是发布安全的一部分 ✓
+  # 不验就会腐烂 ✗（R-94 的教训：口径写错 → 真实修复被判「可收口」✗ 差点漏发 ✗）✓。
+  # 放最前 ✓：口径坏了就没必要继续跑测试门禁 ✓（省时间 ✓ 也避免用坏口径做判断 ✗ ✓）。
+  bash "$ROOT/scripts/lib/commit_class.sh" --selftest ||
+    die "提交分类自测未过 ✓ —— 判定口径回归了 ✓ 先修 scripts/lib/commit_class.sh ✓"
   cargo test --workspace --all-targets -- --test-threads=1 | tail -3
 fi
 
