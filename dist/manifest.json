@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.4",
-  "min_supported": "0.16.3",
-  "published_at": "2026-12-11T09:14:40+08:00",
+  "latest": "0.16.5",
+  "min_supported": "0.16.4",
+  "published_at": "2026-12-11T10:00:09+08:00",
   "channel": "stable",
-  "notes": "# v0.16.4 发布说明\n\n> 编写日期：2026-12-11\n>\n> 本版为**修复向修订版**：修两处缺陷 ✓ + 落实**用户对客户端开发的三项要求** ✓\n> （双窗口 / 布局 / 控件比例 ✓）+ 全仓代码尺寸治理归零 ✓。\n\n## 一、修掉的两处缺陷\n\n- **0 台活动显示器时不再崩溃** ✓：显示模式可用性判定原先对「扩展 / 仅电脑屏幕」\n  写 unreachable!() ✗ → 枚举失败 / 虚拟屏未就绪（0 台）走到即**整进程 panic** ✗\n  → 改为如实提示「未检测到活动显示器，请检查主机显示输出或虚拟显示器是否就绪」✓；\n- **安全回退不再谎报成功** ✓：显示模式切换失败时，系统回退操作若也失败会被旧实现\n  静默吞掉 ✗ 却照样提示「已安全回退」✗ → 改为**成败分别措辞** ✓，失败时点名错误码\n  并给出「请手动到 Windows 显示设置调整」的出路 ✓。\n\n## 二、客户端三要求（用户指令 ✓）\n\n① **双窗口/重复开窗** ✓：\n   - 主窗口本就有两层防护 ✓（Win32 命名互斥体置前既有窗 ✓ + GApplication 单实例语义 ✓）；\n   - 本版补上**诊断/关于弹窗的单例句柄** ✓ —— 旧实现每次点击都新建模态窗 ✗，\n     连点两下会叠出两个窗 ✗ → 现在有可见实例就**置前并放弃新建** ✓。\n\n② **布局合理性** ✓：\n   - 新增**硬性最小窗 720×480** ✓（旧实现只设默认尺寸，可把窗缩到内容不可用 ✗）；\n   - 扣掉侧栏后主内容区仍占 **74% ≥ 60%** ✓；工具栏约 **5% ≤ 1/5 视口** ✓。\n\n③ **间距归 4/8pt 网格** ✓：CSS **8 处** + Rust `set_margin_/set_spacing` **30 处**\n   脱网格值（3/7/10/14/18/22px ✓）全部归位 ✓；复扫 **0 处剩余** ✓。\n\n## 三、代码治理\n\n- 全仓 **212 个 .rs 全部 ≤800 行** ✓（此前 10 处超限 ✓ 已按规则 22 逐文件拆出 12 个模块 ✓）；\n- 修复过程发现并纠正了「PowerShell 按 CRLF 计数少算约 15%」的**尺寸误判** ✓（改以\n  UTF-8 字节口径复测 ✓），另有一次差点误拆 ✓ 以边界校验拦住 ✓。\n\n## 四、文档治理\n\n- 索引册 6,216 B → **2,034 B** ✓（规则 23「索引件 ≤4K」✓），台账/交接两个专题件拆出 ✓；\n- 台账 R-68 ~ R-73 全部登记 ✓。\n\n## 五、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "# v0.16.5 发布说明\n\n> 编写日期：2026-12-11\n>\n> 本版为**定向修复版**（零新功能、零配置变更）：修一处**会导致协议错位**的\n> 序列化缺陷 ✓，并新增一条「修完即发」机检 ✓。\n\n## 一、高危缺陷：包头长度静默截断\n\n所有加密流的包头都是 `len(2)`（u16）。载荷超过 65,535 字节时，`as u16`\n***静默截断***：\n\n- 包头写进去的是一个**错长度**，后面却挂着**更长的密文**；\n- 对端按错长度解包 → **协议错位** → **后续包全部解析失败**（不是丢一个包，\n  是整条会话失效）。\n\n**本版的修法**：长度口径收为一处 `secure::len_as_u16(len, what)` ✓：\n\n- 超限 → 明确报错，**并点名是哪个载荷**（指令 / 显示模式 / rekey）；\n- 65,535 本身合法，不误报；\n- 接入此前**遗漏的三处**序列化点 ✓（`command` 主机指令 / `display` 显示模式 /\n  `rekey` ✓）；本仓另有三处早有同类守卫 ✓（输入事件 / 分片数 / 加密音频分片数 ✓）。\n\n**触发条件** ✓（如实说明 ✓）：目前正常交互不会触发（控制类载荷都远小于 64 KiB ✓）\n—— 这属于**潜在**缺陷 ✓：一旦未来某类载荷变大（例如超长设备名/配置快照 ✓）\n就会静默错位 ✗ → 现在提前堵住 ✓。\n\n## 二、新增机检「修完即发」\n\n把 `manifest.latest` / `Cargo.toml` 版本 / `dist/release-notes-v<ver>.md`\n**三处绑死** ✓：\n\n- 升了版却没重新生成 manifest → **测试变红** ✓；\n- `min_supported` 等于 `latest`（追平 = 把上一版用户全部挡死）→ **测试变红** ✓；\n- 升版却没写发布说明 → **测试变红** ✓。\n\n三处反例均已**实测变红**（不是「应该能报」✓）✓。\n\n## 三、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.4-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.4/hermitix-twin-v0.16.4-win64-portable.zip",
-      "sha256": "7f3065be40ac5401a58d2646f346c574ccb7d125e569f8c6126fac4ba66d0ac9",
-      "size_bytes": 27272687
+      "name": "hermitix-twin-v0.16.5-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.5/hermitix-twin-v0.16.5-win64-portable.zip",
+      "sha256": "ba645b15f818b2f06f438f6d6c3e632f635961f1277d53524af9476fb7216900",
+      "size_bytes": 27273867
     }
   ]
 }
