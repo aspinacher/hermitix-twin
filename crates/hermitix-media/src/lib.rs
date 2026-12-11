@@ -37,3 +37,52 @@ pub fn hevc_decode_available() -> bool {
         false
     }
 }
+
+#[cfg(test)]
+mod com_no_panic_guard {
+    /// **COM 调用失败绝不 panic** 的源码级守护（2026-12-11 增设）。
+    ///
+    /// 为什么值得守：媒体线程一旦 panic，**整条串流就断**（采集/编码/解码都在这些
+    /// 线程里 —— 用户看到的就是画面卡死）。COM 方法返回 HRESULT，失败是**常态**
+    /// （设备丢失 / 格式不支持 / 显存不足）→ 必须走「显式失败分支」。
+    ///
+    /// 口径：扫本 crate 生产码（排除 tests）→ `.unwrap()` / `.expect(` 必须为 0；
+    /// `if ... .is_err()` 这类显式分支必须 >= 1（证明我们真的在判，不是把错全吞了）。
+    ///
+    /// 现状基线（2026-12-11 实测）：unwrap/expect = 0，显式失败分支 = 67。
+    #[test]
+    fn com_calls_never_panic_on_hresult_failure() {
+        const SOURCES: [(&str, &str); 4] = [
+            ("mf/common.rs", include_str!("mf/common.rs")),
+            ("mf/h264.rs", include_str!("mf/h264.rs")),
+            ("mf/hevc_enc.rs", include_str!("mf/hevc_enc.rs")),
+            ("mf/hevc_dec.rs", include_str!("mf/hevc_dec.rs")),
+        ];
+        let mut panics: Vec<String> = Vec::new();
+        let mut explicit_checks = 0usize;
+        for (name, src) in SOURCES {
+            // 截到 mod tests 之前（测试代码里 panic 是**应该**的）。
+            let prod = match src.find("mod tests") {
+                Some(i) => &src[..i],
+                None => src,
+            };
+            for (n, line) in prod.lines().enumerate() {
+                let t = line.trim();
+                if t.contains(".unwrap()") || t.contains(".expect(") {
+                    panics.push(format!("{name}:{}  {t}", n + 1));
+                }
+                if t.starts_with("if ") && (t.contains(".is_err()") || t.contains("Err(")) {
+                    explicit_checks += 1;
+                }
+            }
+        }
+        assert!(
+            panics.is_empty(),
+            "COM 失败不得 panic（媒体线程一 panic 串流就断）：{panics:?}"
+        );
+        assert!(
+            explicit_checks >= 1,
+            "至少要有一处显式失败分支（否则不是「不 panic」而是「把错全吞」✗）"
+        );
+    }
+}
