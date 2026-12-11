@@ -17,6 +17,7 @@
 #   SKIP_TESTS=1 scripts/release.sh     # 跳过测试门禁（不建议）
 #   RELEASE_BUILD_ONLY=1 scripts/release.sh  # 只重建本地制品（不打 tag、不推送）
 #   NOTES_FILE=path.md scripts/release.sh  # 自定义发布说明
+#   scripts/release.sh status            # **只读**体检：查「有没有未随版提交」✓
 #
 # 环境：Git Bash（Windows）；GTK4_BIN 指向 gvsbuild bin 目录（默认自动探测）。
 
@@ -24,6 +25,52 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+
+# ---- status 子命令（2026-12-11 增设 ✓）-----------------------------------------
+# 治什么 ✓：本会话已**四次**出现「修复进了代码、却没进下一个版本」✗
+#（v0.16.2 后 19 提交 ✗ / v0.16.3 后 14 ✗ / v0.16.4 前 14 ✗ / v0.16.6 前 5 ✗）✓
+# —— 每次都靠**人工**收口才发现 ✗ → 这里把它变成一条只读命令 ✓
+# 在每个 goal round 收口时跑一次 ✓：有未随版提交就该发版 ✓ 而不是直接宣布「完成了」✗。
+#
+# 只读 ✓：不建产物 ✓ 不打 tag ✓ 不推送 ✓ 不碰远端 ✓。
+if [[ ${1:-} == "status" ]]; then
+  # MSYS2 bash 的 PATH 常缺 git（2026-12-11 实测：describe 静默失败 → 误报「无 tag」✓）✓
+  # → 只在 status 分支内补 PATH ✓（不动主流程的环境 ✓）✓。
+  if ! command -v git >/dev/null 2>&1; then
+    for g in "/c/Program Files/Git/cmd" "/d/SoftWare/Git/cmd" "/c/Program Files (x86)/Git/cmd"; do
+      [[ -x "$g/git.exe" ]] && export PATH="$g:$PATH" && break
+    done
+  fi
+  command -v git >/dev/null 2>&1 || die "找不到 git（status 需要读 tag 与提交历史 ✓）"
+  # safe.directory=* ✓：MSYS2 的 git 会把本仓判成「 dubious ownership」而拒绝读 ✓
+  # （主流程靠 GIT_CONFIG_* 环境变量解决 ✓ 这里用 -c 自包含 ✓ 不依赖调用方环境 ✓）✓。
+  ver=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -1)
+  latest_tag=$(git -c safe.directory=* describe --tags --abbrev=0 2>/dev/null || echo "（无 tag）")
+  echo "当前版本     : $ver"
+  echo "最新 tag     : $latest_tag"
+  if [[ $latest_tag == "（无 tag）" ]]; then
+    echo "未随版提交   : 无 tag 可比（首次发布前 ✓）"
+    exit 0
+  fi
+  n=$(git -c safe.directory=* rev-list --count "$latest_tag"..HEAD 2>/dev/null || echo 0)
+  echo "未随版提交数 : $n"
+  if [[ $n -eq 0 ]]; then
+    echo "结论         : ✅ 干净——没有未随版提交 ✓"
+    exit 0
+  fi
+  echo "--- 明细 ---"
+  git -c safe.directory=* log --oneline "$latest_tag"..HEAD | sed 's/^/  /'
+  # 只数「改了产品行为」的提交 ✓（docs/release 纯记录类不算 ✓ —— 它们不改变用户所得 ✗）✓
+  productive=$(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD | grep -cE "^(fix|feat|refactor|perf)\(|^(fix|feat|refactor|perf)[:(]" || true)
+  echo "--- 判定 ---"
+  if [[ $productive -gt 0 ]]; then
+    echo "结论         : ⚠️  有 $productive 个**改变产品行为**的提交未随版（fix/feat/refactor/perf ✓）"
+    echo "               该发版了 ✓ —— 用户手上仍是旧版 ✗（发布链：scripts/release.sh ✓）"
+    exit 1
+  fi
+  echo "结论         : ✅ 可收口——未随版的都是记录类提交 ✓（docs/release ✓ 不改变用户所得 ✓）"
+  exit 0
+fi
 
 # 日志/警告/致命错误输出（必须先定义：远端探测等前置逻辑即会调用）。
 log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
