@@ -163,9 +163,14 @@ fn acceptance_checklist_matches_source() {
         "一次装两个（显示器 + 鼠标）",
     ];
     for b in buttons {
+        // **以按钮元组形式存在** ✓（2026-12-13 修 ✗ 漏报实测 ✓）✓：
+        // 首版只查 `ui.contains(b)` ✗ → 源码**注释里**也含同样串 ✓
+        // → 文案漂了守卫**照绿** ✗（本轮机械换常量抓到 ✓）✓。
+        // 升级为 `("文案", "` 形态 ✓ 只认**真按钮** ✓ 注释提及不算 ✓ ✓。
+        let as_button = ["(\"", b, "\", \""].concat();
         assert!(
-            ui.contains(b),
-            "源码无按钮文案 {b} ✓ —— 清单与源码已漂移 ✗ 改哪边都要同步 ✓"
+            ui.contains(&as_button),
+            "源码无**按钮** {b} ✓（只查纯文本不够 ✗ 注释提及会误判 ✓ 要 (\"文案\", op) 形态 ✓）"
         );
         assert!(
             checklist.contains(b),
