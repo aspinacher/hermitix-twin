@@ -26,6 +26,17 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+
+# 日志/警告/致命错误输出（必须先定义：远端探测等前置逻辑即会调用）。
+log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m[release]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[31m[release]\033[0m %s\n' "$*" >&2; exit 1; }
+
+OWNER=aspinacher
+REPO=hermitix-twin
+BRANCH=main
+STAGE_LOCAL_EXIT=42
+
 # ---- status 子命令（2026-12-11 增设 ✓）-----------------------------------------
 # 治什么 ✓：本会话已**四次**出现「修复进了代码、却没进下一个版本」✗
 #（v0.16.2 后 19 提交 ✗ / v0.16.3 后 14 ✗ / v0.16.4 前 14 ✗ / v0.16.6 前 5 ✗）✓
@@ -75,9 +86,19 @@ if [[ ${1:-} == "status" ]]; then
   # `[(]` / `[)]` 字符类 ✓（已完成 7 条样本矩阵验证 ✓ 全对 ✓）✓。
   # 非产品 scope ✓：docs / release / ci / test / chore / build / deps ✓
   #（发布与记录工具 ✓ 不改变用户设备上跑的行为 ✓）✓。
-  productive=$(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD \
-    | grep -E "^(fix|feat|refactor|perf)[(]" \
-    | grep -cvE "^(fix|feat|refactor|perf)[(](docs|release|ci|test|chore|build|deps)[)]" || true)
+  # 判定口径单一真源 ✓（2026-12-12 抽出 ✓）：scripts/lib/commit_class.sh ✓
+  # 那文件**自带 8 例自测** ✓ → 口径回归被它自己抓住 ✓ 不等漏发 ✓
+  # **先自测、后 source** ✓（2026-12-12 订正 ✓）：source 一个**语法坏掉**的文件会
+  # 直接让脚本以 2 退出 ✓（fail-closed ✓ 但信息是 bash 的语法错 ✓ 不说「怎么修」✗）→
+  # 先跑 selftest ✓ 它非 0 就走 die 给**明确修法** ✓ 再 source ✓ ✓。
+  bash "$ROOT/scripts/lib/commit_class.sh" --selftest >/dev/null 2>&1 ||
+    die "提交分类自测失败 ✓ —— 判定口径回归了 ✓ 先修 scripts/lib/commit_class.sh ✓（宁可报错也不漏判 ✓）"
+  # shellcheck source=/dev/null
+  source "$ROOT/scripts/lib/commit_class.sh"
+  productive=0
+  while IFS= read -r subj; do
+    if commit_is_product "$subj"; then productive=$((productive + 1)); fi
+  done < <(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD)
   echo "--- 判定 ---"
   if [[ $productive -gt 0 ]]; then
     echo "结论         : ⚠️  有 $productive 个**改变产品行为**的提交未随版（产品 scope 的 fix/feat/refactor/perf ✓）"
@@ -87,16 +108,6 @@ if [[ ${1:-} == "status" ]]; then
   echo "结论         : ✅ 可收口——未随版的都是记录类提交 ✓（docs/release ✓ 不改变用户所得 ✓）"
   exit 0
 fi
-
-# 日志/警告/致命错误输出（必须先定义：远端探测等前置逻辑即会调用）。
-log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
-warn() { printf '\033[33m[release]\033[0m %s\n' "$*" >&2; }
-die()  { printf '\033[31m[release]\033[0m %s\n' "$*" >&2; exit 1; }
-
-OWNER=aspinacher
-REPO=hermitix-twin
-BRANCH=main
-STAGE_LOCAL_EXIT=42
 
 # 远端判定：RELEASE_REMOTE 优先，否则按 origin → gitee → aspinacher 取第一个存在的。
 # RELEASE_BUILD_ONLY=1：**只重建本地制品** ✓（不要求远端 ✓ / 不打 tag ✓ / 不推送 ✓）——
