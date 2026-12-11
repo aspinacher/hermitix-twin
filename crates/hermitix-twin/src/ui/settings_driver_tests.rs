@@ -209,3 +209,40 @@ fn each_driver_pane_mounted_exactly_once() {
         );
     }
 }
+
+/// **载荷契约**守护（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：R-131 把探针挪到子线程 ✓ 载荷从 2 元组变 4 元组 ✓ —— 这种
+/// 「**结构变更但没人测功能**」最容易悄悄坏 ✗（比如回传顺序搞反 ✓ 静态守卫全过 ✓
+/// 但 UI 显示的是 verdict 文本、状态行显示的是操作结果 ✗ ✓）✓。
+///
+/// 口径 ✓：把**真觉得会搞反的三处**逐个体格检查 ✓：
+/// ① 元组第 3 位是 pane_status ✓ ② 第 4 位是 verdict_text ✓ ③ 主线程取用顺序一致 ✓。
+#[test]
+fn op_result_channel_carries_probe_texts() {
+    let ui = include_str!("settings_driver.rs");
+    // ① 发送端：第 3 位必须是 pane_status ✓（先算的那个 ✓）✓。
+    assert!(
+        ui.contains("tx.send_blocking((outcome.0, outcome.1, pane_status, verdict_text))"),
+        "发送端顺序必须是 (结果, ok, pane_status, verdict_text) ✓ —— 顺序错了 UI 就显示反 ✗"
+    );
+    // ② 接收端：解构顺序必须与发送端一致 ✓。
+    assert!(
+        ui.contains("if let Ok((text, ok, pane_status, verdict_text)) = rx.recv().await"),
+        "接收端解构必须与发送端同序 ✓ —— 否则第 3/4 位对调 ✗（UI 上状态行显示总判定 ✓ ✓）"
+    );
+    // ③ 用途必须对 ✓：pane_status 进 status_in ✓ verdict_text 进 verdict_in ✓
+    //（写反了就是「分栏状态显示总判定、总判定显示分栏状态」✗ 用户完全没法读 ✗ ✓）✓。
+    let seg = &ui[ui.find("rx.recv().await").unwrap()..];
+    let status_pos = seg.find("status_in.set_text(&pane_status)");
+    let verdict_pos = seg.find("verdict_in.set_text(&verdict_text)");
+    assert!(
+        status_pos.is_some() && verdict_pos.is_some(),
+        "两个文本都必须各就其位 ✓（pane→status_in ✓ verdict→verdict_in ✓）✓"
+    );
+    // ④ 都不允许空跑 ✓：空串时不要覆盖已有文本 ✓（子线程探测失败时 ✗ ✓）。
+    assert!(
+        ui.contains("!pane_status.is_empty()") && ui.contains("!verdict_text.is_empty()"),
+        "两个文本都要判非空再 set ✓ —— 空串覆盖会把好状态擦成空白 ✗"
+    );
+}
