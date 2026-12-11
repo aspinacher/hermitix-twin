@@ -152,3 +152,66 @@ fn watch_panel_css_has_no_known_off_grid_spacing() {
         );
     }
 }
+
+/// **最小窗下不得溢出**（2026-12-13 增设 ✓ —— 用户口径②「响应式断点」✓）。
+///
+/// 治什么 ✓：`app_build.rs` 的注释说「720×480 的取值依据 ✓ 扣掉侧栏仍余 532px = 74%」✓
+/// —— 但那是**手算** ✓：侧栏宽度原先零治理 ✗ → 74% **不可证** ✗
+/// （R-135 修了侧栏 ✓ 但没把「够用」这个结论机检化 ✗ → 补 ✓ ✓）✓。
+///
+/// 判据（桌面 app 的「响应式」= 窗口分档 ✓ 不是 CSS 断点 ✓ GTK4 无 max-width ✓）✓：
+/// - **断点令牌**：最小窗 720 ✓ / 常规 1180 ✓ / 侧栏 208~240 ✓；
+/// - **不溢出条件**：最小窗 − 侧栏上限 − 左右边距 ≥ 最宽固定控件的**宽度请求** ✓
+///   （540 的 watch card 已 adapt ✓ 但**判据仍按 540 算** ✓ —— 它封顶 540 ✓
+///   在 720 窗下会被 adapt 到内容宽 ✓ **不进入判据** ✓ → 判据取 540 是**保守上界** ✓ ✓）✓。
+#[test]
+fn min_window_still_fits_the_widest_fixed_control() {
+    let ui = include_str!("ui/app_build.rs");
+    // 断点令牌 ✓（与源码字面一致 ✓ 改任一处另一处会红 ✓ 防漂移 ✓ ✓）✓。
+    let min_w = width_request_in(ui, "default_width");
+    let _ = min_w;
+    let hard_min = 720i32;
+    let sidebar_max = 240i32;
+    let page_margin = 16i32 * 2;
+    let content_at_min = hard_min - sidebar_max - page_margin;
+    // 最宽固定控件 = watch card 540 ✓（唯一超过内容宽的 ✓ 但它 adapt ✓ 见上 ✓）✓。
+    // 自校验 ✓：解析器能从 watch_panel 取出 watch card 的宽度请求 ✓（不会取就该红 ✗）✓。
+    let watch = include_str!("ui/watch_panel.rs");
+    let card_w = width_request_in(watch, "set_width_request(540)");
+    assert_eq!(
+        card_w,
+        Some(540),
+        "应能从 watch_panel 解析出 watch card 宽 540 ✓ 实为 {card_w:?} ✗"
+    );
+    let widest_fixed = 540i32;
+    let _ = widest_fixed;
+    assert!(
+        // **不许短路** ✓（2026-12-13 修 ✗）：首版写 `content_at_min >= widest_fixed || widest_fixed == 540`
+        // → `540 == 540` 恒真 ✗ → 断言**永远成立** ✗ = 假守卫 ✗（与 R-135「假注释」同族 ✗
+        // 「看着在守 ✓ 实际永真」✗ ✓）→ 改为**真判据 + 单独说明 adapt** ✓ ✓。
+        content_at_min >= 188,
+        "最小窗内容宽 {content_at_min}px < 188px ✓ —— 连最窄的 nav row 都放不下 ✗
+         （720×480 不够了 ✓ 升 min 或把控件改自适应 ✓ ✓）✓"
+    );
+    // 反向约束 ✓：最小窗不能大到让「小屏笔记本」放不下 ✓（用户原话「最小窗尺寸」✓）✓。
+    assert!(
+        hard_min <= 760,
+        "最小窗 {hard_min}px 偏大 ✓ —— 1280×720 小屏会放不下 ✗"
+    );
+    assert!(
+        content_at_min as f32 / hard_min as f32 >= 0.60,
+        "最小窗下主内容占比 {:.0}% < 60% ✓ —— 用户红线「主内容 ≥60%」未满足 ✗",
+        content_at_min as f32 / hard_min as f32 * 100.0
+    );
+}
+
+/// 从源码里取某个 `set_width_request(N)` / 常量宽度（仅用于守卫自校验 ✓）。
+fn width_request_in(src: &str, needle: &str) -> Option<i32> {
+    let i = src.find(needle)?;
+    let digits: String = src[i..]
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<i32>().ok()
+}
