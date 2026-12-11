@@ -23,3 +23,121 @@ fn partial_mark_requires_the_prefix() {
     assert_eq!(result_mark("包注册成功，但设备没建成", false), "失败");
     assert_eq!(result_mark("全部完成", true), "完成");
 }
+
+/// **两个驱动彻底分开**的源码级守护（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：用户实测提「我要求的两个驱动分开为什么不分开」✓ —— 根因是显示器栏的
+/// **主按钮**是 `install_all`（一次动两个 ✗）✓ → 点一次装两个 ✓ 结果混成一句 ✓
+/// **分不清是谁成的** ✗。本守卫锁死三件事 ✓：
+/// ① 显示器栏**只有**显示器操作 ✓ ② 鼠标栏**只有**鼠标操作 ✓
+/// ③ 混装按钮**不得**出现在任一分栏 ✓（只能底部独立一栏 ✓）✓。
+#[test]
+fn driver_panes_are_fully_separated() {
+    let ui = include_str!("settings_driver.rs");
+    // ① 显示器栏：按钮表里不得出现混装 op ✓
+    let display_start = ui.find("DriverPane::Display,");
+    let display_end = ui.find("DriverPane::Mouse,");
+    assert!(
+        display_start.is_some() && display_end.is_some(),
+        "应能定位两个分栏的构造处 ✓（解析逻辑坏了吗 ✓）"
+    );
+    let display_block = &ui[display_start.unwrap()..display_end.unwrap()];
+    assert!(
+        !display_block.contains("install_all"),
+        "显示器栏不得含 install_all ✓ —— 混装会让用户分不清哪个驱动成了 ✗（用户实测 ✓）"
+    );
+    assert!(
+        display_block.contains("\"install\""),
+        "显示器栏应有 install ✓（只装显示器 ✓）"
+    );
+    // ② 鼠标栏：只放 vmouse: 前缀 ✓
+    let pane_all = ui.find("一次装两个");
+    assert!(
+        pane_all.is_some(),
+        "应有「一次装两个」的独立栏 ✓（方便向 ✓ 明标 ✓）✓ "
+    );
+    // ---- ③ 混装栏是**第三次** driver_pane 调用 ✓（前两次是显示器/鼠标 ✓ 不得混入 ✓）----
+    // 数「调用次数」比数中文锚点可靠 ✓（文案会改 ✓ 调用结构不会 ✓）✓。
+    let calls: Vec<usize> = {
+        let mut v = Vec::new();
+        let mut from = 0usize;
+        while let Some(p) = ui[from..].find("= driver_pane(") {
+            v.push(from + p);
+            from += p + "= driver_pane(".len();
+        }
+        v
+    };
+    assert_eq!(
+        calls.len(),
+        3,
+        "应恰好 3 次 driver_pane 调用（显示器/鼠标/混装 ✓）✓ 实为 {n} 次 ✓ —— 增删分栏要同步改本断言 ✓",
+        n = calls.len()
+    );
+    let (a, b, c) = (calls[0], calls[1], calls[2]);
+    // 每次调用的「块」= 从该处到下一次调用（或文件尾 ✓）✓。
+    let block = |s: usize, e: usize| &ui[s..e];
+    assert!(
+        !block(a, b).contains("install_all"),
+        "第 1 栏（显示器）不得含 install_all ✓ —— 混装会让用户分不清哪个驱动成了 ✗（用户实测 ✓）✓"
+    );
+    assert!(
+        block(a, b).contains("\"install\""),
+        "第 1 栏（显示器）应含 install ✓（只装显示器 ✓）✓"
+    );
+    assert!(
+        !block(b, c).contains("install_all"),
+        "第 2 栏（鼠标）不得含 install_all ✓ —— 同理 ✓"
+    );
+    assert!(
+        block(b, c).contains("vmouse:install"),
+        "第 2 栏（鼠标）应含 vmouse:install ✓（只装鼠标 ✓）✓"
+    );
+    assert!(
+        block(c, ui.len()).contains("install_all"),
+        "第 3 栏（混装独立栏）应含 install_all ✓ 并明标「一次装两个」✓"
+    );
+    assert!(
+        block(c, ui.len()).contains("一次装两个"),
+        "第 3 栏必须**明标**「一次装两个」✓ —— 否则用户又会以为它只装一个 ✗ ✓"
+    );
+}
+
+/// **分栏状态行点后真刷新** + **结果三态**的源码级守护（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：用户实测提两条 ✓
+/// ①「安装驱动为什么还是没有提示」✓ —— 根因 ✓：代码把状态标签 clone 出来准备刷新 ✓
+///   然后 `let _status_in = ...` **扔了** ✗ 注释却写着「由真复检统一刷新」✓ **是骗人的** ✗
+///   → 结果行说「完成」✓ 状态行还写着装之前的「未安装」✗ **两行自相矛盾 ✓ 信谁都不知道** ✗。
+/// ②「完全看不出来成功还是失败」✓ —— 根因 ✓：只有 `完成/失败` 二态 ✓
+///   「包注册成功但设备没建成」只能显示「失败」✗ 看不出「其实装了一半」✗。
+#[test]
+fn driver_pane_status_refreshes_after_op() {
+    let ui = include_str!("settings_driver.rs");
+    // ① 不得再有「clone 了就扔」的占位 ✓（那正是旧缺陷的形态 ✗）✓。
+    assert!(
+        !ui.contains("let _status_in"),
+        "不得再出现 `let _status_in = …` ✓ —— 那是 2026-12-12 修掉的缺陷形态 ✗
+         （clone 了状态标签却不用 ✗ 点完不刷新 ✓ 注释还写「由真复检统一刷新」✓ 骗人的 ✗ ✓）"
+    );
+    // ② 点完必须真刷新自己的状态行 ✓（用同一个 probe 形参 ✓）✓。
+    assert!(
+        ui.contains("status_in.set_text(&probe())"),
+        "操作完成后必须 `status_in.set_text(&probe())` ✓ —— 否则结果行与状态行互相矛盾 ✗"
+    );
+    // ③ probe 必须是**形参** ✓（两栏各送各的探针 ✓ 不共用 ✓）✓。
+    assert!(
+        ui.contains("probe: fn() -> String"),
+        "driver_pane 应接受 `probe: fn() -> String` 形参 ✓（vdd/vmouse 各送各的 ✓）✓"
+    );
+    // ④ 三态判定必须是纯函数 ✓ 且「部分完成」不被压成二态 ✓。
+    assert!(
+        ui.contains("pub(crate) fn result_mark"),
+        "应有 result_mark 纯函数 ✓（三态判定 ✓ 可单测 ✓）✓"
+    );
+    // ⑤ 驱动侧必须产出「部分完成：」前缀 ✓（否则三态永远是空话 ✗）✓。
+    let vdd = include_str!("../vdd_control.rs");
+    assert!(
+        vdd.contains("部分完成："),
+        "run_driver_op 必须产出「部分完成：」前缀 ✓ —— 否则 UI 三态判据永远不命中 ✗"
+    );
+}
