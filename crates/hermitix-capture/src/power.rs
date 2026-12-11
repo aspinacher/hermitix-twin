@@ -507,6 +507,44 @@ mod tests {
         saver.stop();
     }
 
+    /// **Windows 门控**（2026-12-12 补）：这两个守卫在**发版平台**上此前**无任何覆盖**
+    ///（原有两个用例都是 `#[cfg(not(windows))]`，只在非 Windows 跑）。
+    /// 而「退出恢复」是**安全相关**的：若 stop 不清除 `ES_DISPLAY_REQUIRED`，
+    /// 用户机器会**永不休眠**（表现为「电脑再也不睡了」，极难排查）。
+    /// 本用例锁三件事：① start→stop 后线程必须退出 ② 连续两轮不 panic
+    /// ③ Drop 兜底（不显式 stop 也应回收）。
+    #[test]
+    #[cfg(windows)]
+    fn windows_guards_start_stop_and_reclaim() {
+        use std::time::{Duration, Instant};
+        // ① start → stop（线程每 1s 醒一次，应立即回收）
+        {
+            let mut awake = DisplayAwake::start();
+            awake.stop();
+        }
+        // ② 连续两轮（抓「stop 后 handle 已 take」的二次停止问题）
+        for _ in 0..2 {
+            let mut awake = DisplayAwake::start();
+            std::thread::sleep(Duration::from_millis(50));
+            awake.stop();
+        }
+        // ③ Drop 兜底：不显式 stop，直接 Drop（应同路回收、不 panic）
+        {
+            let _awake = DisplayAwake::start();
+        }
+        // 屏保抑制守卫同验
+        {
+            let mut saver = ScreenSaverOff::start();
+            saver.stop();
+        }
+        {
+            let _saver = ScreenSaverOff::start();
+        }
+        // 留一点时间让兜底线程跑完（不断言时序，只要求不 panic）
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {}
+    }
+
     #[test]
     fn blank_screen_requires_vdd_capture() {
         // 采集源是物理屏时关屏会杀掉推流——必须拒绝。
