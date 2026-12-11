@@ -559,3 +559,5 @@ mod history;
 pub(crate) use self::history::*; // crate 内路径不变（crate::updater::log_event 等仍可用）
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_split; // 按规则 22 拆出 ✓

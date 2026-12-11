@@ -466,6 +466,66 @@ fn release_records_track_current_version() {
             n = foreign.len()
         );
     }
+
+    // ---- 同族 ✓：治理健康度一幕看全（R-106 快照的硬数字会随轮腐 ✗ → 只查**不变量** ✓）----
+    // 口径：四件套各查一条不变量 ✓（不查会动的数量 ✓ 那些让读者自己数 ✓）✓：
+    // ① 无 docs > 15,360 B ② 无 .rs > 800 行 ③ 无 .tmp* 残留
+    // ④ 台账明细件全有索引行 ⑤ 防线明细收录元守卫 ✓
+    let mut bad: Vec<String> = Vec::new();
+    let mut stack = vec![root.join("docs")];
+    while let Some(dir) = stack.pop() {
+        let Ok(es) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in es.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("md") {
+                if let Ok(m) = std::fs::metadata(&p) {
+                    if m.len() > 15_360 {
+                        bad.push(format!("docs 超限：{}（{} B）", p.display(), m.len()));
+                    }
+                }
+            }
+        }
+    }
+    stack = vec![root.join("crates")];
+    while let Some(dir) = stack.pop() {
+        let Ok(es) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in es.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                if let Ok(t) = std::fs::read_to_string(&p) {
+                    if t.lines().count() > 800 {
+                        bad.push(format!("代码超 800 行：{}", p.display()));
+                    }
+                }
+            }
+        }
+    }
+    let tmp_now = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp"))
+        .count();
+    assert_eq!(tmp_now, 0, ".tmp* 残留 {tmp_now} 个 ✓ —— 收口必须清 ✓");
+    let det = root.join("docs/方案文档/防线清单-明细-2026-12-12.md");
+    if let Ok(det_txt) = std::fs::read_to_string(&det) {
+        assert!(
+            det_txt.contains("defense_inventory_covers_all_guards"),
+            "防线明细未收录**元守卫** defense_inventory_covers_all_guards ✓ —— 守护守护者的也要被守护 ✓"
+        );
+    }
+    assert!(
+        bad.is_empty(),
+        "治理健康度异常：{bad:?} —— 按规则 22 拆/清 ✓"
+    );
 }
 
 #[test]

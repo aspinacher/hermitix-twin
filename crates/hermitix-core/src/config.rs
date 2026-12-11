@@ -686,3 +686,5 @@ impl Config {
 // 测试按规则 22（单代码文件 ≤800 行）拆到同目录子模块；`use super::*` 保持可见性不变。
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod config_tests_split; // 按规则 22 拆出 ✓
