@@ -111,9 +111,9 @@ mod tests {
     /// 故设**显式白名单** ✓：短、可审、每条附理由 ✓；将来若加真正的 `pin` /`host_pin`
     /// 字段 ✓ 不在白名单 → **照红** ✓（守护不失效 ✓ ✓）。
     const SECRET_ALLOW: [&str; 1] = ["pin_refresh_secs"];
+
+    /// 守护：Config 序列化结果不得含秘密类键（口令绝不落配置）。
     #[test]
-    /// 守护：Config 序列化结果不得含秘密类键（口令绝不落配置）。
-    /// 守护：Config 序列化结果不得含秘密类键（口令绝不落配置）。
     fn config_json_never_carries_secret_keys() {
         let cfg = Config::default();
         let json = serde_json::to_string(&cfg).expect("Config 必须可序列化");

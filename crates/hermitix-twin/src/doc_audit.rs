@@ -172,6 +172,9 @@ pub fn guard_shaped_tests(src: &str) -> Vec<String> {
         let Some(name) = rest.split(|c: char| c == '(' || c.is_whitespace()).next() else {
             continue;
         };
+        // 形状词表 ✓ —— 但**名字不含这些词的守护会漏** ✓（实测漏过 4 个 ✗）✓。
+        // 故配一份**显式补登** ✓：新守护若名字不惹眼 ✓ 在这里加一行即可 ✓
+        //（单一真源 ✓ —— 明细件由机检守着 ✓ 加名字比改正则可靠 ✓）✓。
         const SHAPE: [&str; 14] = [
             "guard",
             "never",
@@ -188,7 +191,13 @@ pub fn guard_shaped_tests(src: &str) -> Vec<String> {
             "sweep",
             "helpers",
         ];
-        if SHAPE.iter().any(|s| name.contains(s)) {
+        const EXTRA: [&str; 4] = [
+            "release_manifest_matches_cargo_version",
+            "real_protocol_ledger_is_in_sync_with_spec",
+            "secret_word_list_actually_matches_secret_like_keys",
+            "twin_production_code_has_no_bare_lock_unwrap",
+        ];
+        if SHAPE.iter().any(|s| name.contains(s)) || EXTRA.contains(&name) {
             out.push(name.to_string());
         }
     }
