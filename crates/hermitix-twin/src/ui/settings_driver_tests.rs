@@ -141,3 +141,38 @@ fn driver_pane_status_refreshes_after_op() {
         "run_driver_op 必须产出「部分完成：」前缀 ✓ —— 否则 UI 三态判据永远不命中 ✗"
     );
 }
+
+/// **真机验收清单 ↔ 源码**一致性守护（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：清单写给用户**照着点** ✓ 里面写死了按钮文案与标题 ✓ → 源码一改 ✓ 清单就腐 ✗
+/// → **用户按旧文案找按钮 ✓ 找不到** ✗ 或误判「修复没生效」✗（本轮就写错过一次 ✗
+/// 把标题写成「虚拟显示器驱动（ZakoVDD）」✓ 实际是「驱动 1 / 2：…（锁屏捕获）」✓ → 当场核出 ✗ ✓）✓。
+///
+/// 口径 ✓：把清单点名的 3 个按钮文案做**双向**核对 ✓（清单⇒源码 ✓ + 源码⇒清单 ✓）✓。
+#[test]
+fn acceptance_checklist_matches_source() {
+    let ui = include_str!("settings_driver.rs");
+    let checklist = include_str!("../../../../docs/交付成果/v0.16.11-真机验收操作清单.md");
+    let buttons = [
+        "安装显示器驱动",
+        "安装虚拟鼠标驱动",
+        "一次装两个（显示器 + 鼠标）",
+    ];
+    for b in buttons {
+        assert!(
+            ui.contains(b),
+            "源码无按钮文案 {b} ✓ —— 清单与源码已漂移 ✗ 改哪边都要同步 ✓"
+        );
+        assert!(
+            checklist.contains(b),
+            "清单未引用按钮文案 {b} ✓ —— 用户照单点会找不到 ✗"
+        );
+    }
+    for t in ["驱动 1 / 2", "驱动 2 / 2"] {
+        assert!(ui.contains(t), "源码缺标题 {t}");
+        assert!(
+            checklist.contains(t),
+            "清单缺标题 {t} ✓ —— 用户对不上是哪一栏 ✗"
+        );
+    }
+}
