@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.8",
-  "min_supported": "0.16.7",
-  "published_at": "2026-12-11T14:35:34+08:00",
+  "latest": "0.16.9",
+  "min_supported": "0.16.8",
+  "published_at": "2026-12-11T15:41:46+08:00",
   "channel": "stable",
-  "notes": "# v0.16.8 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**可靠性修复版**（零新功能、零配置变更）：修掉一个会让「一次 panic 演变成\n> 级联失败」的锁用法不一致 ✓ + 顺带修掉发布体检工具自身两个判定缺陷 ✓。\n\n## 一、锁 poison 容错统一（一个 panic 不再级联 ✗）\n\nRust 的 `Mutex` 在线程持锁 panic 后会进入 **poisoned** 状态 —— 此后**每次**\n`.lock().unwrap()` 都会 panic ✓ → **级联失败**（串流应用里可能直接搞死进程 ✗）✓。\n\n- 全仓 **69 处**取锁里，**47 处**已用容错范式 ✓ 但**仍有 22 处**裸 unwrap ✗\n  —— 同一份代码两种做法 ✓ 属「一处有一处没有」✓；\n- 修为全部统一：`.lock().unwrap_or_else(|e| e.into_inner())` ✓（7 个文件 ✓）✓；\n- 并发锁序面已**全面核清** ✓：45 处「两锁相近」告警逐处读过 ✓ 全部是**连续取锁立即释放** ✓\n  **无「持锁再取锁」的死锁模式** ✓（其中 `game_mode.rs` 的键盘钩子还主动容 poison ✓）✓。\n\n## 二、发布体检工具自身两缺陷（`scripts/release.sh status`）\n\n① **scope 白名单漏项** ✓：旧实现按「产品 scope 白名单」判定 ✓ —— `fix(concurrency)`\n不在名单 ✗ → **真实修复被判「可收口」**✗ 差点漏发 ✗ → 修为**反转口径** ✓\n（默认算行为类 ✓ 只有 docs/release/ci/test/chore/build/deps 才排除 ✓ 漏新 scope 只多报不漏报 ✓）✓。\n\n② **正则写法不稳定** ✓：MSYS grep 对 `[:(]` 括号表达式行为不确定 ✓（同形模式两种命运 ✓）✓\n→ 这种不确定性**不能进发布门禁** ✗ → 一律改用 `[(]` / `[)]` 字符类 ✓（7 条样本矩阵验证 ✓）✓。\n\n> 意义 ✓：本版的锁修复**正是被这个工具漏判的那一个** ✓ —— 修工具与修产品**同源** ✓。\n\n## 三、防线（本版新增/加固机检 ✓）\n\n- 锁 poison 三条 ✓：纯函数给行号 ✓ / 全合规返空 ✓ / **真实文件集成**（runtime 等三文件 ✓）✓；\n- status 判定反转口径 + 确定性正则 ✓（fail-safe 方向 ✓）✓；\n- 既有 16 条守护全部保持 ✓（配置/身份/信任原子写 ✓ / 口令不落配置 ✓ / zip 路径穿越 ✓ /\n  COM 不 panic ✓ / HTTP 双超时 ✓ / FFI 0 panic ✓ / 版本链按文档族取段 ✓ 等 ✓）✓。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "# v0.16.9 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**收包解析加固版**（零新功能、零行为变化）：把串流主路径上 27 处\n> 「攻击者可控输入上的 panic 点」改成**失败安全**。\n\n## 一、问题：解析靠「守卫刚好对齐」而不是「错了也炸不起来」\n\n`hermitix-transport` 的收包解析（视频分片 / 音频分片 / 输入 / 指令 / 显示）原先写\n`pkt[5..9].try_into().unwrap()` 共 **27 处**：\n\n- 当前**有长度守卫兜底**，所以不会炸；\n- 但守卫与字段一旦不同步（加字段忘同步长度检查）→ **恶意包一触即 panic**，\n  串流线程崩、画面卡死，而**当时的代码看着是\"安全\"的**（更危险）。\n\n## 二、修法\n\n新增三个 `Option` 读数助手 `be_u16 / be_u32 / be_u64` —— **位数不够即 None**：\n\n| 位置 | 处理 |\n|---|---|\n| secure 解析路径（返回 Option） | 直接 `?` 传播 |\n| `lib.rs` 的 `recv_*`（返回 Result） | `.ok_or_else(HermitixError::Protocol)`，**不吞错**，明确报「位数不足」 |\n\n> 效果：**守卫漂移也炸不起来** —— fail-safe，与 R-76 的载荷长度守卫同一思路。\n\n## 三、验证\n\n- 正例：位数足够时读数正确（be_u64 8 字节 → Some(7)）；\n- 反例（fail-safe 实测）：对 **0..8 / 0..4 / 0..2** 全长度遍历，必须**全部返回 None**\n  且**一个都没 panic** —— 是**测出来的**，不是「应该不会」；\n- 另断言「位数过多也不算对」（be_u16 收 3 字节 → None，宁少勿错）。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.8-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.8/hermitix-twin-v0.16.8-win64-portable.zip",
-      "sha256": "37753a8ee0d5af3d2788343c4b9d5276b8484d917da381cd8ad7f5605c905be7",
-      "size_bytes": 27271533
+      "name": "hermitix-twin-v0.16.9-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.9/hermitix-twin-v0.16.9-win64-portable.zip",
+      "sha256": "9eb1ad95080a3b77960b3970b6d3348678581588cd5013764e9cf4bb5003b25f",
+      "size_bytes": 27272179
     }
   ]
 }
