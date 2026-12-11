@@ -61,7 +61,23 @@ if [[ ${1:-} == "status" ]]; then
   echo "--- 明细 ---"
   git -c safe.directory=* log --oneline "$latest_tag"..HEAD | sed 's/^/  /'
   # **按 scope 分档**（2026-12-11 refinement）：feat(release) 是发布工具改进，不改变用户所得 → 不能判「该发版」
-  productive=$(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD | grep -cE "^(fix|feat|refactor|perf)\((updater|ui|driver|vdd|vmouse|core|transport|media|display|session|bindings|security|protocol|audio|video|input)\)[:(]" || true)
+  # **口径反转 ✓（2026-12-12 修 ✓）**：旧实现是「产品 scope 白名单」✓ —— 漏掉一个 scope
+  # 就把**真实修复**静默判成「可收口」✗（本轮就犯了 ✓：fix(concurrency) 不在白名单 ✓ →
+  # 差点漏发 ✗）✓。改为**默认算行为类 ✓ 只有显式非产品 scope 才排除** ✓ —— 漏一个新 scope
+  # 也只会**多报**（安全方向 ✓）不会漏报 ✗ ✓。
+    # **口径反转 ✓（2026-12-12 修 ✓）**：旧实现是「产品 scope 白名单」✓ —— 漏掉一个 scope
+  # 就把**真实修复**静默判成「可收口」✗（本轮就犯了 ✓：fix(concurrency) 不在白名单 ✓ →
+  # 差点漏发 ✗）✓。改为**默认算行为类 ✓ 只有显式非产品 scope 才排除** ✓ —— 漏一个新 scope
+  # 也只会**多报**（安全方向 ✓）不会漏报 ✗ ✓。
+  #
+  # **正则写法 ✓（2026-12-12 修 ✓）**：MSYS grep 对 `[:(]` 这类括号表达式**行为不稳定** ✓
+  # （同形模式有的匹配有的不匹配 ✓ —— 这种不确定性绝不能进发布门禁 ✗）→ 一律改用
+  # `[(]` / `[)]` 字符类 ✓（已完成 7 条样本矩阵验证 ✓ 全对 ✓）✓。
+  # 非产品 scope ✓：docs / release / ci / test / chore / build / deps ✓
+  #（发布与记录工具 ✓ 不改变用户设备上跑的行为 ✓）✓。
+  productive=$(git -c safe.directory=* log --format="%s" "$latest_tag"..HEAD \
+    | grep -E "^(fix|feat|refactor|perf)[(]" \
+    | grep -cvE "^(fix|feat|refactor|perf)[(](docs|release|ci|test|chore|build|deps)[)]" || true)
   echo "--- 判定 ---"
   if [[ $productive -gt 0 ]]; then
     echo "结论         : ⚠️  有 $productive 个**改变产品行为**的提交未随版（产品 scope 的 fix/feat/refactor/perf ✓）"
