@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.5",
-  "min_supported": "0.16.4",
-  "published_at": "2026-12-11T10:00:09+08:00",
+  "latest": "0.16.6",
+  "min_supported": "0.16.5",
+  "published_at": "2026-12-11T10:43:55+08:00",
   "channel": "stable",
-  "notes": "# v0.16.5 发布说明\n\n> 编写日期：2026-12-11\n>\n> 本版为**定向修复版**（零新功能、零配置变更）：修一处**会导致协议错位**的\n> 序列化缺陷 ✓，并新增一条「修完即发」机检 ✓。\n\n## 一、高危缺陷：包头长度静默截断\n\n所有加密流的包头都是 `len(2)`（u16）。载荷超过 65,535 字节时，`as u16`\n***静默截断***：\n\n- 包头写进去的是一个**错长度**，后面却挂着**更长的密文**；\n- 对端按错长度解包 → **协议错位** → **后续包全部解析失败**（不是丢一个包，\n  是整条会话失效）。\n\n**本版的修法**：长度口径收为一处 `secure::len_as_u16(len, what)` ✓：\n\n- 超限 → 明确报错，**并点名是哪个载荷**（指令 / 显示模式 / rekey）；\n- 65,535 本身合法，不误报；\n- 接入此前**遗漏的三处**序列化点 ✓（`command` 主机指令 / `display` 显示模式 /\n  `rekey` ✓）；本仓另有三处早有同类守卫 ✓（输入事件 / 分片数 / 加密音频分片数 ✓）。\n\n**触发条件** ✓（如实说明 ✓）：目前正常交互不会触发（控制类载荷都远小于 64 KiB ✓）\n—— 这属于**潜在**缺陷 ✓：一旦未来某类载荷变大（例如超长设备名/配置快照 ✓）\n就会静默错位 ✗ → 现在提前堵住 ✓。\n\n## 二、新增机检「修完即发」\n\n把 `manifest.latest` / `Cargo.toml` 版本 / `dist/release-notes-v<ver>.md`\n**三处绑死** ✓：\n\n- 升了版却没重新生成 manifest → **测试变红** ✓；\n- `min_supported` 等于 `latest`（追平 = 把上一版用户全部挡死）→ **测试变红** ✓；\n- 升版却没写发布说明 → **测试变红** ✓。\n\n三处反例均已**实测变红**（不是「应该能报」✓）✓。\n\n## 三、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "# v0.16.6 发布说明\n\n> 编写日期：2026-12-11\n>\n> 本版为**安全修复版**（零新功能、零配置变更）：堵住更新链路的一处\n> **路径穿越** ✓ —— 发布机或下载源一旦被动手脚，可把文件写到目标目录之外 ✗。\n\n## 一、缺陷：解压更新包时可写穿目标目录\n\n`zip` crate **2.6.1** 的 `ZipArchive::extract()` 存在**已知路径穿越**：\n\n- GHSA-2QF6-H4Q7-HXF8 ✓：条目名带盘符前缀（`C:` / `\\\\?\\`）会逃出目标目录，\n  Windows 上尤甚，可写到任意绝对路径；\n- CVE-2026-115908 ✓：词法符号链接校验绕过 → 任意文件写。\n\n**为什么这一层是最后防线** ✓：更新包下载后**有 SHA-256 校验** ✓，所以攻击者\n需要先替换发布产物 ✓ —— 但「校验通过」只证明**内容来自发布方**，**不证明条目名\n无害** ✓。发布机或 Gitee 附件一旦被动手脚 ✗，解压这一层就是唯一拦得住的地方 ✓。\n\n## 二、修法（按上游推荐范式 ✓）\n\n`extract_zip` 改为**逐条目解包**，四道口径：\n\n1. 取 `enclosed_name()` —— 已剔除 `..` / 盘符 / 绝对路径；取不到即判不可信、跳过；\n2. 拼出落盘路径后**再判一次**是否仍在目标目录内（双保险）；\n3. **符号链接一律跳过**（本发布包不需要链接，有链接即视为异常）；\n4. **只要有条目被跳过就整包返回错误** —— 不放行「解了一半」的更新：\n   要么干净全解，要么明确失败，不留中间态。\n\n## 三、验证\n\n- 正例：真实发布包冒烟用例**保持通过**（含 Windows 反斜杠条目 —— 新写法吃得下\n  正常包，没有为了安全把正常发布包挡在门外）；\n- 反例：三类恶意条目逐一测过 —— 绝对路径 / `..` 逃逸 / 符号链接，均被**整包拒绝**，\n  且**目标目录外不得留下任何文件**。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.5-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.5/hermitix-twin-v0.16.5-win64-portable.zip",
-      "sha256": "ba645b15f818b2f06f438f6d6c3e632f635961f1277d53524af9476fb7216900",
-      "size_bytes": 27273867
+      "name": "hermitix-twin-v0.16.6-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.6/hermitix-twin-v0.16.6-win64-portable.zip",
+      "sha256": "5816200de69d8ac4a40299a10e72b9db7468a71aa524b51d107006ce906919e0",
+      "size_bytes": 27271688
     }
   ]
 }
