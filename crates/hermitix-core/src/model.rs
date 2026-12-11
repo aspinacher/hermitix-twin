@@ -438,7 +438,12 @@ impl DisplayMode {
             DisplayMode::SecondOnly => {
                 format!("「仅第二屏幕」需要至少 2 台显示器，当前仅 {active_displays} 台")
             }
-            DisplayMode::Extend | DisplayMode::PrimaryOnly => unreachable!("单屏可用模式"),
+            // 0 台活动显示器时同样会走到这里（headless / 枚举失败 / 虚拟屏未就绪 ✓）
+            // —— 原先写 unreachable!() 会**直接 panic** ✗（本判定 UI 下拉与主机侧
+            // 共用 ✓ → 一 panic 就是整进程崩 ✗）→ 改为如实给理由 ✓。
+            DisplayMode::Extend | DisplayMode::PrimaryOnly => {
+                format!("未检测到活动显示器（当前 {active_displays} 台）——请检查主机显示输出或虚拟显示器是否就绪")
+            }
         })
     }
 }

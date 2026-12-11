@@ -426,6 +426,24 @@ mod tests {
         assert_eq!(DisplayMode::Duplicate.unavailable_reason(2), None);
     }
 
+    /// 反例（2026-12-11 缺陷修复 ✓）：**0 台活动显示器时四种模式都必须给理由 ✓**
+    /// —— 旧实现对「扩展 / 仅电脑屏幕」写 unreachable!() ✗ → 真实走到即**整进程 panic** ✗
+    /// （枚举失败 / headless / 虚拟屏未就绪时 count 就是 0 ✓ → apply_display_mode 直接崩 ✗）✓。
+    #[test]
+    fn zero_displays_never_panics_and_explains_why() {
+        for mode in DisplayMode::ALL {
+            let reason = mode.unavailable_reason(0);
+            assert!(
+                reason.is_some(),
+                "0 台显示器时 {mode:?} 也必须被拒绝 ✓（返回 None 会继续走拓扑请求 → 可能黑屏 ✗）"
+            );
+            assert!(
+                reason.as_deref().is_some_and(|r| r.contains("显示器")),
+                "理由必须点明是显示器数量问题 ✓：{reason:?}"
+            );
+        }
+    }
+
     #[test]
     fn safe_fallback_is_extend() {
         // 安全回退态恒为扩展：单屏无害、多屏恢复拼接桌面。
