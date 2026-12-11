@@ -2,6 +2,33 @@
 
 use super::*;
 
+/// **更新链路 HTTP 必须显式配超时**的源码级守护（2026-12-11 增设）。
+///
+/// 为什么值得守：ureq 的 timeout_read **默认为「永不超时」** —— 网络半死时
+/// http_agent() 会把更新检查**挂死**（用户看到的就是设置页转圈到天荒地老）。
+/// 2026-12-11 实测现状：timeout_connect(10s) + timeout_read(30s) 已配
+///（updater.rs:253-254，且注释写明了这个默认值陷阱）→ 本守护防回归。
+///
+/// 口径：扫 updater.rs 的 http_agent 函数体 —— 两个 timeout 必须都在
+///（只配一个 = 连接快但读卡死，或反之，都不够）。
+#[test]
+fn updater_http_agent_must_set_both_timeouts() {
+    let src = include_str!("../updater.rs");
+    let start = src
+        .find("fn http_agent")
+        .expect("updater.rs 应含 http_agent 函数");
+    // 取该函数之后 900 字符（覆盖整条 AgentBuilder 链 ✓）。
+    let seg = &src[start..(start + 900).min(src.len())];
+    assert!(
+        seg.contains("timeout_connect"),
+        "http_agent 必须显式配 timeout_connect（否则连不上时无限等）"
+    );
+    assert!(
+        seg.contains("timeout_read"),
+        "http_agent 必须显式配 timeout_read —— ureq 该值默认「永不超时」，不配就会把更新检查挂死"
+    );
+}
+
 /// 测试临时目录：workspace `target/updater-test/`（严禁 %TEMP%，与生产路径同一条红线）。
 fn test_tmp(name: &str) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
