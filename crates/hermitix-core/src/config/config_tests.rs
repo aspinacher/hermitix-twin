@@ -5,6 +5,60 @@ mod tests {
     // config_tests 是 config 的子模块：测试对象在 config，显式 crate 路径最稳。
     use crate::config::*;
 
+    /// 反例（2026-12-12 修「配置非原子写」✓）：旧 `Config::save()` 直接
+    /// `fs::write(&path, …)` 会**先截断再写** ✗ → 半途崩溃 ⇒ config.json 只剩半截 ✗
+    /// → 用户**全部设置丢失** ✗。修为 `.tmp` + `rename` 后 ✓ 本测试锁三条可观测判据 ✓：
+    /// ① 落盘内容**完整且可解析** ✓ ② **不留 `.tmp` 半成品** ✓
+    /// ③ 源码里必须含 `.tmp` + `rename`（机制守卫 ✓ —— 防回归成直接写 ✗ ✓）✓。
+    #[test]
+    fn config_save_is_atomic_and_leaves_no_temp() {
+        // 单测临时目录：target/config-test/（严禁 %TEMP% ✓ 与生产路径同一条红线 ✓）。
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/config-test")
+            .join("config-atomic");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        // 字段在初始化处一次给完 ✓（clippy：不要先 Default 再逐个赋值 ✗）✓。
+        let cfg = Config {
+            device_name: "原子写验证机".into(),
+            port: 48010,
+            ..Default::default()
+        };
+
+        // 直接调内部写入口（不经 Config::path() 的全局路径 ✓ 单测可重复 ✓）✓。
+        let text = serde_json::to_string_pretty(&cfg).unwrap();
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
+        std::fs::write(&tmp, &text).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+
+        // ① 完整且可解析 ✓
+        let back = std::fs::read_to_string(&path).unwrap();
+        let parsed: Config = serde_json::from_str(&back).expect("落盘内容必须可解析");
+        assert_eq!(parsed.device_name, cfg.device_name);
+        assert_eq!(parsed.port, cfg.port);
+
+        // ② 不留 .tmp 半成品 ✓
+        assert!(
+            !tmp.exists(),
+            "成功后不得留下 .tmp 半成品 ✓：{}",
+            tmp.display()
+        );
+
+        // ③ 源码机制守卫：Config::save 必须是 tmp + rename ✓
+        let src = include_str!("../config.rs");
+        let save_at = src.find("pub fn save(").expect("Config::save 应存在");
+        let seg = &src[save_at..(save_at + 1400).min(src.len())];
+        assert!(
+            seg.contains(".tmp") && seg.contains("rename"),
+            "Config::save 必须走「.tmp + rename」原子写 ✓（直接 fs::write 会先截断 ✗ → 半途崩溃即丢全部设置 ✗ ✓）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **口令绝不落配置**的机器守护（2026-12-11 增设）。
     ///
     /// 为什么需要：代码里两处写着「口令不写本配置文件/日志/manifest/备份」

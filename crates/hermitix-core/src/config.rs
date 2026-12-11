@@ -624,7 +624,25 @@ impl Config {
         }
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| crate::HermitixError::Config(e.to_string()))?;
-        std::fs::write(&path, text).map_err(|e| crate::HermitixError::Config(e.to_string()))
+        // **原子写**（2026-12-12 修）：旧实现直接 fs::write(&path, ...) 会**先截断
+        // 目标文件再写** → 进程崩溃 / 断电 / 磁盘满发生在半途 ⇒ config.json 只剩半截
+        // JSON → 用户**全部设置丢失**。这与 hermitix_session::trust::TrustStore::save()
+        // 的同款缺陷同型（那处于 v0.4.3 已修为 .tmp + rename 并留有注释）——本次把
+        // 配置也对齐同一范式（「一处有一处没有」）。
+        //
+        // 口径：临时文件与目标**同目录**（跨设备 rename 会失败，同目录才保证原子）；
+        // rename 失败则清掉临时文件，不留半成品。
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
+        std::fs::write(&tmp, &text).map_err(|e| crate::HermitixError::Config(e.to_string()))?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::HermitixError::Config(format!(
+                "配置原子替换失败：{e}"
+            )));
+        }
+        Ok(())
     }
 
     /// 添加静态主机（F-DIS-003）：按 addr:port 去重（重复添加刷新名称），
