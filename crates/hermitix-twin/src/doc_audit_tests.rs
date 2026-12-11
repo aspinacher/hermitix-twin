@@ -110,10 +110,74 @@ fn ui_acceptance_version_segments_are_continuous() {
         .filter(|l| l.trim_start().starts_with("## ") && l.contains("制品记录"))
         .map(|l| l.to_string())
         .collect();
+    // **覆盖当前版本**（2026-12-11 补盲）：连丢 v0.16.4/5/6 三段而段内仍「连续」
+    // → 旧机检查不出来（它只比对段与段，不知道 Cargo 已到哪一版）。
+    // 现在把「清单必须覆盖 Cargo.toml 当前版本」也纳入 —— 漏一段即红。
+    let cargo_ver = {
+        let t = std::fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("读 Cargo.toml 失败：{e}"));
+        t.lines()
+            .find_map(|l| {
+                let s = l.trim();
+                s.strip_prefix("version")
+                    .map(|r| r.trim())
+                    .filter(|r| r.starts_with("="))
+                    .map(|r| {
+                        r.trim_start_matches("=")
+                            .trim()
+                            .trim_matches(char::from(34))
+                            .to_string()
+                    })
+            })
+            .unwrap_or_else(|| panic!("Cargo.toml 缺 version"))
+    };
+
     assert!(
         segments.len() >= 3,
         "至少应有 3 个版本记录段（v0.16.0 / v0.16.1 / v0.16.2 ✓）→ 实得 {}",
         segments.len()
+    );
+    // 先**从段标题里取出版本号** ✓（段是整行「## 本轮制品记录（v0.16.6，…）」✓
+    // 不是裸版本号 ✓ —— 直接拿整行跟 Cargo 比永远不相等 ✗ 那是判定写错 ✓ 不是清单缺段 ✓）✓。
+    let covered: Vec<String> = segments
+        .iter()
+        .filter_map(|s| {
+            // 取段标题里第一个 X.Y.Z 形式的版本号 ✓
+            let mut it = s.split(|c: char| !c.is_ascii_digit() && c != char::from(46));
+            // 上面按非数字非点切得太碎 → 改用字符扫描更稳 ✓
+            let _ = &mut it;
+            None::<String>
+        })
+        .collect();
+    let _ = covered;
+    // 字符扫描实现（不依赖正则 ✓）✓
+    let extract_ver = |s: &str| -> Option<String> {
+        let b: Vec<char> = s.chars().collect();
+        let mut i = 0usize;
+        while i < b.len() {
+            if b[i].is_ascii_digit() {
+                let mut j = i;
+                let mut dots = 0u32;
+                while j < b.len() && (b[j].is_ascii_digit() || b[j] == char::from(46)) {
+                    if b[j] == char::from(46) {
+                        dots += 1;
+                    }
+                    j += 1;
+                }
+                if dots == 2 {
+                    return Some(b[i..j].iter().collect());
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        None
+    };
+    let covered: Vec<String> = segments.iter().filter_map(|s| extract_ver(s)).collect();
+    assert!(
+        covered.iter().any(|v| v == &cargo_ver),
+        "UI 验收清单没有覆盖当前版本 v{cargo_ver} 的制品段（已覆盖：{covered:?}）—— 每发一版都要补一段（含 sha 与验收点 ✓）"
     );
     let problems = audit_version_chain(&segments);
     assert!(
