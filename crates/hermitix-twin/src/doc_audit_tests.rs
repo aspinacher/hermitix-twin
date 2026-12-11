@@ -398,6 +398,73 @@ fn release_manifest_matches_cargo_version() {
 /// 口径 ✓：只解析索引里「`名字` / `名字`」这种**三个代表守卫单元格** ✓（每行第二节之后 ✓）✓ →
 /// 逐个断言**明细件里出现该名** ✓（明细已被 `defense_inventory_covers_all_guards` 逐名核对 ✓）✓。
 #[test]
+
+/// **每个台账明细件都必须有索引行**（2026-12-12 增设 ✓）。
+///
+/// 治什么 ✓：每轮手工做两件事 ✓（落明细件 + 加母件行 ✓）—— 漏第二步**没有机检兜** ✗
+///（本轮就漏了 ✓：R-118 落了明细件 ✓ 母件行忘了加 ✓ → 那一轮在索引里**不可见** ✗）✓。
+///
+/// 口径 ✓：扫 `docs/方案文档/` 下所有 `重构规划-台账历史行-R<号>*` 明细件 ✓ → 逐个断言
+/// **母件或专题件里存在 `| R-<号> |` 行** ✓ → 缺一个即红 ✓ 并说清「补母件行」✓ ✓。
+fn ledger_index_covers_all_rows() {
+    let root = workspace_root();
+    let dir = root.join("docs/方案文档");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        panic!("读 docs/方案文档 失败");
+    };
+    // 先收集所有「索引行号」✓（母件 + 各专题件 ✓）✓。
+    let mut indexed: BTreeSet<u32> = BTreeSet::new();
+    let mut detail: Vec<(String, u32)> = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".md") {
+            continue;
+        }
+        let txt = std::fs::read_to_string(&p).unwrap_or_default();
+        if !name.starts_with("重构规划-") {
+            continue;
+        }
+        for line in txt.lines() {
+            if let Some(rest) = line.strip_prefix("| R-") {
+                if let Some(num) = rest
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find(|s| !s.is_empty())
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    indexed.insert(num);
+                }
+            }
+        }
+        // 明细件名里的号 ✓（`…台账历史行-R118-…md` / `…-早段-R79-R90.md` 两种 ✓）✓。
+        if let Some(pos) = name.find("台账历史行-R") {
+            let rest = &name[pos + "台账历史行-R".len()..];
+            if let Some(num) = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .find(|s| !s.is_empty())
+                .and_then(|s| s.parse::<u32>().ok())
+            {
+                // 早段/合册件（如 -R79-R90 / -R1R12 / -R50R64）本身不逐个登记 ✓ 只以区间判 ✓
+                if rest.starts_with(|c: char| c.is_ascii_digit()) {
+                    detail.push((name.to_string(), num));
+                }
+            }
+        }
+    }
+    let missing: Vec<String> = detail
+        .iter()
+        .filter(|(_name, n)| !indexed.contains(n))
+        .map(|(name, n)| format!("R-{n}（件 {name}）"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "有台账明细件**没有索引行** {missing:?} —— 去母件或专题件补 `| R-<号> |` 行 ✓（漏了 = 那一轮在索引里不可见 ✗ ✓）"
+    );
+}
+
+#[test]
 fn defense_index_cites_only_real_guards() {
     let root = workspace_root();
     let idx_rel = "docs/方案文档/防线清单-2026-12-12.md";
