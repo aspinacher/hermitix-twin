@@ -101,15 +101,45 @@ fn spec_sections(root: &Path) -> Vec<u32> {
 #[test]
 fn ui_acceptance_version_segments_are_continuous() {
     let root = workspace_root();
-    let rel = "docs/研发实施/UI验收清单.md";
-    let text =
-        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("读 {rel} 失败：{e}"));
-    // 抽出所有 `## *制品记录…` 段标题行 ✓（历史段也抽 ✓ —— 漏的正是历史段 ✗）。
-    let segments: Vec<String> = text
-        .lines()
-        .filter(|l| l.trim_start().starts_with("## ") && l.contains("制品记录"))
-        .map(|l| l.to_string())
-        .collect();
+    // 段标题按**文档族**取 ✓（2026-12-11 修正 ✓）：母件 + 同目录专题件
+    // `UI验收-历史制品记录-*.md` ✓ —— 历史段按规则 22 迁出后 ✓ 只读母件就会误报「断格」✗
+    // （那正是本轮发生的事 ✓：迁走 v0.16.4/5 两段 → 母件只剩 0.16.0/1/2/3/6 ✗）✓。
+    // 规则 23 的「文档族三层」本就是**一个逻辑文档** ✓ → 段集合也该按族取 ✓。
+    let dir = root.join("docs/研发实施");
+    let mut segments: Vec<String> = Vec::new();
+    let mut family_files: Vec<std::path::PathBuf> = vec![dir.join("UI验收清单.md")];
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut extra: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("UI验收-历史制品记录-") && n.ends_with(".md"))
+            })
+            .collect();
+        extra.sort();
+        family_files.extend(extra);
+    }
+    for f in &family_files {
+        let t =
+            std::fs::read_to_string(f).unwrap_or_else(|e| panic!("读 {} 失败：{e}", f.display()));
+        segments.extend(
+            t.lines()
+                .filter(|l| l.trim_start().starts_with("## ") && l.contains("制品记录"))
+                .map(|l| l.to_string()),
+        );
+    }
+    // 母件必须留指针 ✓（规则 22 方法② ✓）：「详见 <file>」不许悬空 ✓。
+    let mother =
+        std::fs::read_to_string(&family_files[0]).unwrap_or_else(|e| panic!("读母件失败：{e}"));
+    for f in family_files.iter().skip(1) {
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert!(
+            mother.contains(name),
+            "母件缺少指向专题件 {name} 的指针（规则 22 方法② ✓ —— 留指针才能按需找到 ✓）"
+        );
+    }
     // **覆盖当前版本**（2026-12-11 补盲）：连丢 v0.16.4/5/6 三段而段内仍「连续」
     // → 旧机检查不出来（它只比对段与段，不知道 Cargo 已到哪一版）。
     // 现在把「清单必须覆盖 Cargo.toml 当前版本」也纳入 —— 漏一段即红。
