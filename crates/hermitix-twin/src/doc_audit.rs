@@ -150,7 +150,52 @@ pub fn bare_lock_unwrap_lines(src: &str) -> Vec<usize> {
         .collect()
 }
 
-/// 容错取锁点计数 ✓（与 [`bare_lock_unwrap_lines`] 成对 ✓ —— 证明「不是把错误吞了」✓）。
+/// **从一段 Rust 源码里抽「守卫形状」的测试函数名** ✓（2026-12-12 增设 ✓）。
+///
+/// 用途 ✓：让「防线清单明细」可被机检守住 ✓ —— 源码里新增一个守卫测试 ✓ 而明细没补 ✓
+/// → **清单开始腐烂** ✗（R-97 的 classifier 自测、R-104 的悬空指针都是「不自检就腐」✓）✓。
+///
+/// 口径 ✓：只看 `#[test]` 紧跟的 `fn xxx()` ✓ 且函数名属守卫形状 ✓
+///（guard / never / must / consistent / continuous / atomic / poison / panic / tolerant /
+/// rejected / separates / blocks / sweep / helpers ✓ —— 与明细件的筛选规则**逐字一致** ✓）✓。
+pub fn guard_shaped_tests(src: &str) -> Vec<String> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        // 只认「上一行就是 #[test]」的 fn ✓（不认 #[cfg] 后的远端 ✓）✓。
+        if i == 0 || lines[i - 1].trim() != "#[test]" {
+            continue;
+        }
+        let Some(rest) = line.trim().strip_prefix("fn ") else {
+            continue;
+        };
+        let Some(name) = rest.split(|c: char| c == '(' || c.is_whitespace()).next() else {
+            continue;
+        };
+        const SHAPE: [&str; 14] = [
+            "guard",
+            "never",
+            "must",
+            "consistent",
+            "continuous",
+            "atomic",
+            "poison",
+            "panic",
+            "tolerant",
+            "rejected",
+            "separates",
+            "blocks",
+            "sweep",
+            "helpers",
+        ];
+        if SHAPE.iter().any(|s| name.contains(s)) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+/// 容错取锁点计数 ✓ —— 与 [`bare_lock_unwrap_lines`] 成对 ✓
+///（证明「不是把错误吞了」✓ 而是「panic 后仍可取到数据」✓）✓。
 pub fn poison_tolerant_lock_count(src: &str) -> usize {
     src.lines()
         .filter(|l| l.contains(".lock().unwrap_or_else(|e| e.into_inner())"))
@@ -263,6 +308,21 @@ pub fn audit_ledger(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 正例：能抽到 `#[test]` 紧跟的守卫形状函数 ✓
+    #[test]
+    fn guard_shape_scan_finds_guarded_tests() {
+        let src = "#[test]\nfn be_helpers_never_panic_on_short_input() {}\n";
+        assert_eq!(
+            guard_shaped_tests(src),
+            vec!["be_helpers_never_panic_on_short_input"]
+        );
+        // 非守卫形状不得入列 ✓
+        assert!(guard_shaped_tests("#[test]\nfn plain_roundtrip() {}\n").is_empty());
+        // 没有 #[test] 前缀的 fn 不得入列 ✓（不是测试 ✓）
+        assert!(guard_shaped_tests("fn never_called() {}\n").is_empty());
+        assert!(guard_shaped_tests("#[cfg(windows)]\nfn never_on_linux() {}\n").is_empty());
+    }
 
     /// 正例：纯函数能识别裸 unwrap ✓ 并给出**行号** ✓（可直接去改 ✓）✓。
     #[test]

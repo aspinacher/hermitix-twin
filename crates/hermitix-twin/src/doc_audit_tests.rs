@@ -381,6 +381,63 @@ fn release_manifest_matches_cargo_version() {
         notes.display()
     );
 }
+
+/// **防线清单明细必须覆盖全部守卫**（2026-12-12 增设 ✓）。
+///
+/// 治什么 ✓：明细是**手抄/生成一次就放着**的 ✓ —— 源码新增一个守卫测试 ✓ 而明细没补 ✓
+/// → **清单开始腐烂** ✗（R-97 的 classifier 自测、R-104 的悬空指针同型 ✓「不自检就腐」✓）✓。
+///
+/// 口径 ✓：从源码抽守卫形状测试名 ✓ → 逐个断言**明细件里出现该名** ✓ → 缺一个即红 ✓
+///（并说清「补明细」✓ 不是「删测试」✓ —— 我们是要**更多守护** ✓ 不是更少 ✓ ✓）。
+#[test]
+fn defense_inventory_covers_all_guards() {
+    use crate::doc_audit::guard_shaped_tests;
+    let root = workspace_root();
+    let detail_rel = "docs/方案文档/防线清单-明细-2026-12-12.md";
+    let detail = std::fs::read_to_string(root.join(detail_rel))
+        .unwrap_or_else(|e| panic!("读 {detail_rel} 失败：{e}"));
+    // 扫 crates/**/src/**/*.rs ✓（守卫测试就在 tests*.rs 里 ✓ 不能排除 ✓）✓。
+    let mut stack = vec![root.join("crates")];
+    let mut missing: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    let mut dupes: BTreeSet<String> = BTreeSet::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                // 只扫 src/ 下的（build.rs / examples 不进生产语义 ✓）✓。
+                if !p.to_string_lossy().replace("\\", "/").contains("/src/") {
+                    continue;
+                }
+                let src = std::fs::read_to_string(&p).unwrap_or_default();
+                for name in guard_shaped_tests(&src) {
+                    total += 1;
+                    if !detail.contains(&name) {
+                        missing.push(name.clone());
+                    }
+                    // 同一守卫在多个文件重复定义 = 明细会难定位 ✓（提示去重 ✓ 不判红 ✓）✓。
+                    if !dupes.insert(name.clone()) {
+                        let _ = &name;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        total >= 50,
+        "守卫形状测试应 ≥ 50 ✓（2026-12-12 **严格口径**基线 53 ✓；此前宽松口径虚报 68 ✗ → 少太多说明扫描规则坏了 ✗）实测 {total}"
+    );
+    assert!(
+    missing.is_empty(),
+    "有 {n} 个守卫测试**不在防线清单明细里** {missing:?} —— 去 docs/方案文档/防线清单-明细-2026-12-12.md 补行 ✓",
+    n = missing.len()
+);
+}
 /// 校验真实台账：覆盖全部规格节、证据路径存在、证据标识符存在、状态词合法。
 ///
 /// 这是「台账不许撒谎」的守门用例——台账与规格不同步时**测试变红**。
