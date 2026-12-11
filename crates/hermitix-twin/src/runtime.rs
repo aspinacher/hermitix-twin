@@ -10,6 +10,7 @@ use self::host_session::*;
 use self::io::*;
 use self::pipe::*;
 use self::router::*;
+use self::stream::*;
 use self::types::*;
 
 impl Runtime {
@@ -597,7 +598,9 @@ impl Drop for Runtime {
 }
 
 // ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
+mod stream;
 mod types;
+
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::types::*;
 mod pipe;
