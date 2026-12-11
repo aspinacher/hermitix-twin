@@ -1,4 +1,4 @@
-﻿//! F-DIS/协议安全 §9：设备身份私钥**不落盘明文**（R-9）的测试。
+//! F-DIS/协议安全 §9：设备身份私钥**不落盘明文**（R-9）的测试。
 //!
 //! 缺陷（重构前）：32 字节原始私钥**明文**写进 `identity.key`，
 //! 而三处设计文档都承诺「私钥仅存系统密钥环 / 永不落盘明文」。
@@ -10,6 +10,29 @@
 //!   非受保护形式的 32 字节内容不得被误认成密文。
 
 use super::*;
+
+/// 反例（2026-12-12 修「身份私钥非原子写」✓）：identity.key 写坏 ⇒ 下次启动
+/// 按换机语义重建 ⇒ **全部互信设备失效、用户要逐一重新配对** ✗。
+/// 本测试锁**源码机制** ✓（可观测行为在集成测试里已覆盖：坏文件→重建 ✓）✓：
+/// `store_secret` 必须走 `.tmp` + `rename` ✓ —— 防回归成「先截断再写」✗ ✓。
+#[test]
+fn identity_write_must_be_atomic() {
+    let src = include_str!("identity_store.rs");
+    let at = src
+        .find("pub fn store_secret(")
+        .expect("identity_store.rs 应含 store_secret");
+    let seg = &src[at..(at + 1200).min(src.len())];
+    assert!(
+        seg.contains(".tmp") && seg.contains("rename"),
+        "store_secret 必须原子写（.tmp + rename）✓ —— 非原子写在半途崩溃时会毁掉身份文件,
+             进而让全部互信设备失效 ✗"
+    );
+    // 过时注释也一并订正 ✓（它曾写着「生产路径不走这里」✗ 会误导后续改动 ✓）✓。
+    assert!(
+        !seg.contains("生产路径不走这里"),
+        "store_secret 的注释不得再声称「生产路径不走这里」✗ —— 生产确实走这里 ✓"
+    );
+}
 use crate::identity_store;
 use hermitix_core::paths::DATA_DIR_ENV;
 

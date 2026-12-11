@@ -100,8 +100,8 @@ pub fn unprotect(blob: &[u8]) -> Result<Option<[u8; SECRET_LEN]>> {
 
 /// 读取本机身份私钥（明文）；`None` = 尚未创建。
 ///
-/// **本地管理用途**（集成测试的换机分染、换机工具）；生产路径走
-/// `DeviceIdentity::load_or_create`。
+/// 读取本机身份私钥（明文）。集成测试与换机工具用 ✓；
+/// 生产读取走 `DeviceIdentity::load_or_create()` ✓（它内部也调本函数族 ✓）。
 pub fn local_secret() -> Result<Option<[u8; SECRET_LEN]>> {
     let path = hermitix_core::paths::identity_path();
     match std::fs::read(&path) {
@@ -112,15 +112,34 @@ pub fn local_secret() -> Result<Option<[u8; SECRET_LEN]>> {
 
 /// 写入本机身份私钥（按平台保护后落盘）。
 ///
-/// **本地管理用途**（同上）；生产路径走 `DeviceIdentity::load_or_create`。
+/// **生产入口也走这里** ✓（`DeviceIdentity::load_or_create()` 新建身份时即调本函数 ✓）——
+/// 旧注释写「生产路径不走这里」是**过时且危险**的 ✓（会让人以为这里可以随便改 ✗）。
+///
+/// **必须原子写** ✓（2026-12-12 修 ✓）：旧实现 `fs::write(&path, blob)` 先截断再写 ✓
+/// → 崩溃/断电/磁盘满在半途 ⇒ identity.key 半截损坏 ✗ → 下次启动 `load_or_create()`
+/// 按设计「不静默复用可疑字节」**重建新身份** ✓ → **全部互信设备失效** ✗（用户要逐一
+/// 重新配对 ✗）✓。非原子写把「一次崩溃」变成「全量重新配对」✓ 完全可防 ✓。
+///
+/// 口径同 `trust::TrustStore::save()` ✓：`.tmp` **同目录**（ rename 才原子 ✓）+ rename ✓；
+/// rename 失败清掉临时文件 ✓ 不留半成品 ✓。
 pub fn store_secret(secret: &[u8; SECRET_LEN]) -> Result<()> {
     let path = hermitix_core::paths::identity_path();
     let blob = protect(secret)?;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(&path, blob)
-        .map_err(|e| hermitix_core::HermitixError::Protocol(format!("写入身份私钥失败: {e}")))?;
+    let mut tmp = path.clone().into_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, &blob).map_err(|e| {
+        hermitix_core::HermitixError::Protocol(format!("写入身份私钥临时文件失败: {e}"))
+    })?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(hermitix_core::HermitixError::Protocol(format!(
+            "身份私钥原子替换失败: {e}"
+        )));
+    }
     Ok(())
 }
 
