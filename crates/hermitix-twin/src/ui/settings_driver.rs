@@ -156,8 +156,12 @@ fn driver_pane(
                     if cfg!(windows) && !verdict_text.is_empty() {
                         verdict_in.set_text(&verdict_text);
                     }
-                    btn_ref.set_sensitive(true);
                 }
+                // **无论成功失败都要恢复按钮** ✓（2026-12-13 修 ✗）：旧写法把恢复点
+                // 写在 if-let-Ok 块**里面** ✗ → channel 一断（提权子进程被 kill ✓）
+                // → if 不进 ✓ → 按钮**永久灰掉** ✗ → 用户「点了没反应 ✓ 按钮还灰着」✓
+                // → 只能重开页 ✗（R-133 同族 ✗ 异常路径不许静默卡死 ✓）✓。
+                btn_ref.set_sensitive(true);
             });
         });
         row.append(&btn);

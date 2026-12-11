@@ -277,3 +277,49 @@ fn poll_thread_is_stoppable() {
          （glib future 与线程生命周期不一定一致 ✗ ✓）✓"
     );
 }
+
+/// **按钮必须在异常路径也恢复**（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：旧写法把 `btn_ref.set_sensitive(true)` 放在 `if let Ok(...)` **里面** ✗
+/// → channel 一断（提权子进程被 kill / 结果文件读不到 ✓）→ if 不进 ✓
+/// → 按钮**永久灰掉** ✗ → 用户看到「点了没反应 ✓ 按钮还灰着」✓ 只能重开页 ✗。
+///
+/// 口径 ✓：恢复调用必须出现在 `if let Ok(` 之后、且**缩进回到 if 同级** ✓
+/// —— 即不在 if 块内 ✓（R-133 同族：异常路径不许静默卡死 ✓ ✓）✓。
+#[test]
+fn button_always_restored_after_op() {
+    let ui = include_str!("settings_driver.rs");
+    // 从**整份源码**定位 ✓（不要从 recv 词起切片 ✗ —— `if let Ok(` 在它**前面** ✗
+    // 第一版就这么错的 ✓ 守卫因此误报 ✓ 而代码本来是对的 ✗ 教训同 R-129 ✓：
+    // **守卫自己也要能证伪 ✓ 不能拿错锚点下结论 ✗ ✓）✓。
+    let after = ui;
+    // if 块的结束：从 `if let Ok(` 起做花括号配平 ✓
+    let if_start = after.find("if let Ok(").expect("应有 if let Ok ✓");
+    let mut depth = 0i32;
+    let mut if_end = None;
+    for (i, c) in after[if_start..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    if_end = Some(if_start + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let if_end = if_end.expect("应能配平出 if 块结束 ✓");
+    let inside = &after[if_start..if_end];
+    let outside = &after[if_end..];
+    assert!(
+        !inside.contains("btn_ref.set_sensitive(true)"),
+        "按钮恢复**不得**写在 if let Ok 块内 ✓ —— channel 断时 if 不进 ✗
+         按钮就永久灰掉 ✗（用户只能重开页 ✗ ✓）✓"
+    );
+    assert!(
+        outside.contains("btn_ref.set_sensitive(true)"),
+        "按钮恢复必须在 if 块**之后** ✓ —— 成功/失败/超时/断链**全都**要恢复 ✓"
+    );
+}
