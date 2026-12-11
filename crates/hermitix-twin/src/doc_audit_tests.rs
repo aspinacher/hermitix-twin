@@ -406,6 +406,46 @@ fn release_manifest_matches_cargo_version() {
 ///
 /// 口径 ✓：扫 `docs/方案文档/` 下所有 `重构规划-台账历史行-R<号>*` 明细件 ✓ → 逐个断言
 /// **母件或专题件里存在 `| R-<号> |` 行** ✓ → 缺一个即红 ✓ 并说清「补母件行」✓ ✓。
+/// **发布态一致性：README / product_code 必须跟上当前版本**（2026-12-12 增设 ✓）。
+///
+/// 治什么 ✓：发布链有几步**纯手工** ✓（README 版本行 ✓ / product_code 回写 ✓）✓；
+/// 我每版都做 ✓ 但**没有机检兜底** ✗ → 漏一步 → **用户看到旧版本号 / 装机换不回退** ✗
+///（R-119 台账漏登同型 ✓：凡是手工步骤都要有机检 ✓ ✓）。
+///
+/// 口径 ✓：以 `Cargo.toml` 的 version 为唯一真相 ✓ →
+/// ① README 必须出现 `v{version}` ✓ ② product_code.txt 必须有 `v{version} ({version}.0)` 段 ✓
+/// ③ product_code.txt 必须有 `PRODUCT_CODE {…}` 行 ✓（否则装机侧无从回退 ✗ ✓）
+fn release_records_track_current_version() {
+    let root = workspace_root();
+    let ver = {
+        let t = std::fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap_or_else(|e| panic!("读 Cargo.toml 失败：{e}"));
+        t.lines()
+            .find_map(|l| l.trim().strip_prefix("version = "))
+            .map(|r| r.trim().trim_matches(char::from(34)).to_string())
+            .unwrap_or_else(|| panic!("Cargo.toml 缺 version"))
+    };
+    let readme = std::fs::read_to_string(root.join("README.md"))
+        .unwrap_or_else(|e| panic!("读 README.md 失败：{e}"));
+    assert!(
+        readme.contains(&format!("v{ver}")),
+        "README 未提及当前版本 v{ver} ✓ —— 发布后必须同步 README 版本行（用户入口 ✗ ✓）"
+    );
+    let pc_rel = "packaging/windows/product_code.txt";
+    let pc = std::fs::read_to_string(root.join(pc_rel))
+        .unwrap_or_else(|e| panic!("读 {pc_rel} 失败：{e}"));
+    assert!(
+        pc.contains(&format!("v{ver} ({ver}.0)")),
+        "product_code.txt 未跟上当前版本 v{ver} ✓ —— 每次 MSI 构建后必须回写（v{ver} ({ver}.0) ✓）"
+    );
+    assert!(
+        pc.lines()
+            .any(|l| l.starts_with("PRODUCT_CODE {") && l.ends_with("}")),
+        "product_code.txt 必须有 `PRODUCT_CODE {{…}}` 行 ✓（否则装机侧无从回退 ✗ ✓）"
+    );
+}
+
+#[test]
 fn ledger_index_covers_all_rows() {
     let root = workspace_root();
     let dir = root.join("docs/方案文档");
