@@ -12,6 +12,13 @@ pub fn build(app: &Application, config: Config) {
         .title("Hermitix Twin")
         .default_width(1180)
         .default_height(760)
+        // 硬性最小窗 ✓（2026-12-11 用户三要求之「布局合理性」✓）：
+        // 旧实现只给 default_size ✗ → 用户可以把窗缩到内容不可用 ✗
+        // （侧栏 188px + 标题栏 + 状态栏一挤 ✓ 主内容区被压没 ✗ —— 调研反模式第 6 条 ✓）。
+        // 720×480 的取值依据 ✓：宽度扣掉侧栏 188px 仍余 532px = 74% ≥ 调研要求的 60% ✓；
+        // 高度扣掉标题栏 40px 与状态栏仍余 ~380px 给内容 ✓。
+        .width_request(720)
+        .height_request(480)
         .build();
     // CSD 架构（v0.4.9 引入 → v0.5.0 收口）：自绘窗口控制按钮（最小化/
     // 最大化/关闭）配对 GtkWindow 层 set_decorated(false)——原生标题栏与
@@ -39,9 +46,9 @@ pub fn build(app: &Application, config: Config) {
     // 数据源 = logsink（tracing 事件 + UI 状态），发布版无控制台可查，
     // 这里是唯一的运行日志出口。
     let status_bar = Box::new(Orientation::Vertical, 4);
-    status_bar.set_margin_start(10);
-    status_bar.set_margin_end(10);
-    status_bar.set_margin_bottom(6);
+    status_bar.set_margin_start(12);
+    status_bar.set_margin_end(12);
+    status_bar.set_margin_bottom(8);
     status_bar.set_visible(true);
     let status_row = Box::new(Orientation::Horizontal, 8);
 

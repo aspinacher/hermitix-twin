@@ -69,10 +69,10 @@ impl App {
             dialog.set_transient_for(Some(&root));
         }
         let box_ = Box::new(Orientation::Vertical, 10);
-        box_.set_margin_start(18);
-        box_.set_margin_end(18);
+        box_.set_margin_start(20);
+        box_.set_margin_end(20);
         box_.set_margin_top(16);
-        box_.set_margin_bottom(18);
+        box_.set_margin_bottom(20);
 
         // 强告知：口令会写入系统自动登录注册表（与系统 netplwiz 机制同级），
         // 管理员或同机高权限程序可读。确认后才进入口令输入。

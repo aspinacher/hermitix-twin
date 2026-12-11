@@ -228,10 +228,10 @@ pub(crate) fn section_card(app: &AppRef, title_key: &'static str) -> (Box, Box, 
 pub(crate) fn nav_row(app: &AppRef, icon: &str, label_key: &'static str) -> ListBoxRow {
     let row = ListBoxRow::new();
     let row_box = Box::new(Orientation::Horizontal, 8);
-    row_box.set_margin_start(10);
-    row_box.set_margin_end(10);
-    row_box.set_margin_top(7);
-    row_box.set_margin_bottom(7);
+    row_box.set_margin_start(12);
+    row_box.set_margin_end(12);
+    row_box.set_margin_top(8);
+    row_box.set_margin_bottom(8);
     let img = Image::from_icon_name(icon);
     img.set_pixel_size(16);
     img.set_css_classes(&["nav-icon"]);

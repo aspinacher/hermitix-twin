@@ -8,8 +8,8 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     let page = app.watch_page_root.clone();
     page.set_margin_start(16);
     page.set_margin_end(16);
-    page.set_margin_top(10);
-    page.set_margin_bottom(10);
+    page.set_margin_top(12);
+    page.set_margin_bottom(12);
 
     let title_row = app.watch_title_row.clone();
     app.watch_title.set_css_classes(&["big-status"]);
@@ -39,8 +39,8 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     let hint = app.immersive_hint.clone();
     hint.set_halign(Align::End);
     hint.set_valign(Align::Start);
-    hint.set_margin_top(14);
-    hint.set_margin_end(14);
+    hint.set_margin_top(16);
+    hint.set_margin_end(16);
     hint.set_visible(false); // 仅沉浸态出现
     let hint_label = Label::new(Some("沉浸模式 · ESC 退出"));
     hint_label.set_css_classes(&["muted"]);
@@ -122,8 +122,8 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         bar.set_css_classes(&["combo-bar"]);
         bar.set_halign(Align::End);
         bar.set_valign(Align::End);
-        bar.set_margin_bottom(14);
-        bar.set_margin_end(14);
+        bar.set_margin_bottom(16);
+        bar.set_margin_end(16);
         bar.set_visible(!app.immersive.get().is_immersive());
         let btn = app.combo_buttons.clone();
         btn.set_css_classes(&["combo-buttons"]);
@@ -156,7 +156,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         toast.set_css_classes(&["combo-toast", "error-text"]);
         toast.set_halign(Align::End);
         toast.set_valign(Align::End);
-        toast.set_margin_end(14);
+        toast.set_margin_end(16);
         toast.set_margin_bottom(88);
         toast.set_visible(false);
         overlay.add_overlay(&toast);
@@ -399,6 +399,11 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 ///    **CJK 可读性下限**：含中文文字不低于 13px；window 级字体栈固定
 ///    Segoe UI → 雅黑回退，消除 Pango 逐字形回退导致的字体不一致。
 /// 3. **节奏统一**（GTK4 CSS 不支持 line-height，「行距」以块间距实现）：
+/// 4. **间距只用 4 的倍数**（2026-12-11 用户三要求之「布局合理性」✓）：
+///    padding / margin / border-width 全部落在 4/8/12/16/20/24 ✓；**禁止 3/5/7/10px
+///    这类随手值** ✗（调研落点：4/8pt 网格 + 反模式「无网格随手值」✓）✓。
+///    圆角属「型值」不属「间距」✓ → 仍按视觉取值（12/10/9/999px ✓）不强行归网格 ✓。
+///    改动前有 3px / 7px / 10px / 2px / 22px 共 8 处脱网格 ✓ 已全部归位 ✓。
 ///    卡片 padding 16px 20px、圆角 12px；列表行 9px/8px；过渡全局 130ms ease；
 ///    状态胶囊圆角 999px。描边只声明宽度与线型，颜色由 theme provider 给。
 pub(crate) fn load_css() {
@@ -411,7 +416,7 @@ pub(crate) fn load_css() {
          .section-card { border-width: 1px; border-style: solid; border-radius: 12px; \
            padding: 16px 20px; } \
          .section-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
-         .guide-card { padding: 20px 22px; border-radius: 12px; \
+         .guide-card { padding: 20px 24px; border-radius: 12px; \
            border-width: 1px; border-style: solid; } \
          .video-canvas { border-radius: 12px; } \
          .role-title { font-size: 17px; font-weight: 700; letter-spacing: 0.2px; } \
@@ -429,21 +434,21 @@ pub(crate) fn load_css() {
          .guide-steps { opacity: 0.88; font-size: 13px; } \
          .online-text { font-size: 13px; font-weight: 600; opacity: 1.0; } \
          .legacy-row label { opacity: 0.75; } \
-         .top-status { font-size: 13px; opacity: 0.92; margin-left: 10px; } \
+         .top-status { font-size: 13px; opacity: 0.92; margin-left: 12px; } \
          .bar-status { font-size: 13px; opacity: 0.92; } \
          .log-view { font-size: 14px; } \
          .app-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; } \
          .app-title-version { font-size: 12px; opacity: 0.72; } \
          list.nav-sidebar { border-right-width: 1px; border-right-style: solid; \
-           padding: 4px 0 10px; min-width: 188px; } \
-         list.nav-sidebar > row { border-radius: 9px; margin: 2px 8px; \
-           border-left-width: 3px; border-left-style: solid; \
+           padding: 4px 0 12px; min-width: 188px; } \
+         list.nav-sidebar > row { border-radius: 9px; margin: 4px 8px; \
+           border-left-width: 4px; border-left-style: solid; \
            transition: background-color 130ms ease, border-color 130ms ease; } \
          list.nav-sidebar > row:selected label { font-weight: 600; } \
-         .watch-bar { padding: 8px 10px; border-radius: 10px; \
+         .watch-bar { padding: 8px 12px; border-radius: 10px; \
            border-width: 1px; border-style: solid; } \
-         headerbar { min-height: 40px; padding-left: 10px; } \
-         .immersive-exit { padding: 7px 14px; border-radius: 999px; font-size: 13px; \
+         headerbar { min-height: 40px; padding-left: 12px; } \
+         .immersive-exit { padding: 8px 16px; border-radius: 999px; font-size: 13px; \
            border-width: 1px; border-style: solid; \
            transition: background-color 130ms ease, border-color 130ms ease; }",
     );

@@ -65,8 +65,8 @@ fn driver_pane(
     verdict_for_panes: Label,
 ) -> (gtk4::Box, Label, Label) {
     let box_ = Box::new(Orientation::Vertical, 6);
-    box_.set_margin_top(6);
-    box_.set_margin_bottom(10);
+    box_.set_margin_top(8);
+    box_.set_margin_bottom(12);
     let title = Label::new(Some(pane.title()));
     title.set_xalign(0.0);
     title.set_css_classes(&["heading"]);

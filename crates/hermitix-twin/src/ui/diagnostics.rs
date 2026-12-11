@@ -193,9 +193,44 @@ pub(crate) fn run_diagnostics(
     report.set_text(&lines.join("\n"));
 }
 
+// 「诊断」窗单例句柄 ✓：重复开窗的唯一防线（2026-12-11 用户三要求之「解决双窗口」✓）。
+//
+// 为什么必须守 ✓：`open_diagnostics` 由设置页按钮 `connect_clicked` 直驱 ✓ →
+// 旧实现**每次点击都新建一个 modal Window** ✗ → 手快连点两下 = 两个模态窗叠在一起 ✗
+// （用户报障形态就是「意外双窗 / 重复开窗」✓）。
+//
+// 口径 ✓：已有**可见**实例 → `present()` 置前并**放弃本次新建** ✓（不刷新内容 ✓ ——
+// 诊断数据本就该由用户主动重开来看新的 ✓，复用反而可能展示过期结论 ✗）；
+// 没有可见实例 → 新建并登记 ✓（关掉后句柄仍在但不可见 ✓ → 下次开新窗拿新数据 ✓）。
+thread_local! {
+    static DIAG_WIN: std::cell::RefCell<Option<gtk4::Window>> =
+        const { std::cell::RefCell::new(None) };
+    static ABOUT_WIN: std::cell::RefCell<Option<gtk4::Window>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 复用/置前既有同名单窗 ✓。返回 `true` = 已有可见实例，调用方**不得再新建** ✓。
+fn present_if_open(
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<gtk4::Window>>>,
+) -> bool {
+    let mut reused = false;
+    slot.with_borrow(|w| {
+        if let Some(win) = w.as_ref() {
+            if win.is_visible() {
+                win.present();
+                reused = true;
+            }
+        }
+    });
+    reused
+}
+
 /// 诊断弹窗（P5 / 愿景条目 2 的 MVP 版）：
 /// 自检版本/本机 IP/端口占用/防火墙规则/mDNS，并提供「一键放行防火墙」。
 pub(crate) fn open_diagnostics(app: &AppRef) {
+    if present_if_open(&DIAG_WIN) {
+        return;
+    }
     let win = Window::builder()
         .title("诊断")
         .modal(true)
@@ -208,11 +243,14 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
     {
         win.set_transient_for(Some(&root));
     }
+
+    // 登记单例句柄 ✓：下次连点直接置前本窗，不再新建 ✗（双窗口防线 ✓）。
+    DIAG_WIN.with_borrow_mut(|slot| *slot = Some(win.clone()));
     let diag_box = Box::new(Orientation::Vertical, 10);
     diag_box.set_margin_start(16);
     diag_box.set_margin_end(16);
-    diag_box.set_margin_top(14);
-    diag_box.set_margin_bottom(14);
+    diag_box.set_margin_top(16);
+    diag_box.set_margin_bottom(16);
 
     let report = Label::new(None);
     report.set_wrap(true);
@@ -338,6 +376,10 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
 
 /// 关于弹窗。
 pub(crate) fn show_about(app: &AppRef) {
+    // 与「诊断」同一用户诉求 ✓：连点两下只置前、不开第二个模态窗 ✗
+    if present_if_open(&ABOUT_WIN) {
+        return;
+    }
     let win = Window::builder()
         .title("关于")
         .modal(true)
@@ -350,11 +392,14 @@ pub(crate) fn show_about(app: &AppRef) {
     {
         win.set_transient_for(Some(&root));
     }
+
+    // 登记单例句柄 ✓（与「诊断」同一防线 ✓）。
+    ABOUT_WIN.with_borrow_mut(|slot| *slot = Some(win.clone()));
     let row_box = Box::new(Orientation::Vertical, 6);
     row_box.set_margin_start(20);
     row_box.set_margin_end(20);
-    row_box.set_margin_top(18);
-    row_box.set_margin_bottom(18);
+    row_box.set_margin_top(20);
+    row_box.set_margin_bottom(20);
     row_box.set_halign(Align::Center);
     let name = Label::new(Some("Hermitix Twin"));
     name.set_css_classes(&["role-title"]);

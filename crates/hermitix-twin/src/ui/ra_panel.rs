@@ -13,7 +13,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_start(24);
     page.set_margin_end(24);
     page.set_margin_top(20);
-    page.set_margin_bottom(18);
+    page.set_margin_bottom(20);
     page.append(&page_header(app, "ra.title", "ra.subtitle"));
 
     // ---- v0.43.1 启动自检横幅：驱动未装/虚拟屏未开 → 首屏直接给授权入口 ----

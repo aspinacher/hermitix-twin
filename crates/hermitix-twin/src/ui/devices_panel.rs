@@ -19,7 +19,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_start(24);
     page.set_margin_end(24);
     page.set_margin_top(20);
-    page.set_margin_bottom(18);
+    page.set_margin_bottom(20);
 
     let head = Box::new(Orientation::Horizontal, 10);
     let title_col = Box::new(Orientation::Vertical, 2);
@@ -433,8 +433,8 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         let row_box = Box::new(Orientation::Horizontal, 8);
         row_box.set_margin_start(8);
         row_box.set_margin_end(8);
-        row_box.set_margin_top(6);
-        row_box.set_margin_bottom(6);
+        row_box.set_margin_top(8);
+        row_box.set_margin_bottom(8);
         let text_col = Box::new(Orientation::Vertical, 2);
         text_col.set_hexpand(true);
         let name = Label::new(Some(&trusted_row_text(&entry)));
@@ -766,8 +766,8 @@ pub(crate) fn refresh_devices(app: &App) {
         let row_box = Box::new(Orientation::Horizontal, 8);
         row_box.set_margin_start(8);
         row_box.set_margin_end(8);
-        row_box.set_margin_top(6);
-        row_box.set_margin_bottom(6);
+        row_box.set_margin_top(8);
+        row_box.set_margin_bottom(8);
         let name = Label::new(Some(&format!("🖥 {}", dev.name)));
         name.set_hexpand(true);
         name.set_xalign(0.0);

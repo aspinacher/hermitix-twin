@@ -619,7 +619,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     outer.set_margin_start(24);
     outer.set_margin_end(24);
     outer.set_margin_top(20);
-    outer.set_margin_bottom(18);
+    outer.set_margin_bottom(20);
 
     let error_label = Label::new(None);
     error_label.set_wrap(true);
