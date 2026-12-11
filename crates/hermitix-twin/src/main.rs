@@ -31,7 +31,7 @@ mod hostcmd;
 mod i18n;
 mod logsink;
 #[cfg(test)]
-mod meta_guards_tests; // 元守卫 ✓ // 布局红线守护 ✓
+mod meta_guards_tests;
 mod runtime;
 mod secure_desktop;
 mod single_instance;
@@ -43,6 +43,8 @@ mod trust_actions;
 mod trust_cli;
 mod ui;
 mod updater;
+#[cfg(test)]
+mod ux_tests; // UX 文案守卫 // 元守卫 ✓ // 布局红线守护 ✓
 mod vdd_backend;
 mod vdd_channel;
 mod vdd_control;

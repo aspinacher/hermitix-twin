@@ -171,7 +171,12 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
             };
             let ok = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
             if ok.is_err() {
-                return Err(format!("启用特权失败：{:?}", ok));
+                // **人话错误** ✓（2026-12-13 修 ✗ UX 守卫抓到 ✓）✓：旧写法 `{:?}` 打
+                // Win32 Error 的 Debug 结构 ✓（`Error { code, message }` 之类 ✗）→
+                // 设置页上用户读不懂 ✗ → 改用 Display ✓（`windows::core::Error` 有 message ✓）✓
+                // —— 与本文件下方 `InstallOutcome::hint_for(code)` 给人话的同一原则 ✓ ✓。
+                let why = ok.err().map(|e| e.to_string()).unwrap_or_default();
+                return Err(format!("启用特权失败：{why}（请以管理员身份运行 ✓）"));
             }
             let err = windows::Win32::Foundation::GetLastError().0;
             if err == 1300 {
