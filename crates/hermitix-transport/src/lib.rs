@@ -5,6 +5,8 @@
 pub mod portpick;
 pub mod secure;
 
+use secure::{be_u16, be_u64};
+
 use hermitix_core::{
     FrameHeader, HermitixError, InputEvent, Result, CHUNK_PAYLOAD_MAX, FRAME_HEADER_LEN,
     FRAME_MAGIC,
@@ -105,10 +107,15 @@ impl FrameReceiver {
             if n < FRAME_HEADER_LEN || self.buf[..4] != FRAME_MAGIC {
                 continue; // 非视频包（可能是输入包）
             }
-            let frame_id = u64::from_be_bytes(self.buf[4..12].try_into().unwrap());
-            let idx = u16::from_be_bytes(self.buf[12..14].try_into().unwrap());
-            let total = u16::from_be_bytes(self.buf[14..16].try_into().unwrap());
-            let len = u16::from_be_bytes(self.buf[16..18].try_into().unwrap()) as usize;
+            let frame_id = be_u64(&self.buf[4..12])
+                .ok_or_else(|| HermitixError::Protocol("视频帧头 frame_id 位数不足".into()))?;
+            let idx = be_u16(&self.buf[12..14])
+                .ok_or_else(|| HermitixError::Protocol("视频帧头 idx 位数不足".into()))?;
+            let total = be_u16(&self.buf[14..16])
+                .ok_or_else(|| HermitixError::Protocol("视频帧头 total 位数不足".into()))?;
+            let len = be_u16(&self.buf[16..18])
+                .ok_or_else(|| HermitixError::Protocol("视频帧头 len 位数不足".into()))?
+                as usize;
             if idx >= total || 18 + len > n {
                 continue;
             }
@@ -209,7 +216,9 @@ impl InputReceiver {
         if n < 7 || self.buf[..4] != FRAME_MAGIC || self.buf[4] != INPUT_TAG {
             return Ok(None);
         }
-        let len = u16::from_be_bytes(self.buf[5..7].try_into().unwrap()) as usize;
+        let len = be_u16(&self.buf[5..7])
+            .ok_or_else(|| HermitixError::Protocol("输入包头 len 位数不足".into()))?
+            as usize;
         if 7 + len > n {
             return Ok(None);
         }

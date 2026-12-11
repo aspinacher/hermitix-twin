@@ -71,6 +71,30 @@ pub const STREAM_COMMAND_RESULT: u8 = 7;
 /// 载荷 = `InputEvent::Nack` JSON：主机注入失败的原因与 seq）。
 pub const STREAM_INPUT_RESULT: u8 = 5;
 const SECURE_VIDEO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23
+
+/// **非 panic 的大端读数助手** ✓（2026-12-12 增设 ✓）。
+///
+/// 为什么需要 ✓：收包解析原先写 `pkt[5..9].try_into().unwrap()` ✓ —— 目前**有长度守卫兜底**
+/// 所以不会炸 ✓；但这是**攻击者可控输入上的 panic 点** ✓：将来谁加字段忘了同步守卫 ✓
+/// 恶意包一触即 panic ✗。改为 `Option` 助手 ✓：位数不对就 `None` ✓ **守卫漂移也炸不起来** ✓
+///（fail-safe ✓ 与 R-76 的长度守卫同思路 ✓）✓。
+#[inline]
+pub(crate) fn be_u16(b: &[u8]) -> Option<u16> {
+    let a: [u8; 2] = b.try_into().ok()?;
+    Some(u16::from_be_bytes(a))
+}
+
+#[inline]
+pub(crate) fn be_u32(b: &[u8]) -> Option<u32> {
+    let a: [u8; 4] = b.try_into().ok()?;
+    Some(u32::from_be_bytes(a))
+}
+
+#[inline]
+pub(crate) fn be_u64(b: &[u8]) -> Option<u64> {
+    let a: [u8; 8] = b.try_into().ok()?;
+    Some(u64::from_be_bytes(a))
+}
 const SECURE_INPUT_HEADER_LEN: usize = 4 + 1 + 4 + 8 + 2; // 19
 const SECURE_AUDIO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23（与视频同构）
 
@@ -377,11 +401,11 @@ impl SecureFrameReceiver {
             self.stats.malformed += 1;
             return None;
         }
-        let frame_id = u64::from_be_bytes(pkt[5..13].try_into().unwrap());
-        let idx = u16::from_be_bytes(pkt[13..15].try_into().unwrap());
-        let total = u16::from_be_bytes(pkt[15..17].try_into().unwrap());
-        let epoch = u32::from_be_bytes(pkt[17..21].try_into().unwrap());
-        let len = u16::from_be_bytes(pkt[21..23].try_into().unwrap()) as usize;
+        let frame_id = be_u64(&pkt[5..13])?;
+        let idx = be_u16(&pkt[13..15])?;
+        let total = be_u16(&pkt[15..17])?;
+        let epoch = be_u32(&pkt[17..21])?;
+        let len = be_u16(&pkt[21..23])? as usize;
         if total == 0 || idx >= total || SECURE_VIDEO_HEADER_LEN + len != pkt.len() || {
             // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
@@ -705,9 +729,9 @@ impl SecureInputReceiver {
         {
             return None;
         }
-        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
-        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
-        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
+        let epoch = be_u32(&pkt[5..9])?;
+        let seq = be_u64(&pkt[9..17])?;
+        let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
             // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());

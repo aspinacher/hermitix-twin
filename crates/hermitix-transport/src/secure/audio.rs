@@ -198,11 +198,11 @@ impl SecureAudioReceiver {
         {
             return None;
         }
-        let frame_id = u64::from_be_bytes(pkt[5..13].try_into().unwrap());
-        let idx = u16::from_be_bytes(pkt[13..15].try_into().unwrap());
-        let total = u16::from_be_bytes(pkt[15..17].try_into().unwrap());
-        let epoch = u32::from_be_bytes(pkt[17..21].try_into().unwrap());
-        let len = u16::from_be_bytes(pkt[21..23].try_into().unwrap()) as usize;
+        let frame_id = be_u64(&pkt[5..13])?;
+        let idx = be_u16(&pkt[13..15])?;
+        let total = be_u16(&pkt[15..17])?;
+        let epoch = be_u32(&pkt[17..21])?;
+        let len = be_u16(&pkt[21..23])? as usize;
         if total == 0 || idx >= total || SECURE_AUDIO_HEADER_LEN + len > pkt.len() || {
             // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());

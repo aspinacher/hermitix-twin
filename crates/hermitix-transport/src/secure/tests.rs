@@ -3,6 +3,46 @@
 use super::*;
 use crate::secure::len_as_u16;
 
+/// 正例：三个大端读数助手在**位数足够**时给出正确值 ✓
+#[test]
+fn be_helpers_read_correctly() {
+    assert_eq!(be_u16(&[0x01, 0x02]), Some(0x0102));
+    assert_eq!(be_u32(&[0, 0, 0x01, 0x00]), Some(256));
+    assert_eq!(be_u64(&[0, 0, 0, 0, 0, 0, 0, 7]), Some(7));
+}
+
+/// 反例（fail-safe ✓）：位数不足**必须返回 None** ✓ 而**不是 panic** ✓
+/// —— 这就是把 `try_into().unwrap()` 换成助手的目的 ✓（守卫漂移也炸不起来 ✓）✓。
+#[test]
+fn be_helpers_never_panic_on_short_input() {
+    for n in 0..8usize {
+        let short = vec![0u8; n];
+        assert_eq!(
+            be_u64(&short).is_none(),
+            n < 8,
+            "be_u64 短输入必须 None（n={n}）"
+        );
+    }
+    for n in 0..4usize {
+        let short = vec![0u8; n];
+        assert_eq!(
+            be_u32(&short).is_none(),
+            n < 4,
+            "be_u32 短输入必须 None（n={n}）"
+        );
+    }
+    for n in 0..2usize {
+        let short = vec![0u8; n];
+        assert_eq!(
+            be_u16(&short).is_none(),
+            n < 2,
+            "be_u16 短输入必须 None（n={n}）"
+        );
+    }
+    // 位数过多也算「不对」✓（宁少勿错 ✓）
+    assert!(be_u16(&[0, 0, 0]).is_none(), "be_u16 不接受 3 字节 ✓");
+}
+
 /// 正例：len_as_u16 在 u16 上限处**不误报**（65,535 本身合法）。
 #[test]
 fn len_guard_allows_exactly_u16_max() {

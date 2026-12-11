@@ -248,9 +248,9 @@ impl SecureDisplayReceiver {
         {
             return None;
         }
-        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
-        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
-        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
+        let epoch = be_u32(&pkt[5..9])?;
+        let seq = be_u64(&pkt[9..17])?;
+        let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
             // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
@@ -542,9 +542,9 @@ impl SecureNackReceiver {
         {
             return None;
         }
-        let epoch = u32::from_be_bytes(pkt[5..9].try_into().unwrap());
-        let seq = u64::from_be_bytes(pkt[9..17].try_into().unwrap());
-        let len = u16::from_be_bytes(pkt[17..19].try_into().unwrap()) as usize;
+        let epoch = be_u32(&pkt[5..9])?;
+        let seq = be_u64(&pkt[9..17])?;
+        let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
             // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
