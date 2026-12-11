@@ -76,7 +76,7 @@
 ## 本轮制品记录（v0.16.9，2026-12-12 · 收包解析加固版）
 
 - 版本要点 ✓：把串流主路径上 **27 处** `try_into().unwrap()` 全改**失败安全** ✓（新增 `be_u16/be_u32/be_u64` ✓ 位数不够即 `None` ✓ **守卫漂移也炸不起来** ✗ ✓）✓ —— 原先「有长度守卫兜底」✓ 但加字段忘同步就会让**恶意包一触即 panic** ✗ ✓
-- 制品 ✓：`dist/hermitix-twin-v0.16.9-win64-portable.zip`（27272179 字节，sha256 `9eb1ad95080a3b77960b3970b6d3348678581588cd5013764e9cf4bb5003b25f`）；`dist/hermitix-twin-v0.16.9-x64.msi`（21468072 字节 ✓）
+- 制品 ✓：`dist/hermitix-twin-v0.16.9-win64-portable.zip`（27272179 字节，sha256 `9eb1ad95080a3b77960b3970b6d3348678581588cd5013764e9cf4bb5003b25f`）；`dist/hermitix-twin-v0.16.9-x64.msi`（21468072 字节，sha256 `6b85b7e4b3d8ab38b73c537dcb3bb51eef7b87ca4330602526b31fba47aaa4ba`）
 - ProductCode `{7DDFD150-E01E-461E-A992-7E1A7E82A66B}`；Gitee Release id **1437247** ✓
 - manifest latest=0.16.9 / min_supported=**0.16.8** ✓（门槛取上一版 ✓ 不追平 ✓）
 - 本版**验收点**（真机 ✓）：① 推流/输入/显控**全部照常** ✓（行为零变化 ✓ 只换掉 panic 路径 ✓）② 若手头有畸形包 ✓ 应被**明确拒绝/丢弃** ✓ 而**不是闪退** ✓ ③ 更新链路照常 ✓
