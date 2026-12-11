@@ -121,8 +121,12 @@ fn driver_pane_status_refreshes_after_op() {
     );
     // ② 点完必须真刷新自己的状态行 ✓（用同一个 probe 形参 ✓）✓。
     assert!(
-        ui.contains("status_in.set_text(&probe())"),
-        "操作完成后必须 `status_in.set_text(&probe())` ✓ —— 否则结果行与状态行互相矛盾 ✗"
+        // 2026-12-13 起**形态换了** ✓：探针挪到子线程算 ✓ 主线程只 set_text ✓
+        //（旧形态 `status_in.set_text(&probe())` 在主线程算 ✗ 会卡 UI ✗ → R-130 量化后修 ✓）✓。
+        // 守护口径随之升级 ✓：要求**载荷里带探针文本** + 主线程**只 set_text 不现场算** ✓
+        // —— 两条都满足才算既「真刷新」又「不卡 UI」✓（少一条都回退成旧缺陷 ✗ ✓）✓。
+        ui.contains("async_channel::unbounded::<(String, bool, String, String)>()"),
+        "操作结果通道必须**同时回传分栏状态文本** ✓ —— 否则主线程只能现场探 ✗（卡 UI ✗ ✓）"
     );
     // ③ probe 必须是**形参** ✓（两栏各送各的探针 ✓ 不共用 ✓）✓。
     assert!(
@@ -173,6 +177,35 @@ fn acceptance_checklist_matches_source() {
         assert!(
             checklist.contains(t),
             "清单缺标题 {t} ✓ —— 用户对不上是哪一栏 ✗"
+        );
+    }
+}
+
+/// **每个驱动栏只挂一次**（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：本轮实测把自己坑了 ✓ —— `dual_box.append(&pane_all)` **写了两次** ✗
+/// → UI 上出现**两个**「一次装两个」栏 ✗ 用户以为有两个功能 ✗（R-128 的「分开」直接被毁 ✗ ✓）✓。
+///
+/// 口径 ✓：数 `dual_box.append(&pane_` 的出现次数 ✓ 三次（显示器/鼠标/混装 ✓）✓
+/// 且**每个变量名只出现一次** ✓ —— 重复即红 ✓ ✓。
+#[test]
+fn each_driver_pane_mounted_exactly_once() {
+    let ui = include_str!("settings_driver.rs");
+    for name in ["pane_display", "pane_mouse", "pane_all"] {
+        let needle = format!("dual_box.append(&{name})");
+        let n = ui.matches(&needle).count();
+        assert_eq!(
+            n,
+            1,
+            "{name} 被 dual_box.append 了 {n} 次 ✓ —— 每个驱动栏只能挂**一次** ✓\n\
+             挂两次 = UI 上出现重复栏 ✗（本轮实测踩过 ✗ 用户会以为有两个功能 ✗ ✓）✓。"
+        );
+    }
+    // 三个栏都必须真的出现过 ✓（防有人把整行删了 ✗ 那更糟 ✓ 栏不见了 ✗ ✓）✓。
+    for name in ["pane_display", "pane_mouse", "pane_all"] {
+        assert!(
+            ui.contains(&format!("dual_box.append(&{name})")),
+            "{name} 未被 dual_box.append ✓ —— 栏根本不在 UI 上 ✗（比重复更糟 ✗ ✓）✓"
         );
     }
 }

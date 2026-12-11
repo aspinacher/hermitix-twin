@@ -113,14 +113,26 @@ fn driver_pane(
             }
             btn.set_sensitive(false);
             result_ref.set_text(&format!("{label}：执行中…"));
-            let (tx, rx) = async_channel::unbounded::<(String, bool)>();
+            // **探针一律在子线程算** ✓（2026-12-13 修 ✓）：旧实现在 GTK 主线程的
+            // `glib::spawn_future_local` 里调 probe()/StartupCheck::probe() ✓ →
+            // 一旦探针慢 ✓ **界面直接卡住** ✗（用户看到「点了没反应」✓ 比不刷新更糟 ✗ ✓）✓
+            // → 载荷从 `(String, bool)` 扩为「操作结果 + 两个探针文本」✓ 一次回传 ✓
+            //（线程内顺序算 ✓ 不并行 ✓ —— 探针很轻 ✓ 起多线程反而更慢 ✓ ✓）✓。
+            let (tx, rx) = async_channel::unbounded::<(String, bool, String, String)>();
             std::thread::spawn(move || {
                 let outcome = if let Some(sub) = kind.strip_prefix("vmouse:") {
                     crate::vmouse_bridge::run_elevated_op(sub)
                 } else {
                     crate::vdd_control::run_driver_op_elevated(kind)
                 };
-                let _ = tx.send_blocking(outcome);
+                // 同一线程内算完两个探针 ✓（不占主线程 ✓ ✓）✓。
+                let pane_status = if cfg!(windows) { probe() } else { String::new() };
+                let verdict_text = if cfg!(windows) {
+                    verdict_line(crate::vdd_control::StartupCheck::probe().install_verdict()).0
+                } else {
+                    String::new()
+                };
+                let _ = tx.send_blocking((outcome.0, outcome.1, pane_status, verdict_text));
             });
             let result_in = result_ref.clone();
             let btn_ref = btn.clone();
@@ -130,23 +142,19 @@ fn driver_pane(
             // → 用户看到：结果行「完成」✓ 状态行还是装前的「未安装」✗ → 完全没法判断 ✗。
             let status_in = status_ref.clone();
             glib::spawn_future_local(async move {
-                if let Ok((text, ok)) = rx.recv().await {
-                    // **三态** ✓（2026-12-12 修 ✓）：部分完成不得压成「完成」✗。
+                if let Ok((text, ok, pane_status, verdict_text)) = rx.recv().await {
+                    // **三态** ✓（2026-12-13 修 ✓）：部分完成不得压成「完成」✗。
                     // 口径：detail 以「部分完成」开头 ⇒ 中间态 ✓（run_driver_op 已按此前缀写 ✓）✓；
                     // 否则二值 ✓（完成 / 失败 ✓ —— 失败时 detail 里带「到哪一步成的」✓ ✓）。
                     let mark = result_mark(&text, ok);
                     result_in.set_text(&format!("{label}：{mark}——{text}"));
-                    if cfg!(windows) {
-                        status_in.set_text(&probe());
+                    // 探针文本来自**子线程** ✓（2026-12-13 修 ✓）→ 主线程只做 set_text ✓
+                    // 不再现场算 ✓ → 探针再慢也不卡界面 ✓ ✓。
+                    if cfg!(windows) && !pane_status.is_empty() {
+                        status_in.set_text(&pane_status);
                     }
-                    // **真复检** ✓（2026-12-11 修：旧实现只写死一句「正在复核状态…」✓
-                    // 从不真探 ✗ → 点完看到的还是执行前的旧状态 ✗）✓。
-                    if cfg!(windows) {
-                        let (vtext, cls) = verdict_line(
-                            crate::vdd_control::StartupCheck::probe().install_verdict(),
-                        );
-                        verdict_in.set_text(&vtext);
-                        verdict_in.set_css_classes(&[cls]);
+                    if cfg!(windows) && !verdict_text.is_empty() {
+                        verdict_in.set_text(&verdict_text);
                     }
                     btn_ref.set_sensitive(true);
                 }
@@ -269,16 +277,37 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
     dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
     dual_box.append(&pane_mouse);
     dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
-    dual_box.append(&pane_all); // 混装（方便向）独立一栏，明标「一次动两个」
-    dual_box.append(&gtk4::Separator::new(Orientation::Horizontal));
-    dual_box.append(&pane_all); // 混装（方便向）✓ 独立一栏 ✓ 明标「一次动两个」✓
+    // 混装（方便向）✓ 独立一栏 ✓ 明标「一次动两个」✓
+    // 只 append **一次** ✓（2026-12-13 修 ✗ 曾重复 append 过 ✗ UI 上出现两个混装栏 ✗）✓。
+    dual_box.append(&pane_all);
 
     // 总状态随任一操作完成而刷新（成功/部分完成/失败三态提示）。
     {
-        let refresh = refresh_verdict.clone();
-        glib::timeout_add_seconds_local(5, move || {
-            refresh();
-            glib::ControlFlow::Continue
+        // **轮询的探针也挪子线程** ✓（2026-12-13 修 ✓）：`StartupCheck::probe()`
+        // 比 `probe_driver()` 更重（多两个探测 ✓）→ 在主线程每 5 秒跑一次 ✓ 卡得更频繁 ✗
+        // → 用 channel 回传 ✓ 主线程只 set_text ✓ ✓。
+        // 回传**枚举**（可跨线程 ✓）不是 `&str` ✓ —— 样式类在主线程照旧判 ✓ 不丢红黄绿 ✓
+        let (ptx, prx) = async_channel::unbounded::<crate::vdd_control::InstallVerdict>();
+        std::thread::spawn(move || {
+            loop {
+                let v = if cfg!(windows) {
+                    crate::vdd_control::StartupCheck::probe().install_verdict()
+                } else {
+                    crate::vdd_control::InstallVerdict::Failed
+                };
+                if ptx.send_blocking(v).is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
+        let verdict_for_poll = verdict.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(v) = prx.recv().await {
+                let (vtext, cls) = verdict_line(v);
+                verdict_for_poll.set_text(&vtext);
+                verdict_for_poll.set_css_classes(&[cls]);
+            }
         });
     }
     let _ = (result_display, result_mouse, result_all);
