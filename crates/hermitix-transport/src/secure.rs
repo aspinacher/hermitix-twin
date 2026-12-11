@@ -14,6 +14,23 @@
 
 use self::rotation::EpochAnomaly;
 
+/// **载荷长度守卫** ✓：把 `len as u16` 的**静默截断**改成显式报错 ✓。
+///
+/// 为什么必须守 ✓：所有加密流的包头都是 `len(2)`（u16 ✓）✓ → 载荷超过 65,535 字节时
+/// `as u16` 会**静默截断** ✗ → 包头写的是一个错长度、后面却挂着更长的密文 ✓ → 对端按错
+/// 长度解包 → **协议错位**（后续包全部解析失败 ✗）✓。本仓既有同类守卫 ✓（`lib.rs` 的
+/// 输入事件 ✓ / `audio.rs` 的分片数 ✓）→ 本函数把口径收成一处 ✓ 三处遗漏点已接入 ✓。
+///
+/// 边界 ✓：`u16::MAX` 本身**合法** ✓（不误报 ✓）；`+1` 即报错 ✓ 并说清是哪个载荷 ✓。
+pub(crate) fn len_as_u16(len: usize, what: &str) -> Result<u16> {
+    if len > u16::MAX as usize {
+        return Err(HermitixError::Protocol(format!(
+            "{what}过大（{len} 字节 > u16 上限 65535）——拒绝发出错长度的包"
+        )));
+    }
+    Ok(len as u16)
+}
+
 use self::replay::replay_policy_for_stream;
 use hermitix_core::{
     DisplayMode, DisplayReport, HermitixError, HostCommand, HostCommandReport, InputEvent,

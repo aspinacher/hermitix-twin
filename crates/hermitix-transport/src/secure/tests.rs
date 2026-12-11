@@ -1,6 +1,24 @@
 //! secure 的测试（按规则 22 拆出）。
 
 use super::*;
+use crate::secure::len_as_u16;
+
+/// 正例：len_as_u16 在 u16 上限处**不误报**（65,535 本身合法）。
+#[test]
+fn len_guard_allows_exactly_u16_max() {
+    assert_eq!(len_as_u16(u16::MAX as usize, "x").unwrap(), u16::MAX);
+}
+
+/// 反例：超上限 1 字节即报错，且点名是哪个载荷。
+/// 旧实现 as u16 会静默截断：包头写错长度、后面挂更长密文 -> 对端按错长度解包
+/// -> 协议错位，后续包全部解析失败。
+#[test]
+fn len_guard_rejects_overflow_with_named_payload() {
+    let e = len_as_u16(u16::MAX as usize + 1, "指令").unwrap_err();
+    let msg = e.to_string();
+    assert!(msg.contains("指令"), "错误信息必须点名载荷：{msg}");
+    assert!(msg.contains("65535"), "错误信息必须给出上限：{msg}");
+}
 // 公共辅助在兄弟模块 tests_helpers ✓（规则 22 拆出 ✓）→ 显式引入 ✓
 use super::tests_helpers::*;
 use hermitix_core::{DisplayInfo, HostCommandOutcome};

@@ -182,7 +182,11 @@ impl SecureCommandSender {
         pkt.push(self.flow.stream());
         pkt.extend_from_slice(&self.epoch().to_be_bytes());
         pkt.extend_from_slice(&seq.to_be_bytes());
-        pkt.extend_from_slice(&(ct.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(
+            &len_as_u16(ct.len(), "指令")
+                .map_err(|e| HermitixError::Protocol(format!("长度校验失败: {e}")))?
+                .to_be_bytes(),
+        );
         pkt.extend_from_slice(&ct);
         self.socket
             .send_to(&pkt, target)
