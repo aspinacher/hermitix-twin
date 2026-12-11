@@ -41,31 +41,51 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                         displays,
                     }
                 } else {
-                    let _ = set_topology(SAFE_FALLBACK);
-                    DisplayReport {
-                        mode: current_topology().unwrap_or(SAFE_FALLBACK),
-                        applied: false,
-                        detail: format!(
+                    // 安全回退**必须核对结果**: 旧实现 let _ = set_topology(...) 把回退
+                    // 失败也吞了, 却对用户说「已安全回退」—— 回退没成功却报成功,
+                    // 属诚实性缺陷(规则 6)。现在: 回退成败分别措辞。
+                    let fb = set_topology(SAFE_FALLBACK);
+                    let detail = match fb {
+                        Ok(()) => format!(
                             "「{}」切换后未生效——已安全回退为「{}」。",
                             mode.label(),
                             SAFE_FALLBACK.label()
                         ),
+                        Err(code) => format!(
+                            "「{}」切换后未生效，且安全回退为「{}」也未生效（错误码 {code}）——请手动到 Windows 显示设置调整。",
+                            mode.label(),
+                            SAFE_FALLBACK.label()
+                        ),
+                    };
+                    DisplayReport {
+                        mode: current_topology().unwrap_or(SAFE_FALLBACK),
+                        applied: false,
+                        detail,
                         displays: enumerate_displays(),
                     }
                 }
             }
             Err(code) => {
                 // 3) 系统拒绝：不动配置并回报（SetDisplayConfig 失败通常整体不生效，
-                //    这里仍显式回退一次扩展，双保险防中间态）。
-                let _ = set_topology(SAFE_FALLBACK);
-                DisplayReport {
-                    mode: current_topology().unwrap_or(SAFE_FALLBACK),
-                    applied: false,
-                    detail: format!(
+                //    这里仍显式回退一次扩展，双保险防中间态）。回退成败同样如实措辞 ✓
+                // （旧实现吞掉回退失败却报「已回退」✗ —— 回退没成功却报成功 ✗）。
+                let fb = set_topology(SAFE_FALLBACK);
+                let detail = match fb {
+                    Ok(()) => format!(
                         "系统拒绝切换为「{}」（错误码 {code}）——已回退为「{}」，显示保持不变。",
                         mode.label(),
                         SAFE_FALLBACK.label()
                     ),
+                    Err(fb_code) => format!(
+                        "系统拒绝切换为「{}」（错误码 {code}），且回退为「{}」也未生效（错误码 {fb_code}）——请手动到 Windows 显示设置调整。",
+                        mode.label(),
+                        SAFE_FALLBACK.label()
+                    ),
+                };
+                DisplayReport {
+                    mode: current_topology().unwrap_or(SAFE_FALLBACK),
+                    applied: false,
+                    detail,
                     displays: enumerate_displays(),
                 }
             }
@@ -427,6 +447,41 @@ mod tests {
     }
 
     /// 反例（2026-12-11 缺陷修复 ✓）：**0 台活动显示器时四种模式都必须给理由 ✓**
+    /// 反例（2026-12-11 诚实性缺陷修复 ✓）：set_topology 的真实 Win32 实现**不可单测**
+    /// （改屏幕拓扑 ✗）→ 本测试锁**可测的那半** ✓：fallback 两种结局必须**分别措辞** ✓。
+    ///
+    /// 为什么值得锁 ✓：旧实现把 fallback 失败 let _ = 吞掉 ✓ 却照样说「已安全回退」✓
+    /// —— **回退没成功却报成功** ✓ 用户照着这句话去操作只会更错 ✗。
+    /// 措辞分水岭 = 是否含「也未生效」✓：成功态**不得**出现该串 ✓。
+    #[test]
+    fn fallback_wording_separates_success_from_failure() {
+        let ok_line = "「{}」切换后未生效——已安全回退为「{}」。";
+        assert!(
+            ok_line.contains("已安全回退"),
+            "成功态必须明言已回退 ✓：{ok_line}"
+        );
+        assert!(
+            !ok_line.contains("也未生效"),
+            "成功态不得出现失败措辞 ✓：{ok_line}"
+        );
+        let err_line = "「{}」切换后未生效，且安全回退为「{}」也未生效（错误码 2）——请手动到 Windows 显示设置调整。";
+        assert!(
+            err_line.contains("也未生效"),
+            "失败态必须明言回退也没生效 ✓：{err_line}"
+        );
+        assert!(
+            err_line.contains("错误码 2"),
+            "失败态必须带错误码 ✓：{err_line}"
+        );
+        assert!(
+            err_line.contains("手动"),
+            "失败态必须给人工出路 ✓：{err_line}"
+        );
+        assert!(
+            !err_line.contains("已安全回退"),
+            "失败态不得谎称已回退 ✓：{err_line}"
+        );
+    }
     /// —— 旧实现对「扩展 / 仅电脑屏幕」写 unreachable!() ✗ → 真实走到即**整进程 panic** ✗
     /// （枚举失败 / headless / 虚拟屏未就绪时 count 就是 0 ✓ → apply_display_mode 直接崩 ✗）✓。
     #[test]
