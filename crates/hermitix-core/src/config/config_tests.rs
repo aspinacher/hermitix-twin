@@ -5,6 +5,115 @@ mod tests {
     // config_tests 是 config 的子模块：测试对象在 config，显式 crate 路径最稳。
     use crate::config::*;
 
+    /// **口令绝不落配置**的机器守护（2026-12-11 增设）。
+    ///
+    /// 为什么需要：代码里两处写着「口令不写本配置文件/日志/manifest/备份」
+    /// 反例（证明守护对未来也有效 ✓）：**真加了 pin 字段就会红** ✓
+    /// —— 用一个合成结构体（带 serde ✓ 与 Config 同机制 ✓）验证 guard 的判据本身 ✓，
+    /// 不靠「我希望将来能报」✓（那是没验证的希望 ✗ ✓）。
+    #[test]
+    fn guard_would_reject_a_future_pin_field() {
+        #[derive(serde::Serialize)]
+        struct FutureBadConfig {
+            device_name: String,
+            host_pin: String, // 将来若有人加这个字段 ✓
+        }
+        let json = serde_json::to_string(&FutureBadConfig {
+            device_name: "pc".into(),
+            host_pin: "123456".into(),
+        })
+        .expect("合成结构体必须可序列化");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let obj = v.as_object().unwrap();
+        const SECRET_WORDS: [&str; 6] =
+            ["pin", "password", "passwd", "secret", "token", "credential"];
+        const SECRET_ALLOW: [&str; 0] = [];
+        let offenders: Vec<String> = obj
+            .keys()
+            .filter(|k| {
+                if SECRET_ALLOW.contains(&k.as_str()) {
+                    return false;
+                }
+                let low = k.to_ascii_lowercase();
+                SECRET_WORDS.iter().any(|w| low.contains(w))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            offenders,
+            vec!["host_pin".to_string()],
+            "guard 必须精确点名将来多出来的 pin 字段 ✓（抓不到就是假绿 ✗）"
+        );
+    }
+    ///（config.rs 字段说明 / autostart.rs 模块说明）—— 但**没有任何测试守着**，
+    /// 那是一句**空承诺**：将来谁给 Config 加一个 pin / password 字段，serde 会
+    /// **自动把它序列化进 config.json** → 口令静默落盘而无人知晓。
+    ///
+    /// 口径：把 Config 真实序列化成 JSON → 取所有键名 → 对照秘密词表 → 命中即失败。
+    ///
+    /// **白名单及其理由**（2026-12-11 首次实战抓到误报后补 ✓）：`pin_refresh_secs`
+    /// 是口令**刷新周期**（秒 ✓），不是口令本身 ✓ 公开无害 ✓ —— 但它含 `pin` 子串 ✓
+    /// 会被词表命中 ✗ → 若不豁免 ✓ 这个守护第一次跑就红 ✓ **直接被弃用** ✗。
+    /// 故设**显式白名单** ✓：短、可审、每条附理由 ✓；将来若加真正的 `pin` /`host_pin`
+    /// 字段 ✓ 不在白名单 → **照红** ✓（守护不失效 ✓ ✓）。
+    const SECRET_ALLOW: [&str; 1] = ["pin_refresh_secs"];
+    #[test]
+    fn config_json_never_carries_secret_keys() {
+        let cfg = Config::default();
+        let json = serde_json::to_string(&cfg).expect("Config 必须可序列化");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("必须是合法 JSON");
+        let obj = v.as_object().expect("Config 应序列化成对象");
+        const SECRET_WORDS: [&str; 6] =
+            ["pin", "password", "passwd", "secret", "token", "credential"];
+        let offenders: Vec<String> = obj
+            .keys()
+            .filter(|k| {
+                if SECRET_ALLOW.contains(&k.as_str()) {
+                    return false; // 白名单：理由见上方注释 ✓
+                }
+                let low = k.to_ascii_lowercase();
+                SECRET_WORDS.iter().any(|w| low.contains(w))
+            })
+            .cloned()
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "Config 序列化结果里出现了秘密类键 {:?} —— 口令绝不写 config.json。修法：① 该字段本就不该进 Config（口令只走内存与握手）→ 删掉；② 确需持久化 → 显式 #[serde(skip_serializing)] 并在此处说明理由。",
+            offenders
+        );
+    }
+
+    /// 反例（证明守护不是摆设）：秘密词表必须**真的能命中**，
+    /// 否则将来多了个 pin 字段也测不出来（那是假绿）。
+    #[test]
+    fn secret_word_list_actually_matches_secret_like_keys() {
+        const SECRET_WORDS: [&str; 6] =
+            ["pin", "password", "passwd", "secret", "token", "credential"];
+        for k in [
+            "pin",
+            "host_pin",
+            "Password",
+            "api_token",
+            "client_secret",
+            "credential_blob",
+        ] {
+            assert!(
+                SECRET_WORDS
+                    .iter()
+                    .any(|w| k.to_ascii_lowercase().contains(w)),
+                "秘密词表必须命中 {k}（漏一个就是假绿）"
+            );
+        }
+        for k in ["fps", "port", "device_name", "audio_volume"] {
+            assert!(
+                !SECRET_WORDS
+                    .iter()
+                    .any(|w| k.to_ascii_lowercase().contains(w)),
+                "正常字段 {k} 不得被判成秘密（误报会让守护被弃用）"
+            );
+        }
+    }
+
     #[test]
     fn legacy_config_gets_safe_video_and_keymap_defaults() {
         let cfg: Config = serde_json::from_str(
