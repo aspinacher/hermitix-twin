@@ -296,3 +296,37 @@ fn installed_with_online_channel_is_not_monitor_missing() {
     assert!(!ALL_ON.display_missing());
     assert!(!ALL_ON.mouse_missing());
 }
+
+/// **探针必须足够便宜**（2026-12-13 增设 ✓）✓。
+///
+/// 为什么值得守 ✓：设置页分栏状态行在**每次操作完成后**都要调 `probe()` ✓
+///（用户抱怨「点完不刷新」✓ R-125 已修 ✓）→ 但那探针跑在 **GTK 主线程**上 ✓
+///（`glib::spawn_future_local` 里 ✓）→ 一旦慢 ✓ **界面直接卡住** ✗
+///（用户看到的是「点了没反应」✓ —— 比不刷新更糟 ✗ ✓）✓。
+///
+/// 口径 ✓：在本仓开发机（Windows ✓）上量一次耗时 ✓ 超过 250ms 即红 ✓
+/// —— 250ms 是「用户可感知的卡顿」门槛 ✓（一次性毫秒级抖动不算 ✓ 但持续卡住算 ✗ ✓）。
+/// 非 Windows 平台跳过 ✓（那里本来就是 no-op ✓ ✓）。
+#[test]
+#[cfg(windows)]
+fn probe_driver_is_cheap_enough_for_ui_thread() {
+    let t0 = std::time::Instant::now();
+    let r = super::probe_driver();
+    let ms = t0.elapsed().as_millis();
+    // 先证明探针**不是空转** ✓ —— 但也**必须承认一个覆盖缺口** ✓：
+    // 若 bundled_inf_present=false ✓ 探针会提前返回 ✓ → 只证明「没 inf 时很快」✗
+    // 真正会卡的三个动作（枚举注册表 ✓ 开 VDD 通道 ✓ 探控制接口 ✓）**不会执行** ✓
+    // → 本测试在**开发机**上多半落在这一档 ✓ → 门槛由**真机**（有 inf ✓）才真正生效 ✓
+    // → 已列入 v0.16.11 验收清单的「机检不可覆盖项」✓ 不假装已验 ✗（规则 6 ✓ ✓）✓。
+    assert!(
+        r.bundled_inf_present || !r.summary().is_empty(),
+        "探针应有内容 ✓（bundled_inf_present 或非空 summary ✓）✓ —— 空探针量耗时没意义 ✗"
+    );
+    eprintln!("probe_driver 耗时 {ms}ms；summary：{}", r.summary());
+    assert!(
+        ms < 250,
+        "probe_driver 耗时 {ms}ms ≥ 250ms ✓ —— 它跑在 GTK 主线程 ✓ 会卡界面 ✗ \n\
+         修法：① 把探针挪到子线程（与操作本身同一线程 ✓ 结果一起回传 ✓）✓；\n\
+         ② 或把 summary 的计算拆成「registry 快路径 + 通道慢路径」✓ 状态行只走快路径 ✓ ✓。"
+    );
+}
