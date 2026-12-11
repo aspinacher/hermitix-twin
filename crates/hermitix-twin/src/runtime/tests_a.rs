@@ -292,6 +292,8 @@ fn set_host_pin_writes_valid_and_rejects_invalid() {
 }
 
 #[test]
+/// 守护：GPU 失败须区分「环境性」（可重试）与「永久性」（如实上报）。
+/// 守护：GPU 失败须区分「环境性」（可重试）与「永久性」（如实上报）。
 fn gpu_failure_classification_separates_environmental_from_permanent() {
     // 现场同源：DXGI 桌面复制在 RDP/锁屏/安全桌面下的拒绝访问。
     let denied = HermitixError::Capture(

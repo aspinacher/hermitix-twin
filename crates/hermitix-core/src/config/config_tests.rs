@@ -112,6 +112,8 @@ mod tests {
     /// 字段 ✓ 不在白名单 → **照红** ✓（守护不失效 ✓ ✓）。
     const SECRET_ALLOW: [&str; 1] = ["pin_refresh_secs"];
     #[test]
+    /// 守护：Config 序列化结果不得含秘密类键（口令绝不落配置）。
+    /// 守护：Config 序列化结果不得含秘密类键（口令绝不落配置）。
     fn config_json_never_carries_secret_keys() {
         let cfg = Config::default();
         let json = serde_json::to_string(&cfg).expect("Config 必须可序列化");
@@ -637,6 +639,7 @@ mod tests {
     }
 
     #[test]
+    /// 守护：显示档案同步不得碰非耦合字段（红线：两端参数互不覆盖）。
     fn sync_display_profiles_never_touches_uncoupled_fields() {
         // 关键红线：非耦合参数不得被同步覆盖。
         let mut cfg = Config::default();

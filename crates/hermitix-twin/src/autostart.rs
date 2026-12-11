@@ -628,6 +628,8 @@ mod tests {
     }
 
     #[test]
+    /// 守护：开机自启就绪探测不得 panic（任何环境下都只返回布尔）。
+    /// 守护：开机自启就绪探测不得 panic（任何环境下都只返回布尔）。
     fn auto_logon_ready_never_panics() {
         let _ = auto_logon_ready();
     }

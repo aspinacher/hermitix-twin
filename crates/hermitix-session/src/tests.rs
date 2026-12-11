@@ -200,6 +200,7 @@ fn long_name_truncated_on_utf8_boundary() {
 }
 
 #[test]
+/// 反例：非法 PIN（过长/非数字）必须在构造期即被拒。
 fn invalid_pin_rejected() {
     assert!(HandshakeInitiator::with_pin("12345").is_err());
     assert!(HandshakeResponder::with_pin("abcdef").is_err());

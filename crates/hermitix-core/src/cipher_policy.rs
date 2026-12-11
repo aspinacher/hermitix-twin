@@ -127,6 +127,8 @@ mod tests {
     }
 
     #[test]
+    /// 正例：有交集时必须协商出算法（返回 None = 两端永远连不上）。
+    /// 正例：有交集时必须协商出算法（返回 None = 两端永远连不上）。
     fn negotiate_never_returns_none_for_valid_overlap() {
         // 遍历所有组合，确保有交集时必出结果
         let choices = [

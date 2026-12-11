@@ -24,6 +24,8 @@ fn failure_message_carries_stable_error_code() {
     );
 }
 #[test]
+/// 守护：设置快照变更须被原子检出（逐字段比对的散漏不得漏检）。
+/// 守护：设置快照变更须被原子检出（逐字段比对的散漏不得漏检）。
 fn settings_snapshot_changes_are_detected_atomically() {
     let applied = VideoSettings::default();
     let shared = Arc::new(Mutex::new(applied.clone()));

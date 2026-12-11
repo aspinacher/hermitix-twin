@@ -276,6 +276,7 @@ fn phase_describe_maps_every_state_to_user_text() {
 }
 
 #[test]
+/// 守护：到期判定须尊重「仅手动」（interval=0）——否则会在用户没要求时自动查更新。
 fn due_for_check_respects_interval_and_never_checked() {
     let now = 1_700_000_000;
     // 0 = 仅手动：任何情况都不自动查。

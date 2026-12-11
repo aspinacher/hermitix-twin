@@ -469,6 +469,8 @@ mod tests {
     }
 
     #[test]
+    /// 反例：非法 PIN 一律在连接前被拒（不给对端试探空间）。
+    /// 反例：非法 PIN 一律在连接前被拒（不给对端试探空间）。
     fn connect_invalid_pin_rejected() {
         let err = connect("127.0.0.1:49313".into(), "12".into()).unwrap_err();
         assert_eq!(err.code(), error_codes::generic(error_codes::DOMAIN_SYS));

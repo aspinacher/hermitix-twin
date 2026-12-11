@@ -442,6 +442,8 @@ mod tests {
     }
 
     #[test]
+    /// 反例：源矩形永不为空（right<=left / bottom<=top 时 Blt 不渲染 → 黑屏）。
+    /// 反例：源矩形永不为空（right<=left / bottom<=top 时 Blt 不渲染 → 黑屏）。
     fn full_source_rect_is_never_empty() {
         // D3D11 语义：right<=left 或 bottom<=top 即空矩形，Blt 不渲染。
         for (w, h) in [(1u32, 1u32), (640, 360), (1920, 1080), (3840, 2160)] {

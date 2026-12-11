@@ -604,6 +604,8 @@ mod tests {
 
     #[test]
 
+    /// 守护：驱动不在时探测只返回 false，不得 panic（设置页每次渲染都可能调）。
+    /// 守护：驱动不在时探测只返回 false，不得 panic（设置页每次渲染都可能调）。
     fn probe_does_not_panic_without_driver() {
         // 驱动不在时只返回 false，不能 panic——设置页每次渲染都可能调它。
 

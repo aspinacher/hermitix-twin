@@ -293,6 +293,8 @@ fn handles_bom_crlf_and_empty_detail() {
 }
 
 #[test]
+/// 反例：结果文件首行是垃圾时必须判失败，绝不 panic。
+/// 反例：结果文件首行是垃圾时必须判失败，绝不 panic。
 fn garbage_first_line_is_failure_not_panic() {
     let (ok, detail) = parse_result_file("garbage\nwhatever");
     assert!(!ok, "首行不是 1 就必须算失败，不能panic");

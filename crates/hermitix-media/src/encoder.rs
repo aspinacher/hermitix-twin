@@ -145,6 +145,8 @@ mod tests {
     }
 
     #[test]
+    /// 守护：Auto 档须恒可产出编码器（MF 不可用即回落 JPEG，不得 Ok 缺失）。
+    /// 守护：Auto 档须恒可产出编码器（MF 不可用即回落 JPEG，不得 Ok 缺失）。
     fn select_encoder_auto_never_fails() {
         // R4：Auto 档保留探测-回退链——MF 不可用即回落 JPEG，恒 Ok。
         let enc =
