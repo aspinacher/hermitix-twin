@@ -287,9 +287,17 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
         // 比 `probe_driver()` 更重（多两个探测 ✓）→ 在主线程每 5 秒跑一次 ✓ 卡得更频繁 ✗
         // → 用 channel 回传 ✓ 主线程只 set_text ✓ ✓。
         // 回传**枚举**（可跨线程 ✓）不是 `&str` ✓ —— 样式类在主线程照旧判 ✓ 不丢红黄绿 ✓
+        // **可停止** ✓（2026-12-13 修 ✗）：旧实现用 `glib::timeout_add_seconds_local` ✓
+        // GTK 会在控件销毁时**自动取消** ✓ → 我第一版改成裸线程后**丢了这个保证** ✗
+        // → 设置页关掉后线程还在每 5 秒探驱动 ✗ **泄漏到进程结束** ✓（不致命 ✓ 但是漏 ✗ ✓）✓。
+        // 修法：AtomicBool 停止位 ✓ 分栏销毁时置位 ✓ 线程下一轮循环退出 ✓
+        //（用 `while` + 检查位 ✓ 不用 channel 传停止信号 ✓ —— 少一条通道少一处腐 ✓ ✓）✓。
         let (ptx, prx) = async_channel::unbounded::<crate::vdd_control::InstallVerdict>();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_for_thread = stop.clone();
         std::thread::spawn(move || {
-            loop {
+            use std::sync::atomic::Ordering;
+            while !stop_for_thread.load(Ordering::Relaxed) {
                 let v = if cfg!(windows) {
                     crate::vdd_control::StartupCheck::probe().install_verdict()
                 } else {
@@ -298,8 +306,22 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
                 if ptx.send_blocking(v).is_err() {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                // 分段睡 ✓（每 500ms 醒一次看停止位 ✓ —— 停止响应从 5s 降到 0.5s ✓）✓。
+                for _ in 0..10 {
+                    if stop_for_thread.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
             }
+        });
+        // 分栏销毁时置停止位 ✓（GTK4 的 connect_destroy ✓）✓。
+        // 为什么不靠 channel 断 ✓：channel 只在**接收端** Drop 时断 ✓
+        // 而接收端是 glib future ✓ 它和线程的生命周期不一定一致 ✗ → 显式停止位最可靠 ✓ ✓。
+        let stop_for_destroy = stop.clone();
+        dual_box.connect_destroy(move |_| {
+            stop_for_destroy
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         });
         let verdict_for_poll = verdict.clone();
         glib::spawn_future_local(async move {

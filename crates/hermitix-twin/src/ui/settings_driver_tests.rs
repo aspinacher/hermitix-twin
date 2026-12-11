@@ -246,3 +246,34 @@ fn op_result_channel_carries_probe_texts() {
         "两个文本都要判非空再 set ✓ —— 空串覆盖会把好状态擦成空白 ✗"
     );
 }
+
+/// **轮询线程必须可停止**（2026-12-13 增设 ✓）。
+///
+/// 治什么 ✓：R-131 把轮询从 glib::timeout_add_seconds_local（GTK **自动取消** ✓）
+/// 改成裸线程 ✗ → **丢了自动取消的保证** ✓ → 设置页关掉后线程仍每 5 秒探驱动 ✗
+/// **泄漏到进程结束** ✓（不致命 ✓ 但它是漏 ✗ —— 「研发阶段错误实现直接重构」✓）✓。
+///
+/// 口径 ✓：四件事齐备才算可停止 ✓：
+/// ① AtomicBool 停止位 ② 循环每次查它 ③ 长睡分段且每段查
+/// ④ connect_destroy 置位 ✓。
+#[test]
+fn poll_thread_is_stoppable() {
+    let ui = include_str!("settings_driver.rs");
+    assert!(
+        ui.contains("AtomicBool::new(false)"),
+        "轮询线程必须有 AtomicBool 停止位 ✓ —— 否则关掉设置页后线程仍在跑 ✗（泄漏 ✓）✓"
+    );
+    assert!(
+        ui.contains("while !stop_for_thread.load(Ordering::Relaxed)"),
+        "线程循环必须每次查停止位 ✓ —— 只在开头查不够 ✗（睡 5s 期内置位要等一整轮 ✗ ✓）"
+    );
+    assert!(
+        ui.contains("for _ in 0..10") && ui.contains("from_millis(500)"),
+        "长睡必须分段 ✓（每段查一次停止位 ✓）→ 停止响应从 5s 降到 0.5s ✓"
+    );
+    assert!(
+        ui.contains("connect_destroy") && ui.contains("stop_for_destroy"),
+        "必须用 connect_destroy 在控件销毁时置停止位 ✓ —— 只靠 channel 断不可靠 ✗
+         （glib future 与线程生命周期不一定一致 ✗ ✓）✓"
+    );
+}
