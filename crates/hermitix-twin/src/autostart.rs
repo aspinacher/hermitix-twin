@@ -272,6 +272,41 @@ pub fn clear_staged_password() {
     }
 }
 
+/// **开机清扫陈旧口令暂存文件**（2026-12-12 补）。
+///
+/// 为什么需要：暂存口令的生命周期覆盖已很全（UAC 取消 / 超时 / 收到结果三条 path
+/// 都清）—— 但**进程被杀 / 断电 / 崩溃**这三条不在任何 path 上 →
+/// `tmp/autostart-pw-<pid>.txt` 会**无限期滞留明文口令**（磁盘上躺着用户 Windows
+/// 登录口令）；clear_staged_password 只能清**本进程**的那份，清不掉历史残留。
+/// 本函数在应用启动时扫掉残留，把「崩溃后永久滞留」这条缝补上。
+///
+/// 口径：只认 `autostart-pw-*.txt` 前缀（绝不扫别的文件）；仅启动期调用
+///（那时尚无本轮暂存，不会误删自己人的）。
+#[cfg(windows)]
+pub fn sweep_stale_password_files() {
+    let Some(dir) = hermitix_core::paths::tmp_dir() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut removed = 0usize;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !(name.starts_with("autostart-pw-") && name.ends_with(".txt")) {
+            continue;
+        }
+        if std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, dir = %dir.display(), "已清扫陈旧的开机自启口令暂存文件");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sweep_stale_password_files() {}
 /// 读回结果（父进程轮询指定路径；文件不存在/读不了 = 子进程尚未写完）。
 #[cfg(windows)]
 pub fn read_apply_result(path: &Path) -> Option<String> {
@@ -519,6 +554,36 @@ pub fn status() -> BootStartStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 反例（2026-12-12 补「崩溃后口令滞留」缝 ✓）：暂存口令已覆盖 UAC 取消 /
+    /// 超时 / 收到结果三条清理 path ✓ —— 但**进程被杀 / 断电 / 崩溃**不在任何 path 上 ✓
+    /// → 明文口令会无限期躺在 tmp/ ✗。本测试锁两件事 ✓：
+    /// ① 存在**开机清扫**函数 ✓ 且只在启动期跑 ✓（源码守卫 ✓）✓；
+    /// ② 它**只认** autostart-pw-*.txt 前缀 ✓（绝不扫别的文件 ✗ —— 删错文件比不删更糟 ✓）✓。
+    #[test]
+    fn stale_password_sweep_exists_and_is_narrowly_scoped() {
+        let src = include_str!("autostart.rs");
+        let at = src
+            .find("pub fn sweep_stale_password_files")
+            .expect("应存在开机清扫函数（崩溃后口令滞留的兜底 ✓）");
+        let seg = &src[at..(at + 900).min(src.len())];
+        // ① 只认本功能前缀 ✓
+        assert!(
+            seg.contains("autostart-pw-"),
+            "清扫必须只认 autostart-pw- 前缀 ✓（绝不扫别的文件 ✗）"
+        );
+        // ② 只删 .txt ✓（双保险 ✓）
+        assert!(
+            seg.contains("ends_with(\".txt\")"),
+            "清扫必须同时校验 .txt 后缀 ✓（双保险 ✓）"
+        );
+        // ③ 启动期接线 ✓（否则函数是死的 ✓）✓
+        let build = include_str!("ui/app_build.rs");
+        assert!(
+            build.contains("sweep_stale_password_files()"),
+            "开机清扫必须在 ui::build 启动期接线 ✓（不接线 = 函数白写 ✗ ✓）"
+        );
+    }
     /// 计划任务是**机器级全局状态**：读状态的测试与写任务的测试必须互斥，
     /// 否则 cargo test 的并行线程会互相看到对方的写入，得到假失败
     /// （2026-12-07 实测：status 读到 false、随后直读变 true，根因即此）。

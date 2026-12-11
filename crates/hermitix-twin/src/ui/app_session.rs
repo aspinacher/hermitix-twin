@@ -176,6 +176,10 @@ impl App {
                 self.show_boot_start_error(&autostart::BootStartError::new(
                     "无法定位应用临时目录，结果回传路径未定",
                 ));
+                // **口令已暂存到磁盘** -> 这条提前 return 也必须删掉它
+                // （旧实现漏了 -> 明文口令文件会滞留 tmp/，「暂存明文不得比流程活得更久」
+                // 的契约在这条 path 上被破坏）。
+                let _ = std::fs::remove_file(&staged);
                 err.set_text("无法定位应用临时目录，请重试");
                 return;
             }

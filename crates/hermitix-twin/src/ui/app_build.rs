@@ -5,6 +5,10 @@ use super::*;
 
 pub fn build(app: &Application, config: Config) {
     load_css();
+    // 开机清扫陈旧的开机自启口令暂存文件 ✓（2026-12-12 补 ✓）：进程被杀/断电/崩溃
+    // 不在任何清理 path 上 ✓ → tmp/autostart-pw-<pid>.txt 曾会**无限期滞留明文口令** ✗
+    //（磁盘上躺着用户 Windows 登录口令 ✗）→ 启动时扫掉历史残留 ✓ 补上这条缝 ✓。
+    crate::autostart::sweep_stale_password_files();
     register_local_icon_theme();
     let gtk_app = app.clone();
     let win = ApplicationWindow::builder()
