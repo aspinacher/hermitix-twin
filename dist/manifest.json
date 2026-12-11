@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.10",
-  "min_supported": "0.16.9",
-  "published_at": "2026-12-11T16:11:25+08:00",
+  "latest": "0.16.11",
+  "min_supported": "0.16.10",
+  "published_at": "2026-12-11T21:50:35+08:00",
   "channel": "stable",
-  "notes": "# v0.16.10 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**采集/解码主路径加固版**（零新功能、零行为变化）：把 6 处「当前不会炸、\n> 但靠不变量兜底」的 panic 点改成**明确错误 + 重试** ✓。\n\n## 一、问题：崩掉 vs 重试\n\n`vdd_channel.rs` 的 5 处 `self.staging/device/ctx.as_ref().unwrap()` 与\n`client_frames.rs` 的 1 处 `is_some_and + unwrap()`（H.264 分辨率变化提示 ✓）：\n\n- 当前**有前置保证** ✓ 所以不会炸 ✓；\n- 但**全靠不变量兜底** ✓ —— `ensure_device()?` 之后若哪天不在 Ok 路径上设 `self.device` ✓\n  或 `frame_size` 与 `h264_size` 的组合变了 ✓ → 一触即 panic ✗；\n- 而这些点位全在**采集 / 解码线程**上 ✓ → panic = **画面直接断** ✗。\n\n## 二、修法\n\n| 位置 | 修为 |\n|---|---|\n| `vdd_channel.rs` ×5 | `let Some(x) = … else { return Err(VddError::Reinit(...)) }` —— 走**既有重试路径** ✓ |\n| `client_frames.rs` ×1 | `if let Some(old) = h264_size { if old != size { … } }` —— 同一守卫内直接取旧值 ✓ 无 panic 点 ✓ |\n\n> 语义变化 ✓：**崩掉** → **明确报错 + 重试** ✓（`VddError::Reinit` 本就是本文件的失败语义 ✓）✓。\n\n## 三、验证\n\n- `cargo build` 0 告警 ✓；`vdd_channel` 生产码 `as_ref().unwrap()` = **0** ✓；\n- 三门禁全绿 ✓（cargo test / clippy / fmt ✓）；`release.sh status` RC=0 ✓；\n- 反例 = **修前的可复现路径** ✓：这 6 处现在都不会炸 ✓ 但只要对应不变量漂移即 panic ✗\n>  → 修后同类漂移也炸不起来 ✓。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "# v0.16.11 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版修**驱动面板的三处叠加缺陷** ✓ —— 全部是用户实测提出来的 ✓（原话见下 ✓）✓。\n\n## 一、缺陷（三条抱怨 = 三个真 bug ✓）\n\n① **两个驱动没分开** ✗ —— 显示器栏的**主按钮**是「一键安装并配置（**显示器+鼠标**）」✓\n   → 点一次同时动两个驱动 ✓ 结果混成一句 ✓ **分不清是谁成的** ✗。\n\n② **点完不刷新状态行** ✗ —— 代码把状态标签 clone 出来准备刷新 ✓ 然后 `_` 掉 ✗\n   → 结果行写「完成」✓ 状态行还写着安装**之前**探到的「未安装」✗ **两行自相矛盾 ✓**\n   → 用户看到的「没提示」✓ 其实是「提示和状态对不上 ✓ 不敢信」✗。\n\n③ **二态把中间态吃了** ✗ —— 只有「完成/失败」两个词 ✓ 「包注册成功但设备没建成」\n   这种**装了一半**的情况只能显示「失败」✗ → 看不出「其实成了一半」✓ 也判断不了\n   该重试还是该排障 ✗。\n\n## 二、修法\n\n| # | 修法 |\n|---|---|\n| ① | **显示器栏只放显示器操作** ✓ / **鼠标栏只放鼠标操作** ✓；「一次装两个」降级为**底部独立一栏** ✓ 按钮明标「一次装两个（显示器 + 鼠标）」✓ 不再冒充任何一栏主按钮 ✓ |\n| ② | `driver_pane` 增加 `probe` 形参 ✓ **点完真复检自己的状态行** ✓（vdd/vmouse 各自探针 ✓ 都从既有探针取 ✓ 不造新口径 ✓）✓ |\n| ③ | 三态判定 `result_mark(text, ok)` ✓ —— `部分完成`前缀 ⇒ **中间态** ✓；`run_driver_op` 的「包成设备败」改为带该前缀 ✓ **不再被压成失败** ✗ ✓ |\n\n## 三、验证（正反例都有 ✓）\n\n- 正例：`result_mark_separates_three_states` —— 三态各归各位 ✓；\n- 反例：`partial_mark_requires_the_prefix` —— **没有前缀的部分失败不得冒充实态** ✓\n  （防把任何带\"但\"的文案都当部分完成 ✗）✓；\n- 回归：op 一致性守卫（UI / CLI / 分派三处 ✓）**仍过** ✓（新增 UI op `install` 三处齐备 ✓）✓。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.10-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.10/hermitix-twin-v0.16.10-win64-portable.zip",
-      "sha256": "f79b579ecf72034111c86649fd16c35217e94ebc216c9b72ad61d42d4a23be38",
-      "size_bytes": 27275542
+      "name": "hermitix-twin-v0.16.11-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.11/hermitix-twin-v0.16.11-win64-portable.zip",
+      "sha256": "432e81f406b1d22a841c4f2eb9b92345a67c9b52c38348a1ffc3435612e5a4ea",
+      "size_bytes": 27276887
     }
   ]
 }

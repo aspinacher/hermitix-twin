@@ -22,6 +22,14 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+# 自备 PATH ✓（2026-12-12 修 ✓ 与 release.sh 同因 ✓）：wix 装在 .dotnet/tools ✓
+# 不配 PATH 就报「找不到 wix」✗（本版 v0.16.11 首撞 ✓）✓。
+for d in "/c/Users/aspinacher/.dotnet/tools" "/d/SoftWare/Git/cmd" \
+         "/d/SoftWare/Rust/cargo/bin" "/d/SoftWare/MSYS2/msys64/ucrt64/bin" \
+         "/d/SoftWare/MSYS2/msys64/usr/bin" "/c/Program Files/Git/cmd"; do
+  [[ -d $d ]] && export PATH="$d:$PATH"
+done
+
 log()  { printf '\033[36m[msi]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[msi]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31m[msi]\033[0m %s\n' "$*" >&2; exit 1; }
