@@ -212,6 +212,39 @@ fn ui_acceptance_version_segments_are_continuous() {
         covered.iter().any(|v| v == &cargo_ver),
         "UI 验收清单没有覆盖当前版本 v{cargo_ver} 的制品段（已覆盖：{covered:?}）—— 每发一版都要补一段（含 sha 与验收点 ✓）"
     );
+
+    // **文档指针不许悬空**（2026-12-12 增设 ✓）：规则 23 的「指针件」意义就在于
+    // 「读>8K 先读索引 ✓ 按指针跳到专题件」✓ —— 指针**失效**等于把读者推进黑洞 ✗。
+    //
+    // 为什么单独查 ✓：原守卫只断言「母件**包含**专题件名」✓ —— 它查得出「少了指针」✗
+    // 但查不出「**多了/旧了**指针」✗（本轮就抓到：改名专题件后**漏改两处指针** ✗
+    // 母件里同时躺着旧名与新名 ✓ 而旧名文件早已不存在 ✗）✓。本断言补这个盲区 ✓。
+    //
+    // 口径 ✓：扫母件里所有 `UI验收-历史制品记录-*.md` 形式的指针 ✓ → 逐个验**文件存在** ✓
+    // —— 不存在即红 ✓ 并说清「改指针或改名文件」✓。
+    {
+        let rel = "docs/研发实施/UI验收清单.md";
+        let mother = std::fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("读 {rel} 失败：{e}"));
+        let dir = root.join("docs/研发实施");
+        let mut dangling: Vec<String> = Vec::new();
+        for line in mother.lines() {
+            // 只认本族的专题件指针 ✓（不扫无关路径 ✓）
+            let Some(start) = line.find("UI验收-历史制品记录-") else {
+                continue;
+            };
+            let rest = &line[start..];
+            let end = rest.find(".md").map(|i| i + 3).unwrap_or(rest.len());
+            let name = &rest[..end];
+            if !dir.join(name).is_file() {
+                dangling.push(name.to_string());
+            }
+        }
+        assert!(
+            dangling.is_empty(),
+            "母件里有**悬空的专题件指针** {dangling:?} —— 改指针或把文件改回来（规则 23：指针不许悬空 ✓）"
+        );
+    }
     let problems = audit_version_chain(&segments);
     assert!(
         problems.is_empty(),
