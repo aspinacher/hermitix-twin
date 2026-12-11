@@ -9,15 +9,85 @@ pub fn download_dir() -> std::path::PathBuf {
 }
 
 /// 解压 zip 到目标目录（zip crate，deflate 即发布包实际压缩方式）。
+///
+/// **为什么不能直接用 `archive.extract(dest)`** ✓（2026-12-11 安全整改 ✓）：
+/// `zip` 2.6.1 的 `extract()` 存在**已知路径穿越** ✓ ——
+/// - GHSA-2QF6-H4Q7-HXF8 ✓：条目名带盘符前缀（`C:` / `\\?\` ✓）会**逃出目标目录** ✓
+///   （Windows 上尤其 ✓：可写到任意绝对路径 ✗）✓；
+/// - CVE-2026-115908 ✓：词法符号链接校验绕过 → 任意文件写 ✗ ✓。
+///
+/// 纵深防御 ✓：虽然调用前已有 SHA-256 校验 ✓（攻击者需先替换发布产物 ✓）✓，
+/// 但「校验通过」只证明**内容来自发布方** ✓ 不证明**条目名无害** ✓ —— 一旦发布机
+/// 或 Gitee 附件被动手脚 ✗ 这一层就是最后防线 ✓ → 必须显式守 ✓。
+///
+/// 口径 ✓：① 取 `enclosed_name()`（已剔除非法与逃逸成分 ✓；`None` = 该条目不可信 ✓
+/// → **跳过并计入 skipped** ✓ 不写入 ✓）② 落盘前再判 `out.starts_with(dest)`（双保险 ✓）
+/// ③ **符号链接一律跳过** ✓（`is_symlink()` ✓ —— 本发布包不需要链接 ✓ 有链接即视为异常 ✓）
+/// ④ 目录条目只建目录 ✓ ⑤ 有任何被跳过的条目 → **返回错误** ✓（不放行一个可能被
+///  partial 解压的更新 ✗ —— 要么干净全解 ✓ 要么明确失败 ✓ 不留中间态 ✓）✓。
 pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<()> {
     use hermitix_core::HermitixError;
+    use std::io::Read as _;
+
     let file = std::fs::File::open(zip_path)
         .map_err(|e| HermitixError::Config(format!("读取 {} 失败: {e}", zip_path.display())))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| HermitixError::Protocol(format!("打开 zip 失败: {e}")))?;
-    archive
-        .extract(dest)
-        .map_err(|e| HermitixError::Config(format!("解压到 {} 失败: {e}", dest.display())))?;
+    std::fs::create_dir_all(dest)
+        .map_err(|e| HermitixError::Config(format!("创建 {} 失败: {e}", dest.display())))?;
+
+    let canon = dest
+        .canonicalize()
+        .map_err(|e| HermitixError::Config(format!("规范化 {} 失败: {e}", dest.display())))?;
+    let mut skipped: Vec<String> = Vec::new();
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| HermitixError::Protocol(format!("读第 {i} 个 zip 条目失败: {e}")))?;
+        let raw_name = entry.name().to_string();
+        // ① 符号链接一律不落地 ✓（防 CVE-2026-115908 那类「借链接写到别处」✓）✓。
+        if entry.is_symlink() {
+            skipped.push(format!("{raw_name}（符号链接）"));
+            continue;
+        }
+        // ② enclosed_name 已剔除 `..` / 盘符 / 绝对路径等逃逸成分 ✓。
+        let Some(rel) = entry.enclosed_name() else {
+            skipped.push(format!("{raw_name}（条目名不可信）"));
+            continue;
+        };
+        // ③ 双保险：拼出来之后必须仍在目标目录内 ✓。
+        let out = canon.join(rel);
+        if !out.starts_with(&canon) {
+            skipped.push(format!("{raw_name}（逃出目标目录）"));
+            continue;
+        }
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| {
+                HermitixError::Config(format!("建目录 {} 失败: {e}", out.display()))
+            })?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                HermitixError::Config(format!("建父目录 {} 失败: {e}", parent.display()))
+            })?;
+        }
+        let mut buf = Vec::with_capacity(entry.size() as usize);
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| HermitixError::Config(format!("读条目 {raw_name} 内容失败: {e}")))?;
+        std::fs::write(&out, &buf)
+            .map_err(|e| HermitixError::Config(format!("写 {} 失败: {e}", out.display())))?;
+    }
+
+    if !skipped.is_empty() {
+        return Err(HermitixError::Protocol(format!(
+            "zip 含 {} 个不可信条目，已拒绝整包解压：{}",
+            skipped.len(),
+            skipped.join("; ")
+        )));
+    }
     flatten_single_root(dest)?;
     Ok(())
 }

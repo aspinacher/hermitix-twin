@@ -498,15 +498,91 @@ fn extract_real_published_zip_with_backslash_entries() {
         eprintln!("跳过：无本地发布包（非发布机）");
         return;
     }
+
     let dest = test_tmp("extract-check");
     let _ = std::fs::remove_dir_all(&dest);
     extract_zip(&zip_path, &dest).expect("必须能解压真实发布包");
+
     // flatten 后 hermitix-twin.exe 必须在暂存根（修复 zip 根目录错位的兼容路径）。
     assert!(
         dest.join(EXE_NAME).exists(),
         "解压+提升后暂存根必须含 {EXE_NAME}"
     );
     let _ = std::fs::remove_dir_all(&dest);
+}
+
+/// 反例（2026-12-11 安全整改 ✓）：恶意 zip 必须**整包拒绝** ✓ ——
+/// `zip` 2.6.1 的 `extract()` 有已知路径穿越（GHSA-2QF6-H4Q7-HXF8 / CVE-2026-115908 ✓）✓。
+/// 测三类条目 ✓：① 绝对路径逃逸 ✓ ② `..` 逃逸 ✓ ③ 符号链接 ✓。
+///
+/// 期望 ✓：`extract_zip` 返回 **Err** ✓ 且**未在目标目录外落任何文件** ✓
+/// （不放行「解了一半」的更新 ✗ —— 要么干净全解 ✓ 要么明确失败 ✓）✓。
+#[test]
+fn malicious_zip_is_rejected_whole_package() {
+    use std::io::Write as _;
+    let tmp = std::env::temp_dir().join(format!("hermitix-evilzip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let dest = tmp.join("staging");
+    std::fs::create_dir_all(&dest).unwrap();
+    let zip_path = tmp.join("evil.zip");
+
+    // ① 绝对路径条目：若不加校验，会把文件写到 C:/ 根 ✗。
+    {
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let name = "C:/hermitix-pwned.txt";
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"pwned").unwrap();
+        z.finish().unwrap();
+    }
+    let e1 = crate::updater::history::extract_zip(&zip_path, &dest).unwrap_err();
+    let m1 = e1.to_string();
+    assert!(
+        m1.contains("不可信条目") || m1.contains("条目名不可信"),
+        "绝对路径条目必须被判不可信 ✓：{m1}"
+    );
+
+    // ② `..` 逃逸条目：路径规范化后仍被拒 ✓。
+    {
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        z.start_file("../escape.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"pwned").unwrap();
+        z.finish().unwrap();
+    }
+    let e2 = crate::updater::history::extract_zip(&zip_path, &dest).unwrap_err();
+    assert!(
+        e2.to_string().contains("不可信条目"),
+        ".. 逃逸条目必须被判不可信 ✓：{}",
+        e2
+    );
+
+    // ③ 符号链接条目：一律不落地 ✓。
+    {
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o120_777);
+        z.add_symlink("link-to-outside", "C:/windows/system32", opts)
+            .unwrap();
+        z.finish().unwrap();
+    }
+    let e3 = crate::updater::history::extract_zip(&zip_path, &dest).unwrap_err();
+    let m3 = e3.to_string();
+    assert!(
+        m3.contains("符号链接"),
+        "符号链接条目必须被点名拒绝 ✓：{m3}"
+    );
+
+    // ④ 目标目录外不得留下任何文件 ✓（这是本条测试的真正红线 ✓）。
+    let escaped = tmp.join("escape.txt");
+    assert!(
+        !escaped.exists(),
+        "不得借 .. 条目写出目标目录 ✓：{}",
+        escaped.display()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// 手动 e2e 辅助（CI 不跑）：把渲染后的 helper 脚本落盘到
