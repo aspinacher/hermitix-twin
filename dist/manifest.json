@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "latest": "0.16.7",
-  "min_supported": "0.16.6",
-  "published_at": "2026-12-11T12:59:20+08:00",
+  "min_supported": "0.16.7",
+  "published_at": "2026-12-11T13:22:33+08:00",
   "channel": "stable",
   "notes": "# v0.16.7 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版为**安全与数据完整性修复版**（零新功能、零配置变更）：修掉三处\n> 「半途崩溃即造成用户可见损失」的缺陷 ✓ + 一条 HTTP 挂死 + 两条明文口令滞留 ✓。\n\n## 一、三处原子写（半途崩溃 ⇒ 数据损坏/丢失 ✗）\n\n- **`config.json`** ✓：旧实现 `fs::write` 会**先截断再写** ✓ → 崩溃/断电/磁盘满在半途\n  ⇒ 配置只剩半截 JSON ✗ → **用户全部设置丢失** ✗。修为 `.tmp` + `rename` ✓\n  （与 `信任库` v0.4.3 起就用的同一范式对齐 ✓ —— 本次补上漏掉的那一处 ✓）✓。\n- **`identity.key`（设备身份私钥 ✓）** ✓：同样非原子 ✗ → 文件损坏 ⇒ 下次启动按设计\n  「不静默复用可疑字节」**重建新身份** ✓ → **全部互信设备失效、用户要逐一重新配对** ✗。\n  即：**一次崩溃被放大成「全量重新配对」** ✗ → 现已原子 ✓。\n- **`信任库 trust.json`** ✓：本就已原子 ✓（v0.4.3 ✓）→ 本次**未改** ✓ 仅记录以说明三处齐备 ✓。\n\n## 二、一条 HTTP 挂死\n\n- 更新检查的 `http_agent()` 现已**显式配置** `timeout_connect(10s)` + `timeout_read(30s)` ✓\n  —— ureq 的 `timeout_read` **默认为「永不超时」** ✓ → 网络半死（防火墙丢包/对端假死 ✓）\n  时检查线程会**永久挂起** ✓ 用户只看到设置页一直转圈 ✗ → 现已修 ✓（并加了机检防回归 ✓）✓。\n\n## 三、两条明文口令滞留（开机自启暂存）\n\n- 背景 ✓：口令需跨权限边界递交给提权子进程 ✓ → 按**写死在实现里的安全契约**短暂暂存于\n  `tmp/autostart-pw-<pid>.txt`（读后即删 ✓ 不写 config/日志/manifest ✓）✓；原有清理覆盖\n  UAC 取消 / 超时 / 收到结果三条 path ✓。\n- **缝 ①** ✓：结果路径未定时**提前 return 却没删已暂存口令** ✗ → 已补删 ✓；\n- **缝 ②** ✓：**进程被杀 / 断电 / 崩溃**不在任何清理 path 上 ✓ → 残留会**无限期滞留** ✗\n  （磁盘上躺着用户 Windows 登录口令 ✗）→ 新增**开机清扫**并在启动期接线 ✓（只认\n  `autostart-pw-*.txt` 前缀 ✓ 不扫别的手术文件 ✓）✓。\n\n## 四、防线（本版新增机检 ✓）\n\n- 配置原子写三条判据 ✓（完整可解析 / 不留 `.tmp` / 源码含 `.tmp`+`rename` ✓）✓；\n- 身份私钥原子写 ✓ + 过时注释订正断言 ✓；\n- HTTP 双超时 ✓（connect + read 都必须配 ✓）✓；\n- 口令清扫存在性 + **窄作用域**（前缀 ✓ + 后缀 ✓ + 启动期接线 ✓）✓；\n- 「修完即发」只读体检 ✓（`scripts/release.sh status` ✓：未随版提交分档判定 ✓）✓。\n\n## 五、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
   "assets": [
     {
       "name": "hermitix-twin-v0.16.7-win64-portable.zip",
       "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.7/hermitix-twin-v0.16.7-win64-portable.zip",
-      "sha256": "63cf2155beaed29010a755ab9a327da43511c9fbddcf8eab09e1baaf1e47db58",
+      "sha256": "8300aaa7f2d8a48828129b0df31aaa6a2b0db40b1f91f78899dc776a605cd905",
       "size_bytes": 27270845
     }
   ]

@@ -126,15 +126,23 @@ zip_first_entry() {
 # ---- 0. 前置校验 --------------------------------------------------------------
 [[ -f Cargo.toml ]] || die "必须在仓库根目录运行"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-# 鏈€浣庢敮鎸佺増鏈細蹇呴』鐙珛浜?VERSION锛堟棫瀹炵幇纭啓 $VERSION - 闂ㄦ鎭掔瓑浜庡綋鍓嶇増锛?,
-  
-# 銆屼綆浜庢渶浣庢敮鎸佺増銆嶅鑷存棤娉曞崌绾э級銆?,
-  
-# 鍙栧€煎彛寰勶細MIN_SUPPORTED 浼樺厛锛堝彂鐗堣€呮樉寮忔寚瀹氾級锛屽惁鍒欏彇 manifest 閲岀殑涓婁竴涓?,
-  
+# 最低支持版本：必须**独立于 VERSION** ✓（旧实现硬写 $VERSION → 门槛等于当前版 ✓
+#   → 把上一版用户全部挡死 ✗；R-63 已修为「取上一版」✓）✓。
+#
+# 「低于最低支持版」导致无法升级。
+#
+# 取值口径（2026-12-12 修订 ✓）：发布者显式指定 > **git 上一个 tag** >
+# manifest 的 latest > $VERSION（兜底 ✓）。
+#
+# 为什么不能用 manifest.latest 兜底 ✓：断点续跑时 manifest **已被上一次运行重生成**
+# 成当前版本 ✓ → 兜底源被污染 → min 追平 latest → 上一版用户全被挡死 ✗
+# （2026-12-12 实测被 5b 断言抓到 ✓：min_supported=0.16.7 == latest ✗）。
+# git 上一个 tag 不受 manifest 重生成影响 ✓ 是稳定的「上一版」✓。
 if [[ -z ${MIN_SUPPORTED:-} ]]; then
-  PREV=$(sed -n 's/.*"latest": *"\([^"]*\)".*/\1/p' dist/manifest.json 2>/dev/null | head -1)
-  MIN_SUPPORTED=${PREV:-$VERSION}
+  PREV_TAG=$(git tag --list "v*" --sort=-v:refname | grep -v "^v$VERSION$" | head -1)
+  PREV_MANIFEST=$(sed -n 's/.*"latest": *"\([^"]*\)".*/\1/p' dist/manifest.json 2>/dev/null | head -1)
+  PREV=${PREV_TAG:-${PREV_MANIFEST:-$VERSION}}
+  MIN_SUPPORTED=${PREV#v}
 fi
 export MIN_SUPPORTED
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Cargo.toml version 不是三段式: $VERSION"
