@@ -30,12 +30,14 @@ mod game_mode;
 mod hostcmd;
 mod i18n;
 mod logsink;
+#[cfg(test)]
+mod meta_guards_tests; // 元守卫 ✓ // 布局红线守护 ✓
 mod runtime;
 mod secure_desktop;
 mod single_instance;
 mod theme;
 #[cfg(test)]
-mod theme_tests; // 布局红线守护 ✓
+mod theme_tests;
 mod tray;
 mod trust_actions;
 mod trust_cli;
