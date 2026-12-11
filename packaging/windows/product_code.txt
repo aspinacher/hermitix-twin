@@ -1,10 +1,11 @@
-PRODUCT_CODE {2493BA2B-5E51-4DE9-A993-4AFBCCBA36EC}
-v0.16.6 (0.16.6.0) per-user x64（最终发布构建 ✓ —— wix msi decompile 回读存证 ✓；v0.16.5 的发布态 E151902D ✓ 已入历史 ✓）
-来源：dist/hermitix-twin-v0.16.6-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证 ✓）
+PRODUCT_CODE {D0C103AE-4D0C-4AD8-BC86-EAA08AE6067C}
+v0.16.7 (0.16.7.0) per-user x64（最终发布构建 ✓ —— wix msi decompile 回读存证 ✓；v0.16.6 的发布态 2493BA2B ✓ 已入历史 ✓）
+来源：dist/hermitix-twin-v0.16.7-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证 ✓）
 UpgradeCode {1E556DBD-0F62-6654-6DAD-718C60483AB8}（固定，见 upgrade_code.txt）
 注意：WiX v4 每次 build 重新生成 ProductCode（升级链由 UpgradeCode + MajorUpgrade 维系，不依赖此值保持）
 
 历史记录（保留）：
+- v0.16.6 (0.16.6.0)：{2493BA2B-5E51-4DE9-A993-4AFBCCBA36EC}（2026-12-11 发布，已被 v0.16.7 取代）
 - v0.16.5 (0.16.5.0)：{E151902D-D210-40FC-BFA1-D81CA9011927}（2026-12-11 发布，已被 v0.16.6 取代）
 - v0.16.4 (0.16.4.0)：{453D1233-91FB-4A65-9CFF-71CCC2D7E5D6}（2026-12-11 发布，已被 v0.16.5 取代）
 - v0.16.3 (0.16.3.0)：{C4CC28DE-03B5-4356-AEE7-1C891C98BBC4}（2026-12-11 发布，已被 v0.16.4 取代）
