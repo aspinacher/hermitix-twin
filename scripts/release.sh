@@ -26,6 +26,15 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+# 自备 PATH ✓（2026-12-12 修 ✓）：由 pwsh 起的 bash **不继承调用方 PATH** ✗
+# → git 找不到 ✗ 远端探测全空 ✗ → 误判「找不到 remote」✗
+#（R-28 的同型 ✗ 但这次栽在**正式件**上 ✓ —— 正式件更不该依赖调用方环境 ✓ ✓）✓。
+for d in "/d/SoftWare/Git/cmd" "/c/Program Files/Git/cmd" \
+         "/d/SoftWare/Rust/cargo/bin" "/c/Users/aspinacher/.dotnet/tools" \
+         "/d/SoftWare/MSYS2/msys64/ucrt64/bin" "/d/SoftWare/MSYS2/msys64/usr/bin"; do
+  [[ -d $d ]] && export PATH="$d:$PATH"
+done
+
 
 # 日志/警告/致命错误输出（必须先定义：远端探测等前置逻辑即会调用）。
 log()  { printf '\033[36m[release]\033[0m %s\n' "$*"; }
