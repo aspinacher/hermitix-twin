@@ -383,7 +383,14 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
         assert!(dispatch.contains(&arm), "run_driver_op 分派处缺 op {op}");
     }
     for src in [ui, cli, dispatch] {
-        assert!(src.contains("install_all"), "install_all 三处齐备");
+        // **带引号才算** ✓（2026-12-13 修 ✗ 漏报实测 ✓）✓：首版查裸 `install_all` ✗
+        // → cli 的**用法文本**与**注释**里也有这词 ✓ → contains 恒真 ✗ → 白名单删了也不红 ✗
+        // → 升级为 `"install_all"`（带引号 ✓ 只认真 op ✓ 与 R-138 同族 ✗ ✓）✓。
+        let q_all = format!("{Q}install_all{Q}");
+        assert!(
+            src.contains(&q_all),
+            "install_all 三处齐备 ✓（带引号 ✓ 只认真 op ✓）✓"
+        );
     }
     // ---- 发布脚本的唯一性守护 ✓ ----
     // manifest 的 min_supported 口径只在 release.sh 一处生成 ✓：
