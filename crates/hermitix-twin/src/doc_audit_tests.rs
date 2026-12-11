@@ -165,6 +165,89 @@ fn version_chain_allows_major_minor_jumps() {
     .collect();
     assert!(audit_version_chain(&segs).is_empty());
 }
+
+/// **「修完即发」机检** ✓（2026-12-11 ✓）：版本、manifest、发布说明三处必须同版 ✓。
+///
+/// 治的是什么 ✓：本会话已**三次**出现「修复进了代码、却没进下一个版本」✗
+///（v0.16.2 后 19 个提交未发 ✗ / v0.16.3 后 14 个 ✗ / v0.16.4 前 14 个 ✗）✓
+/// —— **症状都是同一个** ✓：`Cargo.toml` 已升版 ✓ 而 `dist/manifest.json` 还是旧 latest、
+/// 发布说明也没写 ✓ → 本测试把这三处绑死 ✓ 漏一个即测试变红 ✓。
+///
+/// 顺带守 R-63 那类缺陷 ✓：manifest 的 `min_supported` **不得等于** latest（追平 =
+/// 把上一版用户全部挡死 ✗）✓，且不得高于 latest ✗。
+#[test]
+fn release_manifest_matches_cargo_version() {
+    let root = workspace_root();
+
+    // ① Cargo.toml 的 workspace 版本（真实文件 ✓ 不靠记忆串写 ✓）。
+    let cargo_txt = std::fs::read_to_string(root.join("Cargo.toml"))
+        .unwrap_or_else(|e| panic!("读 Cargo.toml 失败：{e}"));
+    let version = cargo_txt
+        .lines()
+        .find_map(|l| {
+            let t = l.trim();
+            t.strip_prefix("version")
+                .map(|r| r.trim())
+                .filter(|r| r.starts_with("="))
+                .map(|r| {
+                    r.trim_start_matches('=')
+                        .trim()
+                        .trim_matches('"')
+                        .to_string()
+                })
+        })
+        .unwrap_or_else(|| panic!("Cargo.toml 里找不到 workspace version"));
+    assert!(
+        version.split(".").count() == 3,
+        "version 应是 X.Y.Z 三段式：{version}"
+    );
+
+    // ② dist/manifest.json 的 latest / min_supported。
+    let manifest_txt = std::fs::read_to_string(root.join("dist/manifest.json"))
+        .unwrap_or_else(|e| panic!("读 dist/manifest.json 失败：{e}"));
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_txt)
+        .unwrap_or_else(|e| panic!("dist/manifest.json 不是合法 JSON：{e}"));
+    let latest = manifest
+        .get("latest")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("manifest 缺 latest 字段"));
+    let min_supported = manifest
+        .get("min_supported")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("manifest 缺 min_supported 字段"));
+
+    assert_eq!(
+        latest, version,
+        "manifest.latest 与 Cargo.toml 版本不一致 → 说明升了版却没重新生成 manifest"
+    );
+
+    // ③ 门槛不得追平 latest（追平 = 上一版用户全部被判「低于最低支持版」✗）。
+    let parse = |s: &str| -> (u32, u32, u32) {
+        let mut it = s.split(".");
+        let a = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let b = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let c = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        (a, b, c)
+    };
+    let (la, lb, lc) = parse(latest);
+    let (ma, mb, mc) = parse(min_supported);
+    assert!(
+        (ma, mb, mc) <= (la, lb, lc),
+        "min_supported 不得高于 latest：min={min_supported} latest={latest}"
+    );
+    assert!(
+        (ma, mb, mc) != (la, lb, lc),
+        "min_supported 不得等于 latest（那会把上一版用户全部挡死）：{min_supported}"
+    );
+
+    // ④ 发布说明必须存在（升了版却不写说明 = 用户无从判断要不要升 ✗）。
+    let notes = root.join(format!("dist/release-notes-v{version}.md"));
+    assert!(
+        notes.is_file(),
+        "缺发布说明 {} —— 升版必须同步写发布说明",
+        notes.display()
+    );
+}
 /// 校验真实台账：覆盖全部规格节、证据路径存在、证据标识符存在、状态词合法。
 ///
 /// 这是「台账不许撒谎」的守门用例——台账与规格不同步时**测试变红**。
