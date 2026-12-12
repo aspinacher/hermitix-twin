@@ -673,7 +673,8 @@ fn copy_feedback_must_last_four_secs() {
     for (i, l) in lines.iter().enumerate() {
         if l.contains("set_label(\"已复制\")") {
             let window = lines[i..(i + 12).min(lines.len())].join("\n");
-            let ok = window.contains("from_secs(4)") || window.contains("timeout_add_seconds_local(4,");
+            let ok =
+                window.contains("from_secs(4)") || window.contains("timeout_add_seconds_local(4,");
             if !ok {
                 missed.push(i + 1);
             }
@@ -684,5 +685,8 @@ fn copy_feedback_must_last_four_secs() {
         "「已复制」成功确认未统一 4s ✗ 行号 {missed:?}（R-162 ✓ 与「已保存」同口径 ✓）"
     );
     // 已复制点必须存在（防整个反馈被删 ✗）✓
-    assert!(rp.matches("set_label(\"已复制\")").count() >= 2, "ra 页缺「已复制」反馈 ✓");
+    assert!(
+        rp.matches("set_label(\"已复制\")").count() >= 2,
+        "ra 页缺「已复制」反馈 ✓"
+    );
 }
