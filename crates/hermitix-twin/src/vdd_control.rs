@@ -39,10 +39,7 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
         let ch = match ControlChannel::open() {
             Ok(c) => c,
             Err(ControlError::NotFound) => {
-                return (
-                    InstallOutcome::fail(tr!("vd.no_ctrl"), 3),
-                    false,
-                );
+                return (InstallOutcome::fail(tr!("vd.no_ctrl"), 3), false);
             }
             Err(e) => {
                 return (
@@ -116,7 +113,14 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
             match ch.command(&cmd) {
                 Ok(reply) => {
                     println!("{cmd}: {reply}");
-                    res_note = trf!("vd.res_client", &[("w", &r.width.to_string()), ("h", &r.height.to_string()), ("f", &fps.to_string())]);
+                    res_note = trf!(
+                        "vd.res_client",
+                        &[
+                            ("w", &r.width.to_string()),
+                            ("h", &r.height.to_string()),
+                            ("f", &fps.to_string())
+                        ]
+                    );
                 }
                 Err(e) => {
                     println!("{cmd} 失败：{e}");
@@ -229,7 +233,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                     // **部分完成** ✓（2026-12-12 修 ✓）：包注册成功、设备没建成 ✓
                     // 旧实现把它压成 `false` + 文案无前缀 ✓ → UI 只能显示「失败」✗
                     // 用户看不出「其实装了一半」✓ → 现在前缀即中间态 ✓（UI 三态 ✓）✓。
-                    return (trf!("vd.partial", &[("a", &r1.detail), ("b", &r2.detail)]), false);
+                    return (
+                        trf!("vd.partial", &[("a", &r1.detail), ("b", &r2.detail)]),
+                        false,
+                    );
                 }
                 (format!("{}；{}", r1.detail, r2.detail), true)
             }
@@ -247,11 +254,17 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 };
                 let r1 = register_driver_package(&inf.display().to_string());
                 if !r1.ok {
-                    return (trf!("vd.reg_fail", &[("a", &u.detail), ("b", &r1.detail)]), false);
+                    return (
+                        trf!("vd.reg_fail", &[("a", &u.detail), ("b", &r1.detail)]),
+                        false,
+                    );
                 }
                 let r2 = install_device("Root\\ZakoVDD");
                 if !r2.ok {
-                    return (trf!("vd.but", &[("a", &r1.detail), ("b", &r2.detail)]), false);
+                    return (
+                        trf!("vd.but", &[("a", &r1.detail), ("b", &r2.detail)]),
+                        false,
+                    );
                 }
                 (format!("{}；{}；{}", u.detail, r1.detail, r2.detail), true)
             }
@@ -267,14 +280,20 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let Ok(snap) = serde_json::from_str::<crate::display::TopologySnapshot>(&text)
                 else {
                     return (
-                        trf!("vd.snap_corrupt", &[("p", &(snap_path.display()).to_string())]),
+                        trf!(
+                            "vd.snap_corrupt",
+                            &[("p", &(snap_path.display()).to_string())]
+                        ),
                         false,
                     );
                 };
                 match crate::display::restore_topology(&snap) {
                     Ok(()) => {
                         let _ = std::fs::remove_file(&snap_path);
-                        (trf!("vd.restored", &[("m", &format!("{:?}", snap.mode))]), true)
+                        (
+                            trf!("vd.restored", &[("m", &format!("{:?}", snap.mode))]),
+                            true,
+                        )
                     }
                     Err(e) => (e, false),
                 }
@@ -296,10 +315,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let a = run_driver_op("install");
                 steps.push(trf!("vd.step_disp", &[("d", &a.0)]));
                 if !a.1 {
-                    return (
-                        trf!("vd.stuck1", &[("s", &steps.join("\n"))]),
-                        false,
-                    );
+                    return (trf!("vd.stuck1", &[("s", &steps.join("\n"))]), false);
                 }
                 // ①b store 核对 ✓（调研差距 ⑤ ✓）：第 ① 步 ok 只代表调用没报错 ✓，不保证
                 // 驱动存储里真有本包副本 ✓（升级场景尤其 ✗）✓。行业口径 = 「store 有包 +
@@ -338,10 +354,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let b = run_driver_op("config");
                 steps.push(trf!("vd.step_monitor", &[("d", &b.0)]));
                 if !b.1 {
-                    return (
-                        trf!("vd.stuck3", &[("s", &steps.join("\n"))]),
-                        false,
-                    );
+                    return (trf!("vd.stuck3", &[("s", &steps.join("\n"))]), false);
                 }
                 // ③b 帧通道复检 ✓：config 返回 ok 只代表**调用没报错** ✓，
                 // 不代表屏真的建起来并挂上了 ✓（2026-12-10 实测：包在、接口在、
