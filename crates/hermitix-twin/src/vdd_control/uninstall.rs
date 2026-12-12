@@ -4,8 +4,8 @@
 //! installed_dll_path（删已装 UMDF DLL）、unregister_driver_package（单个发布名）。
 //! 公开路径经 vdd_control 的 re-export 不变。
 
-use crate::{tr, trf}; // R-192 ✓
 use super::*;
+use crate::{tr, trf}; // R-192 ✓
 
 /// **枚举并卸载同一 INF 的全部副本** ✓（调研差距 ③ ✓ 2026-12-11 ✓）。
 ///
@@ -80,7 +80,13 @@ pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
     };
     match std::fs::remove_file(&p) {
         Ok(()) => InstallOutcome::ok(trf!("vu.dll_deleted", &[("p", &(p.display()).to_string())])),
-        Err(e) => InstallOutcome::fail(trf!("vu.dll_del_fail", &[("p", &(p.display()).to_string()), ("e", &e.to_string())]), 1),
+        Err(e) => InstallOutcome::fail(
+            trf!(
+                "vu.dll_del_fail",
+                &[("p", &(p.display()).to_string()), ("e", &e.to_string())]
+            ),
+            1,
+        ),
     }
 }
 
@@ -140,7 +146,10 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
         } else {
             let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
             InstallOutcome::fail(
-                trf!("vu.uninstall_fail", &[("h", &InstallOutcome::hint_for(code))]),
+                trf!(
+                    "vu.uninstall_fail",
+                    &[("h", &InstallOutcome::hint_for(code))]
+                ),
                 code,
             )
         }

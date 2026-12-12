@@ -1,7 +1,7 @@
 //! vdd_control 的install段（按规则 22 从 vdd_control.rs 拆出）。
 
-use crate::{tr, trf}; // R-192 ✓
 use super::*;
+use crate::{tr, trf}; // R-192 ✓
 
 /// 安装结果（人话说明 + Win32 原始错误码）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +117,10 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
             }
         }
         match first {
-            Ok(name) => InstallOutcome::ok(trf!("vi.registered", &[("c", &cert_note), ("n", &name.to_string())])),
+            Ok(name) => InstallOutcome::ok(trf!(
+                "vi.registered",
+                &[("c", &cert_note), ("n", &name.to_string())]
+            )),
             Err(code) => InstallOutcome::fail(
                 format!(
                     "{}驱动包注册失败（win32={:#010x} / {}）{}",
@@ -349,10 +352,16 @@ fn try_create_root_devnode(
                         if retry.is_ok() {
                             return Ok(());
                         }
-                        upd_msg = trf!("vi.cert_retry_fail", &[("m", &upd_msg), ("f", &fp.to_string())]);
+                        upd_msg = trf!(
+                            "vi.cert_retry_fail",
+                            &[("m", &upd_msg), ("f", &fp.to_string())]
+                        );
                     }
                     Err(cerr) => {
-                        upd_msg = trf!("vi.cert_also_fail", &[("m", &upd_msg), ("c", &cerr.to_string())]);
+                        upd_msg = trf!(
+                            "vi.cert_also_fail",
+                            &[("m", &upd_msg), ("c", &cerr.to_string())]
+                        );
                     }
                 }
             }
