@@ -371,7 +371,11 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 None => {
                     *app.selected_host.borrow_mut() = None;
                     app.connect_btn.set_sensitive(false);
-                    combo.set_tooltip_text(None);
+                    // R-154 补漏（R-155 ✓）：上一轮只修了三个 Some 分支 ✗ 漏了这里 ✗
+                    // —— 设备消失同样必须**可见告知** ✓（机翻刷新间隙选中目标掉线 ✗）✓。
+                    let msg = "选中的主机已不在列表——可能已下线；请重新选择一台。";
+                    combo.set_tooltip_text(Some(msg));
+                    app.set_connect_notice(msg);
                 }
             }
             app.ra_pin_entry.grab_focus();

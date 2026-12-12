@@ -346,13 +346,18 @@ fn connect_selection_feedback_is_always_visible() {
     );
     // ② RA 页三个选中分支都要落到可见行 ✓
     assert!(
-        rp.matches("set_connect_notice").count() >= 3,
-        "RA 页下拉选中反馈未全部落到常驻可见行 ✓（tooltip-only 不够 ✗ hover 才可见 ✗）✓"
+        rp.matches("set_connect_notice").count() >= 4,
+        "RA 页下拉反馈未全部落到常驻可见行 ✓（三分支 + None 消失分支 ✗ tooltip-only 不够 ✗ hover 才可见 ✗）✓"
     );
     // ③ 「免配对码直连中」必须走 notice 样式 ✓（R-138 注释骗同族 ✓）
     // —— 判据取**调用点整体形态** ✓ 不查出现顺序 ✗（首现可能在 doc 注释里 ✗）✓。
     assert!(
         rt.contains("set_connect_notice(&format!("),
         "「免配对码直连中…」仍在用错误样式 ✓ —— 进行中提示显示成红字 ✗（R-154 ✓）✓"
+    );
+    // R-155 ✓：None（选中目标消失）分支也必须可见告知 ✓
+    assert!(
+        rp.contains("选中的主机已不在列表"),
+        "选中目标消失无可见告知 ✓ —— 用户只看到连接键变灰 ✗（R-155 ✓ 补 R-154 漏网 ✓）✓"
     );
 }
