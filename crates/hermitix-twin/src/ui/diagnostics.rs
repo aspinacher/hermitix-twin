@@ -424,11 +424,12 @@ pub(crate) fn show_about(app: &AppRef) {
     row_box.set_halign(Align::Center);
     let name = Label::new(Some("Hermitix Twin"));
     name.set_css_classes(&["role-title"]);
-    let ver = Label::new(Some(&trf!("about.version", &[("v", env!("CARGO_PKG_VERSION"))])));
+    let ver = Label::new(Some(&trf!(
+        "about.version",
+        &[("v", env!("CARGO_PKG_VERSION"))]
+    )));
     ver.set_css_classes(&["muted"]);
-    let desc = Label::new(Some(
-        &tr!("about.author"),
-    ));
+    let desc = Label::new(Some(&tr!("about.author")));
     desc.set_justify(gtk4::Justification::Center);
     desc.set_css_classes(&["muted"]);
     let close = Button::new();
