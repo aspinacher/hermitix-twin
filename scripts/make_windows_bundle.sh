@@ -78,7 +78,7 @@ copy_driver_set "$ROOT/.driver/alt" ZakoVDD
 copy_driver_set "$ROOT/.driver/vmouse" ZakoVirtualMouse
 
 # ---- 主程序 ----
-cargo build -p hermitix-twin --release
+if [[ "${SKIP_CARGO:-0}" != "1" ]]; then cargo build -p hermitix-twin --release; else echo 'SKIP_CARGO=1：跳过 cargo build（由外部预构建）'; fi
 cp target/release/hermitix-twin.exe "$OUT/"
 
 # ---- GTK 运行时 DLL 闭包 ----
