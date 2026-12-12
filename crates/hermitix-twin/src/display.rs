@@ -38,7 +38,10 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                     DisplayReport {
                         mode,
                         applied: true,
-                        detail: trf!("disp.applied", &[("m", &mode.label()), ("n", &count.to_string())]),
+                        detail: trf!(
+                            "disp.applied",
+                            &[("m", &mode.label()), ("n", &count.to_string())]
+                        ),
                         displays,
                     }
                 } else {
