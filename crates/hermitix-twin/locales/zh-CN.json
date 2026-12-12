@@ -552,5 +552,7 @@
   "ve.self_path_fail": "取自身路径失败：{e}",
   "vio.ioctl_fail": "{i} 调用失败：{s}",
   "vio.win32_err": "Win32 错误 {c}",
-  "vio.win32_err5": "Win32 错误 5"
+  "vio.win32_err5": "Win32 错误 5",
+  "about.version": "版本 {v} · 协议 v1",
+  "about.author": "作者：aspinacher（一颗菠菜）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin"
 }

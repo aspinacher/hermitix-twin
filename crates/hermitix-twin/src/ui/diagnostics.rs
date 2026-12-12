@@ -424,14 +424,10 @@ pub(crate) fn show_about(app: &AppRef) {
     row_box.set_halign(Align::Center);
     let name = Label::new(Some("Hermitix Twin"));
     name.set_css_classes(&["role-title"]);
-    let ver = Label::new(Some(concat!(
-        "版本 ",
-        env!("CARGO_PKG_VERSION"),
-        " · 协议 v1"
-    )));
+    let ver = Label::new(Some(&trf!("about.version", &[("v", env!("CARGO_PKG_VERSION"))])));
     ver.set_css_classes(&["muted"]);
     let desc = Label::new(Some(
-        "作者：aspinacher（一颗菠菜）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
+        &tr!("about.author"),
     ));
     desc.set_justify(gtk4::Justification::Center);
     desc.set_css_classes(&["muted"]);

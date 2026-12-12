@@ -551,5 +551,7 @@
   "ve.self_path_fail": "Failed to get own path: {e}",
   "vio.ioctl_fail": "{i} call failed: {s}",
   "vio.win32_err": "Win32 error {c}",
-  "vio.win32_err5": "Win32 error 5"
+  "vio.win32_err5": "Win32 error 5",
+  "about.version": "Version {v} · protocol v1",
+  "about.author": "Author: aspinacher (a spinach)\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin"
 }
