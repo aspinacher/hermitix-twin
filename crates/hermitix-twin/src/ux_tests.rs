@@ -429,16 +429,28 @@ fn no_orphan_section_outside_groups() {
 /// 必须有 set_connect_form_enabled(false) ✓（逐点覆盖 ✓ 删一处即红 ✓）✓。
 #[test]
 fn connect_form_enable_must_have_single_entry() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     let mut sources: Vec<(String, String)> = Vec::new();
-    sources.push(("ui.rs".to_string(), std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap()));
+    sources.push((
+        "ui.rs".to_string(),
+        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
+    ));
     for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+            sources.push((
+                format!("ui/{name}"),
+                std::fs::read_to_string(e.path()).unwrap(),
+            ));
         }
     }
-    let needles = ["connect_btn.set_sensitive(", "dev_connect_btn.set_sensitive(", "dev_pin_entry.set_sensitive("];
+    let needles = [
+        "connect_btn.set_sensitive(",
+        "dev_connect_btn.set_sensitive(",
+        "dev_pin_entry.set_sensitive(",
+    ];
     let mut bad: Vec<String> = Vec::new();
     for (name, src) in &sources {
         if name == "ui/app_connect.rs" {
@@ -447,16 +459,31 @@ fn connect_form_enable_must_have_single_entry() {
         let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         for n in needles {
             if flat.contains(n) {
-                bad.push(format!("{name} 裸调用 {n} —— 必须走 set_connect_form_enabled ✓"));
+                bad.push(format!(
+                    "{name} 裸调用 {n} —— 必须走 set_connect_form_enabled ✓"
+                ));
             }
         }
     }
-    assert!(bad.is_empty(), "连接表单裸 set_sensitive 散落 {n} 处 {bad:?} —— 三件会不同步 ✗（R-159 ✓）", n = bad.len());
+    assert!(
+        bad.is_empty(),
+        "连接表单裸 set_sensitive 散落 {n} 处 {bad:?} —— 三件会不同步 ✗（R-159 ✓）",
+        n = bad.len()
+    );
     let ac = std::fs::read_to_string(ui_dir.join("app_connect.rs")).unwrap();
-    let helper_at = ac.find("fn set_connect_form_enabled").expect("缺唯一入口 helper set_connect_form_enabled ✓");
-    let body_end = ac[helper_at..].find("\n    }").map(|e| helper_at + e).unwrap_or(ac.len());
+    let helper_at = ac
+        .find("fn set_connect_form_enabled")
+        .expect("缺唯一入口 helper set_connect_form_enabled ✓");
+    let body_end = ac[helper_at..]
+        .find("\n    }")
+        .map(|e| helper_at + e)
+        .unwrap_or(ac.len());
     let helper_body = &ac[helper_at..body_end];
-    for n in ["self.connect_btn.set_sensitive(on)", "self.dev_connect_btn.set_sensitive(on)", "self.dev_pin_entry.set_sensitive(on)"] {
+    for n in [
+        "self.connect_btn.set_sensitive(on)",
+        "self.dev_connect_btn.set_sensitive(on)",
+        "self.dev_pin_entry.set_sensitive(on)",
+    ] {
         assert!(helper_body.contains(n), "helper 缺 {n} —— 三件不齐 ✗");
     }
     let mut missed: Vec<String> = Vec::new();
@@ -466,10 +493,17 @@ fn connect_form_enable_must_have_single_entry() {
             if l.contains("selected_host.borrow_mut() = None") {
                 let window = lines[i..(i + 30).min(lines.len())].join("\n");
                 if !window.contains("set_connect_form_enabled(false)") {
-                    missed.push(format!("{name}:{} 清空选中后 30 行内无 helper(false)", i + 1));
+                    missed.push(format!(
+                        "{name}:{} 清空选中后 30 行内无 helper(false)",
+                        i + 1
+                    ));
                 }
             }
         }
     }
-    assert!(missed.is_empty(), "清空选中未同步禁表单 {n} 处 {missed:?} —— 主机下线后按钮还能点 ✗（R-159 ✓）", n = missed.len());
+    assert!(
+        missed.is_empty(),
+        "清空选中未同步禁表单 {n} 处 {missed:?} —— 主机下线后按钮还能点 ✗（R-159 ✓）",
+        n = missed.len()
+    );
 }
