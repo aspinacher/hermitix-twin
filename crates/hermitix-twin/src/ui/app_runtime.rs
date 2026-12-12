@@ -3,8 +3,8 @@
 //! `impl App` 的方法分组；连接流程一家已拆到 `app_connect.rs`（R-154 ✓）。
 //! 方法改 pub(crate) 后由母文件调用（公开路径不变 ✓）。
 
-use crate::{tr, trf}; // R-186 ✓
 use super::*;
+use crate::{tr, trf}; // R-186 ✓
 impl App {
     // ---- 系统托盘（关闭按钮最小化到通知区域）----
 
@@ -262,7 +262,10 @@ impl App {
                 self.session_active.set(true);
                 logsink::push_ui(
                     LogLevel::Warn,
-                    &trf!("st.reconnect", &[("n", &attempt.to_string()), ("t", target.as_str())]),
+                    &trf!(
+                        "st.reconnect",
+                        &[("n", &attempt.to_string()), ("t", target.as_str())]
+                    ),
                 );
                 // 断线自动重连：留在观看页，明确告知后台正在重连（不闪回连接页）。
                 self.header_status
@@ -382,7 +385,10 @@ impl App {
                         HostCommandOutcome::Accepted => LogLevel::Info,
                         HostCommandOutcome::Unsupported => LogLevel::Warn,
                     },
-                    &trf!("st.host_cmd", &[("o", &report.outcome.label()), ("d", &report.detail)]),
+                    &trf!(
+                        "st.host_cmd",
+                        &[("o", &report.outcome.label()), ("d", &report.detail)]
+                    ),
                 );
                 if self.page.get() == PAGE_WATCH {
                     self.watch_stats.set_text(&trf!(
@@ -485,7 +491,13 @@ impl App {
                     )
                 } else {
                     let audio = if s.audio_ms > 0 || s.underruns > 0 {
-                        trf!("st.audio_jitter", &[("ms", &s.audio_ms.to_string()), ("u", &s.underruns.to_string())])
+                        trf!(
+                            "st.audio_jitter",
+                            &[
+                                ("ms", &s.audio_ms.to_string()),
+                                ("u", &s.underruns.to_string())
+                            ]
+                        )
                     } else {
                         String::new()
                     };
