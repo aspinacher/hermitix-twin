@@ -252,11 +252,28 @@ fn all_ui_copy_must_use_i18n_entries() {
         "set_connect_error(",
     ];
     let mut bad: Vec<String> = Vec::new();
+    let mut in_for = false;
     for (name, src) in &sources {
         for (i, line) in src.lines().enumerate() {
             let t = line.trim();
             if t.starts_with("//") || t.contains("tr!(") || t.contains("trf!(") {
                 continue;
+            }
+            if t.contains("for (id, label) in [") {
+                in_for = true;
+            }
+            if in_for {
+                if t == "] {" {
+                    in_for = false;
+                } else if let Some(q) = t.find('"') {
+                    let body = &t[q + 1..];
+                    if let Some(close) = body.find('"') {
+                        let lit = &body[..close];
+                        if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+                            bad.push(format!("{name}:{} for 循环选项 {lit}\" —— 走 tr! 词条 ✓", i + 1));
+                        }
+                    }
+                }
             }
             if let Some(at) = t.find(".append(Some(") {
                 let rest = &t[at..];

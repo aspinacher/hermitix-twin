@@ -34,16 +34,16 @@ pub(crate) fn sec_update(
     // v0.5.0：分钟粒度（用户规格「检查间隔可配置且最短为每分钟一次」）。
     // id 即分钟数：0 = 仅手动；1 分钟为下限档；默认 360（6 小时）。
     for (id, label) in [
-        ("0", "仅手动检查"),
-        ("1", "每 1 分钟"),
-        ("5", "每 5 分钟"),
-        ("15", "每 15 分钟"),
-        ("30", "每 30 分钟"),
-        ("60", "每 1 小时"),
-        ("360", "每 6 小时（默认）"),
-        ("720", "每 12 小时"),
-        ("1440", "每 24 小时"),
-        ("10080", "每 7 天"),
+("0", tr!("opt.update.interval.0").as_str()),
+("1", tr!("opt.update.interval.1").as_str()),
+("5", tr!("opt.update.interval.5").as_str()),
+("15", tr!("opt.update.interval.15").as_str()),
+("30", tr!("opt.update.interval.30").as_str()),
+("60", tr!("opt.update.interval.60").as_str()),
+("360", tr!("opt.update.interval.360").as_str()),
+("720", tr!("opt.update.interval.720").as_str()),
+("1440", tr!("opt.update.interval.1440").as_str()),
+("10080", tr!("opt.update.interval.10080").as_str()),
     ] {
         interval_combo.append(Some(id), label);
     }
