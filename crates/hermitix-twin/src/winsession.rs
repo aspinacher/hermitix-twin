@@ -26,11 +26,17 @@ pub fn session_kind() -> String {
         &tr!("sess.normal")
     };
     if is_remote_session() {
-        trf!("sess.rdp", &[("id", &session_id().to_string()), ("e", elevation)])
+        trf!(
+            "sess.rdp",
+            &[("id", &session_id().to_string()), ("e", elevation)]
+        )
     } else if on_secure_desktop() {
         trf!("sess.secure", &[("e", elevation)])
     } else {
-        trf!("sess.console", &[("id", &session_id().to_string()), ("e", elevation)])
+        trf!(
+            "sess.console",
+            &[("id", &session_id().to_string()), ("e", elevation)]
+        )
     }
 }
 

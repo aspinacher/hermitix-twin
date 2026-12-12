@@ -177,11 +177,12 @@ fn acceptance_checklist_matches_source() {
             "清单未引用按钮文案 {b} ✓ —— 用户照单点会找不到 ✗"
         );
     }
-    for t in ["驱动 1 / 2", "驱动 2 / 2"] {
-        assert!(ui.contains(t), "源码缺标题 {t}");
+    // R-174 ✓：源码查词条键，清单（给人看的文档）查中文原文 ✓
+    for (key, zh) in [("pane.display", "驱动 1 / 2"), ("pane.mouse", "驱动 2 / 2")] {
+        assert!(ui.contains(key), "源码缺标题词条 {key}");
         assert!(
-            checklist.contains(t),
-            "清单缺标题 {t} ✓ —— 用户对不上是哪一栏 ✗"
+            checklist.contains(zh),
+            "清单缺标题 {zh} ✓ —— 用户对不上是哪一栏 ✗"
         );
     }
 }

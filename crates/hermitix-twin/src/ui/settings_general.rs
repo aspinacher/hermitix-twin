@@ -62,9 +62,7 @@ pub(crate) fn sec_general(
     // （v0.7.x 行为）。实现 = display power::DisplayAwake + ScreenSaverOff 双
     // 守卫，失败仅日志不阻断会话。开启时若本机有组策略/第三方锁屏接管，
     // 以其为准（产品不引导用户改系统设置）。
-    let keep_login_check = CheckButton::with_label(
-        &tr!("chk.keep_login"),
-    );
+    let keep_login_check = CheckButton::with_label(&tr!("chk.keep_login"));
     keep_login_check.set_active(cfg.keep_display_awake);
     {
         let app_login = app.clone();
@@ -113,9 +111,7 @@ pub(crate) fn sec_general(
     // 自动登录（需一次管理员授权；开启前强告知口令存放边界）。配置字段
     // auto_boot_start 只存用户意愿，真实状态以 schtasks/Winlogon 为准。
     let boot_status = autostart::status();
-    let boot_start_check = CheckButton::with_label(
-        &tr!("chk.boot_start"),
-    );
+    let boot_start_check = CheckButton::with_label(&tr!("chk.boot_start"));
     boot_start_check.set_widget_name("boot_start_check");
     boot_start_check
         .set_active(app.config.borrow().auto_boot_start || boot_status.auto_logon_ready);
