@@ -105,7 +105,8 @@
 ## 本轮制品记录（v0.16.15，2026-12-13 · 关于对话框 i18n 收口）
 
 - 版本要点：R-196 ✓ about.* 词条双表 ✓ 全量门禁 427/0/0（含 e2e）GATES_EXIT=0 ✓
-- 制品（待构建）：`dist/hermitix-twin-v0.16.15-win64-portable.zip`（sha 以 manifest 实测回填 ✓）
+- 制品（本地已构建 ✓）：`dist/hermitix-twin-v0.16.15-win64-portable.zip`（27,361,331 B，sha256 `2155e4365124ac9427827983dcc713dea2a4f3b63035c7b446f321517ac7cc19` ✓）
+- 发布记录（Release id）：**1444377 ✓ 已发布**（tag 已推送 ✓ 附件已上传 ✓ 匿名复核 sha 一致 ✓）
 - ProductCode `{1611A829-5013-4760-A6E4-80F75FE7DC34}` ✓
 ## 本轮制品记录（v0.16.14，2026-12-13 · i18n 收官版 / P5 完成）
 
