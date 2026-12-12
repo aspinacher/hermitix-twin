@@ -309,9 +309,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 // 互信但当前离线：无手动 IP 兜底——提示等对方开启共享后自动出现。
                 *app.selected_host.borrow_mut() = None;
                 app.connect_btn.set_sensitive(false);
-                combo.set_tooltip_text(Some(&format!(
-                    "「{name}」当前离线——等对方开启共享后将自动出现在列表。"
-                )));
+                let msg = format!(
+                    "「{name}」当前离线——连接已停用；等对方开启共享后将自动出现在列表。"
+                );
+                combo.set_tooltip_text(Some(&msg));
+                // R-154 ✓：tooltip 要 hover 才可见 ✗ —— 关键状态必须落**常驻可见行** ✓
+                app.set_connect_notice(&msg);
                 app.ra_pin_entry.grab_focus();
                 return;
             }
@@ -335,9 +338,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             last_seen: 0,
                         });
                         app.connect_btn.set_sensitive(true);
-                        combo.set_tooltip_text(Some(&format!(
+                        let msg = format!(
                             "已选静态主机：{name}（{addr}:{port}）——跨网段直连；连接失败请确认隧道/路由可达"
-                        )));
+                        );
+                        combo.set_tooltip_text(Some(&msg));
+                        // R-154 ✓：选中即给可见确认 ✓（旧版只有 tooltip ✗）✓
+                        app.set_connect_notice(&msg);
                     }
                     None => {
                         // 配置已删但下拉尚未刷新（下一轮 3s 节拍重建会移除）。
@@ -357,7 +363,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
                     app.connect_btn.set_sensitive(true);
-                    combo.set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
+                    let msg = format!("已选主机：{name}（{addr}）——输入 6 位配对码后连接");
+                    combo.set_tooltip_text(Some(&msg));
+                    // R-154 ✓：可见确认 + **下一步提示** ✓（与空态守卫同口径 ✓）✓
+                    app.set_connect_notice(&msg);
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;

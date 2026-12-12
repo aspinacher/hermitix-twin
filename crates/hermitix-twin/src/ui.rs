@@ -482,7 +482,10 @@ pub(crate) use self::app_build::*;
 mod widgets;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::widgets::*;
-mod app_panel;
+mod app_connect;
+mod app_panel; // 按规则 22 拆出（连接流程一家 ✓ R-154 ✓）
+#[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
+pub(crate) use self::app_connect::*;
 mod app_runtime;
 mod app_session;
 

@@ -1,4 +1,7 @@
 //! UX 文案守卫（2026-12-13 增设 ✓ —— 界面交互设计专家职责 ✓）。
+//! ⚠️ 追加守卫时**只许 append 新段** ✓ 不许把整份原文一起拼进去 ✗
+//! （本文件已 4 次因此重复定义 ✗ E0428 ✗ —— appendFileSync 第一参永远只传 L.join(NL) ✓）✓。
+//! 追加前先查 fn 名是否已存在（幂等 ✓）✓。
 //!
 //! 治什么 ✓：用户实测提过「完全看不出来成功还是失败」（R-125 ✓）✓
 //! 根因之一 = 错误文案直接 Debug 格式 / 裸英文串 ✓ 用户读不懂 ✗ ✓。
@@ -137,6 +140,7 @@ fn ui_labels_are_human_readable() {
         include_str!("ui/ra_panel.rs"),
         include_str!("ui/watch_panel.rs"),
         include_str!("ui/app_panel.rs"),
+        include_str!("ui/app_connect.rs"),
         include_str!("ui/app_runtime.rs"),
         include_str!("ui/app_session.rs"),
         include_str!("ui/host_clients.rs"),
@@ -193,11 +197,11 @@ fn devices_connect_flow_is_self_contained() {
             && (dp.matches("app.dev_pin_entry.set_sensitive(false)").count() >= 3),
         "设备页缺内嵌配对码表单或就地连接入口 ✓"
     );
-    // ③ 交互核心统一 ✓（不复制逻辑 ✓）✓
-    let rt = include_str!("ui/app_runtime.rs");
+    // ③ 交互核心统一 ✓（不复制逻辑 ✓ —— R-154 拆到 app_connect.rs ✓ 路径跟走 ✓）✓
+    let rt = include_str!("ui/app_connect.rs");
     assert!(
         rt.contains("pub(crate) fn start_client_with_pin"),
-        "app_runtime 缺统一连接入口 start_client_with_pin ✓（两页共用 ✓）✓"
+        "app_connect 缺统一连接入口 start_client_with_pin ✓（两页共用 ✓）✓"
     );
 }
 
@@ -298,7 +302,7 @@ fn checklist_v01612_covers_interaction_phases() {
 
 #[test]
 fn connect_failure_stays_on_origin_page() {
-    let rt = include_str!("ui/app_runtime.rs");
+    let rt = include_str!("ui/app_connect.rs");
     let ui = include_str!("ui.rs");
     assert!(
         ui.contains("connect_origin_page: Cell<&'static str>"),
@@ -316,5 +320,39 @@ fn connect_failure_stays_on_origin_page() {
         on_failed.contains("self.connect_btn.set_sensitive(true)")
             && on_failed.contains("self.dev_connect_btn.set_sensitive(true)"),
         "失败后未恢复两页连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
+    );
+}
+
+/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
+
+#[test]
+fn connect_selection_feedback_is_always_visible() {
+    let rp = include_str!("ui/ra_panel.rs");
+    let rt = include_str!("ui/app_connect.rs");
+    // ① 分级 helper 必须存在且有显式 css 分级 ✓（防一律红字的狼来了 ✗）✓
+    // 判据（E0762 教训 ✓：不用字符字面量装长串 ✗）✓：
+    // ① 两个 helper 都在 ② 各自显式设 css 类（>=2 处 set_css_classes）③ muted/error-text 两档都有
+    assert!(
+        rt.contains("fn set_connect_notice") && rt.contains("fn set_connect_error"),
+        "缺连接消息分级 helper ✓ —— 一律红字 = 狼来了 ✗（R-154 ✓）✓"
+    );
+    assert!(
+        rt.matches("set_css_classes(&[").count() >= 2,
+        "分级 helper 未显式设 css 类 ✓ —— 灰字/红字必须显式分级 ✗（R-154 ✓）✓"
+    );
+    assert!(
+        rt.contains("muted") && rt.contains("error-text"),
+        "缺 muted / error-text 分级档位 ✓"
+    );
+    // ② RA 页三个选中分支都要落到可见行 ✓
+    assert!(
+        rp.matches("set_connect_notice").count() >= 3,
+        "RA 页下拉选中反馈未全部落到常驻可见行 ✓（tooltip-only 不够 ✗ hover 才可见 ✗）✓"
+    );
+    // ③ 「免配对码直连中」必须走 notice 样式 ✓（R-138 注释骗同族 ✓）
+    // —— 判据取**调用点整体形态** ✓ 不查出现顺序 ✗（首现可能在 doc 注释里 ✗）✓。
+    assert!(
+        rt.contains("set_connect_notice(&format!("),
+        "「免配对码直连中…」仍在用错误样式 ✓ —— 进行中提示显示成红字 ✗（R-154 ✓）✓"
     );
 }
