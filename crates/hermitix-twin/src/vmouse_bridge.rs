@@ -415,7 +415,10 @@ pub fn install() -> (String, bool) {
             crate::vdd_control::VMOUSE_CLASS_GUID,
         );
         if !r2.ok {
-            return (trf!("vm.but", &[("a", &r1.detail), ("b", &r2.detail)]), false);
+            return (
+                trf!("vm.but", &[("a", &r1.detail), ("b", &r2.detail)]),
+                false,
+            );
         }
         (format!("{}；{}", r1.detail, r2.detail), true)
     }
