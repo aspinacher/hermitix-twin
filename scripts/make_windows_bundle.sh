@@ -30,7 +30,7 @@ cd "$ROOT"
 #   2. WinGet gvsbuild 包 bin（含 libgtk-4-1.dll 才认）；
 #   3. MSYS2 ucrt64/bin。
 if [[ -z ${GTK4_BIN:-} ]]; then
-    for c in "$LOCALAPPDATA/Microsoft/WinGet/Packages/wingtk.gvsbuild.GTK4_"*/bin; do
+    for c in "${LOCALAPPDATA:-/c/Users/aspinacher/AppData/Local}/Microsoft/WinGet/Packages/wingtk.gvsbuild.GTK4_"*/bin; do
         [[ -f $c/libgtk-4-1.dll ]] && { GTK4_BIN=$c; break; }
     done
 fi
