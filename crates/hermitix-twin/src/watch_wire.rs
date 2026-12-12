@@ -13,6 +13,17 @@
 /// - `EscalateRecreate`：只提示用户手动跑一次「一键安装并配置」——CREATEMONITOR 是
 ///   驱动 IOCTL，未提权无效果，而会话中途弹 UAC 是更糟的体验，不擅自提权。
 #[cfg(windows)]
+static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+static WATCH_ALIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// R-176 ✓：停止 VDD 拓扑监听线程（会话结束/退出时调用 ✓ 停止位置位 ✓ 线程下一轮 tick 退出 ✓）。
+#[cfg(windows)]
+pub(crate) fn stop_vdd_watch() {
+    WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(windows)]
 pub(crate) fn spawn_vdd_topology_watch(
     tx_status: async_channel::Sender<crate::runtime::UiMessage>,
 ) {
@@ -25,6 +36,10 @@ pub(crate) fn spawn_vdd_topology_watch(
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<WatchEvent>();
     let _listener = spawn_display_watch(ev_tx);
 
+    // R-176 ✓：单例防叠加（VDD 重连重复 spawn 会叠线程 ✗）
+    if WATCH_ALIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     std::thread::spawn(move || {
         // 设计 v0.43.0 指令：VDD 在线即「克隆 + VDD 主屏」，故目标态恒为 Duplicate。
         let mut st = WatchState {
@@ -36,6 +51,10 @@ pub(crate) fn spawn_vdd_topology_watch(
         let mut channel_was_present = crate::vdd_channel::VddChannel::probe().is_some();
 
         loop {
+            // R-176 ✓：停止位检查，下一轮退出 ✓
+            if WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
             // 500ms 心跳：既当 Tick 用，也顺便做本轮观测采集。
             let ev = ev_rx
                 .recv_timeout(std::time::Duration::from_millis(500))
@@ -99,5 +118,6 @@ pub(crate) fn spawn_vdd_topology_watch(
                 WatchAction::RebindTextures | WatchAction::Ignore => {}
             }
         }
+        WATCH_ALIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 }

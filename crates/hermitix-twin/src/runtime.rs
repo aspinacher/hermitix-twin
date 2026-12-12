@@ -573,6 +573,9 @@ impl Runtime {
     /// 停止所有线程。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // R-176 ✓：VDD 拓扑监听线程随会话停止 ✓（停止位 ✓ 单例防叠加 ✓）
+        #[cfg(windows)]
+        crate::watch_wire::stop_vdd_watch();
         *self.input_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self
             .display_handle

@@ -404,3 +404,22 @@ fn tray_menu_copy_must_use_i18n() {
     }
     assert!(bad.is_empty(), "托盘菜单硬编码中文 {bad:?}（R-170 ✓）");
 }
+/// **VDD 拓扑监听线程必须可停止且单例**（2026-12-13 增设 ✓ R-176 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：spawn_vdd_topology_watch 的 loop 无停止位 ✗ 无 break ✗ VDD 重连重复 spawn 叠线程 ✗
+/// （R-131/R-133 修过探针轮询线程 ✓ 本处是同族漏网 ✗）✓。
+/// 判据 ✓：watch_wire.rs 须有 WATCH_STOP + stop_vdd_watch + loop 内 break + WATCH_ALIVE 单例 ✓；
+/// runtime.rs 的 stop 须调 stop_vdd_watch ✓。
+#[test]
+fn vdd_watch_thread_must_be_stoppable() {
+    let ww = include_str!("watch_wire.rs");
+    assert!(ww.contains("WATCH_STOP") && ww.contains("fn stop_vdd_watch"), "缺停止位/停止函数 ✗（R-176 ✓）");
+    assert!(ww.contains("WATCH_ALIVE"), "缺单例标志 ✗ 防 VDD 重连叠线程 ✗（R-176 ✓）");
+    let loop_at = ww.find("loop {").expect("缺 loop ✓");
+    let window = ww.get(loop_at..(loop_at + 800).min(ww.len())).unwrap_or(&ww[loop_at..]);
+    assert!(window.contains("WATCH_STOP") && window.contains("break"), "loop 内无停止位检查 ✗（R-176 ✓）");
+    let rt = include_str!("runtime.rs");
+    let stop_at = rt.find("pub fn stop(&mut self)").expect("缺 Runtime::stop ✓");
+    let stop_body = rt.get(stop_at..(stop_at + 800).min(rt.len())).unwrap_or(&rt[stop_at..]);
+    assert!(stop_body.contains("stop_vdd_watch"), "Runtime::stop 未停 VDD 监听线程 ✗（R-176 ✓）");
+}
