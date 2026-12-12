@@ -40,13 +40,13 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
             Ok(c) => c,
             Err(ControlError::NotFound) => {
                 return (
-                    InstallOutcome::fail("控制接口不存在——请先安装驱动（install）".into(), 3),
+                    InstallOutcome::fail(tr!("vd.no_ctrl"), 3),
                     false,
                 );
             }
             Err(e) => {
                 return (
-                    InstallOutcome::fail(format!("打开控制接口失败：{e}"), 1),
+                    InstallOutcome::fail(trf!("vd.open_ctrl_fail", &[("e", &e.to_string())]), 1),
                     false,
                 );
             }
@@ -57,7 +57,7 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
             Ok(r) => r,
             Err(e) => {
                 return (
-                    InstallOutcome::fail(format!("CREATEMONITOR 失败：{e}"), 1),
+                    InstallOutcome::fail(trf!("vd.createmon_fail", &[("e", &e.to_string())]), 1),
                     false,
                 );
             }
@@ -116,11 +116,11 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
             match ch.command(&cmd) {
                 Ok(reply) => {
                     println!("{cmd}: {reply}");
-                    res_note = format!("分辨率 {}x{}@{}（客户端）", r.width, r.height, fps);
+                    res_note = trf!("vd.res_client", &[("w", &r.width.to_string()), ("h", &r.height.to_string()), ("f", &fps.to_string())]);
                 }
                 Err(e) => {
                     println!("{cmd} 失败：{e}");
-                    res_note = format!("分辨率保持驱动默认（SETMODES 未生效：{e}）");
+                    res_note = trf!("vd.res_default", &[("e", &e.to_string())]);
                 }
             }
         } else {
@@ -131,7 +131,7 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
         let rep = crate::display::apply_display_mode(hermitix_core::DisplayMode::Duplicate);
         if !rep.applied {
             return (
-                InstallOutcome::fail(format!("切换克隆拓扑失败：{}", rep.detail), 1),
+                InstallOutcome::fail(trf!("vd.clone_fail", &[("d", &rep.detail)]), 1),
                 crate::vdd_channel::VddChannel::probe().is_some(),
             );
         }
@@ -140,7 +140,7 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
         //    物理屏只是镜像；登录屏/任务栏随之到虚拟屏，锁屏帧也到得了它）。
         if let Err(e) = crate::display::set_primary_display(&vdd_gdi) {
             return (
-                InstallOutcome::fail(format!("克隆已生效，但把虚拟屏设为主屏失败：{e}"), 1),
+                InstallOutcome::fail(trf!("vd.clone_primary_fail", &[("e", &e.to_string())]), 1),
                 crate::vdd_channel::VddChannel::probe().is_some(),
             );
         }
@@ -159,7 +159,7 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
     }
     #[cfg(not(windows))]
     {
-        (InstallOutcome::fail("非 Windows 平台".into(), 0), false)
+        (InstallOutcome::fail(tr!("vd.non_win"), 0), false)
     }
 }
 /// 未提权时的人话提示（UI 与 CLI 共用同一句，避免两处措辞不一致）。
@@ -229,7 +229,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                     // **部分完成** ✓（2026-12-12 修 ✓）：包注册成功、设备没建成 ✓
                     // 旧实现把它压成 `false` + 文案无前缀 ✓ → UI 只能显示「失败」✗
                     // 用户看不出「其实装了一半」✓ → 现在前缀即中间态 ✓（UI 三态 ✓）✓。
-                    return (format!("部分完成：{}；但{}", r1.detail, r2.detail), false);
+                    return (trf!("vd.partial", &[("a", &r1.detail), ("b", &r2.detail)]), false);
                 }
                 (format!("{}；{}", r1.detail, r2.detail), true)
             }
@@ -247,11 +247,11 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 };
                 let r1 = register_driver_package(&inf.display().to_string());
                 if !r1.ok {
-                    return (format!("{}；注册失败：{}", u.detail, r1.detail), false);
+                    return (trf!("vd.reg_fail", &[("a", &u.detail), ("b", &r1.detail)]), false);
                 }
                 let r2 = install_device("Root\\ZakoVDD");
                 if !r2.ok {
-                    return (format!("{}；但{}", r1.detail, r2.detail), false);
+                    return (trf!("vd.but", &[("a", &r1.detail), ("b", &r2.detail)]), false);
                 }
                 (format!("{}；{}；{}", u.detail, r1.detail, r2.detail), true)
             }
@@ -267,14 +267,14 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let Ok(snap) = serde_json::from_str::<crate::display::TopologySnapshot>(&text)
                 else {
                     return (
-                        format!("快照文件损坏：{}（不猜、不恢复）", snap_path.display()),
+                        trf!("vd.snap_corrupt", &[("p", &(snap_path.display()).to_string())]),
                         false,
                     );
                 };
                 match crate::display::restore_topology(&snap) {
                     Ok(()) => {
                         let _ = std::fs::remove_file(&snap_path);
-                        (format!("已恢复到变更前拓扑：{:?}", snap.mode), true)
+                        (trf!("vd.restored", &[("m", &format!("{:?}", snap.mode))]), true)
                     }
                     Err(e) => (e, false),
                 }
@@ -294,10 +294,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let mut steps: Vec<String> = Vec::new();
                 // ① 显示器驱动：注册驱动包 + 装设备节点。
                 let a = run_driver_op("install");
-                steps.push(format!("① 显示器驱动：{}", a.0));
+                steps.push(trf!("vd.step_disp", &[("d", &a.0)]));
                 if !a.1 {
                     return (
-                        format!("{}\n（卡在第 ① 步，后面未执行 ✓）", steps.join("\n")),
+                        trf!("vd.stuck1", &[("s", &steps.join("\n"))]),
                         false,
                     );
                 }
@@ -324,7 +324,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 //    接口不在 = 驱动没在跑 ✓ → 此刻建虚拟屏必然无人应答 ✓。
                 let (ready, wdetail) =
                     wait_control_interface_ready(std::time::Duration::from_secs(20));
-                steps.push(format!("② 控制接口：{}", wdetail));
+                steps.push(trf!("vd.step_ctrl", &[("d", &wdetail)]));
                 if !ready {
                     return (
                         format!(
@@ -336,10 +336,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 }
                 // ③ 建虚拟屏 + 拓扑（此前完全缺失的一步 ✓）。
                 let b = run_driver_op("config");
-                steps.push(format!("③ 建虚拟屏：{}", b.0));
+                steps.push(trf!("vd.step_monitor", &[("d", &b.0)]));
                 if !b.1 {
                     return (
-                        format!("{}\n（卡在第 ③ 步，后面未执行 ✓）", steps.join("\n")),
+                        trf!("vd.stuck3", &[("s", &steps.join("\n"))]),
                         false,
                     );
                 }
@@ -351,7 +351,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let chan = crate::vdd_channel::VddChannel::probe();
                 match chan {
                     Some(slots) => {
-                        steps.push(format!("③b 帧通道复检：在线（{} 槽位）", slots));
+                        steps.push(trf!("vd.step_frames", &[("s", &slots.to_string())]));
                     }
                     None => {
                         return (
@@ -367,7 +367,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 鼠标的装/卸经 vmouse 自己的提权包装 ✓（其 op 集
                 // install / uninstall 与 vdd 不同 ✓ → 不复用同一分派 ✓）。
                 let c = crate::vmouse_bridge::install();
-                steps.push(format!("④ 虚拟鼠标驱动：{}", c.0));
+                steps.push(trf!("vd.step_mouse", &[("d", &c.0)]));
                 if !c.1 {
                     return (steps.join("\n"), false);
                 }
@@ -376,10 +376,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 但设备节点不在 → 控制接口与 HID 都摸不着 ✗）✓。
                 // 用**带原因**的探测 ✓：不在线也要说清为什么不在线 ✓（不是一句 false ✗）。
                 let (online, why) = crate::vmouse_bridge::VmouseBridge::probe_reason();
-                steps.push(format!("⑤ 虚拟鼠标复检：{}", why));
+                steps.push(trf!("vd.step_mouse_check", &[("w", &why)]));
                 (steps.join("\n"), online)
             }
-            other => (format!("未知操作：{other}"), false),
+            other => (trf!("vd.unknown_op", &[("o", &other)]), false),
         }
     }
     #[cfg(not(windows))]
@@ -532,3 +532,4 @@ mod tests {
 }
 
 // ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
+use crate::{tr, trf}; // R-191 ✓ 驱动操作文案走词条 ✓
