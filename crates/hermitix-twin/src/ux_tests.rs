@@ -5,6 +5,7 @@
 //! 本守卫保证仓里**不许退化**回那种形态 ✓ ✓。
 
 /// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
+
 #[test]
 fn ux_error_copy_is_human_readable() {
     // 只扫**面向用户**的源码 ✓（ui 设置子页 + vdd_control 装卸 ✓）✓。
@@ -79,6 +80,7 @@ fn ux_error_copy_is_human_readable() {
 /// 判据（要紧 ✓ 不能像 R-140 首版误报一片 ✗）✓：
 /// - 只查**三个真列表**的空态 ✓（互信设备 / 发现主机 / 静态主机 ✓）✓；
 /// - 每个空态必须**同时**满足 ✓：① 是人话（含中文 ✓）② 带**动作句** ✓）✓。
+
 #[test]
 fn empty_states_carry_next_action() {
     let dp = include_str!("ui/devices_panel.rs");
@@ -111,6 +113,7 @@ fn empty_states_carry_next_action() {
 /// 治什么：R-142 只守了 Err(...) 的错误文案，而任意 set_text 也面向用户。
 /// 判据：只认紧邻字符串字面量（set_text(" 后紧跟引号）；坏形态 = 纯 ASCII 且无空格且长度 >= 3。
 /// 预扫教训：首版从 set_text( 后找第一个引号，抓到别的串误报 chk.play_audio，故改为紧邻判据。
+
 #[test]
 fn ui_labels_are_human_readable() {
     let files = [
@@ -174,6 +177,7 @@ fn ui_labels_are_human_readable() {
 ///
 /// 判据 ✓：① 旧跨页文案**必须消失** ✓ ② 设备页内嵌表单存在（6 位输入 ✓
 /// 就地连接入口 ✓）③ 交互核心统一在 app_runtime（两页共用 ✓ 不复制逻辑 ✓）✓。
+
 #[test]
 fn devices_connect_flow_is_self_contained() {
     let dp = include_str!("ui/devices_panel.rs");
@@ -200,6 +204,7 @@ fn devices_connect_flow_is_self_contained() {
 /// 治什么 ✓：15 个分节原本纵向塞满一页 ✗ 无分组标识 ✓ 用户找一项靠滚动盲扫 ✗。
 /// 四组标题 = 视觉路标 ✓；依赖链（video→display→vdd→driver 等）决定**组序必须固定** ✓
 /// —— 守卫同时锁「存在」与「顺序」✓；全部 sec_ 调用必须仍在（分组只加标题 ✓）✓。
+
 #[test]
 fn settings_page_has_four_ordered_groups() {
     let ui = include_str!("ui.rs");
@@ -237,6 +242,7 @@ fn settings_page_has_four_ordered_groups() {
 }
 /// **首屏主次：协助他人卡必须挂首位**（2026-12-13 增设 ✓ 阶段 3 ✓）
 /// 治什么 ✓：旧版两卡 1:1 ✗ 高频「协助他人」与低频「共享本机」平分首屏 ✗（R-146 缺陷 4 ✓）✓
+
 #[test]
 fn ra_page_peer_card_mounted_first() {
     let rp = include_str!("ui/ra_panel.rs");
@@ -254,5 +260,34 @@ fn ra_page_peer_card_mounted_first() {
     assert!(
         rp.contains("peer_card.set_vexpand(true)"),
         "peer_card 必须保留 vexpand ✓ —— 窗口拉伸增量给高频卡 ✓"
+    );
+}
+
+/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
+
+#[test]
+fn checklist_v01612_covers_interaction_phases() {
+    let dp = include_str!("ui/devices_panel.rs");
+    let ui = include_str!("ui.rs");
+    let rp = include_str!("ui/ra_panel.rs");
+    let cl = include_str!("../../../docs/交付成果/v0.16.12-真机验收操作清单.md");
+    // 清单 D 节三要点 ✓（与源码关键形态对应 ✓）✓
+    for k in [
+        "## D. 交互重构三阶段",
+        "不跳页",
+        "4 个组标题",
+        "「远程协助他人」卡在**上方第一**",
+    ] {
+        assert!(cl.contains(k), "v0.16.12 清单缺交互验收要点 {k} ✓");
+    }
+    // 源码侧关键形态仍在 ✓（清单引用的东西不能被后续改动删掉 ✓）✓
+    assert!(
+        dp.contains("dev_pin.set_max_length(6)"),
+        "设备页内嵌表单缺失 ✓"
+    );
+    assert!(ui.contains("① 通用 · 更新与主机"), "设置四组标题缺失 ✓");
+    assert!(
+        rp.contains("page.append(&peer_card);"),
+        "首屏主次挂载缺失 ✓"
     );
 }
