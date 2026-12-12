@@ -448,18 +448,25 @@ fn vdd_watch_thread_must_be_stoppable() {
 #[test]
 fn failure_copy_must_use_i18n() {
     let t = include_str!("runtime/types.rs");
-    let at = t.find("fn classify_failure").expect("缺 classify_failure ✓");
+    let at = t
+        .find("fn classify_failure")
+        .expect("缺 classify_failure ✓");
     let body = t.get(at..(at + 4000).min(t.len())).unwrap_or(&t[at..]);
     let mut bad = Vec::new();
     for (i, l) in body.lines().enumerate() {
         let s = l.trim();
-        if s.starts_with("//") || s.contains("trf!") { continue; }
+        if s.starts_with("//") || s.contains("trf!") {
+            continue;
+        }
         if let Some(f) = s.find("format!(") {
             let rest = &s[f..];
             if let Some(q) = rest.find('"') {
                 let body2 = &rest[q + 1..];
                 if let Some(c) = body2.find('"') {
-                    if body2[..c].chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)) {
+                    if body2[..c]
+                        .chars()
+                        .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+                    {
                         bad.push(format!("types.rs classify 第 {} 行 裸中文 ✓", i + 1));
                     }
                 }

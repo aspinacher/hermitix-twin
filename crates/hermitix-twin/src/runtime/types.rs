@@ -360,22 +360,30 @@ pub(crate) fn classify_failure(e: &HermitixError) -> (FailKind, String) {
         // 用户报障：配对码正确却配对失败）。必须给出可执行的下一步 ✓。
         HermitixError::PinMismatch => (
             FailKind::PinMismatch,
-            trf!("err.fail.pin_mismatch", &[("s", &hermitix_core::config::PIN_REFRESH_DEFAULT_SECS.to_string())]),
+            trf!(
+                "err.fail.pin_mismatch",
+                &[(
+                    "s",
+                    &hermitix_core::config::PIN_REFRESH_DEFAULT_SECS.to_string()
+                )]
+            ),
         ),
         // F-DIS-004：已限速锁定 → 如实告知剩余秒数（不是「再试一次」）。
         HermitixError::PinLocked { retry_after_secs } => (
             FailKind::RateLimited,
-            trf!("err.fail.rate_limited", &[("s", &retry_after_secs.to_string())]),
+            trf!(
+                "err.fail.rate_limited",
+                &[("s", &retry_after_secs.to_string())]
+            ),
         ),
         // v0.4.3：互信被对端撤销 / 配对码已轮换——「重新配对」而非「核对当前码」。
         HermitixError::TrustRevoked(m) => (FailKind::RePair, m.clone()),
         // 超时的常见成因有两个 ✓（2026-12-10 实测：主机当前是**单会话串行** ✓——
         // 上一位客户端的会话还在推流时，新客户端的 HELLO 无人应答 ✓ → 等 ACK 超时 ✓）。
         // 文案必须把两个方向都点出来 ✓，否则用户只会反复点「连接」✓。
-        HermitixError::Network(m) if is_timeout_message(m) => (
-            FailKind::Timeout,
-            trf!("err.fail.timeout", &[("m", m)]),
-        ),
+        HermitixError::Network(m) if is_timeout_message(m) => {
+            (FailKind::Timeout, trf!("err.fail.timeout", &[("m", m)]))
+        }
         other => (FailKind::Other, format!("{other}")),
     };
     // R-25 / Q23：失败文案带上**稳定错误码 + 变体名**——用户只会看到这一行提示，
