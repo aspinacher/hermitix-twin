@@ -387,7 +387,7 @@ impl App {
                     },
                     &trf!(
                         "st.host_cmd",
-                        &[("o", &report.outcome.label()), ("d", &report.detail)]
+                        &[("o", report.outcome.label()), ("d", &report.detail)]
                     ),
                 );
                 if self.page.get() == PAGE_WATCH {

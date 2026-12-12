@@ -531,7 +531,7 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
         return match op {
             "install" => install(),
             "uninstall" => uninstall(),
-            _ => (trf!("vm.unknown_op", &[("o", &op.to_string())]), false),
+            _ => (trf!("vm.unknown_op", &[("o", op)]), false),
         };
     }
     let exe = match std::env::current_exe() {
@@ -697,4 +697,4 @@ mod side_button_mask_tests {
         assert_eq!(button_mask_for(255), 0);
     }
 }
-use crate::{tr, trf}; // R-193 ✓
+use crate::trf; // R-193 ✓

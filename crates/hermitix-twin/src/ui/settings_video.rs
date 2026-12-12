@@ -422,14 +422,14 @@ pub(crate) fn sec_video(
                     parse_bounded_number(&width_entry.text(), "自定义宽度", 2, 7680)?,
                     parse_bounded_number(&height_entry.text(), "自定义高度", 2, 4320)?,
                 ),
-                _ => return Err(tr!("val.need_res").into()),
+                _ => return Err(tr!("val.need_res")),
             };
             let fps = match fps_combo.active_id().as_deref() {
                 Some("custom") => parse_bounded_number(&fps_entry.text(), "自定义帧率", 1, 240)?,
                 Some(value) => value
                     .parse::<u32>()
                     .map_err(|_| "帧率档位无效".to_string())?,
-                None => return Err(tr!("val.need_fps").into()),
+                None => return Err(tr!("val.need_fps")),
             };
             let bitrate_kbps = match bitrate_combo.active_id().as_deref() {
                 Some("custom") => {
@@ -438,13 +438,13 @@ pub(crate) fn sec_video(
                 Some(value) => value
                     .parse::<u32>()
                     .map_err(|_| "码率档位无效".to_string())?,
-                None => return Err(tr!("val.need_bitrate").into()),
+                None => return Err(tr!("val.need_bitrate")),
             };
             let keyframe_secs = match keyframe_combo.active_id().as_deref() {
                 Some(value) => value
                     .parse::<u32>()
                     .map_err(|_| "关键帧档位无效".to_string())?,
-                None => return Err(tr!("val.need_keyframe").into()),
+                None => return Err(tr!("val.need_keyframe")),
             };
             let gpu_adapter = gpu_combo
                 .active_id()

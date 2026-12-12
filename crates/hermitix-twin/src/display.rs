@@ -8,7 +8,7 @@
 //! 3. 切换后回读当前拓扑校验；不符合同样回退扩展并回报，绝不留下不可恢复配置；
 //! 4. 执行入口只在主机角色的加密会话内被调用（与输入回传同密钥域，非广播命令）。
 
-use crate::{tr, trf}; // R-189 ✓ 显示模式文案走词条 ✓
+use crate::trf; // R-189 ✓ 显示模式文案走词条 ✓
 use hermitix_core::{DisplayInfo, DisplayMode, DisplayReport};
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +40,7 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                         applied: true,
                         detail: trf!(
                             "disp.applied",
-                            &[("m", &mode.label()), ("n", &count.to_string())]
+                            &[("m", mode.label()), ("n", &count.to_string())]
                         ),
                         displays,
                     }

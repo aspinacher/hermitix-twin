@@ -392,7 +392,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 steps.push(trf!("vd.step_mouse_check", &[("w", &why)]));
                 (steps.join("\n"), online)
             }
-            other => (trf!("vd.unknown_op", &[("o", &other)]), false),
+            other => (trf!("vd.unknown_op", &[("o", other)]), false),
         }
     }
     #[cfg(not(windows))]
@@ -482,6 +482,9 @@ fn elevate_self(args: &[String]) -> i32 {
     }
 }
 
+// ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
+use crate::{tr, trf};
+
 #[cfg(not(windows))]
 fn elevate_self(_args: &[String]) -> i32 {
     eprintln!("非 Windows 平台");
@@ -542,7 +545,4 @@ mod tests {
         assert!(h.contains("重启"), "got: {h}");
         assert!(!h.contains("未激活"), "不能和另一种状态混淆: {h}");
     }
-}
-
-// ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
-use crate::{tr, trf}; // R-191 ✓ 驱动操作文案走词条 ✓
+} // R-191 ✓ 驱动操作文案走词条 ✓

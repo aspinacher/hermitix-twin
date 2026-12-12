@@ -62,7 +62,7 @@
 
 #![cfg(windows)]
 
-use crate::{tr, trf}; // R-194 ✓
+use crate::trf; // R-194 ✓
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 
 use windows::Win32::Foundation::*;
@@ -124,7 +124,7 @@ impl std::fmt::Display for ControlError {
                     "{}",
                     trf!(
                         "vio.ioctl_fail",
-                        &[("i", &ioctl.to_string()), ("s", &source.to_string())]
+                        &[("i", ioctl), ("s", &source.to_string())]
                     )
                 )
             }
@@ -601,7 +601,7 @@ mod tests {
         let msg = ControlError::IoFailed {
             ioctl: "IOCTL_VDD_PING",
 
-            source: tr!("vio.win32_err5"),
+            source: crate::tr!("vio.win32_err5"),
         }
         .to_string();
 

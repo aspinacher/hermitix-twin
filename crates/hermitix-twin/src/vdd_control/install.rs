@@ -184,7 +184,7 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
             }
             let err = windows::Win32::Foundation::GetLastError().0;
             if err == 1300 {
-                return Err(tr!("vi.no_priv").into());
+                return Err(tr!("vi.no_priv"));
             }
             Ok(())
         })();

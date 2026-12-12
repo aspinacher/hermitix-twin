@@ -55,7 +55,7 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
         // 返回裸指针（非 Result），NULL 视为失败。
         let ctx = CertCreateCertificateContext(X509_ASN_ENCODING, &bytes);
         if ctx.is_null() {
-            return Err(tr!("vc.cert_parse_fail").into());
+            return Err(tr!("vc.cert_parse_fail"));
         }
 
         // 回滚提示：指纹可用 certutil -hashfile <cer> SHA1 自行计算，
@@ -78,7 +78,7 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
                 Err(e) => {
                     fail = Some(trf!(
                         "vc.store_open_fail",
-                        &[("n", &name.to_string()), ("e", &e.to_string())]
+                        &[("n", name), ("e", &e.to_string())]
                     ));
                     break;
                 }
@@ -91,7 +91,7 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
                 Err(e) => {
                     fail = Some(trf!(
                         "vc.import_fail",
-                        &[("n", &name.to_string()), ("e", &e.to_string())]
+                        &[("n", name), ("e", &e.to_string())]
                     ));
                     break;
                 }

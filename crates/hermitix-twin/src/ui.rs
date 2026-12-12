@@ -445,7 +445,7 @@ impl App {
                 LogLevel::Warn,
                 &trf!(
                     "st.input_nack",
-                    &[("seq", &seq.to_string()), ("r", &reason), ("x", &suffix)]
+                    &[("seq", &seq.to_string()), ("r", reason), ("x", &suffix)]
                 ),
             );
             return;

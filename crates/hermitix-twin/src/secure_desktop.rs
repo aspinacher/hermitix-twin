@@ -39,7 +39,7 @@ pub fn in_console_session() -> Result<bool, String> {
     let console = unsafe { WTSGetActiveConsoleSessionId() };
     let mut mine = 0u32;
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) }.is_err() {
-        return Err(tr!("sd.no_session").into());
+        return Err(tr!("sd.no_session"));
     }
     Ok(mine == console)
 }
@@ -159,11 +159,11 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
     let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     if w <= 0 || h <= 0 {
-        return Err(tr!("sd.size_fail").into());
+        return Err(tr!("sd.size_fail"));
     }
     let screen = unsafe { GetDC(None) };
     if screen.is_invalid() {
-        return Err(tr!("sd.dc_fail").into());
+        return Err(tr!("sd.dc_fail"));
     }
     let mem = unsafe { CreateCompatibleDC(screen) };
     let bmp = unsafe { CreateCompatibleBitmap(screen, w, h) };
@@ -173,7 +173,7 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
             let _ = DeleteDC(mem);
             ReleaseDC(None, screen);
         }
-        return Err(tr!("sd.bitmap_fail").into());
+        return Err(tr!("sd.bitmap_fail"));
     }
     let old = unsafe { SelectObject(mem, bmp) };
     let blitted = unsafe { BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY) };
@@ -184,7 +184,7 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
             let _ = DeleteDC(mem);
             ReleaseDC(None, screen);
         }
-        return Err(tr!("sd.bitblt_fail").into());
+        return Err(tr!("sd.bitblt_fail"));
     }
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -217,7 +217,7 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
         ReleaseDC(None, screen);
     }
     if got == 0 {
-        return Err(tr!("sd.dibits_fail").into());
+        return Err(tr!("sd.dibits_fail"));
     }
     Ok((w, h, buf))
 }

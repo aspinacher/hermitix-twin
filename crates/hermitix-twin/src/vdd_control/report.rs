@@ -1,7 +1,7 @@
 //! vdd_control 的report段（按规则 22 从 vdd_control.rs 拆出）。
 
 use super::*;
-use crate::{tr, trf}; // R-193 ✓
+use crate::trf; // R-193 ✓
 
 // ---- CLI（驱动调试入口）------------------------------------------------
 

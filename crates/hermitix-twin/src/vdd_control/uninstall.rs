@@ -148,7 +148,7 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
             InstallOutcome::fail(
                 trf!(
                     "vu.uninstall_fail",
-                    &[("h", &InstallOutcome::hint_for(code))]
+                    &[("h", InstallOutcome::hint_for(code))]
                 ),
                 code,
             )

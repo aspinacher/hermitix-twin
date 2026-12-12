@@ -19,7 +19,7 @@
 //!
 //! 共通点：**默认信任 + 能力开关可见可控** ✓ —— 本模块按此落地 ✓。
 
-use crate::{tr, trf}; // R-186 ✓
+use crate::tr; // R-186 ✓
 use hermitix_session::PermissionBits;
 
 /// 可在设备页切换的能力（位 ✓、按钮文案 ✓、提示 ✓）。
@@ -84,7 +84,7 @@ pub fn capability_enabled(current: u8, bit: u8) -> bool {
 /// 顺带把它「复活」✓（复活路径只有「解除撤销」✓）。
 pub fn ensure_permission_editable(entry_revoked: bool) -> Result<(), String> {
     if entry_revoked {
-        return Err(tr!("perm.revoked_hint").into());
+        return Err(tr!("perm.revoked_hint"));
     }
     Ok(())
 }
