@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.15",
-  "min_supported": "0.16.14",
-  "published_at": "2026-12-13T07:02:36+08:00",
+  "latest": "0.16.16",
+  "min_supported": "0.16.15",
+  "published_at": "2026-12-13T07:24:58+08:00",
   "channel": "stable",
-  "notes": "# v0.16.15 发布说明（2026-12-13）\r\n\r\n关于对话框文案 i18n 收口（R-196：about.version / about.author 双表翻译 ✓）。\r\n全量门禁：427 passed / 0 failed（含 runtime e2e ✓），clippy 0，fmt 0，GATES_EXIT=0 ✓。",
+  "notes": "# v0.16.16 发布说明（2026-12-13）\r\n\r\n显卡切换说明 i18n 收口（R-198：gpu.switched / gpu.demoted / gpu.init_fail 双表 ✓）。\r\n全量门禁：427/0/0（含 e2e），clippy 0，fmt 0，GATES_EXIT=0 ✓。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.15-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.15/hermitix-twin-v0.16.15-win64-portable.zip",
-      "sha256": "2155e4365124ac9427827983dcc713dea2a4f3b63035c7b446f321517ac7cc19",
-      "size_bytes": 27361331
+      "name": "hermitix-twin-v0.16.16-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.16/hermitix-twin-v0.16.16-win64-portable.zip",
+      "sha256": "417f0a719b67d36fa76f1ad40ca9228d620298face2c56a2e34c424c518c3734",
+      "size_bytes": 27362086
     }
   ]
 }
