@@ -270,7 +270,10 @@ fn all_ui_copy_must_use_i18n_entries() {
                     if let Some(close) = body.find('"') {
                         let lit = &body[..close];
                         if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
-                            bad.push(format!("{name}:{} for 循环选项 {lit}\" —— 走 tr! 词条 ✓", i + 1));
+                            bad.push(format!(
+                                "{name}:{} for 循环选项 {lit}\" —— 走 tr! 词条 ✓",
+                                i + 1
+                            ));
                         }
                     }
                 }

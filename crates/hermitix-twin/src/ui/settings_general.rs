@@ -328,11 +328,11 @@ pub(crate) fn sec_general(
     // 切换即写配置并即时生效——host 轮换 ticker 每 tick 现读本字段，无需重启。
     let pin_combo = ComboBoxText::new();
     for (id, label) in [
-("15", tr!("opt.general.pin.15").as_str()),
-("30", tr!("opt.general.pin.30").as_str()),
-("60", tr!("opt.general.pin.60").as_str()),
-("300", tr!("opt.general.pin.300").as_str()),
-("0", tr!("opt.general.pin.0").as_str()),
+        ("15", tr!("opt.general.pin.15").as_str()),
+        ("30", tr!("opt.general.pin.30").as_str()),
+        ("60", tr!("opt.general.pin.60").as_str()),
+        ("300", tr!("opt.general.pin.300").as_str()),
+        ("0", tr!("opt.general.pin.0").as_str()),
     ] {
         pin_combo.append(Some(id), label);
     }

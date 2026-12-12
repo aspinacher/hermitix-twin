@@ -195,12 +195,12 @@ pub(crate) fn sec_video(
     // 降采样，是糊画面主因）；低带宽用户仍可显式选 1280 等比缩放档。
     let resolution_combo = ComboBoxText::new();
     for (id, label) in [
-("native", tr!("opt.video.resolution.native").as_str()),
+        ("native", tr!("opt.video.resolution.native").as_str()),
         ("720p", "1280 × 720"),
         ("1080p", "1920 × 1080"),
         ("1440p", "2560 × 1440"),
-("scaled", tr!("opt.video.resolution.scaled").as_str()),
-("custom", tr!("opt.video.resolution.custom").as_str()),
+        ("scaled", tr!("opt.video.resolution.scaled").as_str()),
+        ("custom", tr!("opt.video.resolution.custom").as_str()),
     ] {
         resolution_combo.append(Some(id), label);
     }
@@ -288,10 +288,10 @@ pub(crate) fn sec_video(
         // v0.4.0.1：默认帧率 20 → 30（跟手性；20 档保留给低配/省电选择）。
         ("15", "15 fps"),
         ("20", "20 fps"),
-("30", tr!("opt.video.fps.30").as_str()),
+        ("30", tr!("opt.video.fps.30").as_str()),
         ("60", "60 fps"),
         ("120", "120 fps"),
-("custom", tr!("opt.video.fps.custom").as_str()),
+        ("custom", tr!("opt.video.fps.custom").as_str()),
     ] {
         fps_combo.append(Some(id), label);
     }
@@ -325,12 +325,12 @@ pub(crate) fn sec_video(
 
     let bitrate_combo = ComboBoxText::new();
     for (id, label) in [
-("0", tr!("opt.video.bitrate.0").as_str()),
+        ("0", tr!("opt.video.bitrate.0").as_str()),
         ("2000", "2 Mbps"),
         ("5000", "5 Mbps"),
         ("10000", "10 Mbps"),
         ("20000", "20 Mbps"),
-("custom", tr!("opt.video.bitrate.custom").as_str()),
+        ("custom", tr!("opt.video.bitrate.custom").as_str()),
     ] {
         bitrate_combo.append(Some(id), label);
     }
@@ -360,10 +360,10 @@ pub(crate) fn sec_video(
     // 约 1 秒 GOP 在局域网丢包极少场景下是码率与劣化时长的平衡点。
     let keyframe_combo = ComboBoxText::new();
     for (id, label) in [
-("0", tr!("opt.video.keyframe.0").as_str()),
-("1", tr!("opt.video.keyframe.1").as_str()),
-("2", tr!("opt.video.keyframe.2").as_str()),
-("3", tr!("opt.video.keyframe.3").as_str()),
+        ("0", tr!("opt.video.keyframe.0").as_str()),
+        ("1", tr!("opt.video.keyframe.1").as_str()),
+        ("2", tr!("opt.video.keyframe.2").as_str()),
+        ("3", tr!("opt.video.keyframe.3").as_str()),
     ] {
         keyframe_combo.append(Some(id), label);
     }
