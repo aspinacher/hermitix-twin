@@ -47,7 +47,7 @@ pub(crate) fn sec_vdd(
             let mark = if p.available { "✓" } else { "✗" };
             let mut line = format!("{} {}：{}", mark, p.kind.label(), p.detail);
             if p.available && p.display_count > 0 {
-                line.push_str(&format!("（{} 块虚拟屏）", p.display_count));
+                line.push_str(&trf!("vdd.screen_count", &[("n", &p.display_count.to_string())]));
             }
             if !p.driver_version.is_empty() {
                 line.push_str(&format!(" v{}", p.driver_version));
@@ -65,10 +65,10 @@ pub(crate) fn sec_vdd(
         let topo = crate::display::current_topology();
         match crate::vdd_backend::lock_screen_capture_ready(topo) {
             crate::vdd_backend::LockScreenVerdict::Ready { note } => {
-                lock_label.set_text(&format!("锁屏捕获：就绪（{note}）"));
+                lock_label.set_text(&trf!("vdd.lock_ready", &[("note", &note.to_string())]));
             }
             crate::vdd_backend::LockScreenVerdict::NotReady { reason } => {
-                lock_label.set_text(&format!("锁屏捕获：未就绪（{reason}）"));
+                lock_label.set_text(&trf!("vdd.lock_not_ready", &[("reason", &reason.to_string())]));
             }
         }
     }

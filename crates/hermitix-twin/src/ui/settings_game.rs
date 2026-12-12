@@ -88,7 +88,7 @@ pub(crate) fn sec_game(
                 app_exit.sync_nav_selection();
                 app_exit
                     .header_status
-                    .set_text("客户端 · 已按退出组合键结束");
+                    .set_text(&tr!("status.game_exit_done"));
             }
             glib::ControlFlow::Continue
         });

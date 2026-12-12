@@ -189,7 +189,7 @@ pub(crate) fn sec_general(
                     ));
                     logsink::push_ui(
                         LogLevel::Warn,
-                        &format!("锁屏抓取授权失败：{}", e.user_message),
+                        &trf!("err.secure_capture", &[("e", &e.user_message)]),
                     );
                     b.set_sensitive(true);
                 }

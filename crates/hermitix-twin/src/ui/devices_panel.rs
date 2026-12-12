@@ -115,7 +115,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     *app.selected_host.borrow_mut() = Some(d.clone());
                     app.set_connect_form_enabled(true);
                     app.ra_device_combo
-                        .set_tooltip_text(Some(&format!("已选主机：{}（{}）", d.name, d.addr)));
+                        .set_tooltip_text(Some(&trf!("tip.host_selected", &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())])));
                     // v0.7.1 设备管理报障修复：在线 + 互信（Mutual）设备点行即
                     // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
                     // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
@@ -168,7 +168,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     *app.selected_host.borrow_mut() = Some(d);
                     app.set_connect_form_enabled(true);
                     app.ra_device_combo
-                        .set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
+                        .set_tooltip_text(Some(&trf!("tip.host_selected", &[("name", &name.to_string()), ("addr", &addr.to_string())])));
                     // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
                     let fast_hint = if TrustStore::load().has_mutual_named(&name) {
                         "（互信设备：配对码可留空直连）"
@@ -187,7 +187,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     app.dev_select_hint.set_wrap(true);
     app.dev_select_hint.set_max_width_chars(72);
     app.dev_select_hint.set_css_classes(&["muted"]);
-    app.set_dev_notice("点击记录即选中主机（不离开本页）；在下方输入配对码后点「连接」。");
+    app.set_dev_notice(&tr!("notice.dev_hint_init"));
     page.append(&app.dev_select_hint);
     page.append(&dev_pin_row);
     // 就地连接 ✓（2026-12-13 阶段 1 ✓）：走 app_runtime 的统一入口 ✓
@@ -278,16 +278,15 @@ pub(crate) fn device_combo_signature(
 /// 无可用主机 > 已发现 N 台（1 台单数文案）。failed 携带失败原因。
 pub(crate) fn ra_discovery_status(polls: u32, count: usize, failed: Option<&str>) -> String {
     if let Some(e) = failed {
-        return format!("主机发现失败：{e}——正在自动重试；如持续失败，请检查网络与防火墙设置。");
+        return trf!("discovery.failed", &[("e", &e.to_string())]);
     }
     if polls < 2 {
-        return "正在发现局域网内的主机…".to_string();
+        return tr!("discovery.searching");
     }
     match count {
-        0 => "暂未发现主机——请确认对方已在「远程协助本机」开启共享，且与本机处于同一网络；主机出现后将自动加入列表。"
-            .to_string(),
-        1 => "已发现 1 台主机——选中后输入配对码即可连接。".to_string(),
-        n => format!("已发现 {n} 台主机——请选择一台并输入配对码。"),
+        0 => tr!("discovery.none"),
+        1 => tr!("discovery.one"),
+        n => trf!("discovery.many", &[("n", &n.to_string())]),
     }
 }
 
@@ -319,7 +318,7 @@ pub(crate) fn rebuild_ra_device_combo(
         if !devices.iter().any(|d| d.name == t.name) {
             app.ra_device_combo.append(
                 Some(&format!("{COMBO_TRUSTED_PREFIX}{}", t.name)),
-                &format!("🔒 {}（互信未在线）", t.name),
+                &trf!("combo.trusted_offline", &[("name", &t.name.to_string())]),
             );
         }
     }
@@ -346,7 +345,7 @@ pub(crate) fn rebuild_ra_device_combo(
         *app.selected_host.borrow_mut() = None;
         app.set_connect_form_enabled(false);
         // R-165 ✓：清选中必须同步更新本页反馈行 ✗ 否则 hint 还显示「已选主机 X」✗
-        app.set_dev_notice("原选中的主机已下线——请在列表中重新选择一台。");
+        app.set_dev_notice(&tr!("notice.host_offline"));
     }
     app.ra_device_combo.set_active_id(keep.as_deref());
     app.dev_syncing.set(false);
@@ -432,9 +431,9 @@ pub(crate) fn refresh_devices(app: &App) {
     // 变更守卫：3s 轮询恒走本函数，文本未变时不 set_text——
     // 避免每轮无意义重新排队重量排（GtkBox 0×0 预测量告警的来源之一）。
     let count_text = if devices.is_empty() {
-        "局域网内暂未发现主机".to_string()
+        tr!("discovery.count_none")
     } else {
-        format!("局域网内发现 {} 台主机", devices.len())
+        trf!("discovery.count", &[("n", &devices.len().to_string())])
     };
     if app.ra_dev_count.text().as_str() != count_text.as_str() {
         app.ra_dev_count.set_text(&count_text);
@@ -480,7 +479,7 @@ pub(crate) fn refresh_devices(app: &App) {
             // R-159 ✓：三件同禁走唯一入口（R-151 此处漏 connect_btn ✗）
             app.set_connect_form_enabled(false);
             // R-165 ✓：同步更新反馈行 ✗
-            app.set_dev_notice("主机列表已清空——对方开启共享后将自动出现；请重新选择。");
+            app.set_dev_notice(&tr!("notice.list_empty"));
         }
         return;
     }
@@ -520,7 +519,7 @@ pub(crate) fn refresh_devices(app: &App) {
                 // R-159 ✓：三件同禁走唯一入口（R-151 此处漏 connect_btn ✗）
                 app.set_connect_form_enabled(false);
                 // R-165 ✓：同步更新反馈行 ✗
-                app.set_dev_notice("选中的主机已不在列表——可能已下线；请重新选择一台。");
+                app.set_dev_notice(&tr!("notice.host_gone"));
             }
         }
         app.dev_syncing.set(false);

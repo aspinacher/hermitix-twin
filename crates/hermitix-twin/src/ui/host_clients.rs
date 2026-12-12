@@ -7,6 +7,7 @@
 //! - 已连接的行明确写出「正在看本机画面」与「删除即撤销并断开」，
 //!   用户不必猜删除按钮对当前会话意味着什么。
 
+use crate::trf; // R-166 ✓ P2 带参词条宏 ✓
 use crate::runtime::HostClientInfo;
 use std::collections::BTreeSet;
 
@@ -26,7 +27,7 @@ pub(crate) fn trusted_row_meta_text(
 ) -> String {
     if revoked {
         // 墓碑态优先说明：记录保留、重新配对可恢复（协议 §9）。
-        return format!("已撤销 · 记录保留（重新配对可恢复） · 权限：{permissions_zh}{expiry_zh}");
+        return trf!("dev.revoked_row", &[("perm", &permissions_zh.to_string()), ("expiry", &expiry_zh.to_string())]);
     }
     let base = match (connected, online, legacy) {
         (true, _, false) => "已连接 · 正在看本机画面（删除即撤销并断开）",
@@ -38,7 +39,7 @@ pub(crate) fn trusted_row_meta_text(
     };
     // R-28：授权位随行展示——权限已在主机侧真实生效（R-15/R-16），
     // 用户必须能在设备页看见自己到底授了什么。
-    format!("{base} · 权限：{permissions_zh}{expiry_zh}")
+    trf!("dev.row", &[("base", &base.to_string()), ("perm", &permissions_zh.to_string()), ("expiry", &expiry_zh.to_string())])
 }
 
 /// 撤销按钮的 tooltip（已连接时明确说明会「撤销并断开」）。

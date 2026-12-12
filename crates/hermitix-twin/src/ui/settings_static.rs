@@ -134,7 +134,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
                     match app.config.borrow_mut().add_static_host(host) {
                         Ok(()) => {
                             if let Err(e) = app.config.borrow().save() {
-                                error.set_text(&format!("保存失败：{e}"));
+                                error.set_text(&trf!("err.save_failed", &[("e", &e.to_string())]));
                                 error.set_visible(true);
                                 return;
                             }
@@ -198,7 +198,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
             app.tr_text(move || b.set_label(&tr!("btn.exit")));
         }
         exit_btn.set_css_classes(&["destructive-action"]);
-        exit_btn.set_tooltip_text(Some("立即退出应用（与「点关闭最小化」不同，这是真正退出）"));
+        exit_btn.set_tooltip_text(Some(&tr!("tip.exit_app")));
         exit_btn.connect_clicked(move |_| app_exit.exit_app());
         misc_row.append(&exit_btn);
     }
@@ -212,7 +212,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
             let b = fs_btn.clone();
             app.tr_text(move || b.set_label(&tr!("btn.fullscreen")));
         }
-        fs_btn.set_tooltip_text(Some("立即进入全屏（等同于 F11 往返）"));
+        fs_btn.set_tooltip_text(Some(&tr!("tip.fullscreen")));
         fs_btn.connect_clicked(move |_| app_fs.set_immersive(ImmersiveMode::Fullscreen));
         immersive_row.append(&fs_btn);
         let app_bl = app.clone();
@@ -221,7 +221,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
             let b = bl_btn.clone();
             app.tr_text(move || b.set_label(&tr!("btn.borderless")));
         }
-        bl_btn.set_tooltip_text(Some("无边框窗口铺满工作区"));
+        bl_btn.set_tooltip_text(Some(&tr!("tip.borderless")));
         bl_btn.connect_clicked(move |_| app_bl.set_immersive(ImmersiveMode::Borderless));
         immersive_row.append(&bl_btn);
         let app_wd = app.clone();
@@ -230,7 +230,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
             let b = wd_btn.clone();
             app.tr_text(move || b.set_label(&tr!("btn.windowed")));
         }
-        wd_btn.set_tooltip_text(Some("退出沉浸态，恢复标题栏与页边距"));
+        wd_btn.set_tooltip_text(Some(&tr!("tip.windowed")));
         wd_btn.connect_clicked(move |_| app_wd.set_immersive(ImmersiveMode::Windowed));
         immersive_row.append(&wd_btn);
         let immersive_label = Label::new(None);

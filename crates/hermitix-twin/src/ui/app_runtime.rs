@@ -136,7 +136,7 @@ impl App {
     /// 手动触发一次检查（设置页「立即检查更新」按钮）。
     pub(crate) fn check_update_now(&self) {
         if self.update_busy.swap(true, Ordering::SeqCst) {
-            self.update_status.set_text("正在检查或下载更新，请稍候…");
+            self.update_status.set_text(&tr!("status.update_busy"));
             return;
         }
         let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
@@ -156,7 +156,7 @@ impl App {
     /// busy 已占用则提示，避免与周期检查/另一个下载并发写同一文件。
     pub(crate) fn download_update_now(&self) {
         if self.update_busy.swap(true, Ordering::SeqCst) {
-            self.update_status.set_text("正在检查或下载更新，请稍候…");
+            self.update_status.set_text(&tr!("status.update_busy"));
             return;
         }
         let Some(tx) = self.tx.borrow().as_ref().map(|t| t.clone()) else {
@@ -174,7 +174,7 @@ impl App {
     pub(crate) fn apply_update_now(&self) {
         let Some(staging) = self.staged_dir.borrow().clone() else {
             self.update_status
-                .set_text("没有可应用的更新，请先下载并校验");
+                .set_text(&tr!("status.update_none_staged"));
             return;
         };
         match updater::apply_update(&staging, env!("CARGO_PKG_VERSION")) {
@@ -440,7 +440,7 @@ impl App {
                 }
                 if self.page.get() == PAGE_WATCH {
                     self.watch_title
-                        .set_text(&trf!("status.watching_stats", &[("s", s.as_str())]));
+                        .set_text(&trf!("status.watching_stats", &[("s", &s.to_string())]));
                 }
                 // v0.14.0（R1）：握手完成 = 指令通道可用。此时补发暂存的
                 // 「切采集屏」意图——首连即生效，不必让用户重连。
@@ -579,7 +579,7 @@ impl App {
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| fingerprint.clone());
                 self.takeover_label
-                    .set_text(&trf!("status.takeover_request", &[("name", name.as_str())]));
+                    .set_text(&trf!("status.takeover_request", &[("name", &name.to_string())]));
                 self.takeover_box.set_visible(true);
                 // R-164 ✓：世代号防连续接管请求时旧 5s 计时器误拒新请求 ✗
                 let serial = self.feedback_serial.get().wrapping_add(1);

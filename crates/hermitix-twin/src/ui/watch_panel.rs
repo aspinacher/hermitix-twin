@@ -13,7 +13,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
 
     let title_row = app.watch_title_row.clone();
     app.watch_title.set_css_classes(&["big-status"]);
-    app.watch_title.set_text("观看中");
+    app.watch_title.set_text(&tr!("status.watching"));
     title_row.append(&app.watch_title);
     app.watch_stats.set_hexpand(true);
     app.watch_stats.set_xalign(1.0);
@@ -56,7 +56,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         app.tr_text(move || b.set_label(&tr!("btn.exit_watch")));
     }
     exit_btn.set_css_classes(&["immersive-exit"]);
-    exit_btn.set_tooltip_text(Some("退出全屏/无边框（F11 亦可）"));
+    exit_btn.set_tooltip_text(Some(&tr!("tip.exit_immersive")));
     hint.append(&hint_label);
     hint.append(&exit_btn);
     overlay.add_overlay(&hint);
@@ -111,10 +111,10 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     card_btns.set_halign(Align::End);
     app.guide_dismiss.set_css_classes(&["flat"]);
     app.guide_dismiss
-        .set_tooltip_text(Some("仅本次连接收起；主机状态未变，画面恢复后自动重出"));
+        .set_tooltip_text(Some(&tr!("tip.guide_dismiss")));
     app.guide_retry.set_css_classes(&["suggested-action"]);
     app.guide_retry
-        .set_tooltip_text(Some("结束本次连接并回到主机列表；主机恢复后重新连接"));
+        .set_tooltip_text(Some(&tr!("tip.guide_retry")));
     card_btns.append(&app.guide_capture);
     card_btns.append(&app.guide_dismiss);
     card_btns.append(&app.guide_retry);
@@ -152,7 +152,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         // 折叠把手：静态态收起工具条（隐藏按钮只留把手，不占画面宽度）。
         let toggle = Button::from_icon_name("document-properties-symbolic");
         toggle.set_css_classes(&["combo-toggle", "flat"]);
-        toggle.set_tooltip_text(Some("收起/展开组合工具条"));
+        toggle.set_tooltip_text(Some(&tr!("tip.combo_toggle")));
         let app_t = app.clone();
         toggle.connect_clicked(move |_| app_t.toggle_combo_collapsed());
         bar.append(&btn);
@@ -201,7 +201,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         app.watch_display_combo.append(Some(m.label()), m.hint());
     }
     app.watch_display_combo
-        .set_tooltip_text(Some("切换对方主机的显示模式（主机显示器）"));
+        .set_tooltip_text(Some(&tr!("tip.display_mode")));
     app.watch_display_combo.set_sensitive(false);
     bar.append(&app.watch_display_combo);
     app.watch_display_status.set_css_classes(&["muted"]);
@@ -335,14 +335,14 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
                 Some(rt) => match rt.send_display_mode(mode, &target) {
                     Ok(()) => app
                         .watch_display_status
-                        .set_text(&format!("正在切换为「{}」…", mode.label())),
+                        .set_text(&trf!("watch.switching", &[("mode", &mode.label().to_string())])),
                     Err(e) => app
                         .watch_display_status
-                        .set_text(&format!("发送失败：{e}——请确认连接仍在观看页。")),
+                        .set_text(&trf!("err.send_failed_watch", &[("e", &e.to_string())])),
                 },
                 None => app
                     .watch_display_status
-                    .set_text("会话未建立，显示模式通道不可用。"),
+                    .set_text(&tr!("status.display_no_session")),
             }
         });
     }

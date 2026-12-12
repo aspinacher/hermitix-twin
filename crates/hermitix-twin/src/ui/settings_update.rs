@@ -110,7 +110,7 @@ pub(crate) fn sec_update(
     // 404/503 等长文案可选中复制（报障时用户需要把 URL 或原因贴给我们）。
     status_label.set_selectable(true);
     if status_label.text().is_empty() {
-        status_label.set_text("尚未检查更新");
+        status_label.set_text(&tr!("update.not_checked"));
     }
     update_box.append(&status_label);
     {
@@ -141,8 +141,8 @@ pub(crate) fn sec_update(
                 .map(|v| updater::version_newer(v, &current))
                 .unwrap_or(false);
             match &known {
-                Some(v) => latest.set_text(&format!("v{v}")),
-                None => latest.set_text("未检查"),
+                Some(v) => latest.set_text(&trf!("update.latest", &[("v", &v.to_string())])),
+                None => latest.set_text(&tr!("lbl.not_checked")),
             }
             let busy = app_poll.update_busy.load(Ordering::SeqCst);
             let staged = app_poll.staged_dir.borrow().is_some();
@@ -174,19 +174,19 @@ pub(crate) fn sec_update(
                 b2.set_sensitive(true);
                 glib::ControlFlow::Break
             });
-            app_btn2.update_status.set_text("正在检查更新…");
+            app_btn2.update_status.set_text(&tr!("update.checking"));
             app_btn2.check_update_now();
         });
         let download_btn2 = download_btn.clone();
         let app_dl = app.clone();
         download_btn2.connect_clicked(move |_| {
-            app_dl.update_status.set_text("正在下载更新…");
+            app_dl.update_status.set_text(&tr!("update.downloading"));
             app_dl.download_update_now();
         });
         let apply_btn2 = apply_btn.clone();
         let app_dl = app.clone();
         apply_btn2.connect_clicked(move |_| {
-            app_dl.update_status.set_text("正在应用更新，即将重启…");
+            app_dl.update_status.set_text(&tr!("status.update_applying"));
             app_dl.apply_update_now();
         });
     }

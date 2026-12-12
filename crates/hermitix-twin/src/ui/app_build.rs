@@ -359,7 +359,7 @@ pub fn build(app: &Application, config: Config) {
     // v0.5.2：状态 chip（角色/连接状态）自标题栏移入状态栏首行（用户裁决
     // 「主机等待连接这几个字应该在状态栏而不是标题栏」），去药丸底色，
     // 与日志摘要同排：[角色状态] [日志摘要…] [显示日志 ▾]。
-    app.header_status.set_text("就绪 — 远程协助");
+    app.header_status.set_text(&tr!("status.ready"));
     status_row.append(&app.header_status);
     // v0.13.0：会话角色提示——RDP 会话里抓不到主机控制台锁屏，必须让用户一眼看到。
     app.session_role_status.set_css_classes(&["dim-label"]);
@@ -643,7 +643,7 @@ pub fn build(app: &Application, config: Config) {
             if static_paused {
                 app_pin
                     .pin_rotation_hint
-                    .set_text("自动轮换已暂停（调试开关 HT_PIN_STATIC）");
+                    .set_text(&tr!("status.pin_static_debug"));
             } else {
                 app_pin
                     .pin_rotation_hint

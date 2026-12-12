@@ -78,7 +78,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let serial = app_ser.feedback_serial.get().wrapping_add(1);
                     app_ser.feedback_serial.set(serial);
                     body_for_future
-                        .set_text("正在一键安装并配置（一次管理员授权）…请留意 UAC 弹窗并点「是」");
+                        .set_text(&tr!("status.driver_installing"));
                     let (tx, rx) = async_channel::unbounded::<(String, bool)>();
                     std::thread::spawn(move || {
                         // 提权包装内部自行弹 UAC 并等待结果 ✓；组合链在提权后端内
@@ -97,8 +97,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             if ok {
                                 let again = crate::vdd_control::StartupCheck::probe();
                                 if again.needs_prompt() {
-                                    t2.set_text("驱动操作未完成");
-                                    bd2.set_text(&format!("仍有未就绪项——{}", again.prompt_body()));
+                                    t2.set_text(&tr!("status.driver_incomplete_title"));
+                                    bd2.set_text(&trf!("status.driver_incomplete", &[("note", &again.prompt_body())]));
                                     cta2.set_sensitive(true);
                                 } else {
                                     // **先给成功提示再隐藏** ✓（2026-12-11 补 ✓）：
@@ -107,7 +107,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                                     // 「安装成功之后应该有提示」的最后一处 ✓。
                                     let (vtext, cls) =
                                         settings_driver::verdict_line(again.install_verdict());
-                                    t2.set_text("驱动就绪");
+                                    t2.set_text(&tr!("status.driver_ready"));
                                     bd2.set_text(&vtext);
                                     bd2.set_css_classes(&[cls]);
                                     cta2.set_sensitive(false);
@@ -125,7 +125,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                                     });
                                 }
                             } else {
-                                t2.set_text("驱动操作未完成");
+                                t2.set_text(&tr!("status.driver_incomplete_title"));
                                 bd2.set_text(&text);
                                 cta2.set_sensitive(true);
                             }
@@ -152,7 +152,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     my_head.append(&app.ra_host_switch);
     app.ra_host_switch.set_valign(Align::Center);
     app.ra_host_switch
-        .set_tooltip_text(Some("开启后本机进入主机模式，生成配对码等待对方连接"));
+        .set_tooltip_text(Some(&tr!("tip.host_switch")));
     {
         // 开关与设置页「投屏共享」共用同一事实源 host_mode；幂等由 toggle_host_mode 保证。
         let app_sw = app.clone();
@@ -235,7 +235,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_status.set_justify(gtk4::Justification::Center);
     app.ra_host_status.set_wrap(true);
     app.ra_host_status
-        .set_text("打开开关后，本机即可被局域网内的对方连接（配对码将自动生成）。");
+        .set_text(&tr!("status.host_hint"));
     my_box.append(&app.ra_host_status);
     // ---- 阶段 3 首屏主次（2026-12-13 ✓ R-146 方案 ✓）----
     // 高频「协助他人」升为**首屏第一卡** ✓（旧版两卡 1:1 ✗ 主次不分 ✗）✓；
@@ -327,14 +327,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 // 互信但当前离线：无手动 IP 兜底——提示等对方开启共享后自动出现。
                 *app.selected_host.borrow_mut() = None;
                 app.set_connect_form_enabled(false);
-                let msg = format!(
-                    "「{name}」当前离线——连接已停用；等对方开启共享后将自动出现在列表。"
-                );
+                let msg = trf!("notice.host_offline_ra", &[("name", &name.to_string())]);
                 combo.set_tooltip_text(Some(&msg));
                 // R-154 ✓：tooltip 要 hover 才可见 ✗ —— 关键状态必须落**常驻可见行** ✓
                 app.set_connect_notice(&msg);
                 // R-165 ✓：同步清设备页反馈行 ✗（跨页残留「已选主机」✗）
-                app.set_dev_notice("已取消选择——请在「设备管理」页重新点选主机。");
+                app.set_dev_notice(&tr!("notice.selection_cancelled"));
                 app.ra_pin_entry.grab_focus();
                 return;
             }
@@ -358,9 +356,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             last_seen: 0,
                         });
                         app.set_connect_form_enabled(true);
-                        let msg = format!(
-                            "已选静态主机：{name}（{addr}:{port}）——跨网段直连；连接失败请确认隧道/路由可达"
-                        );
+                        let msg = trf!("notice.static_picked", &[("name", &name.to_string()), ("addr", &addr.to_string()), ("port", &port.to_string())]);
                         combo.set_tooltip_text(Some(&msg));
                         // R-154 ✓：选中即给可见确认 ✓（旧版只有 tooltip ✗）✓
                         app.set_connect_notice(&msg);
@@ -370,7 +366,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                         *app.selected_host.borrow_mut() = None;
                         app.set_connect_form_enabled(false);
                         combo.set_tooltip_text(None);
-                        app.set_dev_notice("已取消选择——请在「设备管理」页重新点选主机。"); // R-165 ✓
+                        app.set_dev_notice(&tr!("notice.selection_cancelled")); // R-165 ✓
                     }
                 }
                 app.ra_pin_entry.grab_focus();
@@ -384,7 +380,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
                     app.set_connect_form_enabled(true);
-                    let msg = format!("已选主机：{name}（{addr}）——输入 6 位配对码后连接");
+                    let msg = trf!("notice.host_picked", &[("name", &name.to_string()), ("addr", &addr.to_string())]);
                     combo.set_tooltip_text(Some(&msg));
                     // R-154 ✓：可见确认 + **下一步提示** ✓（与空态守卫同口径 ✓）✓
                     app.set_connect_notice(&msg);
@@ -394,10 +390,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     app.set_connect_form_enabled(false);
                     // R-154 补漏（R-155 ✓）：上一轮只修了三个 Some 分支 ✗ 漏了这里 ✗
                     // —— 设备消失同样必须**可见告知** ✓（机翻刷新间隙选中目标掉线 ✗）✓。
-                    let msg = "选中的主机已不在列表——可能已下线；请重新选择一台。";
-                    combo.set_tooltip_text(Some(msg));
-                    app.set_connect_notice(msg);
-                    app.set_dev_notice("已取消选择——请在「设备管理」页重新点选主机。"); // R-165 ✓
+                    let msg = tr!("notice.host_gone_ra");
+                    combo.set_tooltip_text(Some(&msg));
+                    app.set_connect_notice(&msg);
+                    app.set_dev_notice(&tr!("notice.selection_cancelled")); // R-165 ✓
                 }
             }
             app.ra_pin_entry.grab_focus();

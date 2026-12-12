@@ -55,7 +55,7 @@ pub(crate) fn sec_watch(
         let jitter_val = jitter_val.clone();
         move |cfg: &mut Config| {
             let jitter_ms = (jitter_scale.value() as u32).clamp(10, 100) / 10 * 10;
-            jitter_val.set_text(&format!("{jitter_ms} ms"));
+            jitter_val.set_text(&trf!("watch.jitter", &[("ms", &jitter_ms.to_string())]));
             cfg.jitter_ms = jitter_ms;
             Ok(())
         }

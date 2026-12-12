@@ -49,7 +49,7 @@ impl App {
             },
             None => {
                 self.watch_stats
-                    .set_text("会话未建立，主机指令通道不可用。");
+                    .set_text(&tr!("status.session_not_established"));
             }
         }
     }
@@ -181,7 +181,7 @@ impl App {
                 // （旧实现漏了 -> 明文口令文件会滞留 tmp/，「暂存明文不得比流程活得更久」
                 // 的契约在这条 path 上被破坏）。
                 let _ = std::fs::remove_file(&staged);
-                err.set_text("无法定位应用临时目录，请重试");
+                err.set_text(&tr!("err.tmp_dir"));
                 return;
             }
         };
@@ -201,7 +201,7 @@ impl App {
             err.set_text(&e.user_message);
             logsink::push_ui(
                 LogLevel::Warn,
-                &format!("开机自启未开启：{}", e.user_message),
+                &trf!("err.autostart_off", &[("e", &e.user_message)]),
             );
             return;
         }
@@ -314,7 +314,7 @@ impl App {
                     autostart::clear_apply_result(&result_path);
                     logsink::push_ui(
                         LogLevel::Warn,
-                        &format!("关闭开机自启失败：{}", e.user_message),
+                        &trf!("err.autostart_disable_failed", &[("e", &e.user_message)]),
                     );
                     return;
                 }
@@ -396,7 +396,7 @@ impl App {
         self.page.set(PAGE_RA);
         self.stack.set_visible_child_name(PAGE_RA);
         self.sync_nav_selection();
-        self.header_status.set_text("就绪 — 远程协助");
+        self.header_status.set_text(&tr!("status.ready"));
         self.set_connect_form_enabled(true);
         self.connect_spinner.stop();
         self.client_error.set_text("");
@@ -415,7 +415,7 @@ impl App {
         if !self.config.borrow().auto_apply || self.staged_dir.borrow().is_none() {
             return;
         }
-        self.update_status.set_text("正在应用更新，即将重启…");
+        self.update_status.set_text(&tr!("status.update_applying"));
         self.apply_update_now();
     }
 
@@ -600,7 +600,7 @@ impl App {
         self.ra_host_pin.set_text(&new_pin);
         self.pin_refresh_anchor.set(Some(std::time::Instant::now()));
         self.ra_host_status
-            .set_text(&trf!("status.pin_refreshed", &[("pin", new_pin.as_str())]));
+            .set_text(&trf!("status.pin_refreshed", &[("pin", &new_pin.to_string())]));
         logsink::push_ui(
             LogLevel::Info,
             "配对码已刷新（手动/自动轮换；在途会话不受影响）",

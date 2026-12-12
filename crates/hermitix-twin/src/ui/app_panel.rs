@@ -150,7 +150,7 @@ impl App {
         }
         if let Some(tx) = self.tx.borrow().as_ref() {
             let note = if immersive {
-                format!("已进入{}（F11/ESC 或画面右上角按钮退出）", mode.label())
+                trf!("status.immersive_entered", &[("mode", &mode.label().to_string())])
             } else {
                 "已退出沉浸模式，恢复常规窗口".into()
             };

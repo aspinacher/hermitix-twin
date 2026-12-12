@@ -147,7 +147,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
             " · 控制授权已过期".to_string()
         } else {
             let hours = (entry.expires_at - now_unix_secs()) / 3600 + 1;
-            format!(" · 控制授权 {hours} 小时后到期")
+            trf!("dev.perm_expiry", &[("h", &hours.to_string())])
         };
         let meta_text = trusted_row_meta_text(
             online,
@@ -193,10 +193,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                         let next_bits = toggle_permission_bits(current_bits, bit, enabled);
                         match crate::trust_actions::set_trust_permissions(&fp, next_bits) {
                             Ok(true) => {
-                                app.header_status.set_text(&format!(
-                                    "已更新「{dev_name}」的授权：{bit_label} {}",
-                                    if enabled { "已允许" } else { "已关闭" }
-                                ));
+                                app.header_status.set_text(&trf!("notice.perm_updated", &[("dev", &dev_name.to_string()), ("bit", &bit_label.to_string()), ("state", &if enabled { tr!("word.allowed") } else { tr!("word.closed") }.to_string())]));
                                 logsink::push_ui(
                                     LogLevel::Info,
                                     &format!(
@@ -213,12 +210,12 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                                 // 无改动 / 记录不存在 → 如实说明并把开关拨回原状 ✓。
                                 btn.set_active(!enabled);
                                 app.header_status
-                                    .set_text(&format!("未找到该互信记录，授权未变更：{dev_name}"));
+                                    .set_text(&trf!("notice.perm_not_found", &[("dev", &dev_name.to_string())]));
                             }
                             Err(e) => {
                                 // 落盘失败 → 如实报错 + 保留旧值 ✓（不得静默失败 ✓）。
                                 btn.set_active(!enabled);
-                                app.header_status.set_text(&format!("修改授权失败：{e}"));
+                                app.header_status.set_text(&trf!("err.perm_change_failed", &[("e", &e.to_string())]));
                             }
                         }
                     });
@@ -257,9 +254,9 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
             // 墓碑行走「解除撤销」，其余行走「撤销」（R-26）。
             let entry_revoked = entry.revoked;
             del.connect_clicked(move |btn| {
-                let confirm_label = if entry_revoked { "确认解除" } else { "确认撤销" };
-                if btn.label().as_deref() != Some(confirm_label) {
-                    btn.set_label(confirm_label);
+                let confirm_label = if entry_revoked { tr!("word.confirm_unrevoke") } else { tr!("word.confirm_revoke") };
+                if btn.label().as_deref() != Some(confirm_label.as_str()) {
+                    btn.set_label(&confirm_label);
                     let btn_reset = btn.clone();
                     // R-164 ✓：世代号防连点时旧计时器提前还原确认态 ✗
                     let serial = app.feedback_serial.get().wrapping_add(1);
@@ -269,7 +266,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                         if app_ser.feedback_serial.get() != serial {
                             return glib::ControlFlow::Break;
                         }
-                        btn_reset.set_label(if entry_revoked { "解除撤销" } else { "撤销" });
+                        btn_reset.set_label(&if entry_revoked { tr!("word.unrevoke") } else { tr!("word.revoke") });
                         glib::ControlFlow::Break
                     });
                     return;
@@ -281,13 +278,11 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     // 解除撤销：只清墓碑，不登记运行时撤销（没有会话需要断）。
                     let cleared = crate::trust_actions::unrevoke_trust_entry(&fp);
                     if cleared {
-                        app.header_status.set_text(&format!(
-                            "已解除对「{dev_name}」的撤销——它可以重新配对连接"
-                        ));
+                        app.header_status.set_text(&trf!("notice.unrevoked", &[("dev", &dev_name.to_string())]));
                         logsink::push_ui(LogLevel::Info, &format!("已解除撤销：{dev_name}"));
                     } else {
                         app.header_status
-                            .set_text(&format!("未找到可解除撤销的互信记录：{dev_name}"));
+                            .set_text(&trf!("notice.unrevoke_not_found", &[("dev", &dev_name.to_string())]));
                     }
                     refresh_devices(&app);
                     return;
@@ -306,7 +301,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     // R-159 ✓：撤销命中当前选中 → 三件同禁走唯一入口 ✓（此前漏 ✗ 守卫当场抓红 ✓）
                     app.set_connect_form_enabled(false);
                     // R-165 ✓：同步更新反馈行 ✗
-                    app.set_dev_notice("该设备已撤销——已取消选择；撤销不会自动恢复，需对方重新配对。");
+                    app.set_dev_notice(&tr!("notice.dev_revoked_selected"));
                 }
                 // 缓存与签名失效，强制整表重排（授权记录路径无 mtime 变化可依）。
                 *app.trust_cache.borrow_mut() = None;
@@ -314,19 +309,15 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
 
                 match revoked {
                     crate::trust_actions::RevokeOutcome::Revoked => {
-                        app.header_status.set_text(&format!(
-                            "已撤销互信设备「{dev_name}」——当前会话已断开，不会自动重连；下次连接需重新配对（重新配对后自动恢复互信）"
-                        ));
+                        app.header_status.set_text(&trf!("notice.revoked", &[("dev", &dev_name.to_string())]));
                         logsink::push_ui(LogLevel::Info, &format!("互信设备已撤销：{dev_name}"));
                     }
                     crate::trust_actions::RevokeOutcome::AlreadyRevoked => {
-                        app.header_status.set_text(&format!(
-                            "互信设备「{dev_name}」已是撤销状态（记录保留，重新配对可恢复）"
-                        ));
+                        app.header_status.set_text(&trf!("notice.already_revoked", &[("dev", &dev_name.to_string())]));
                     }
                     crate::trust_actions::RevokeOutcome::NotFound => {
                         app.header_status
-                            .set_text(&format!("未找到可撤销的互信记录：{dev_name}"));
+                            .set_text(&trf!("notice.revoke_not_found", &[("dev", &dev_name.to_string())]));
                     }
                 }
                 refresh_devices(&app);

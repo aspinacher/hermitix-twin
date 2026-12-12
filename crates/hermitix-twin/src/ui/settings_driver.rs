@@ -47,7 +47,7 @@ pub(crate) fn verdict_line(v: crate::vdd_control::InstallVerdict) -> (String, &'
             "ok",
         ),
         crate::vdd_control::InstallVerdict::PartlyDone(missing) => (
-            format!("部分完成：还差「{missing}」（它与另一个驱动互相独立）"),
+            trf!("driver.partial", &[("missing", &missing.to_string())]),
             "warn",
         ),
         crate::vdd_control::InstallVerdict::Failed => (
@@ -112,7 +112,7 @@ fn driver_pane(
                 return;
             }
             btn.set_sensitive(false);
-            result_ref.set_text(&format!("{label}：执行中…"));
+            result_ref.set_text(&trf!("driver.running", &[("label", &label.to_string())]));
             // **探针一律在子线程算** ✓（2026-12-13 修 ✓）：旧实现在 GTK 主线程的
             // `glib::spawn_future_local` 里调 probe()/StartupCheck::probe() ✓ →
             // 一旦探针慢 ✓ **界面直接卡住** ✗（用户看到「点了没反应」✓ 比不刷新更糟 ✗ ✓）✓
@@ -151,7 +151,7 @@ fn driver_pane(
                     // 口径：detail 以「部分完成」开头 ⇒ 中间态 ✓（run_driver_op 已按此前缀写 ✓）✓；
                     // 否则二值 ✓（完成 / 失败 ✓ —— 失败时 detail 里带「到哪一步成的」✓ ✓）。
                     let mark = result_mark(&text, ok);
-                    result_in.set_text(&format!("{label}：{mark}——{text}"));
+                    result_in.set_text(&trf!("driver.result", &[("label", &label.to_string()), ("mark", &mark.to_string()), ("text", &text.to_string())]));
                     // 探针文本来自**子线程** ✓（2026-12-13 修 ✓）→ 主线程只做 set_text ✓
                     // 不再现场算 ✓ → 探针再慢也不卡界面 ✓ ✓。
                     if cfg!(windows) && !pane_status.is_empty() {
@@ -199,7 +199,7 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
                 verdict.set_text(&text);
                 verdict.set_css_classes(&[cls]);
             } else {
-                verdict.set_text("驱动管理仅 Windows 可用");
+                verdict.set_text(&tr!("driver.windows_only"));
                 verdict.set_css_classes(&["muted"]);
             }
         }
@@ -253,7 +253,7 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
                 if cfg!(windows) {
                     status_display.set_text(&crate::vdd_control::probe_driver().summary());
                 } else {
-                    status_display.set_text("驱动管理仅 Windows 可用");
+                    status_display.set_text(&tr!("driver.windows_only"));
                 }
             }
         };
@@ -270,10 +270,10 @@ pub(crate) fn sec_driver(_form: gtk4::Box, dual_card: gtk4::Box, dual_box: gtk4:
             status_mouse.set_text(&if online {
                 "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）".to_string()
             } else {
-                format!("虚拟鼠标驱动：{why}（不影响画面；仅影响游戏内鼠标）")
+                trf!("driver.mouse_note", &[("why", &why.to_string())])
             });
         } else {
-            status_mouse.set_text("虚拟鼠标驱动仅 Windows 可用");
+            status_mouse.set_text(&tr!("driver.mouse_windows_only"));
         }
     }
 

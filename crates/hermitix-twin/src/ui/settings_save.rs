@@ -32,7 +32,7 @@ pub(crate) fn sec_save(
                     let sync_note = cfg
                         .sync_display_profiles(hermitix_core::SyncSource::Host)
                         .summary();
-                    cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
+                    cfg.save().map_err(|e| trf!("err.save_config", &[("e", &e.to_string())]))?;
                     drop(cfg);
                     if !sync_note.is_empty() {
                         logsink::push_ui(LogLevel::Info, &sync_note);

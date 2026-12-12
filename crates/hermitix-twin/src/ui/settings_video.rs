@@ -62,7 +62,7 @@ pub(crate) fn sec_video(
 
     // R4：「当前生效编码器」实况——推流中随每秒统计由运行时上报刷新，
     // 与静态的「编码器能力探测」互补；停止共享后回落提示文案。
-    app.effective_encoder.set_text("尚未推流（启动共享后显示）");
+    app.effective_encoder.set_text(&tr!("status.not_streaming"));
     app.effective_encoder.set_css_classes(&["muted"]);
     app.effective_encoder
         .set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -70,7 +70,7 @@ pub(crate) fn sec_video(
 
     // R1 P1（v0.7）：「HDR 桌面」实况——推流中随每秒统计由运行时每秒重探
     // 上报刷新（探测含编码链现状注记）；停止共享后回落提示文案。
-    app.hdr_state.set_text("尚未推流（启动共享后显示）");
+    app.hdr_state.set_text(&tr!("status.not_streaming"));
     app.hdr_state.set_css_classes(&["muted"]);
     app.hdr_state.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     setting_row(&video_box, "HDR 桌面", &app.hdr_state);

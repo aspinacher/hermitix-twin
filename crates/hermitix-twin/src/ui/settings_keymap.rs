@@ -105,7 +105,7 @@ pub(crate) fn sec_keymap(
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
             inline_ref.set_text(&match hermitix_core::parse_binding_text(&text) {
                 Ok(_) => String::new(),
-                Err((line, msg)) => format!("第 {} 行：{msg}", line + 1),
+                Err((line, msg)) => trf!("keymap.line_err", &[("line", &(line + 1).to_string()), ("msg", &msg.to_string())]),
             });
         });
     }
@@ -119,11 +119,11 @@ pub(crate) fn sec_keymap(
             let src_text = src_ref.text().to_string();
             let dst_text = dst_ref.text().to_string();
             let Ok(from) = hermitix_core::keybinding::KeyCombo::parse_text(&src_text) else {
-                src_ref.set_text("源组合无法解析");
+                src_ref.set_text(&tr!("keymap.src_unparsed"));
                 return;
             };
             let Ok(to) = hermitix_core::keybinding::KeyCombo::parse_text(&dst_text) else {
-                dst_ref.set_text("目标组合无法解析");
+                dst_ref.set_text(&tr!("keymap.dst_unparsed"));
                 return;
             };
             let buffer = view_ref.buffer();
@@ -176,7 +176,7 @@ pub(crate) fn sec_keymap(
                 &buffer.end_iter(),
                 false,
             ))
-            .map_err(|(line, msg)| format!("按键映射第 {} 行：{msg}", line + 1))?;
+            .map_err(|(line, msg)| trf!("keymap.row_err", &[("line", &(line + 1).to_string()), ("msg", &msg.to_string())]))?;
             cfg.keybindings = keymap;
             Ok(())
         }

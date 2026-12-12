@@ -46,7 +46,7 @@ pub(crate) fn open_url(url: &str) {
         if code <= 32 {
             logsink::push_ui(
                 LogLevel::Warn,
-                &format!("打开链接失败（{url}）：ShellExecuteW 错误码 {code}"),
+                &trf!("err.open_link", &[("url", &url.to_string()), ("code", &code.to_string())]),
             );
         }
     }
@@ -67,11 +67,11 @@ pub(crate) fn describe_last_check(ts: u64) -> String {
     if elapsed < 90 {
         "刚刚".into()
     } else if elapsed < 3600 {
-        format!("{} 分钟前", elapsed / 60)
+        trf!("time.minutes_ago", &[("n", &(elapsed / 60).to_string())])
     } else if elapsed < 86_400 {
-        format!("{} 小时前", elapsed / 3600)
+        trf!("time.hours_ago", &[("n", &(elapsed / 3600).to_string())])
     } else {
-        format!("{} 天前", elapsed / 86_400)
+        trf!("time.days_ago", &[("n", &(elapsed / 86_400).to_string())])
     }
 }
 
@@ -84,11 +84,11 @@ pub(crate) fn parse_bounded_number(
     let value = text
         .trim()
         .parse::<u32>()
-        .map_err(|_| format!("{label}必须是整数"))?;
+        .map_err(|_| trf!("err.not_int", &[("label", &label.to_string())]))?;
     if (min..=max).contains(&value) {
         Ok(value)
     } else {
-        Err(format!("{label}必须在 {min}..{max} 之间"))
+        Err(trf!("err.range", &[("label", &label.to_string()), ("min", &min.to_string()), ("max", &max.to_string())]))
     }
 }
 

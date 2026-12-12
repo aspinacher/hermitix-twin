@@ -85,7 +85,7 @@ impl App {
             return Err("请输入 6 位配对码。".to_string());
         }
         if fast {
-            self.set_connect_notice(&format!("互信设备「{host_name}」免配对码直连中…"));
+            self.set_connect_notice(&trf!("notice.mutual_connecting", &[("host", &host_name.to_string())]));
         }
         self.connect_to_host(&host_addr, host_port, &host_name, &pin);
         Ok(())
@@ -108,7 +108,7 @@ impl App {
         };
         self.connect_origin_page.set(self.page.get());
         self.client_error.set_text("");
-        self.header_status.set_text("客户端 · 连接中…");
+        self.header_status.set_text(&tr!("status.client_connecting"));
         self.set_connect_form_enabled(false);
         self.connect_spinner.start();
         let mut runtime = Runtime::new();
@@ -193,7 +193,7 @@ impl App {
         self.page.set(PAGE_RA);
         self.stack.set_visible_child_name(PAGE_RA);
         self.sync_nav_selection();
-        self.header_status.set_text("客户端 · 连接失败");
+        self.header_status.set_text(&tr!("status.client_failed"));
         let prefix = match kind {
             FailKind::PinMismatch => "❌",
             FailKind::Timeout => "⏱",

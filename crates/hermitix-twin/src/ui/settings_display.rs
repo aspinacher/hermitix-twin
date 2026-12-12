@@ -42,7 +42,7 @@ pub(crate) fn sec_display(
             // 自定义分辨率：如实显示，保存时按现有值写回。
             host_res_combo.append(
                 Some("custom"),
-                &format!("自定义 {} × {}", r.width, r.height),
+                &trf!("res.custom", &[("w", &r.width.to_string()), ("h", &r.height.to_string())]),
             );
             "custom"
         }
@@ -64,7 +64,7 @@ pub(crate) fn sec_display(
     // set_active_id 对不存在的 id 是 no-op（返回 ()）。自定义帧率值先补选项
     // 再选中，否则回显会落空。
     if host_fps_combo.active_id().as_deref() != Some(host_fps_id.as_str()) {
-        host_fps_combo.append(Some(&host_fps_id), &format!("自定义 {} fps", host_fps_id));
+        host_fps_combo.append(Some(&host_fps_id), &trf!("fps.custom", &[("v", &host_fps_id.to_string())]));
         host_fps_combo.set_active_id(Some(&host_fps_id));
     }
     setting_row(&dual_box, "服务端帧率", &host_fps_combo);
@@ -168,7 +168,7 @@ pub(crate) fn sec_display(
         Some(r) => {
             client_res_combo.append(
                 Some("custom"),
-                &format!("自定义 {} × {}", r.width, r.height),
+                &trf!("res.custom", &[("w", &r.width.to_string()), ("h", &r.height.to_string())]),
             );
             "custom"
         }
@@ -189,7 +189,7 @@ pub(crate) fn sec_display(
     if client_fps_combo.active_id().as_deref() != Some(client_fps_id.as_str()) {
         client_fps_combo.append(
             Some(&client_fps_id),
-            &format!("自定义 {} fps", client_fps_id),
+            &trf!("fps.custom", &[("v", &client_fps_id.to_string())]),
         );
         client_fps_combo.set_active_id(Some(&client_fps_id));
     }
@@ -220,7 +220,7 @@ pub(crate) fn sec_display(
             hermitix_core::ScreenSelection::Primary => ("primary".to_string(), None),
             hermitix_core::ScreenSelection::Single(i) => (
                 format!("single{i}"),
-                Some((format!("single{i}"), format!("屏幕 {i}"))),
+                Some((trf!("screen.single_id", &[("i", &i.to_string())]), trf!("screen.single", &[("i", &i.to_string())]))),
             ),
             hermitix_core::ScreenSelection::Multiple(v) => {
                 let id = format!(

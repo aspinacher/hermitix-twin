@@ -32,7 +32,7 @@ pub(crate) fn session_role_hint() -> String {
     match crate::secure_desktop::in_console_session() {
         Ok(true) => "本机控制台会话 · 可抓本机画面".to_string(),
         Ok(false) => "远程(RDP)会话 · 抓不到主机控制台锁屏（远程端只观看）".to_string(),
-        Err(e) => format!("会话角色未知（{e}）"),
+        Err(e) => trf!("diag.role_unknown", &[("e", &e.to_string())]),
     }
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn trust_overview_lines(
     clients: &[crate::runtime::HostClientInfo],
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.push(format!("互信记录 {} 条", entries.len()));
+    lines.push(trf!("diag.trust_count", &[("n", &entries.len().to_string())]));
     for (fingerprint, device) in entries {
         let state = if device.revoked {
             "已撤销".to_string()
@@ -158,7 +158,7 @@ pub(crate) fn run_diagnostics(
         consts::DEFAULT_PORT
     ));
     match hermitix_discovery::local_ip() {
-        Some(ip) => lines.push(format!("✓ 本机局域网 IP：{ip}")),
+        Some(ip) => lines.push(trf!("diag.lan_ip", &[("ip", &ip.to_string())])),
         None => lines.push("✗ 获取本机 IP 失败（未接入网络？）".to_string()),
     }
     match std::net::UdpSocket::bind(("0.0.0.0", consts::DEFAULT_PORT)) {
@@ -176,7 +176,7 @@ pub(crate) fn run_diagnostics(
     }
     match Discoverer::start() {
         Ok(_) => lines.push("✓ 进程内 mDNS 服务正常".to_string()),
-        Err(e) => lines.push(format!("✗ mDNS 启动失败：{e}")),
+        Err(e) => lines.push(trf!("diag.mdns_failed_line", &[("e", &e.to_string())])),
     }
     if firewall_rule_present(exe_path) {
         lines.push("✓ 防火墙已放行本应用".to_string());
@@ -276,7 +276,7 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
                 .map(|rt| rt.current_input_target())
                 .unwrap_or_default();
             if target.is_empty() {
-                report_c.set_text("当前没有进行中的客户端会话（无法轮换）");
+                report_c.set_text(&tr!("diag.no_session"));
                 return;
             }
             let result = {
@@ -289,8 +289,8 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
                 }
             };
             match result {
-                Ok(()) => report_c.set_text("已发起密钥轮换，等待对端确认…"),
-                Err(e) => report_c.set_text(&format!("发起密钥轮换失败：{e}")),
+                Ok(()) => report_c.set_text(&tr!("diag.rotate_sent")),
+                Err(e) => report_c.set_text(&trf!("diag.rotate_failed", &[("e", &e.to_string())])),
             }
         });
     }

@@ -43,6 +43,9 @@ fn ux_error_copy_is_human_readable() {
             let Some(err_at) = t.find("Err(") else {
                 continue;
             };
+            if t.contains("tr!(") || t.contains("trf!(") { // R-166 ✓ 行内已入词条 ✓
+                continue; // R-166 ✓ 已入词条表 ✓
+            }
             let seg = &t[err_at..];
             // 坏形态 1：Debug 格式化进错误 ✓
             if seg.contains("{:?}") || seg.contains("{:#?}") {
@@ -351,12 +354,12 @@ fn connect_selection_feedback_is_always_visible() {
     // ③ 「免配对码直连中」必须走 notice 样式 ✓（R-138 注释骗同族 ✓）
     // —— 判据取**调用点整体形态** ✓ 不查出现顺序 ✗（首现可能在 doc 注释里 ✗）✓。
     assert!(
-        rt.contains("set_connect_notice(&format!("),
+        rt.contains("set_connect_notice(&trf!("), // R-166 ✓ 已迁词条 ✓ needle 同步 ✓,
         "「免配对码直连中…」仍在用错误样式 ✓ —— 进行中提示显示成红字 ✗（R-154 ✓）✓"
     );
     // R-155 ✓：None（选中目标消失）分支也必须可见告知 ✓
     assert!(
-        rp.contains("选中的主机已不在列表"),
+        rp.contains("notice.host_gone_ra"), // R-166 ✓ 词条键 needle ✓,
         "选中目标消失无可见告知 ✓ —— 用户只看到连接键变灰 ✗（R-155 ✓ 补 R-154 漏网 ✓）✓"
     );
 }

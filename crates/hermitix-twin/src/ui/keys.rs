@@ -100,7 +100,7 @@ pub(crate) fn pin_next_rotation_text(secs: u64, elapsed: std::time::Duration) ->
     if remaining == 0 {
         "配对码即将自动更换…".to_string()
     } else {
-        format!("配对码 {remaining} 秒后自动更换")
+        trf!("pin.rotation_in", &[("s", &remaining.to_string())])
     }
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn pin_hint_text(secs: u64) -> String {
     if secs == 0 {
         "已关闭自动轮换：配对码固定不变，仅可在远程协助页点「刷新配对码」手动更换。".to_string()
     } else {
-        format!("当前每 {secs} 秒自动更换一次配对码（在途会话不受影响；切换档位后下一次到期生效）")
+        trf!("pin.rotation_desc", &[("s", &secs.to_string())])
     }
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn pin_rotation_desc(secs: u64) -> String {
     if secs == 0 {
         "不会自动刷新（可随时手动刷新）".to_string()
     } else {
-        format!("每 {secs} 秒自动刷新")
+        trf!("pin.rotation_short", &[("s", &secs.to_string())])
     }
 }
 
@@ -430,13 +430,13 @@ pub(crate) fn install_combo_recorder(
             if armed.get() {
                 armed.set(false);
                 button.set_label(&idle);
-                slot.set_text("（已取消录制）");
+                slot.set_text(&tr!("keymap.cancelled"));
                 slot.set_css_classes(&["muted"]);
                 return;
             }
             armed.set(true);
-            button.set_label("按下组合…");
-            slot.set_text("（请在键盘上按下组合）");
+            button.set_label(&tr!("keymap.recording"));
+            slot.set_text(&tr!("keymap.press_prompt"));
             slot.set_css_classes(&["muted"]);
         });
     }
@@ -594,13 +594,13 @@ pub(crate) fn combo_item_blocked_by_host(caps: u8, item: &ComboToolbarItem) -> b
 /// 置灰项被点击时的回执文案（纯函数，单测覆盖）：入口拒绝且如实告知
 /// 「主机不支持」，不静默丢弃也不装作发送成功。
 pub(crate) fn combo_blocked_status(label: &str) -> String {
-    format!("{label}：主机不支持该组合（Win 修饰无法注入），未发送")
+    trf!("combo.blocked_status", &[("label", &label.to_string())])
 }
 
 /// 置灰项的 tooltip（纯函数，单测覆盖）：保留原始组合说明，追加预判原因——
 /// 键盘/tooltip 用户同样能读到「为什么点不了」。
 pub(crate) fn combo_blocked_tooltip(hint: &str) -> String {
-    format!("{hint}（主机不支持该组合：Win 修饰无法注入，已置灰）")
+    trf!("combo.blocked_hint", &[("hint", &hint.to_string())])
 }
 
 /// 组合 Nack toast 文案（设计 4.7，纯函数，单测覆盖)：主机拒绝某条固定集
@@ -608,7 +608,7 @@ pub(crate) fn combo_blocked_tooltip(hint: &str) -> String {
 /// 原因缺失（旧端载荷 reason 为空串）时退回分类文案——不出现空壳提示。
 pub(crate) fn combo_toast_text(label: &str, reason: &str, code: u16) -> String {
     let base = if reason.trim().is_empty() {
-        format!("{label}：该组合对端暂不支持")
+        trf!("combo.nack_status", &[("label", &label.to_string())])
     } else {
         format!("{label}：{reason}")
     };
@@ -638,12 +638,12 @@ pub fn probe_result_text(total: usize, failed_rows: &[usize], reason: Option<&st
         return "当前没有可自检的按键映射——请先在上方添加映射后保存。".into();
     }
     if failed_rows.is_empty() {
-        return format!("自检完成：全部 {total} 条映射均在对端生效。");
+        return trf!("probe.all_ok", &[("n", &total.to_string())]);
     }
     let rows: Vec<String> = failed_rows.iter().map(|r| format!("第 {r} 行")).collect();
     match reason {
-        Some(r) => format!("自检完成：{}未在对端生效（{}）", rows.join("、"), r),
-        None => format!("自检完成：{}未在对端生效", rows.join("、")),
+        Some(r) => trf!("probe.some_failed", &[("rows", &rows.join("、")), ("reason", &r.to_string())]),
+        None => trf!("probe.some_failed_noreason", &[("rows", &rows.join("、"))]),
     }
 }
 
@@ -766,7 +766,7 @@ pub(crate) fn trusted_row_text(entry: &TrustedEntry) -> String {
         entry.level.label()
     );
     if let Some(user) = &entry.user {
-        text.push_str(&format!(" · 账号 {user}"));
+        text.push_str(&trf!("cred.account", &[("user", &user.to_string())]));
     }
     text
 }
