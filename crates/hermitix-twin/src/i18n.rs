@@ -161,6 +161,28 @@ pub fn tr(key: &str) -> String {
     key.to_string()
 }
 
+/// 带参模板查找（P2 动态文案 ✓ R-166 ✓）：`trf!("status.watching", &[("s", "1080p")])`
+/// → 词条模板内 `{s}` 被替换 ✓。模板走与 tr() 相同的三层回落 ✓；
+/// 占位符未提供时保留原样 ✓ 不 panic ✓（缺键时整段回落键名并记 warn ✓ 与 tr 一致 ✓）。
+pub fn trf(key: &str, args: &[(&str, &str)]) -> String {
+    let mut s = tr(key);
+    for (k, v) in args {
+        let ph = format!("{{{k}}}");
+        if s.contains(&ph) {
+            s = s.replace(&ph, v);
+        }
+    }
+    s
+}
+
+/// 带参模板宏：`trf!("k", &[("a", "1")])`。
+#[macro_export]
+macro_rules! trf {
+    ($key:expr, $args:expr) => {
+        $crate::i18n::trf($key, $args)
+    };
+}
+
 /// 词条查找宏：`tr!("btn.connect")` → 当前语言文案。
 /// 键通常为字面量（语义 id 见 locales/zh-CN.json）；也接受 `&'static str`
 /// 表达式——构建函数（nav_row/page_header/section_card）以键参数转发时用。
@@ -218,6 +240,18 @@ mod tests {
         assert_eq!(tr!("test.only_zh"), "仅中文词条");
         set_lang(Lang::ZhCn);
     }
+    #[test]
+    fn trf_replaces_placeholders_and_falls_back() {
+        // R-166 ✓ P2 带参模板：占位符替换 + 缺键回落 + 未提供占位符保留原样 ✓
+        set_lang(Lang::ZhCn);
+        assert_eq!(trf("test.template", &[("name", "世界")]), "你好 世界");
+        set_lang(Lang::En);
+        assert_eq!(trf("test.template", &[("name", "world")]), "Hello world");
+        assert_eq!(trf("test.template", &[]), "Hello {name}");
+        assert_eq!(trf("__no_such_key__", &[]), "__no_such_key__");
+        set_lang(Lang::ZhCn);
+    }
+
     #[test]
     fn locale_tables_must_have_same_keys() {
         // R-163 ✓：新增词条必须双表同时加 ✗ 只加一张表 = 另一语言回落/缺键 ✗。

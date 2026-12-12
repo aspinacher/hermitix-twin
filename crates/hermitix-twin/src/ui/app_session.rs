@@ -38,11 +38,11 @@ impl App {
         match self.runtime.borrow().as_ref() {
             Some(rt) => match rt.send_host_command(HostCommand::Reboot, &target) {
                 Ok(()) => {
-                    self.watch_stats.set_text("重启指令已发出——等待主机确认…");
+                    self.watch_stats.set_text(&tr!("status.reboot_sent"));
                     logsink::push_ui(LogLevel::Info, "已发送一键重启指令（等待主机回执）");
                 }
                 Err(e) => {
-                    self.watch_stats.set_text(&format!("重启指令发送失败：{e}"));
+                    self.watch_stats.set_text(&trf!("status.reboot_failed", &[("e", &e.to_string())]));
                     logsink::push_ui(LogLevel::Warn, &format!("重启指令发送失败: {e}"));
                 }
             },
@@ -389,9 +389,9 @@ impl App {
         self.host_stats.set_text("");
         // R4：编码器实况行回落提示（推流中会随统计重新上报）。
         self.effective_encoder
-            .set_text("尚未推流（启动共享后显示）");
+            .set_text(&tr!("status.not_streaming"));
         // R1 P1：HDR 桌面实况行回落提示（推流中会随统计重新上报）。
-        self.hdr_state.set_text("尚未推流（启动共享后显示）");
+        self.hdr_state.set_text(&tr!("status.not_streaming"));
         self.page.set(PAGE_RA);
         self.stack.set_visible_child_name(PAGE_RA);
         self.sync_nav_selection();
@@ -521,7 +521,7 @@ impl App {
                             }
                             // 展示地址同步改为实际端口，避免用户照旧端口连不上。
                             self.ra_host_ident
-                                .set_text(&format!("{} · {}:{}", device_name, ip, actual));
+                                .set_text(&trf!("status.host_ident", &[("device", device_name.as_str()), ("ip", ip.as_str()), ("port", &actual.to_string())]));
                         }
                         *self.runtime.borrow_mut() = Some(runtime);
                         *self.input_handle.borrow_mut() =
@@ -529,24 +529,19 @@ impl App {
                         *self.input_target.borrow_mut() =
                             format!("127.0.0.1:{}", consts::DEFAULT_PORT);
                         self.host_mode.set(true);
-                        self.header_status.set_text("主机 · 等待连接");
+                        self.header_status.set_text(&tr!("status.host_waiting"));
                         // v0.4.0：远程协助本机区同步展示（开关+识别码+配对码），
                         // 不强行跳页——用户留在远程协助页即可看到本机共享信息。
                         self.ra_host_switch.set_active(true);
                         self.ra_host_code.set_visible(true);
-                        self.ra_host_ident.set_text(&format!(
-                            "{} · {}:{}",
-                            device_name,
-                            ip,
-                            self.config.borrow().port
-                        ));
+                        self.ra_host_ident.set_text(&trf!("status.host_ident", &[("device", device_name.as_str()), ("ip", ip.as_str()), ("port", &self.config.borrow().port.to_string())]));
                         self.ra_host_pin.set_text(&pin);
                         // 双机等同自动化取码通道（HT_DUMP_PIN，仅调试构建；
                         // 正式构建中该调用整体剔除，配对码绝不落盘）。
                         #[cfg(debug_assertions)]
                         dump_host_pin(&pin);
                         self.ra_host_status
-                            .set_text("共享服务已开启，等待客户端连接…");
+                            .set_text(&tr!("status.host_started"));
                         self.ra_host_stop.set_sensitive(true);
                         // v0.4.0：配对码自动轮换锚点置零——从启动码起算 30s。
                         self.pin_refresh_anchor.set(Some(std::time::Instant::now()));
@@ -556,14 +551,14 @@ impl App {
                         self.pin_refresh_anchor.set(None);
                         self.ra_host_switch.set_active(false);
                         self.ra_host_code.set_visible(false);
-                        self.ra_host_status.set_text(&format!("启动失败：{e}"));
+                        self.ra_host_status.set_text(&trf!("status.host_start_failed", &[("e", &e.to_string())]));
                     }
                 }
             }
             Err(e) => {
                 self.ra_host_switch.set_active(false);
                 self.ra_host_status
-                    .set_text(&format!("内置 mDNS 服务启动失败：{e}"));
+                    .set_text(&trf!("status.mdns_failed", &[("e", &e.to_string())]));
             }
         }
     }
@@ -577,22 +572,20 @@ impl App {
         }
         let Some(new_pin) = random_pin6().ok() else {
             self.ra_host_status
-                .set_text("刷新失败：随机数源不可用——请重启应用或停止共享");
+                .set_text(&tr!("status.pin_rng_failed"));
             logsink::push_ui(LogLevel::Error, "刷新配对码失败：系统随机数源不可用");
             return;
         };
         // runtime 侧写入（无活动会话/异常时仅界面刷新，不影响使用）。
         if let Some(rt) = self.runtime.borrow().as_ref() {
             if let Err(e) = rt.set_host_pin(&new_pin) {
-                self.ra_host_status.set_text(&format!("刷新失败：{e}"));
+                self.ra_host_status.set_text(&trf!("status.pin_refresh_failed", &[("e", &e.to_string())]));
                 return;
             }
         }
         self.ra_host_pin.set_text(&new_pin);
         self.pin_refresh_anchor.set(Some(std::time::Instant::now()));
-        self.ra_host_status.set_text(&format!(
-            "配对码已刷新（{new_pin}）——下一个客户端起使用新码"
-        ));
+        self.ra_host_status.set_text(&trf!("status.pin_refreshed", &[("pin", new_pin.as_str())]));
         logsink::push_ui(
             LogLevel::Info,
             "配对码已刷新（手动/自动轮换；在途会话不受影响）",

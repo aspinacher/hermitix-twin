@@ -42,6 +42,7 @@ pub(crate) use crate::runtime::{
 };
 pub(crate) use crate::theme;
 pub(crate) use crate::tr;
+pub(crate) use crate::trf; // R-166 ✓ P2 带参模板宏 ✓
 pub(crate) use crate::tray::TrayHandle;
 pub(crate) use crate::updater::{self, UpdatePhase};
 pub(crate) use gtk4::prelude::*;
