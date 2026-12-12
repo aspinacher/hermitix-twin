@@ -1,5 +1,6 @@
 //! vdd_control 的install段（按规则 22 从 vdd_control.rs 拆出）。
 
+use crate::{tr, trf}; // R-192 ✓
 use super::*;
 
 /// 安装结果（人话说明 + Win32 原始错误码）。
@@ -100,7 +101,7 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
                 let cer = std::path::Path::new(inf_path).with_extension("cer");
                 match import_driver_cert(&cer.display().to_string()) {
                     Ok(fp) => {
-                        cert_note = format!("已导入随包证书（指纹 {fp}）到受信任库并重试；");
+                        cert_note = trf!("vi.cert_imported", &[("f", &fp.to_string())]);
                         first = register();
                     }
                     Err(e2) => {
@@ -116,7 +117,7 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
             }
         }
         match first {
-            Ok(name) => InstallOutcome::ok(format!("{}驱动包已注册：{}", cert_note, name)),
+            Ok(name) => InstallOutcome::ok(trf!("vi.registered", &[("c", &cert_note), ("n", &name.to_string())])),
             Err(code) => InstallOutcome::fail(
                 format!(
                     "{}驱动包注册失败（win32={:#010x} / {}）{}",
@@ -132,7 +133,7 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
     #[cfg(not(windows))]
     {
         let _ = inf_path;
-        InstallOutcome::fail("非 Windows 平台不支持".into(), 0)
+        InstallOutcome::fail(tr!("vi.non_win"), 0)
     }
 }
 /// 启用本进程的 SeLoadDriverPrivilege（安装设备必需）。
@@ -157,11 +158,11 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
             TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
             &mut token,
         )
-        .map_err(|e| format!("打开进程 token 失败：{e}"))?;
+        .map_err(|e| trf!("vi.token_fail", &[("e", &e.to_string())]))?;
         let result = (|| -> Result<(), String> {
             let mut luid = windows::Win32::Foundation::LUID::default();
             LookupPrivilegeValueW(None, SE_LOAD_DRIVER_NAME, &mut luid)
-                .map_err(|e| format!("查特权 LUID 失败：{e}"))?;
+                .map_err(|e| trf!("vi.luid_fail", &[("e", &e.to_string())]))?;
             let tp = TOKEN_PRIVILEGES {
                 PrivilegeCount: 1,
                 Privileges: [LUID_AND_ATTRIBUTES {
@@ -176,11 +177,11 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
                 // 设置页上用户读不懂 ✗ → 改用 Display ✓（`windows::core::Error` 有 message ✓）✓
                 // —— 与本文件下方 `InstallOutcome::hint_for(code)` 给人话的同一原则 ✓ ✓。
                 let why = ok.err().map(|e| e.to_string()).unwrap_or_default();
-                return Err(format!("启用特权失败：{why}（请以管理员身份运行 ✓）"));
+                return Err(trf!("vi.priv_fail", &[("w", &why.to_string())]));
             }
             let err = windows::Win32::Foundation::GetLastError().0;
             if err == 1300 {
-                return Err("token 不含 SeLoadDriverPrivilege（非提权管理员？）".into());
+                return Err(tr!("vi.no_priv").into());
             }
             Ok(())
         })();
@@ -238,7 +239,7 @@ fn create_root_devnode(
             }
         }
     }
-    Err(format!("创建设备节点失败：{}", errors.join("；")))
+    Err(trf!("vi.devnode_fail", &[("e", &errors.join("；"))]))
 }
 
 /// 单次创建尝试。Err 第二元素 = 失败点是否安全到「尚未创建任何东西」。
@@ -262,7 +263,7 @@ fn try_create_root_devnode(
 
     unsafe {
         let set = SetupDiCreateDeviceInfoList(Some(&class_guid), HWND::default())
-            .map_err(|e| (format!("建设备信息集失败：{e}"), false))?;
+            .map_err(|e| (trf!("vi.devset_fail", &[("e", &e.to_string())]), false))?;
         let result = (|| -> Result<(), (String, bool)> {
             // DICD_GENERATE_ID：由 Windows 生成实例 ID（ROOT\X\0000）。
             let name_wide: Vec<u16> = device_name
@@ -295,14 +296,14 @@ fn try_create_root_devnode(
             if let Err(e) =
                 SetupDiSetDeviceRegistryPropertyW(set, &mut dev, SPDRP_HARDWAREID, Some(&bytes))
             {
-                return Err((format!("写入硬件 ID 失败：{e}"), false));
+                return Err((trf!("vi.hwid_fail", &[("e", &e.to_string())]), false));
             }
             // 步骤 4/5：DIF_REGISTERDEVICE——把设备元素**注册成真的 devnode**。
             // 少了这一步，元素只活在 device info set 里，set 一销毁就消失，
             // 后续 DIF_INSTALLDEVICE 无从下手（2026-12-07 真机：只做 1-3+5
             // 报 0xE0000219；顺序依据 = devcon install / DDK 样例的标准五步）。
             if let Err(e) = SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, Some(&dev)) {
-                return Err((format!("注册设备节点失败：{e}"), false));
+                return Err((trf!("vi.regnode_fail", &[("e", &e.to_string())]), false));
             }
             // 步骤 4/6：UpdateDriver——节点已在系统里，INF 已在驱动库，这正是
             // UpdateDriverForPlugAndPlayDevices 的设计场景（devcon install 同款
@@ -348,10 +349,10 @@ fn try_create_root_devnode(
                         if retry.is_ok() {
                             return Ok(());
                         }
-                        upd_msg = format!("{upd_msg}（已导证书 {fp} 后重试仍失败）");
+                        upd_msg = trf!("vi.cert_retry_fail", &[("m", &upd_msg), ("f", &fp.to_string())]);
                     }
                     Err(cerr) => {
-                        upd_msg = format!("{upd_msg}；且随包证书导入失败：{cerr}");
+                        upd_msg = trf!("vi.cert_also_fail", &[("m", &upd_msg), ("c", &cerr.to_string())]);
                     }
                 }
             }
@@ -385,7 +386,7 @@ pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, Stri
         loop {
             tried += 1;
             if super::control_interface_present() {
-                return (true, format!("控制接口已就绪（第 {tried} 次探测 ✓）"));
+                return (true, trf!("vi.ctrl_ready", &[("n", &tried.to_string())]));
             }
             if std::time::Instant::now() >= deadline {
                 return (
@@ -415,7 +416,7 @@ pub fn install_device(hardware_id: &str) -> InstallOutcome {
         }
     }
     let _ = hardware_id;
-    InstallOutcome::fail("找不到随包 ZakoVDD.inf，无法安装".into(), 2)
+    InstallOutcome::fail(tr!("vi.no_inf"), 2)
 }
 
 /// 为硬件 ID 安装驱动：INF 与设备类 GUID 由调用方显式给出。
@@ -523,7 +524,7 @@ pub fn install_device_with(
     #[cfg(not(windows))]
     {
         let _ = hardware_id;
-        InstallOutcome::fail("非 Windows 平台".into(), 0)
+        InstallOutcome::fail(tr!("vi.non_win2"), 0)
     }
 }
 // uninstall.rs: 枚举卸全部 INF 副本 + 删已装 UMDF DLL + 单个发布名卸载。公开路径经 re-export 不变。

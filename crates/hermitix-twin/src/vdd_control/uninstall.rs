@@ -4,6 +4,7 @@
 //! installed_dll_path（删已装 UMDF DLL）、unregister_driver_package（单个发布名）。
 //! 公开路径经 vdd_control 的 re-export 不变。
 
+use crate::{tr, trf}; // R-192 ✓
 use super::*;
 
 /// **枚举并卸载同一 INF 的全部副本** ✓（调研差距 ③ ✓ 2026-12-11 ✓）。
@@ -23,7 +24,7 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
         inf_basename,
     );
     if copies.is_empty() {
-        return InstallOutcome::ok(format!("驱动存储里没有 {inf_basename} 的副本（无需卸载）"));
+        return InstallOutcome::ok(trf!("vu.no_copy", &[("n", inf_basename)]));
     }
     let mut done: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
@@ -42,7 +43,7 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
             done.join("、")
         ))
     } else if done.is_empty() {
-        InstallOutcome::fail(format!("全部副本卸载失败：{}", failed.join("；")), 1)
+        InstallOutcome::fail(trf!("vu.all_fail", &[("f", &failed.join("；"))]), 1)
     } else {
         InstallOutcome::fail(
             format!(
@@ -58,7 +59,7 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
 #[cfg(not(windows))]
 pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
     let _ = inf_basename;
-    InstallOutcome::fail("非 Windows 平台".into(), 0)
+    InstallOutcome::fail(tr!("vu.non_win"), 0)
 }
 
 /// **删除已安装的驱动 DLL**（零残留的下半段 ✓）。
@@ -75,11 +76,11 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
 pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
     let path = installed_dll_path(dll_name);
     let Some(p) = path else {
-        return InstallOutcome::ok(format!("未定位到已安装的 {dll_name}（无需删除 ✓）"));
+        return InstallOutcome::ok(trf!("vu.no_dll", &[("n", dll_name)]));
     };
     match std::fs::remove_file(&p) {
-        Ok(()) => InstallOutcome::ok(format!("已删除已安装的驱动 DLL：{}", p.display())),
-        Err(e) => InstallOutcome::fail(format!("删除已安装 DLL 失败（{}）：{e}", p.display()), 1),
+        Ok(()) => InstallOutcome::ok(trf!("vu.dll_deleted", &[("p", &(p.display()).to_string())])),
+        Err(e) => InstallOutcome::fail(trf!("vu.dll_del_fail", &[("p", &(p.display()).to_string()), ("e", &e.to_string())]), 1),
     }
 }
 
@@ -87,7 +88,7 @@ pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
 #[cfg(not(windows))]
 pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
     let _ = dll_name;
-    InstallOutcome::ok("非 Windows 平台：无驱动 DLL 需删".into())
+    InstallOutcome::ok(tr!("vu.non_win_dll"))
 }
 
 /// 定位已安装的 UMDF DLL 路径（只读 ✓）。
@@ -130,7 +131,7 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
             inf_name.to_string()
         };
         if name.is_empty() {
-            return InstallOutcome::fail("未指定要卸载的驱动包，且当前未检测到已注册包".into(), 2);
+            return InstallOutcome::fail(tr!("vu.no_pkg"), 2);
         }
         let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         let r = unsafe { SetupUninstallOEMInfW(PCWSTR(w.as_ptr()), 0x1, None) };
@@ -139,7 +140,7 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
         } else {
             let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
             InstallOutcome::fail(
-                format!("卸载驱动包失败{}", InstallOutcome::hint_for(code)),
+                trf!("vu.uninstall_fail", &[("h", &InstallOutcome::hint_for(code))]),
                 code,
             )
         }
@@ -147,6 +148,6 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
     #[cfg(not(windows))]
     {
         let _ = inf_name;
-        InstallOutcome::fail("非 Windows 平台".into(), 0)
+        InstallOutcome::fail(tr!("vu.non_win"), 0)
     }
 }
