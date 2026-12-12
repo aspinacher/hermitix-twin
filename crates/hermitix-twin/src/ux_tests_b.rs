@@ -225,16 +225,32 @@ fn core_status_copy_must_use_i18n_templates() {
 /// 日志（logsink!）不扫 ✓ 品牌名豁免 ✓ 注释跳过 ✓。
 #[test]
 fn all_ui_copy_must_use_i18n_entries() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     let mut sources: Vec<(String, String)> = Vec::new();
-    sources.push(("ui.rs".to_string(), std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap()));
+    sources.push((
+        "ui.rs".to_string(),
+        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
+    ));
     for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+            sources.push((
+                format!("ui/{name}"),
+                std::fs::read_to_string(e.path()).unwrap(),
+            ));
         }
     }
-    let setters = ["set_text(", "set_label(", "set_tooltip_text(", "set_dev_notice(", "set_dev_error(", "set_connect_notice(", "set_connect_error("];
+    let setters = [
+        "set_text(",
+        "set_label(",
+        "set_tooltip_text(",
+        "set_dev_notice(",
+        "set_dev_error(",
+        "set_connect_notice(",
+        "set_connect_error(",
+    ];
     let mut bad: Vec<String> = Vec::new();
     for (name, src) in &sources {
         for (i, line) in src.lines().enumerate() {
@@ -252,8 +268,15 @@ fn all_ui_copy_must_use_i18n_entries() {
                         let body = &rest[q + 1..];
                         if let Some(close) = body.find('"') {
                             let lit = &body[..close];
-                            if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) && !lit.contains("Hermitix Twin") {
-                                bad.push(format!("{name}:{} {}{}\" —— 走 tr!/trf! 词条 ✓", i + 1, kw, lit));
+                            if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+                                && !lit.contains("Hermitix Twin")
+                            {
+                                bad.push(format!(
+                                    "{name}:{} {}{}\" —— 走 tr!/trf! 词条 ✓",
+                                    i + 1,
+                                    kw,
+                                    lit
+                                ));
                             }
                         }
                     }
@@ -261,5 +284,9 @@ fn all_ui_copy_must_use_i18n_entries() {
             }
         }
     }
-    assert!(bad.is_empty(), "UI 可见中文文案未走词条 {n} 处 {bad:?}（R-166 P2 收口 ✓ 日志不扫 ✓ 品牌豁免 ✓）", n = bad.len());
+    assert!(
+        bad.is_empty(),
+        "UI 可见中文文案未走词条 {n} 处 {bad:?}（R-166 P2 收口 ✓ 日志不扫 ✓ 品牌豁免 ✓）",
+        n = bad.len()
+    );
 }

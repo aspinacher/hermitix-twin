@@ -11,9 +11,9 @@ pub(crate) fn display_mode_by_label(label: &str) -> Option<DisplayMode> {
 /// M4-E：显示模式回执 → 状态行文案（区分成功切换/拒绝/回退；纯函数，单测覆盖）。
 pub(crate) fn display_status_text(report: &DisplayReport) -> String {
     let prefix = if report.applied {
-        trf!("display.switched", &[("mode", &report.mode.label().to_string())])
+        trf!("display.switched", &[("mode", report.mode.label())])
     } else {
-        trf!("display.not_switched", &[("mode", &report.mode.label().to_string())])
+        trf!("display.not_switched", &[("mode", report.mode.label())])
     };
     format!(
         "{prefix}{}（对方 {} 台显示器）",

@@ -105,7 +105,10 @@ pub(crate) fn sec_keymap(
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
             inline_ref.set_text(&match hermitix_core::parse_binding_text(&text) {
                 Ok(_) => String::new(),
-                Err((line, msg)) => trf!("keymap.line_err", &[("line", &(line + 1).to_string()), ("msg", &msg.to_string())]),
+                Err((line, msg)) => trf!(
+                    "keymap.line_err",
+                    &[("line", &(line + 1).to_string()), ("msg", &msg.to_string())]
+                ),
             });
         });
     }
@@ -176,7 +179,12 @@ pub(crate) fn sec_keymap(
                 &buffer.end_iter(),
                 false,
             ))
-            .map_err(|(line, msg)| trf!("keymap.row_err", &[("line", &(line + 1).to_string()), ("msg", &msg.to_string())]))?;
+            .map_err(|(line, msg)| {
+                trf!(
+                    "keymap.row_err",
+                    &[("line", &(line + 1).to_string()), ("msg", &msg.to_string())]
+                )
+            })?;
             cfg.keybindings = keymap;
             Ok(())
         }

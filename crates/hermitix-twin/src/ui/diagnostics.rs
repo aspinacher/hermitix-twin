@@ -110,7 +110,10 @@ pub(crate) fn trust_overview_lines(
     clients: &[crate::runtime::HostClientInfo],
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.push(trf!("diag.trust_count", &[("n", &entries.len().to_string())]));
+    lines.push(trf!(
+        "diag.trust_count",
+        &[("n", &entries.len().to_string())]
+    ));
     for (fingerprint, device) in entries {
         let state = if device.revoked {
             "已撤销".to_string()

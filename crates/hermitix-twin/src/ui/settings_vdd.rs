@@ -47,7 +47,10 @@ pub(crate) fn sec_vdd(
             let mark = if p.available { "✓" } else { "✗" };
             let mut line = format!("{} {}：{}", mark, p.kind.label(), p.detail);
             if p.available && p.display_count > 0 {
-                line.push_str(&trf!("vdd.screen_count", &[("n", &p.display_count.to_string())]));
+                line.push_str(&trf!(
+                    "vdd.screen_count",
+                    &[("n", &p.display_count.to_string())]
+                ));
             }
             if !p.driver_version.is_empty() {
                 line.push_str(&format!(" v{}", p.driver_version));
@@ -68,7 +71,10 @@ pub(crate) fn sec_vdd(
                 lock_label.set_text(&trf!("vdd.lock_ready", &[("note", &note.to_string())]));
             }
             crate::vdd_backend::LockScreenVerdict::NotReady { reason } => {
-                lock_label.set_text(&trf!("vdd.lock_not_ready", &[("reason", &reason.to_string())]));
+                lock_label.set_text(&trf!(
+                    "vdd.lock_not_ready",
+                    &[("reason", &reason.to_string())]
+                ));
             }
         }
     }

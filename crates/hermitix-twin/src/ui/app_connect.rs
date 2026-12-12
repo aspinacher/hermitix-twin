@@ -85,7 +85,10 @@ impl App {
             return Err("请输入 6 位配对码。".to_string());
         }
         if fast {
-            self.set_connect_notice(&trf!("notice.mutual_connecting", &[("host", &host_name.to_string())]));
+            self.set_connect_notice(&trf!(
+                "notice.mutual_connecting",
+                &[("host", &host_name.to_string())]
+            ));
         }
         self.connect_to_host(&host_addr, host_port, &host_name, &pin);
         Ok(())
@@ -108,7 +111,8 @@ impl App {
         };
         self.connect_origin_page.set(self.page.get());
         self.client_error.set_text("");
-        self.header_status.set_text(&tr!("status.client_connecting"));
+        self.header_status
+            .set_text(&tr!("status.client_connecting"));
         self.set_connect_form_enabled(false);
         self.connect_spinner.start();
         let mut runtime = Runtime::new();

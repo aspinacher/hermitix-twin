@@ -114,8 +114,10 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                 Some(d) => {
                     *app.selected_host.borrow_mut() = Some(d.clone());
                     app.set_connect_form_enabled(true);
-                    app.ra_device_combo
-                        .set_tooltip_text(Some(&trf!("tip.host_selected", &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())])));
+                    app.ra_device_combo.set_tooltip_text(Some(&trf!(
+                        "tip.host_selected",
+                        &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]
+                    )));
                     // v0.7.1 设备管理报障修复：在线 + 互信（Mutual）设备点行即
                     // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
                     // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
@@ -167,8 +169,10 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
                     app.set_connect_form_enabled(true);
-                    app.ra_device_combo
-                        .set_tooltip_text(Some(&trf!("tip.host_selected", &[("name", &name.to_string()), ("addr", &addr.to_string())])));
+                    app.ra_device_combo.set_tooltip_text(Some(&trf!(
+                        "tip.host_selected",
+                        &[("name", &name.to_string()), ("addr", &addr.to_string())]
+                    )));
                     // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
                     let fast_hint = if TrustStore::load().has_mutual_named(&name) {
                         "（互信设备：配对码可留空直连）"
@@ -278,7 +282,7 @@ pub(crate) fn device_combo_signature(
 /// 无可用主机 > 已发现 N 台（1 台单数文案）。failed 携带失败原因。
 pub(crate) fn ra_discovery_status(polls: u32, count: usize, failed: Option<&str>) -> String {
     if let Some(e) = failed {
-        return trf!("discovery.failed", &[("e", &e.to_string())]);
+        return trf!("discovery.failed", &[("e", e)]);
     }
     if polls < 2 {
         return tr!("discovery.searching");

@@ -599,8 +599,10 @@ impl App {
         }
         self.ra_host_pin.set_text(&new_pin);
         self.pin_refresh_anchor.set(Some(std::time::Instant::now()));
-        self.ra_host_status
-            .set_text(&trf!("status.pin_refreshed", &[("pin", &new_pin.to_string())]));
+        self.ra_host_status.set_text(&trf!(
+            "status.pin_refreshed",
+            &[("pin", &new_pin.to_string())]
+        ));
         logsink::push_ui(
             LogLevel::Info,
             "配对码已刷新（手动/自动轮换；在途会话不受影响）",

@@ -186,7 +186,9 @@ pub(crate) fn sec_update(
         let apply_btn2 = apply_btn.clone();
         let app_dl = app.clone();
         apply_btn2.connect_clicked(move |_| {
-            app_dl.update_status.set_text(&tr!("status.update_applying"));
+            app_dl
+                .update_status
+                .set_text(&tr!("status.update_applying"));
             app_dl.apply_update_now();
         });
     }

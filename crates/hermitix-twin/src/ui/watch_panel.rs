@@ -335,7 +335,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
                 Some(rt) => match rt.send_display_mode(mode, &target) {
                     Ok(()) => app
                         .watch_display_status
-                        .set_text(&trf!("watch.switching", &[("mode", &mode.label().to_string())])),
+                        .set_text(&trf!("watch.switching", &[("mode", mode.label())])),
                     Err(e) => app
                         .watch_display_status
                         .set_text(&trf!("err.send_failed_watch", &[("e", &e.to_string())])),

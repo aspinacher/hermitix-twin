@@ -578,8 +578,10 @@ impl App {
                     .find(|c| c.fingerprint == fingerprint)
                     .map(|c| c.name.clone())
                     .unwrap_or_else(|| fingerprint.clone());
-                self.takeover_label
-                    .set_text(&trf!("status.takeover_request", &[("name", &name.to_string())]));
+                self.takeover_label.set_text(&trf!(
+                    "status.takeover_request",
+                    &[("name", &name.to_string())]
+                ));
                 self.takeover_box.set_visible(true);
                 // R-164 ✓：世代号防连续接管请求时旧 5s 计时器误拒新请求 ✗
                 let serial = self.feedback_serial.get().wrapping_add(1);

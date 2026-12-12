@@ -43,7 +43,8 @@ fn ux_error_copy_is_human_readable() {
             let Some(err_at) = t.find("Err(") else {
                 continue;
             };
-            if t.contains("tr!(") || t.contains("trf!(") { // R-166 ✓ 行内已入词条 ✓
+            if t.contains("tr!(") || t.contains("trf!(") {
+                // R-166 ✓ 行内已入词条 ✓
                 continue; // R-166 ✓ 已入词条表 ✓
             }
             let seg = &t[err_at..];

@@ -594,13 +594,13 @@ pub(crate) fn combo_item_blocked_by_host(caps: u8, item: &ComboToolbarItem) -> b
 /// 置灰项被点击时的回执文案（纯函数，单测覆盖）：入口拒绝且如实告知
 /// 「主机不支持」，不静默丢弃也不装作发送成功。
 pub(crate) fn combo_blocked_status(label: &str) -> String {
-    trf!("combo.blocked_status", &[("label", &label.to_string())])
+    trf!("combo.blocked_status", &[("label", label)])
 }
 
 /// 置灰项的 tooltip（纯函数，单测覆盖）：保留原始组合说明，追加预判原因——
 /// 键盘/tooltip 用户同样能读到「为什么点不了」。
 pub(crate) fn combo_blocked_tooltip(hint: &str) -> String {
-    trf!("combo.blocked_hint", &[("hint", &hint.to_string())])
+    trf!("combo.blocked_hint", &[("hint", hint)])
 }
 
 /// 组合 Nack toast 文案（设计 4.7，纯函数，单测覆盖)：主机拒绝某条固定集
@@ -608,7 +608,7 @@ pub(crate) fn combo_blocked_tooltip(hint: &str) -> String {
 /// 原因缺失（旧端载荷 reason 为空串）时退回分类文案——不出现空壳提示。
 pub(crate) fn combo_toast_text(label: &str, reason: &str, code: u16) -> String {
     let base = if reason.trim().is_empty() {
-        trf!("combo.nack_status", &[("label", &label.to_string())])
+        trf!("combo.nack_status", &[("label", label)])
     } else {
         format!("{label}：{reason}")
     };
@@ -642,7 +642,10 @@ pub fn probe_result_text(total: usize, failed_rows: &[usize], reason: Option<&st
     }
     let rows: Vec<String> = failed_rows.iter().map(|r| format!("第 {r} 行")).collect();
     match reason {
-        Some(r) => trf!("probe.some_failed", &[("rows", &rows.join("、")), ("reason", &r.to_string())]),
+        Some(r) => trf!(
+            "probe.some_failed",
+            &[("rows", &rows.join("、")), ("reason", r)]
+        ),
         None => trf!("probe.some_failed_noreason", &[("rows", &rows.join("、"))]),
     }
 }

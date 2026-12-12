@@ -112,7 +112,7 @@ fn driver_pane(
                 return;
             }
             btn.set_sensitive(false);
-            result_ref.set_text(&trf!("driver.running", &[("label", &label.to_string())]));
+            result_ref.set_text(&trf!("driver.running", &[("label", label)]));
             // **探针一律在子线程算** ✓（2026-12-13 修 ✓）：旧实现在 GTK 主线程的
             // `glib::spawn_future_local` 里调 probe()/StartupCheck::probe() ✓ →
             // 一旦探针慢 ✓ **界面直接卡住** ✗（用户看到「点了没反应」✓ 比不刷新更糟 ✗ ✓）✓
@@ -151,7 +151,14 @@ fn driver_pane(
                     // 口径：detail 以「部分完成」开头 ⇒ 中间态 ✓（run_driver_op 已按此前缀写 ✓）✓；
                     // 否则二值 ✓（完成 / 失败 ✓ —— 失败时 detail 里带「到哪一步成的」✓ ✓）。
                     let mark = result_mark(&text, ok);
-                    result_in.set_text(&trf!("driver.result", &[("label", &label.to_string()), ("mark", &mark.to_string()), ("text", &text.to_string())]));
+                    result_in.set_text(&trf!(
+                        "driver.result",
+                        &[
+                            ("label", label),
+                            ("mark", mark),
+                            ("text", &text.to_string())
+                        ]
+                    ));
                     // 探针文本来自**子线程** ✓（2026-12-13 修 ✓）→ 主线程只做 set_text ✓
                     // 不再现场算 ✓ → 探针再慢也不卡界面 ✓ ✓。
                     if cfg!(windows) && !pane_status.is_empty() {

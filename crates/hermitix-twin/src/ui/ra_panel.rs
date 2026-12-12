@@ -77,8 +77,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let app_ser = app_ser0.clone();
                     let serial = app_ser.feedback_serial.get().wrapping_add(1);
                     app_ser.feedback_serial.set(serial);
-                    body_for_future
-                        .set_text(&tr!("status.driver_installing"));
+                    body_for_future.set_text(&tr!("status.driver_installing"));
                     let (tx, rx) = async_channel::unbounded::<(String, bool)>();
                     std::thread::spawn(move || {
                         // 提权包装内部自行弹 UAC 并等待结果 ✓；组合链在提权后端内
@@ -98,7 +97,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                                 let again = crate::vdd_control::StartupCheck::probe();
                                 if again.needs_prompt() {
                                     t2.set_text(&tr!("status.driver_incomplete_title"));
-                                    bd2.set_text(&trf!("status.driver_incomplete", &[("note", &again.prompt_body())]));
+                                    bd2.set_text(&trf!(
+                                        "status.driver_incomplete",
+                                        &[("note", &again.prompt_body())]
+                                    ));
                                     cta2.set_sensitive(true);
                                 } else {
                                     // **先给成功提示再隐藏** ✓（2026-12-11 补 ✓）：
@@ -234,8 +236,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_status.set_css_classes(&["muted"]);
     app.ra_host_status.set_justify(gtk4::Justification::Center);
     app.ra_host_status.set_wrap(true);
-    app.ra_host_status
-        .set_text(&tr!("status.host_hint"));
+    app.ra_host_status.set_text(&tr!("status.host_hint"));
     my_box.append(&app.ra_host_status);
     // ---- 阶段 3 首屏主次（2026-12-13 ✓ R-146 方案 ✓）----
     // 高频「协助他人」升为**首屏第一卡** ✓（旧版两卡 1:1 ✗ 主次不分 ✗）✓；
@@ -327,7 +328,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 // 互信但当前离线：无手动 IP 兜底——提示等对方开启共享后自动出现。
                 *app.selected_host.borrow_mut() = None;
                 app.set_connect_form_enabled(false);
-                let msg = trf!("notice.host_offline_ra", &[("name", &name.to_string())]);
+                let msg = trf!("notice.host_offline_ra", &[("name", name)]);
                 combo.set_tooltip_text(Some(&msg));
                 // R-154 ✓：tooltip 要 hover 才可见 ✗ —— 关键状态必须落**常驻可见行** ✓
                 app.set_connect_notice(&msg);
@@ -339,11 +340,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             // 静态主机（F-DIS-003）：id=static:addr:port，从配置回查登记条目，
             // 装配 selected_host（port=登记值）后连接即就绪（与在线主机同链）。
             if let Some((addr, port)) = parse_static_combo_id(&id) {
-                let found = app
-                    .config
-                    .borrow()
-                    .static_host_for(&addr, port)
-                    .cloned();
+                let found = app.config.borrow().static_host_for(&addr, port).cloned();
                 match found {
                     Some(h) => {
                         let name = h.name.clone();
@@ -356,7 +353,14 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             last_seen: 0,
                         });
                         app.set_connect_form_enabled(true);
-                        let msg = trf!("notice.static_picked", &[("name", &name.to_string()), ("addr", &addr.to_string()), ("port", &port.to_string())]);
+                        let msg = trf!(
+                            "notice.static_picked",
+                            &[
+                                ("name", &name.to_string()),
+                                ("addr", &addr.to_string()),
+                                ("port", &port.to_string())
+                            ]
+                        );
                         combo.set_tooltip_text(Some(&msg));
                         // R-154 ✓：选中即给可见确认 ✓（旧版只有 tooltip ✗）✓
                         app.set_connect_notice(&msg);
@@ -374,13 +378,21 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             }
             // 在线主机（id = 地址）：记住选中设备，连接即就绪。
             let addr = id.to_string();
-            let found = app.devices.borrow().iter().find(|d| d.addr == addr).cloned();
+            let found = app
+                .devices
+                .borrow()
+                .iter()
+                .find(|d| d.addr == addr)
+                .cloned();
             match found {
                 Some(d) => {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
                     app.set_connect_form_enabled(true);
-                    let msg = trf!("notice.host_picked", &[("name", &name.to_string()), ("addr", &addr.to_string())]);
+                    let msg = trf!(
+                        "notice.host_picked",
+                        &[("name", &name.to_string()), ("addr", &addr.to_string())]
+                    );
                     combo.set_tooltip_text(Some(&msg));
                     // R-154 ✓：可见确认 + **下一步提示** ✓（与空态守卫同口径 ✓）✓
                     app.set_connect_notice(&msg);

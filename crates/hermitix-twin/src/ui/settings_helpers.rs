@@ -46,7 +46,10 @@ pub(crate) fn open_url(url: &str) {
         if code <= 32 {
             logsink::push_ui(
                 LogLevel::Warn,
-                &trf!("err.open_link", &[("url", &url.to_string()), ("code", &code.to_string())]),
+                &trf!(
+                    "err.open_link",
+                    &[("url", url), ("code", &code.to_string())]
+                ),
             );
         }
     }
@@ -84,11 +87,18 @@ pub(crate) fn parse_bounded_number(
     let value = text
         .trim()
         .parse::<u32>()
-        .map_err(|_| trf!("err.not_int", &[("label", &label.to_string())]))?;
+        .map_err(|_| trf!("err.not_int", &[("label", label)]))?;
     if (min..=max).contains(&value) {
         Ok(value)
     } else {
-        Err(trf!("err.range", &[("label", &label.to_string()), ("min", &min.to_string()), ("max", &max.to_string())]))
+        Err(trf!(
+            "err.range",
+            &[
+                ("label", label),
+                ("min", &min.to_string()),
+                ("max", &max.to_string())
+            ]
+        ))
     }
 }
 
