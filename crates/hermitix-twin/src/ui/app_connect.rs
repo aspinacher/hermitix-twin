@@ -52,6 +52,20 @@ impl App {
         self.dev_pin_entry.set_sensitive(on);
     }
 
+    /// 设备页选中反馈行（dev_select_hint）的**分级写入**（R-160 ✓）
+    /// —— 与 ra 页 client_error 同口径 ✓：错误必须红字（error-text ✓）✗
+    /// 提示灰字（muted ✓）✗ 旧实现一律灰字 ✗ 用户分不清「已选主机」和「连接失败」✗
+    /// （R-154 狼来了同族 ✗）✓。守卫 dev_hint_error_must_be_red_text 锁裸 set_text 收口 ✓。
+    pub(crate) fn set_dev_notice(&self, text: &str) {
+        self.dev_select_hint.set_css_classes(&["muted"]);
+        self.dev_select_hint.set_text(text);
+    }
+
+    pub(crate) fn set_dev_error(&self, text: &str) {
+        self.dev_select_hint.set_css_classes(&["error-text"]);
+        self.dev_select_hint.set_text(text);
+    }
+
     pub(crate) fn start_client_with_pin(&self, pin: &str) -> Result<(), String> {
         let pin = pin.trim().to_string();
         let (host_addr, host_port, host_name) = match self.selected_host.borrow().as_ref() {
@@ -192,7 +206,7 @@ impl App {
         let text = format!("{prefix} {msg}");
         if self.connect_origin_page.get() == PAGE_DEV {
             // R-152 ✓：设备页发起 → 就地报错、不跳页 ✗（R-147「0 次换页」承诺 ✓）✓
-            self.dev_select_hint.set_text(&text);
+            self.set_dev_error(&text); // R-160 ✓ 设备页失败必须红字 ✓
         } else {
             self.set_connect_error(&text);
         }

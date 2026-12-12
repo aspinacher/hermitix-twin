@@ -116,13 +116,13 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
                     // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
                     if TrustStore::load().has_mutual_named(&d.name) {
-                        app.dev_select_hint.set_text(&format!(
+                        app.set_dev_notice(&format!(
                             "互信设备「{}」（{}）免配对码直连中…",
                             d.name, d.addr
                         ));
                         app.connect_to_host(&d.addr, d.port, &d.name, "");
                     } else {
-                        app.dev_select_hint.set_text(&format!(
+                        app.set_dev_notice(&format!(
                             "已选主机「{}」（{}）——在下方输入配对码后点「连接」。",
                             d.name, d.addr
                         ));
@@ -135,7 +135,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                         "「{}」当前离线——等对方开启共享后将自动出现在列表。",
                         entry.name
                     )));
-                    app.dev_select_hint.set_text(&format!(
+                    app.set_dev_notice(&format!(
                         "「{}」当前离线——等对方开启共享后将自动出现在列表。",
                         entry.name
                     ));
@@ -171,7 +171,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     } else {
                         ""
                     };
-                    app.dev_select_hint.set_text(&format!(
+                    app.set_dev_notice(&format!(
                         "已选主机「{name}」（{addr}）——在下方输入配对码后点「连接」{fast_hint}。"
                     ));
                 }
@@ -183,8 +183,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     app.dev_select_hint.set_wrap(true);
     app.dev_select_hint.set_max_width_chars(72);
     app.dev_select_hint.set_css_classes(&["muted"]);
-    app.dev_select_hint
-        .set_text("点击记录即选中主机（不离开本页）；在下方输入配对码后点「连接」。");
+    app.set_dev_notice("点击记录即选中主机（不离开本页）；在下方输入配对码后点「连接」。");
     page.append(&app.dev_select_hint);
     page.append(&dev_pin_row);
     // 就地连接 ✓（2026-12-13 阶段 1 ✓）：走 app_runtime 的统一入口 ✓
@@ -196,7 +195,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         dev_connect.connect_clicked(move |_| {
             let pin = dev_pin.text().trim().to_string();
             if let Err(msg) = app.start_client_with_pin(&pin) {
-                app.dev_select_hint.set_text(&msg);
+                app.set_dev_error(&msg); // R-160 ✓ 错误红字 ✓
             }
         });
     }
@@ -206,7 +205,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         dev_pin.clone().connect_activate(move |_| {
             let pin = dev_pin.text().trim().to_string();
             if let Err(msg) = app.start_client_with_pin(&pin) {
-                app.dev_select_hint.set_text(&msg);
+                app.set_dev_error(&msg); // R-160 ✓ 错误红字 ✓
             }
         });
     }

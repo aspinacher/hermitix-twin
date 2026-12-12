@@ -310,7 +310,7 @@ fn connect_failure_stays_on_origin_page() {
     );
     assert!(
         rt.contains("if self.connect_origin_page.get() == PAGE_DEV {")
-            && rt.contains("self.dev_select_hint.set_text(&text)"),
+            && rt.contains("self.set_dev_error(&text)"), // R-160 ✓ 设备页失败走红字分级 ✓
         "on_failed 未按来源页分流 ✓ —— 设备页失败仍会跨页 ✗"
     );
     // 按钮恢复：connect_btn 与 dev_connect_btn 都要置回可点 ✓
@@ -506,4 +506,61 @@ fn connect_form_enable_must_have_single_entry() {
         "清空选中未同步禁表单 {n} 处 {missed:?} —— 主机下线后按钮还能点 ✗（R-159 ✓）",
         n = missed.len()
     );
+}
+/// **设备页反馈行错误必须红字**（2026-12-13 增设 ✓ R-160 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：R-154 给 ra 页 client_error 做了 notice/error 分级 ✓ 但设备页
+/// dev_select_hint 一律 muted ✗ —— 连接失败（❌ 前缀）显示成灰字 ✗
+/// 用户分不清「已选主机」和「连不上」✗（狼来了同族 ✗）✓。
+/// 判据 ✓：① 裸 dev_select_hint.set_text 只许出现在 app_connect.rs 的 helper 体内
+/// （flat 拼接防换行 ✓ 排除 tests ✓）② 两个 helper 齐备且分别含 muted / error-text ✓
+/// ③ devices_panel.rs 每个 start_client_with_pin 调用之后 6 行内必须有 set_dev_error ✓
+#[test]
+fn dev_hint_error_must_be_red_text() {
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    sources.push((
+        "ui.rs".to_string(),
+        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
+    ));
+    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".rs") && !name.contains("tests") {
+            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+        }
+    }
+    let mut bad: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        if name == "ui/app_connect.rs" {
+            continue; // helper 体内允许 ✓
+        }
+        let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        if flat.contains("dev_select_hint.set_text(") {
+            bad.push(format!("{name} 裸写 dev_select_hint.set_text —— 走 set_dev_notice/set_dev_error ✓"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "设备页反馈行裸 set_text 散落 {n} 处 {bad:?}（R-160 ✓）",
+        n = bad.len()
+    );
+    let ac = std::fs::read_to_string(ui_dir.join("app_connect.rs")).unwrap();
+    let notice_at = ac.find("fn set_dev_notice").expect("缺 set_dev_notice ✓");
+    let error_at = ac.find("fn set_dev_error").expect("缺 set_dev_error ✓");
+    let notice_end = ac[notice_at..].find("\n    }").map(|e| notice_at + e).unwrap_or(ac.len());
+    let error_end = ac[error_at..].find("\n    }").map(|e| error_at + e).unwrap_or(ac.len());
+    assert!(ac[notice_at..notice_end].contains("muted"), "set_dev_notice 必须灰字 muted ✗");
+    assert!(ac[error_at..error_end].contains("error-text"), "set_dev_error 必须红字 error-text ✗");
+    let dp = std::fs::read_to_string(ui_dir.join("devices_panel.rs")).unwrap();
+    let lines: Vec<&str> = dp.lines().collect();
+    let mut missed: Vec<usize> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.contains("start_client_with_pin") {
+            let window = lines[i..(i + 6).min(lines.len())].join("\n");
+            if !window.contains("set_dev_error") {
+                missed.push(i + 1);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "设备页发起连接的错误未走 set_dev_error ✗ 行号 {missed:?}（R-160 ✓）");
 }
