@@ -76,8 +76,8 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
 
     let thread = unsafe { GetCurrentThreadId() };
     // GetThreadDesktop 返回 Result<HDESK>：拿不到原桌面就不切（避免回不去）。
-    let orig =
-        unsafe { GetThreadDesktop(thread) }.map_err(|e| trf!("sd.thread_desktop_fail", &[("e", &e.to_string())]))?;
+    let orig = unsafe { GetThreadDesktop(thread) }
+        .map_err(|e| trf!("sd.thread_desktop_fail", &[("e", &e.to_string())]))?;
     // GENERIC_ALL（0x10000000）：读屏 + SetThreadDesktop 所需的最大权限。
     let desk = unsafe {
         OpenInputDesktop(
@@ -107,7 +107,10 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
 pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
     let (w, h, bgra) = grab_input_desktop_bgra()?;
     encode_jpeg(out, w, h, &bgra)?;
-    Ok(trf!("sd.shot_ok", &[("w", &w.to_string()), ("h", &h.to_string())]))
+    Ok(trf!(
+        "sd.shot_ok",
+        &[("w", &w.to_string()), ("h", &h.to_string())]
+    ))
 }
 
 /// BGRA → RGBA 纯转换（与 capture_cpu_frame 的编码器输入同序：R=src[2],G=src[1],B=src[0],A=255）。
