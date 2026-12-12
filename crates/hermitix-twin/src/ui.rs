@@ -32,6 +32,8 @@ pub(crate) struct App {
     game_exit_combo: RefCell<String>,
     /// 当前页（供发现定时器与键鼠回传门控）。
     page: Cell<&'static str>,
+    /// 本次连接从哪个页发起（R-152 ✓）——失败时**留在来源页**就地报错 ✓ 不强拽回 RA ✗。
+    connect_origin_page: Cell<&'static str>,
     /// 主机模式（共享本机屏幕）是否开启：远程协助页「远程协助本机」区开关的唯一事实源
     /// （设置页只放导航提示，不再放第二个开关）。会话级、不持久化——重启后默认仍是观看端。
     host_mode: Cell<bool>,

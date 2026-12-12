@@ -93,6 +93,7 @@ pub fn build(app: &Application, config: Config) {
         game_mode_on: Cell::new(false),
         game_exit_combo: RefCell::new(String::new()),
         page: Cell::new(PAGE_RA),
+        connect_origin_page: Cell::new(PAGE_RA),
         host_mode: Cell::new(false),
         guide_card: Box::new(Orientation::Vertical, 10),
         guide_title: Label::new(None),

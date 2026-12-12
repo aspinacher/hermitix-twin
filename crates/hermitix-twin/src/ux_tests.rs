@@ -293,3 +293,28 @@ fn checklist_v01612_covers_interaction_phases() {
         "首屏主次挂载缺失 ✓"
     );
 }
+
+/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
+
+#[test]
+fn connect_failure_stays_on_origin_page() {
+    let rt = include_str!("ui/app_runtime.rs");
+    let ui = include_str!("ui.rs");
+    assert!(
+        ui.contains("connect_origin_page: Cell<&'static str>"),
+        "缺来源页字段 ✓ —— 失败时无法就地报错 ✗"
+    );
+    assert!(
+        rt.contains("if self.connect_origin_page.get() == PAGE_DEV {")
+            && rt.contains("self.dev_select_hint.set_text(&text)"),
+        "on_failed 未按来源页分流 ✓ —— 设备页失败仍会跨页 ✗"
+    );
+    // 按钮恢复：connect_btn 与 dev_connect_btn 都要置回可点 ✓
+    let on_failed = &rt[rt.find("fn on_failed").unwrap_or(0)..];
+    let on_failed = &on_failed[..on_failed.find("\n    }").unwrap_or(on_failed.len())];
+    assert!(
+        on_failed.contains("self.connect_btn.set_sensitive(true)")
+            && on_failed.contains("self.dev_connect_btn.set_sensitive(true)"),
+        "失败后未恢复两页连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
+    );
+}

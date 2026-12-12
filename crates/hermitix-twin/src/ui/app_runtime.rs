@@ -12,6 +12,7 @@ impl App {
         // （F-DIS-003，id=static:addr:port，port=登记值）。端口一律取
         // DeviceInfo.port——静态主机为登记端口，发现主机为 mDNS 报文端口；
         // 0 值经 Runtime 层语义回落协议默认端口。
+        self.connect_origin_page.set(PAGE_RA);
         let pin = self.ra_pin_entry.text().trim().to_string();
         let r = self.start_client_with_pin(&pin);
         if let Err(msg) = r {
@@ -63,9 +64,11 @@ impl App {
             Some(t) => t.clone(),
             None => return,
         };
+        self.connect_origin_page.set(self.page.get());
         self.client_error.set_text("");
         self.header_status.set_text("客户端 · 连接中…");
         self.connect_btn.set_sensitive(false);
+        self.dev_connect_btn.set_sensitive(false);
         self.connect_spinner.start();
         let mut runtime = Runtime::new();
         runtime.set_volume(self.volume_scale.value() as f32);
@@ -139,6 +142,7 @@ impl App {
 
     pub(crate) fn on_failed(&self, kind: FailKind, msg: &str) {
         self.connect_btn.set_sensitive(true);
+        self.dev_connect_btn.set_sensitive(true);
         self.connect_spinner.stop();
         // v0.14.0（R1）：连接失败时丢弃暂存的切屏意图——它属于这次连接，
         // 不该被下一次连接（可能是连别的机器）误发。
@@ -159,7 +163,13 @@ impl App {
             FailKind::RateLimited => "⏳",
             FailKind::Other => "⚠",
         };
-        self.client_error.set_text(&format!("{prefix} {msg}"));
+        let text = format!("{prefix} {msg}");
+        if self.connect_origin_page.get() == PAGE_DEV {
+            // R-152 ✓：设备页发起 → 就地报错、不跳页 ✗（R-147「0 次换页」承诺 ✓）✓
+            self.dev_select_hint.set_text(&text);
+        } else {
+            self.client_error.set_text(&text);
+        }
     }
 
     // ---- 系统托盘（关闭按钮最小化到通知区域）----
