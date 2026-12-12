@@ -305,6 +305,8 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     *app.selected_host.borrow_mut() = None;
                     // R-159 ✓：撤销命中当前选中 → 三件同禁走唯一入口 ✓（此前漏 ✗ 守卫当场抓红 ✓）
                     app.set_connect_form_enabled(false);
+                    // R-165 ✓：同步更新反馈行 ✗
+                    app.set_dev_notice("该设备已撤销——已取消选择；撤销不会自动恢复，需对方重新配对。");
                 }
                 // 缓存与签名失效，强制整表重排（授权记录路径无 mtime 变化可依）。
                 *app.trust_cache.borrow_mut() = None;

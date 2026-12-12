@@ -345,6 +345,8 @@ pub(crate) fn rebuild_ra_device_combo(
         // R-151 ✓：内嵌表单同禁 ✓（与 connect_btn 同步 ✓ 状态单一来源 ✓）✓
         *app.selected_host.borrow_mut() = None;
         app.set_connect_form_enabled(false);
+        // R-165 ✓：清选中必须同步更新本页反馈行 ✗ 否则 hint 还显示「已选主机 X」✗
+        app.set_dev_notice("原选中的主机已下线——请在列表中重新选择一台。");
     }
     app.ra_device_combo.set_active_id(keep.as_deref());
     app.dev_syncing.set(false);
@@ -477,6 +479,8 @@ pub(crate) fn refresh_devices(app: &App) {
             *app.selected_host.borrow_mut() = None;
             // R-159 ✓：三件同禁走唯一入口（R-151 此处漏 connect_btn ✗）
             app.set_connect_form_enabled(false);
+            // R-165 ✓：同步更新反馈行 ✗
+            app.set_dev_notice("主机列表已清空——对方开启共享后将自动出现；请重新选择。");
         }
         return;
     }
@@ -515,6 +519,8 @@ pub(crate) fn refresh_devices(app: &App) {
                 *app.selected_host.borrow_mut() = None;
                 // R-159 ✓：三件同禁走唯一入口（R-151 此处漏 connect_btn ✗）
                 app.set_connect_form_enabled(false);
+                // R-165 ✓：同步更新反馈行 ✗
+                app.set_dev_notice("选中的主机已不在列表——可能已下线；请重新选择一台。");
             }
         }
         app.dev_syncing.set(false);

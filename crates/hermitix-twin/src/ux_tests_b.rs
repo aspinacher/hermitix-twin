@@ -118,3 +118,57 @@ fn feedback_restore_timers_must_have_generation_guard() {
         n = bad.len()
     );
 }
+/// **切页/清选中时的过期 UI 状态必须清掉**（2026-12-13 增设 ✓ R-165 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：设置页切入时会清遗留错误 ✓ 但 ra 页切入不清 client_error ✗；
+/// 清空 selected_host 的 8 处只有部分更新了可见反馈行 ✗ —— 设备页 hint 仍显示
+/// 「已选主机 X」✗ 与禁用的表单自相矛盾 ✗ 用户不知道选择已失效 ✗。
+/// 判据 ✓：① switch_nav_page 窗口内必须有 PAGE_RA 分支清 client_error ✓；
+/// ② 每个 selected_host = None 行后 30 行内必须同时有 set_connect_form_enabled(false)
+/// 且可见文案更新（set_dev_notice / set_dev_error / set_connect_notice ✓）✓。
+#[test]
+fn stale_ui_state_must_be_cleared_on_transitions() {
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    sources.push((
+        "ui.rs".to_string(),
+        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
+    ));
+    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".rs") && !name.contains("tests") {
+            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+        }
+    }
+    // ① 切回 ra 页必须清 client_error ✓
+    let session = std::fs::read_to_string(ui_dir.join("app_session.rs")).unwrap();
+    let fn_at = session.find("fn switch_nav_page").expect("缺 switch_nav_page ✓");
+    let window = &session[fn_at..(fn_at + 2000).min(session.len())];
+    assert!(
+        window.contains("PAGE_RA") && window.contains("client_error.set_text"),
+        "切回远程协助页未清 client_error 残留 ✗（与设置页清错误不同口径 ✗ R-165 ✓）"
+    );
+    // ② 每个清空选中行后 30 行内：禁表单 + 可见文案更新 ✓
+    let mut bad: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            if !l.contains("selected_host.borrow_mut() = None") {
+                continue;
+            }
+            let window = lines[i..(i + 30).min(lines.len())].join("\n");
+            let form_off = window.contains("set_connect_form_enabled(false)");
+            let notice = window.contains("set_dev_notice")
+                || window.contains("set_dev_error")
+                || window.contains("set_connect_notice");
+            if !form_off || !notice {
+                bad.push(format!("{name}:{} 清空选中但 form_off={form_off} notice={notice}", i + 1));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "清空选中未同步更新 UI {n} 处 {bad:?} —— 表单禁了但反馈行还显示旧选择 ✗（R-165 ✓）",
+        n = bad.len()
+    );
+}

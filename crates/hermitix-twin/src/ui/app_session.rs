@@ -438,6 +438,10 @@ impl App {
         if page == PAGE_DEV {
             refresh_devices(self);
         }
+        if page == PAGE_RA {
+            // R-165 ✓：切回远程协助页时清掉上次遗留的连接错误/提示 ✗（与设置页清错误同口径 ✓）
+            self.client_error.set_text("");
+        }
         if page == PAGE_SET {
             // 上次保存失败的遗留错误不跨访问驻留（页面态不会随关窗销毁）。
             if let Some(weak) = self.set_error_label.borrow().as_ref() {

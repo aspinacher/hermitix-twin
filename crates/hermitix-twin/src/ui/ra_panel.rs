@@ -333,6 +333,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 combo.set_tooltip_text(Some(&msg));
                 // R-154 ✓：tooltip 要 hover 才可见 ✗ —— 关键状态必须落**常驻可见行** ✓
                 app.set_connect_notice(&msg);
+                // R-165 ✓：同步清设备页反馈行 ✗（跨页残留「已选主机」✗）
+                app.set_dev_notice("已取消选择——请在「设备管理」页重新点选主机。");
                 app.ra_pin_entry.grab_focus();
                 return;
             }
@@ -368,6 +370,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                         *app.selected_host.borrow_mut() = None;
                         app.set_connect_form_enabled(false);
                         combo.set_tooltip_text(None);
+                        app.set_dev_notice("已取消选择——请在「设备管理」页重新点选主机。"); // R-165 ✓
                     }
                 }
                 app.ra_pin_entry.grab_focus();
@@ -394,6 +397,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let msg = "选中的主机已不在列表——可能已下线；请重新选择一台。";
                     combo.set_tooltip_text(Some(msg));
                     app.set_connect_notice(msg);
+                    app.set_dev_notice("已取消选择——请在「设备管理」页重新点选主机。"); // R-165 ✓
                 }
             }
             app.ra_pin_entry.grab_focus();
