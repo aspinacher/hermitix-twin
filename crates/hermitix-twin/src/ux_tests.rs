@@ -361,3 +361,25 @@ fn connect_selection_feedback_is_always_visible() {
         "选中目标消失无可见告知 ✓ —— 用户只看到连接键变灰 ✗（R-155 ✓ 补 R-154 漏网 ✓）✓"
     );
 }
+
+/// **成功确认必须停留够久**（2026-12-13 增设 ✓）
+///
+/// 治什么 ✓：设置保存「已保存」原只闪 **1 秒** ✗ 用户视线在别处就错过 ✗
+/// 「以为没保存」✗ 又重点一次 ✗（重复操作同族 ✗）✓ —— 而安装引导完成反馈是 **4 秒** ✓
+/// **同类成功确认时长差 4 倍** ✗ 口径不一致 ✗ ✓。
+/// 判据 ✓：保存反馈时长 ≥2s（与安装 4s 同量级 ✓ 不弱智长 ✓）✓。
+#[test]
+fn success_feedback_lasts_long_enough() {
+    let sv = include_str!("ui/settings_save.rs");
+    // 「已保存」还原点必须 ≥2s ✓（1s 太短 ✗ 会错过 ✗）✓
+    // 判据 needle 必须**照抄源码实际形态** ✓（R-157 自罚 ✗）：我首版写成
+    // "timeout_add_seconds_local(4)" ✓ 多一个右括号 ✗ 与源码 "(4, move" 不匹配 ✗
+    // → 守卫**恒红** ✗（误报型 ✗ 与漏报型相反 ✗ 但同样是判据 bug ✓）✓。
+    // 教训 ✓：写 needle 前先把**目标行原文**贴进注释 ✓ 逐个字符对 ✓（R-138 同族 ✗）✓。
+    let has_four_sec = sv.contains("timeout_add_seconds_local(4,");
+    let has_short_ms = sv.contains("from_millis(1000)") || sv.contains("from_millis(300)");
+    assert!(
+        has_four_sec && !has_short_ms,
+        "保存成功确认停留过短 ✓ —— 必须 ≥2s（现为 4s ✓ 与安装引导同口径 ✓）✓"
+    );
+}

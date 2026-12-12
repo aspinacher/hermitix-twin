@@ -1,4 +1,4 @@
-//! 设置页分节：保存（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+﻿//! 设置页分节：保存（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
 //!
 //! 分节只做两件事：搭建本节控件、登记本节的**采集闭包**（控件 → 配置值）。
 //! 保存由 `settings_save.rs` 统一执行各节闭包（先全部校验、再落盘）。
@@ -89,11 +89,14 @@ pub(crate) fn sec_save(
                 return;
             }
             err.set_text("");
-            // 页面态保存反馈：按钮文案闪一下「已保存」，1 秒后还原。
+            // 页面态保存反馈：按钮文案亮「已保存」并停留数秒再还原。
+            // R-157 ✓：1s → 4s（与安装引导完成反馈同口径 ✓ ra_panel.rs 的 4s ✓）
+            // —— 旧 1s 太短 ✗ 用户视线在别处就错过 ✗「以为没保存」✗
+            // （同类成功确认时长差 4 倍 ✗ 口径不一致 ✓ 本轮统一 ✓）✓。
             save_for_feedback.set_sensitive(false);
             save_for_feedback.set_label("已保存");
             let btn_back = save_for_feedback.clone();
-            glib::timeout_add_local(Duration::from_millis(1000), move || {
+            glib::timeout_add_seconds_local(4, move || {
                 btn_back.set_sensitive(true);
                 btn_back.set_label("保存并应用");
                 glib::ControlFlow::Break
