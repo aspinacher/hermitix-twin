@@ -279,8 +279,9 @@ pub(crate) fn build_sidebar(app: &AppRef) -> Box {
                 app.nav_syncing.set(true);
                 app.sync_nav_selection();
                 app.nav_syncing.set(false);
-                app.header_status
-                    .set_text("观看中 — 请先用观看页的「断开」结束会话再切换页面");
+                app.header_status.set_text(
+                    "观看中 — 会话进行时不能换页；请先回观看页点「断开」结束会话，再切换页面。",
+                );
                 return;
             }
             let page = match idx {
