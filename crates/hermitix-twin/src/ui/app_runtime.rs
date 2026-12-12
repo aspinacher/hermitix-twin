@@ -562,7 +562,12 @@ impl App {
                 let serial = self.feedback_serial.get().wrapping_add(1);
                 self.feedback_serial.set(serial);
                 let box_timeout = self.takeover_box.clone();
-                let app_ser = self.self_ref.borrow().as_ref().expect("App 自引用未初始化").clone();
+                let app_ser = self
+                    .self_ref
+                    .borrow()
+                    .as_ref()
+                    .expect("App 自引用未初始化")
+                    .clone();
                 glib::timeout_add_local(Duration::from_secs(5), move || {
                     if app_ser.feedback_serial.get() != serial {
                         return glib::ControlFlow::Break;

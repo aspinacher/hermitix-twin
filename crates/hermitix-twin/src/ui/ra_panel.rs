@@ -91,7 +91,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let t2 = t_for_future.clone();
                     let bd2 = body_for_future.clone();
                     let cta2 = cta_for_future.clone();
-                    glib::spawn_future_local(async move { // 捕获 serial / app_ser 供 4s 隐藏计时器核对世代 ✓
+                    glib::spawn_future_local(async move {
+                        // 捕获 serial / app_ser 供 4s 隐藏计时器核对世代 ✓
                         if let Ok((text, ok)) = rx.recv().await {
                             if ok {
                                 let again = crate::vdd_control::StartupCheck::probe();

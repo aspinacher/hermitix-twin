@@ -44,7 +44,9 @@ mod trust_cli;
 mod ui;
 mod updater;
 #[cfg(test)]
-mod ux_tests; // UX 文案守卫 // 元守卫 ✓ // 布局红线守护 ✓
+mod ux_tests;
+#[cfg(test)]
+mod ux_tests_b; // UX 文案守卫 // 元守卫 ✓ // 布局红线守护 ✓
 mod vdd_backend;
 mod vdd_channel;
 mod vdd_control;
