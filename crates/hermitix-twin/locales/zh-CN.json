@@ -262,5 +262,7 @@
   "word.unrevoke": "解除撤销",
   "word.revoke": "撤销",
   "word.confirm_unrevoke": "确认解除",
-  "word.confirm_revoke": "确认撤销"
+  "word.confirm_revoke": "确认撤销",
+  "tray.show": "显示主窗口",
+  "tray.quit": "退出"
 }

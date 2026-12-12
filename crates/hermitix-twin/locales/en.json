@@ -261,5 +261,7 @@
   "word.unrevoke": "Lift revocation",
   "word.revoke": "Revoke",
   "word.confirm_unrevoke": "Confirm lift",
-  "word.confirm_revoke": "Confirm revoke"
+  "word.confirm_revoke": "Confirm revoke",
+  "tray.show": "Show main window",
+  "tray.quit": "Quit"
 }

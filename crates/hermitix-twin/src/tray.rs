@@ -214,8 +214,8 @@ extern "system" fn wndproc(
                         return windows::Win32::Foundation::LRESULT(0);
                     };
                     // 字符串参数走 HSTRING（&str 不满足 Param<PCWSTR>）；分隔符传空 PCWSTR。
-                    let show_item = HSTRING::from("显示主窗口");
-                    let quit_item = HSTRING::from("退出");
+                    let show_item = HSTRING::from(crate::tr!("tray.show").as_str()); // R-170 ✓ 托盘菜单走词条 ✓
+                    let quit_item = HSTRING::from(crate::tr!("tray.quit").as_str()); // R-170 ✓
                     let _ = AppendMenuW(menu, MF_STRING, MENU_SHOW, &show_item);
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None::<&windows::core::PCWSTR>);
                     let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, &quit_item);

@@ -334,3 +334,31 @@ fn window_size_must_persist() {
         "缺 write_window_size helper ✓（R-169 ✓）"
     );
 }
+/// **托盘菜单文案必须走 i18n 词条**（2026-12-13 增设 ✓ R-170 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：tray.rs 不在 ui/ 目录 ✗ P2 全域守卫扫不到 ✗ 托盘右键菜单硬编码中文 ✗
+/// 切到英文后托盘仍是中文 ✗。判据 ✓：tray.rs 内 HSTRING::from("中文") 必须为 0 ✓（tr! 调用豁免 ✓）。
+#[test]
+fn tray_menu_copy_must_use_i18n() {
+    let tray = include_str!("tray.rs");
+    let mut bad = Vec::new();
+    for (i, l) in tray.lines().enumerate() {
+        let t = l.trim();
+        if t.starts_with("//") || t.contains("tr!") {
+            continue;
+        }
+        if let Some(at) = t.find("HSTRING::from(") {
+            let rest = &t[at + 13..];
+            if let Some(q) = rest.find('"') {
+                let body = &rest[q + 1..];
+                if let Some(close) = body.find('"') {
+                    let lit = &body[..close];
+                    if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+                        bad.push(format!("tray.rs:{}\"{}\" —— 走 tr! 词条 ✓", i + 1, lit));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "托盘菜单硬编码中文 {bad:?}（R-170 ✓）");
+}
