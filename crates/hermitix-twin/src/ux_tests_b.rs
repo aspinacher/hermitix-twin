@@ -260,12 +260,22 @@ fn all_ui_copy_must_use_i18n_entries() {
             }
             if let Some(at) = t.find(".append(Some(") {
                 let rest = &t[at..];
-                if let Some(q) = rest.find('"') {
-                    let body = &rest[q + 1..];
-                    if let Some(close) = body.find('"') {
-                        let lit = &body[..close];
-                        if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
-                            bad.push(format!("{name}:{} combo 选项 {lit}\" —— 走 tr! 词条 ✓", i + 1));
+                // 跳过第一个字符串（Some 的 id），取第二个字符串（label 参数）
+                if let Some(q1) = rest.find('"') {
+                    let after_id = &rest[q1 + 1..];
+                    if let Some(c1) = after_id.find('"') {
+                        let rest2 = &after_id[c1 + 1..];
+                        if let Some(q) = rest2.find('"') {
+                            let body = &rest2[q + 1..];
+                            if let Some(close) = body.find('"') {
+                                let lit = &body[..close];
+                                if lit.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+                                    bad.push(format!(
+                                        "{name}:{} combo 选项 {lit}\" —— 走 tr! 词条 ✓",
+                                        i + 1
+                                    ));
+                                }
+                            }
                         }
                     }
                 }

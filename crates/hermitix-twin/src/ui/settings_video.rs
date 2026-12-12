@@ -80,7 +80,10 @@ pub(crate) fn sec_video(
     // 复制（R6 P2 v0.11）= 恒推主屏 + 客户端画面铺满（镜像显示器语义）。
     let mode_combo = ComboBoxText::new();
     mode_combo.append(Some("primary_only"), &tr!("opt.video.mode.primary_only"));
-    mode_combo.append(Some("secondary_only"), &tr!("opt.video.mode.secondary_only"));
+    mode_combo.append(
+        Some("secondary_only"),
+        &tr!("opt.video.mode.secondary_only"),
+    );
     mode_combo.append(Some("mirror"), &tr!("opt.video.mode.mirror"));
     mode_combo.set_active_id(Some(match cfg.screen_mode {
         hermitix_core::ScreenMode::PrimaryOnly => "primary_only",
@@ -131,7 +134,14 @@ pub(crate) fn sec_video(
         //   仍会按 gpu_adapter_plan 自动裁决并在状态栏播报，这里只是预设。
         let mut selected: Option<u32> = None;
         for (position, adapter) in adapters.iter().enumerate() {
-            let mut label = trf!("opt.video.gpu.label", &[("idx", &adapter.index.to_string()), ("name", &adapter.name), ("mb", &(adapter.vram_bytes / 1024 / 1024).to_string())]);
+            let mut label = trf!(
+                "opt.video.gpu.label",
+                &[
+                    ("idx", &adapter.index.to_string()),
+                    ("name", &adapter.name),
+                    ("mb", &(adapter.vram_bytes / 1024 / 1024).to_string())
+                ]
+            );
             if adapter.primary && adapter.has_desktop_output {
                 label.push_str(&tr!("opt.video.gpu.primary"));
             }

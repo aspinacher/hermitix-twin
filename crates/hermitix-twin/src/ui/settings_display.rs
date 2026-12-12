@@ -256,8 +256,14 @@ pub(crate) fn sec_display(
     // 缺它时用户只能手动最大化/Alt+Enter——「设计有、实现零命中」的缺口。
     let client_window_combo = ComboBoxText::new();
     client_window_combo.append(Some("window"), &tr!("opt.disp.client_window.window"));
-    client_window_combo.append(Some("borderless"), &tr!("opt.disp.client_window.borderless"));
-    client_window_combo.append(Some("fullscreen"), &tr!("opt.disp.client_window.fullscreen"));
+    client_window_combo.append(
+        Some("borderless"),
+        &tr!("opt.disp.client_window.borderless"),
+    );
+    client_window_combo.append(
+        Some("fullscreen"),
+        &tr!("opt.disp.client_window.fullscreen"),
+    );
     client_window_combo.set_active_id(Some(match cfg.client_display.window_mode {
         hermitix_core::WindowMode::Fullscreen => "fullscreen",
         hermitix_core::WindowMode::Borderless => "borderless",
