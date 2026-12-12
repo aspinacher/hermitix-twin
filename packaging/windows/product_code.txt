@@ -3,8 +3,9 @@
 # 头一行 = **当前版本**的 ProductCode ✓（由 build_msi.sh 构建后 wix msi decompile 读出 ✓）✓；
 # 下面是历史 ✓（回退定位用 ✓）✓。
 #
-PRODUCT_CODE {F63A3F05-81F4-458F-BBE5-AF93360E1682}
-v0.16.12 (0.16.12.0) —— {F63A3F05-81F4-458F-BBE5-AF93360E1682}
+PRODUCT_CODE {3B1A9E96-F99C-4B66-82BF-8FF8437B0E88}
+v0.16.13 (0.16.13.0) —— {3B1A9E96-F99C-4B66-82BF-8FF8437B0E88}
+v0.16.12 (0.16.12.0) —— {F63A3F05-81F4-458F-BBE5-AF93360E1682}（已被 v0.16.13 取代）
 v0.16.11 (0.16.11.0) —— {6541375D-440C-4A92-A5FF-01A201530DCE}
 v0.16.10 (0.16.10.0) per-user x64（最终发布构建 ✓ —— wix msi decompile 回读存证 ✓；v0.16.9 的发布态 7DDFD150 ✓ 已入历史 ✓）
 来源：dist/hermitix-twin-v0.16.10-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证 ✓）
