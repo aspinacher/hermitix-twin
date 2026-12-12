@@ -1,6 +1,7 @@
 //! 主界面（GTK4）：页面族/设置页/会话动作。
 //! 实现按规则 22（单代码文件 ≤800 行）拆到 `ui/` 子模块，公开路径不变。
 
+use crate::{tr, trf}; // R-186 ✓
 use self::host_clients::*;
 use self::input::*;
 use self::keys::*;
@@ -338,7 +339,7 @@ impl App {
                 .as_ref()
                 .map(|rt| {
                     if target.is_empty() {
-                        Err("未连接主机".to_string())
+                        Err(tr!("err.not_connected"))
                     } else {
                         rt.send_input_tracked(hermitix_core::probe_event_for(b), &target)
                             .map(|seq| seq as u32)
@@ -377,7 +378,7 @@ impl App {
         ));
         logsink::push_ui(
             LogLevel::Info,
-            &format!("按键映射自检：发送 {sent}/{} 条探针", cfg.keybindings.len()),
+            &trf!("st.probe_sent", &[("s", &sent.to_string()), ("t", &cfg.keybindings.len().to_string())]),
         );
     }
 
@@ -436,7 +437,7 @@ impl App {
                 .unwrap_or_default();
             logsink::push_ui(
                 LogLevel::Warn,
-                &format!("主机拒绝输入事件（seq {seq}）：{reason}{suffix}"),
+                &trf!("st.input_nack", &[("seq", &seq.to_string()), ("r", &reason), ("x", &suffix)]),
             );
             return;
         };
@@ -457,7 +458,7 @@ impl App {
         self.set_probe_status(&summary);
         logsink::push_ui(
             LogLevel::Warn,
-            &format!("按键映射第 {} 行：{summary}", row0 + 1),
+            &trf!("st.keymap_row", &[("n", &(row0 + 1).to_string()), ("s", summary.as_str())]),
         );
         if remaining == 0 {
             *self.probe_run.borrow_mut() = None;

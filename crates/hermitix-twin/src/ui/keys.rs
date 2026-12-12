@@ -640,7 +640,7 @@ pub fn probe_result_text(total: usize, failed_rows: &[usize], reason: Option<&st
     if failed_rows.is_empty() {
         return trf!("probe.all_ok", &[("n", &total.to_string())]);
     }
-    let rows: Vec<String> = failed_rows.iter().map(|r| format!("第 {r} 行")).collect();
+    let rows: Vec<String> = failed_rows.iter().map(|r| trf!("keymap.row_n", &[("r", &r.to_string())])).collect();
     match reason {
         Some(r) => trf!(
             "probe.some_failed",

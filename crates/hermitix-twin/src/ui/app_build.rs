@@ -580,7 +580,7 @@ pub fn build(app: &Application, config: Config) {
     updater::log_event("info", "app start");
     logsink::push_ui(
         LogLevel::Info,
-        &format!("Hermitix Twin {} 已启动", env!("CARGO_PKG_VERSION")),
+        &trf!("st.app_started", &[("v", env!("CARGO_PKG_VERSION"))]),
     );
     let startup_summary = updater::reconcile_history(env!("CARGO_PKG_VERSION"));
     if let Some(summary) = &startup_summary {

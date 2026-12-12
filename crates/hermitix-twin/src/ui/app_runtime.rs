@@ -3,6 +3,7 @@
 //! `impl App` 的方法分组；连接流程一家已拆到 `app_connect.rs`（R-154 ✓）。
 //! 方法改 pub(crate) 后由母文件调用（公开路径不变 ✓）。
 
+use crate::{tr, trf}; // R-186 ✓
 use super::*;
 impl App {
     // ---- 系统托盘（关闭按钮最小化到通知区域）----
@@ -261,7 +262,7 @@ impl App {
                 self.session_active.set(true);
                 logsink::push_ui(
                     LogLevel::Warn,
-                    &format!("客户端 · 自动重连第 {attempt} 次 → {target}"),
+                    &trf!("st.reconnect", &[("n", &attempt.to_string()), ("t", target.as_str())]),
                 );
                 // 断线自动重连：留在观看页，明确告知后台正在重连（不闪回连接页）。
                 self.header_status
@@ -288,7 +289,7 @@ impl App {
                 // 不可用/未知 → 弹 M4-B 引导卡片；可用 → 确保不弹。
                 logsink::push_ui(
                     LogLevel::Info,
-                    &format!("主机会话状态回报：{}", state.reason()),
+                    &trf!("st.host_report", &[("r", state.reason())]),
                 );
                 self.show_guide_card(state);
             }
@@ -381,7 +382,7 @@ impl App {
                         HostCommandOutcome::Accepted => LogLevel::Info,
                         HostCommandOutcome::Unsupported => LogLevel::Warn,
                     },
-                    &format!("主机指令：{} — {}", report.outcome.label(), report.detail),
+                    &trf!("st.host_cmd", &[("o", &report.outcome.label()), ("d", &report.detail)]),
                 );
                 if self.page.get() == PAGE_WATCH {
                     self.watch_stats.set_text(&trf!(
@@ -436,7 +437,7 @@ impl App {
                     } else {
                         logsink::push_ui(
                             LogLevel::Warn,
-                            &format!("游戏模式启用失败：{}", status.detail),
+                            &trf!("st.game_fail", &[("d", &status.detail)]),
                         );
                     }
                 }
@@ -459,7 +460,7 @@ impl App {
                                     tracing::info!("R1：已请求主机采集显示器 {index}");
                                     logsink::push_ui(
                                         LogLevel::Info,
-                                        &format!("已通知主机切换到显示器 {index}"),
+                                        &trf!("st.switch_disp_ok", &[("i", &index.to_string())]),
                                     );
                                 }
                                 Err(e) => {
@@ -468,7 +469,7 @@ impl App {
                                     tracing::warn!("R1：切采集屏请求发送失败：{e}");
                                     logsink::push_ui(
                                         LogLevel::Warn,
-                                        &format!("切换采集显示器失败：{e}"),
+                                        &trf!("st.switch_disp_fail", &[("e", &e.to_string())]),
                                     );
                                 }
                             }
@@ -484,7 +485,7 @@ impl App {
                     )
                 } else {
                     let audio = if s.audio_ms > 0 || s.underruns > 0 {
-                        format!(" · 音频 {}ms({})", s.audio_ms, s.underruns)
+                        trf!("st.audio_jitter", &[("ms", &s.audio_ms.to_string()), ("u", &s.underruns.to_string())])
                     } else {
                         String::new()
                     };

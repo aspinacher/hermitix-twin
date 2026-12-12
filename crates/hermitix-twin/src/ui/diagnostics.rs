@@ -234,7 +234,7 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
         return;
     }
     let win = Window::builder()
-        .title("诊断")
+        .title(&tr!("win.diag"))
         .modal(true)
         .default_width(560)
         .build();
@@ -402,7 +402,7 @@ pub(crate) fn show_about(app: &AppRef) {
         return;
     }
     let win = Window::builder()
-        .title("关于")
+        .title(&tr!("win.about"))
         .modal(true)
         .default_width(360)
         .build();
