@@ -105,7 +105,8 @@
 ## 本轮制品记录（v0.16.16，2026-12-13 · 显卡切换说明 i18n）
 
 - 版本要点：R-198 ✓ gpu.* 词条双表 ✓ 门禁 427/0/0（含 e2e）✓
-- 制品（待构建）：`dist/hermitix-twin-v0.16.16-win64-portable.zip`（sha 实测回填 ✓）
+- 制品（本地已构建 ✓）：`dist/hermitix-twin-v0.16.16-win64-portable.zip`（27,362,086 B，sha256 `417f0a719b67d36fa76f1ad40ca9228d620298face2c56a2e34c424c518c3734` ✓）
+- 发布记录（Release id）：**1444384 ✓ 已发布**（tag 已推送 ✓ 附件已上传 ✓ 匿名复核 sha 一致 ✓）
 - ProductCode `{733BCDDA-AE1B-479B-9CAE-F79825F8D2A6}` ✓
 ## 本轮制品记录（v0.16.15，2026-12-13 · 关于对话框 i18n 收口）
 
