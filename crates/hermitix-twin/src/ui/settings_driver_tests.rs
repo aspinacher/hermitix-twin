@@ -10,9 +10,9 @@ use super::settings_driver::result_mark;
 fn result_mark_separates_three_states() {
     assert_eq!(result_mark("包已注册；设备已创建", true), "完成");
     assert_eq!(result_mark("失败：未取得管理员权限", false), "失败");
-    // vd.partial // R-191 ✓ 词条键 needle ✓detail 带前缀 + ok=false ✓ → 必须显示中间态 ✓ 不是「失败」✗
+    // 「部分完成」前缀 + ok=false ✓ → 必须显示中间态 ✓ 不是「失败」✗（运行时 trf 展开为中文 ✓）
     assert_eq!(
-        result_mark("vd.partial // R-191 ✓ 词条键 needle ✓包已注册；但设备创建失败", false),
+        result_mark("部分完成：包已注册；但设备创建失败", false),
         "部分完成"
     );
 }
@@ -138,11 +138,11 @@ fn driver_pane_status_refreshes_after_op() {
         ui.contains("pub(crate) fn result_mark"),
         "应有 result_mark 纯函数 ✓（三态判定 ✓ 可单测 ✓）✓"
     );
-    // ⑤ 驱动侧必须产出「vd.partial // R-191 ✓ 词条键 needle ✓」前缀 ✓（否则三态永远是空话 ✗）✓。
+    // ⑤ 驱动侧必须产出「vd.partial」前缀 ✓（否则三态永远是空话 ✗）✓。
     let vdd = include_str!("../vdd_control.rs");
     assert!(
-        vdd.contains("vd.partial // R-191 ✓ 词条键 needle ✓"),
-        "run_driver_op 必须产出「vd.partial // R-191 ✓ 词条键 needle ✓」前缀 ✓ —— 否则 UI 三态判据永远不命中 ✗"
+        vdd.contains("vd.partial"),
+        "run_driver_op 必须产出「vd.partial」前缀 ✓ —— 否则 UI 三态判据永远不命中 ✗"
     );
 }
 
