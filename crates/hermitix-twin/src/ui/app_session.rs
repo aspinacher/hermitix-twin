@@ -396,7 +396,7 @@ impl App {
         self.stack.set_visible_child_name(PAGE_RA);
         self.sync_nav_selection();
         self.header_status.set_text("就绪 — 远程协助");
-        self.connect_btn.set_sensitive(true);
+        self.set_connect_form_enabled(true);
         self.connect_spinner.stop();
         self.client_error.set_text("");
         // v0.5.0 auto_apply：会话结束即消费排队项（下载时就绪但被推迟的更新）。

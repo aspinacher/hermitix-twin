@@ -263,8 +263,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     input_row.append(&app.ra_pin_entry);
     app.connect_btn.set_css_classes(&["suggested-action"]);
     // 未选中主机时不可点（点也只出提示）：避免用户对空选择反复误触。
-    app.connect_btn
-        .set_sensitive(app.selected_host.borrow().is_some());
+    app.set_connect_form_enabled(app.selected_host.borrow().is_some());
     input_row.append(&app.connect_btn);
     input_row.append(&app.connect_spinner);
     peer_box.append(&input_row);
@@ -308,7 +307,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             if let Some(name) = id.strip_prefix(COMBO_TRUSTED_PREFIX) {
                 // 互信但当前离线：无手动 IP 兜底——提示等对方开启共享后自动出现。
                 *app.selected_host.borrow_mut() = None;
-                app.connect_btn.set_sensitive(false);
+                app.set_connect_form_enabled(false);
                 let msg = format!(
                     "「{name}」当前离线——连接已停用；等对方开启共享后将自动出现在列表。"
                 );
@@ -337,7 +336,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             caps: "role=static".into(),
                             last_seen: 0,
                         });
-                        app.connect_btn.set_sensitive(true);
+                        app.set_connect_form_enabled(true);
                         let msg = format!(
                             "已选静态主机：{name}（{addr}:{port}）——跨网段直连；连接失败请确认隧道/路由可达"
                         );
@@ -348,7 +347,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     None => {
                         // 配置已删但下拉尚未刷新（下一轮 3s 节拍重建会移除）。
                         *app.selected_host.borrow_mut() = None;
-                        app.connect_btn.set_sensitive(false);
+                        app.set_connect_form_enabled(false);
                         combo.set_tooltip_text(None);
                     }
                 }
@@ -362,7 +361,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 Some(d) => {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
-                    app.connect_btn.set_sensitive(true);
+                    app.set_connect_form_enabled(true);
                     let msg = format!("已选主机：{name}（{addr}）——输入 6 位配对码后连接");
                     combo.set_tooltip_text(Some(&msg));
                     // R-154 ✓：可见确认 + **下一步提示** ✓（与空态守卫同口径 ✓）✓
@@ -370,7 +369,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
-                    app.connect_btn.set_sensitive(false);
+                    app.set_connect_form_enabled(false);
                     // R-154 补漏（R-155 ✓）：上一轮只修了三个 Some 分支 ✗ 漏了这里 ✗
                     // —— 设备消失同样必须**可见告知** ✓（机翻刷新间隙选中目标掉线 ✗）✓。
                     let msg = "选中的主机已不在列表——可能已下线；请重新选择一台。";

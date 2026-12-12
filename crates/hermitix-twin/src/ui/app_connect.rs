@@ -41,6 +41,17 @@ impl App {
         self.client_error.set_text(text);
     }
 
+    /// 连接表单（ra 页「连接」按钮 + 设备页内嵌 配对码输入/连接按钮）的**唯一启停入口**
+    /// （R-159 ✓）：三件必须同步 ✗ 裸 set_sensitive 散落调用会漏件 ✗
+    /// （R-151 修过一次 ✓ 本次审计仍发现多处不同步 ✗ —— 主机下线后按钮还能点 ✓
+    /// 点了才提示「请先选择一台主机」✗ 正是 R-155 同族 ✗）✓。
+    /// 守卫 connect_form_enable_must_have_single_entry 锁「裸调用只许在本函数体内」✓。
+    pub(crate) fn set_connect_form_enabled(&self, on: bool) {
+        self.connect_btn.set_sensitive(on);
+        self.dev_connect_btn.set_sensitive(on);
+        self.dev_pin_entry.set_sensitive(on);
+    }
+
     pub(crate) fn start_client_with_pin(&self, pin: &str) -> Result<(), String> {
         let pin = pin.trim().to_string();
         let (host_addr, host_port, host_name) = match self.selected_host.borrow().as_ref() {
@@ -84,8 +95,7 @@ impl App {
         self.connect_origin_page.set(self.page.get());
         self.client_error.set_text("");
         self.header_status.set_text("客户端 · 连接中…");
-        self.connect_btn.set_sensitive(false);
-        self.dev_connect_btn.set_sensitive(false);
+        self.set_connect_form_enabled(false);
         self.connect_spinner.start();
         let mut runtime = Runtime::new();
         runtime.set_volume(self.volume_scale.value() as f32);
@@ -158,8 +168,7 @@ impl App {
     }
 
     pub(crate) fn on_failed(&self, kind: FailKind, msg: &str) {
-        self.connect_btn.set_sensitive(true);
-        self.dev_connect_btn.set_sensitive(true);
+        self.set_connect_form_enabled(true);
         self.connect_spinner.stop();
         // v0.14.0（R1）：连接失败时丢弃暂存的切屏意图——它属于这次连接，
         // 不该被下一次连接（可能是连别的机器）误发。

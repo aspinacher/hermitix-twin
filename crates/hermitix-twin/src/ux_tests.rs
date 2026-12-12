@@ -194,7 +194,7 @@ fn devices_connect_flow_is_self_contained() {
     assert!(
         dp.contains("app.dev_pin_entry.set_max_length(6)")
             && dp.contains("start_client_with_pin")
-            && (dp.matches("app.dev_pin_entry.set_sensitive(false)").count() >= 3),
+            && (dp.matches("app.set_connect_form_enabled(false)").count() >= 3), // R-159 ✓ 裸调用已收口到 helper ✓
         "设备页缺内嵌配对码表单或就地连接入口 ✓"
     );
     // ③ 交互核心统一 ✓（不复制逻辑 ✓ —— R-154 拆到 app_connect.rs ✓ 路径跟走 ✓）✓
@@ -317,8 +317,7 @@ fn connect_failure_stays_on_origin_page() {
     let on_failed = &rt[rt.find("fn on_failed").unwrap_or(0)..];
     let on_failed = &on_failed[..on_failed.find("\n    }").unwrap_or(on_failed.len())];
     assert!(
-        on_failed.contains("self.connect_btn.set_sensitive(true)")
-            && on_failed.contains("self.dev_connect_btn.set_sensitive(true)"),
+        on_failed.contains("self.set_connect_form_enabled(true)"), // R-159 ✓ 三件同恢走唯一入口 ✓
         "失败后未恢复两页连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
     );
 }
@@ -416,4 +415,61 @@ fn no_orphan_section_outside_groups() {
         let n = ui.matches(sec).count();
         assert!(n == 1, "{sec} 调用 {n} 次 ✗ —— 必须恰好一次 ✓");
     }
+}
+/// **连接表单启停必须走唯一入口 set_connect_form_enabled**（2026-12-13 增设 ✓ R-159 ✓ 名含 must ✓ 进机检口径 ✓）
+///
+/// 治什么 ✓：R-151 修过「清空 selected_host 时内嵌表单跟着禁用」✓ 但审计仍发现
+/// 裸 set_sensitive 散落 ✗ —— 三件（connect_btn / dev_pin_entry / dev_connect_btn）
+/// 启停不同步 ✗：主机下线后 ra 页「连接」还能点 ✗、设备页输码框还能敲 ✗
+/// 点了才提示「请先选择一台主机」✗ —— R-155「分支漏网」同族第三次 ✗ ✓。
+///
+/// 判据 ✓：① app_connect.rs 之外的 ui 源文件（排除 tests）不得出现裸调用 ✓
+/// （换行拼接后匹配 ✓ 防 app.connect_btn 换行 .set_sensitive 漏网 ✗）✓；
+/// ② helper 存在且三件齐全 ✓；③ 每个 selected_host 清空行之后 30 行内
+/// 必须有 set_connect_form_enabled(false) ✓（逐点覆盖 ✓ 删一处即红 ✓）✓。
+#[test]
+fn connect_form_enable_must_have_single_entry() {
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    sources.push(("ui.rs".to_string(), std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap()));
+    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".rs") && !name.contains("tests") {
+            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+        }
+    }
+    let needles = ["connect_btn.set_sensitive(", "dev_connect_btn.set_sensitive(", "dev_pin_entry.set_sensitive("];
+    let mut bad: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        if name == "ui/app_connect.rs" {
+            continue; // helper 函数体内允许 ✓
+        }
+        let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        for n in needles {
+            if flat.contains(n) {
+                bad.push(format!("{name} 裸调用 {n} —— 必须走 set_connect_form_enabled ✓"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "连接表单裸 set_sensitive 散落 {n} 处 {bad:?} —— 三件会不同步 ✗（R-159 ✓）", n = bad.len());
+    let ac = std::fs::read_to_string(ui_dir.join("app_connect.rs")).unwrap();
+    let helper_at = ac.find("fn set_connect_form_enabled").expect("缺唯一入口 helper set_connect_form_enabled ✓");
+    let body_end = ac[helper_at..].find("\n    }").map(|e| helper_at + e).unwrap_or(ac.len());
+    let helper_body = &ac[helper_at..body_end];
+    for n in ["self.connect_btn.set_sensitive(on)", "self.dev_connect_btn.set_sensitive(on)", "self.dev_pin_entry.set_sensitive(on)"] {
+        assert!(helper_body.contains(n), "helper 缺 {n} —— 三件不齐 ✗");
+    }
+    let mut missed: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            if l.contains("selected_host.borrow_mut() = None") {
+                let window = lines[i..(i + 30).min(lines.len())].join("\n");
+                if !window.contains("set_connect_form_enabled(false)") {
+                    missed.push(format!("{name}:{} 清空选中后 30 行内无 helper(false)", i + 1));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "清空选中未同步禁表单 {n} 处 {missed:?} —— 主机下线后按钮还能点 ✗（R-159 ✓）", n = missed.len());
 }
