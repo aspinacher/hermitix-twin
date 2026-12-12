@@ -128,7 +128,9 @@ fn feedback_restore_timers_must_have_generation_guard() {
 /// 且可见文案更新（set_dev_notice / set_dev_error / set_connect_notice ✓）✓。
 #[test]
 fn stale_ui_state_must_be_cleared_on_transitions() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     let mut sources: Vec<(String, String)> = Vec::new();
     sources.push((
         "ui.rs".to_string(),
@@ -137,12 +139,17 @@ fn stale_ui_state_must_be_cleared_on_transitions() {
     for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+            sources.push((
+                format!("ui/{name}"),
+                std::fs::read_to_string(e.path()).unwrap(),
+            ));
         }
     }
     // ① 切回 ra 页必须清 client_error ✓
     let session = std::fs::read_to_string(ui_dir.join("app_session.rs")).unwrap();
-    let fn_at = session.find("fn switch_nav_page").expect("缺 switch_nav_page ✓");
+    let fn_at = session
+        .find("fn switch_nav_page")
+        .expect("缺 switch_nav_page ✓");
     let window = &session[fn_at..(fn_at + 2000).min(session.len())];
     assert!(
         window.contains("PAGE_RA") && window.contains("client_error.set_text"),
@@ -162,7 +169,10 @@ fn stale_ui_state_must_be_cleared_on_transitions() {
                 || window.contains("set_dev_error")
                 || window.contains("set_connect_notice");
             if !form_off || !notice {
-                bad.push(format!("{name}:{} 清空选中但 form_off={form_off} notice={notice}", i + 1));
+                bad.push(format!(
+                    "{name}:{} 清空选中但 form_off={form_off} notice={notice}",
+                    i + 1
+                ));
             }
         }
     }
