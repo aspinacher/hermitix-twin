@@ -690,3 +690,52 @@ fn copy_feedback_must_last_four_secs() {
         "ra 页缺「已复制」反馈 ✓"
     );
 }
+/// **构建期静态文案必须走 tr! 词条**（2026-12-13 增设 ✓ R-163 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：R2 P1 承诺「静态 chrome（导航/页头/分区标题/按钮）语言切换即时变」✓
+/// 但 40+ 处 with_label / Label::new(Some(...)) / set_placeholder_text(Some(...)) 硬编码中文 ✗
+/// 切到 English 后这些仍是中文 ✗（R-163 全量收口 ✓ 本守卫防退化 ✓）✓。
+/// 判据 ✓：扫描 ui 源（排除 tests）✗ with_label(" / Label::new(Some(" / set_placeholder_text(Some("
+/// 的字符串字面量含中文即红 ✗ —— 品牌名 Hermitix Twin 豁免（i18n.rs 术语豁免 ✓）✓；
+/// 注释行跳过 ✓ 含 tr! 的行不算 ✓ 动态 set_text 状态行属 P2 分期不扫 ✓。
+#[test]
+fn static_ui_copy_must_use_tr_entries() {
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    sources.push((
+        "ui.rs".to_string(),
+        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
+    ));
+    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".rs") && !name.contains("tests") {
+            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+        }
+    }
+    let mut bad: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        for (i, line) in src.lines().enumerate() {
+            let t = line.trim();
+            if t.starts_with("//") || t.contains("tr!") {
+                continue;
+            }
+            for kw in ["with_label(\"", "Label::new(Some(\"", "set_placeholder_text(Some(\""] {
+                if let Some(at) = t.find(kw) {
+                    let rest = &t[at + kw.len()..];
+                    if let Some(close) = rest.find('"') {
+                        let s = &rest[..close];
+                        let has_zh = s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+                        if has_zh && !s.contains("Hermitix Twin") {
+                            bad.push(format!("{name}:{} {}{}\" —— 静态文案须走 tr! 词条 ✓", i + 1, kw, s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "构建期静态中文文案未走 tr! {n} 处 {bad:?}（R-163 ✓ 品牌名豁免 ✓）",
+        n = bad.len()
+    );
+}

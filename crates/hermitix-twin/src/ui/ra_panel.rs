@@ -40,7 +40,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             btn_col.set_valign(Align::Center);
             let b_cta = Button::with_label(check.cta_label());
             b_cta.set_css_classes(&["suggested-action"]);
-            let b_later = Button::with_label("稍后");
+            let b_later = Button::new();
+            { let b = b_later.clone(); app.tr_text(move || b.set_label(&tr!("btn.later"))); }
             b_later.set_css_classes(&["flat"]);
             btn_col.append(&b_cta);
             btn_col.append(&b_later);
@@ -240,7 +241,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     // + 互信设备（含未在线，仅作状态提示）。选中在线主机即就绪连接；
     // 无手动输入兜底：主机只能来自自动发现，确认流程零配置。
     let pick_row = Box::new(Orientation::Horizontal, 8);
-    let pick_cap = Label::new(Some("选择设备"));
+    let pick_cap = Label::new(None);
+    { let l = pick_cap.clone(); app.tr_text(move || l.set_text(&tr!("lbl.pick_device"))); }
     pick_cap.set_css_classes(&["muted"]);
     pick_cap.set_xalign(0.0);
     pick_row.append(&pick_cap);
@@ -430,11 +432,11 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 return;
             }
             copy_to_clipboard(&text);
-            b.set_label("已复制");
+            b.set_label(&tr!("btn.copied"));
             let btn_reset = b.clone();
             // R-162 ✓：成功确认统一 4s（与「已保存」/安装引导同口径 ✓ 2s 偏短 ✗）
             glib::timeout_add_local(Duration::from_secs(4), move || {
-                btn_reset.set_label("复制配对码");
+                btn_reset.set_label(&tr!("btn.copy_pin"));
                 glib::ControlFlow::Break
             });
         });
@@ -449,11 +451,11 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 return;
             }
             copy_to_clipboard(&text);
-            b.set_label("已复制");
+            b.set_label(&tr!("btn.copied"));
             let btn_reset = b.clone();
             // R-162 ✓：成功确认统一 4s ✓
             glib::timeout_add_local(Duration::from_secs(4), move || {
-                btn_reset.set_label("复制地址");
+                btn_reset.set_label(&tr!("btn.copy_addr"));
                 glib::ControlFlow::Break
             });
         });

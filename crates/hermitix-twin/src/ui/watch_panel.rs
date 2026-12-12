@@ -42,11 +42,13 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     hint.set_margin_top(16);
     hint.set_margin_end(16);
     hint.set_visible(false); // 仅沉浸态出现
-    let hint_label = Label::new(Some("沉浸模式 · ESC 退出"));
+    let hint_label = Label::new(None);
+    { let l = hint_label.clone(); app.tr_text(move || l.set_text(&tr!("lbl.immersive_hint"))); }
     hint_label.set_css_classes(&["muted"]);
     hint_label.set_margin_end(8);
     hint_label.set_valign(Align::Center);
-    let exit_btn = Button::with_label("退出");
+    let exit_btn = Button::new();
+    { let b = exit_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.exit_watch"))); }
     exit_btn.set_css_classes(&["immersive-exit"]);
     exit_btn.set_tooltip_text(Some("退出全屏/无边框（F11 亦可）"));
     hint.append(&hint_label);
@@ -173,12 +175,14 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     // v0.4.4：底条表面化（与分区卡同一令牌语言），与画面区形成稳定分隔。
     let bar = app.watch_controls.clone();
     bar.set_css_classes(&["watch-bar"]);
-    let sec = Label::new(Some("🔒 已加密"));
+    let sec = Label::new(None);
+    { let l = sec.clone(); app.tr_text(move || l.set_text(&tr!("lbl.encrypted"))); }
     sec.set_css_classes(&["muted"]);
     bar.append(&sec);
     // M4-E：对方显示模式切换入口（复制/仅第二屏幕/扩展/仅电脑屏幕）。
     // 主机执行后回执驱动下拉与状态行；单屏等不可用场景主机拒绝并说明原因。
-    let disp_label = Label::new(Some("对方显示"));
+    let disp_label = Label::new(None);
+    { let l = disp_label.clone(); app.tr_text(move || l.set_text(&tr!("lbl.remote_display"))); }
     disp_label.set_css_classes(&["muted"]);
     bar.append(&disp_label);
     for m in DisplayMode::ALL {
@@ -197,7 +201,9 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     app.mirror_hint.set_css_classes(&["muted"]);
     app.mirror_hint.set_wrap(false);
     bar.append(&app.mirror_hint);
-    bar.append(&Label::new(Some("音量")));
+    let vol_label = Label::new(None);
+    { let l = vol_label.clone(); app.tr_text(move || l.set_text(&tr!("lbl.volume"))); }
+    bar.append(&vol_label);
     bar.append(&app.volume_scale);
     app.watch_audio_info.set_css_classes(&["muted"]);
     bar.append(&app.watch_audio_info);

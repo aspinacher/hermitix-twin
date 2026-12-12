@@ -210,10 +210,12 @@ pub(crate) fn sec_video(
     resolution_combo.set_active_id(known_resolution.or(Some("custom")));
     let custom_resolution = Box::new(Orientation::Horizontal, 8);
     let width_entry = Entry::new();
-    width_entry.set_placeholder_text(Some("宽，如 1600"));
+    width_entry.set_placeholder_text(None);
+    { let w = width_entry.clone(); app.tr_text(move || w.set_placeholder_text(Some(&tr!("ph.res_w")))); }
     width_entry.set_text(&cfg.stream_width.to_string());
     let height_entry = Entry::new();
-    height_entry.set_placeholder_text(Some("高，如 900"));
+    height_entry.set_placeholder_text(None);
+    { let w = height_entry.clone(); app.tr_text(move || w.set_placeholder_text(Some(&tr!("ph.res_h")))); }
     height_entry.set_text(&cfg.stream_height.to_string());
     custom_resolution.append(&width_entry);
     custom_resolution.append(&gtk4::Label::new(Some("×")));
@@ -369,7 +371,8 @@ pub(crate) fn sec_video(
     block_scroll_warp(&keyframe_combo, &scroll);
 
     // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
-    let audio_check = CheckButton::with_label("播放主机声音");
+    let audio_check = CheckButton::new();
+    { let c = audio_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.play_audio")))); }
     audio_check.set_active(cfg.audio_enabled);
     video_box.append(&audio_check);
 

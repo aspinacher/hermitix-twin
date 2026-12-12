@@ -27,12 +27,15 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     let static_add_row = Box::new(Orientation::Horizontal, 8);
     let static_addr_entry = Entry::new();
     static_addr_entry
-        .set_placeholder_text(Some("地址（如 10.8.0.2 或 host.tailnet.ts.net:48010）"));
+        .set_placeholder_text(None);
+    { let w = static_addr_entry.clone(); app.tr_text(move || w.set_placeholder_text(Some(&tr!("ph.static_addr")))); }
     static_addr_entry.set_hexpand(true);
     let static_name_entry = Entry::new();
-    static_name_entry.set_placeholder_text(Some("名称（可选）"));
+    static_name_entry.set_placeholder_text(None);
+    { let w = static_name_entry.clone(); app.tr_text(move || w.set_placeholder_text(Some(&tr!("ph.static_name")))); }
     static_name_entry.set_width_request(150);
-    let static_add_btn = Button::with_label("添加");
+    let static_add_btn = Button::new();
+    { let b = static_add_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.add"))); }
     static_add_row.append(&static_addr_entry);
     static_add_row.append(&static_name_entry);
     static_add_row.append(&static_add_btn);
@@ -72,7 +75,8 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
                 name.set_hexpand(true);
                 name.set_xalign(0.0);
                 row.append(&name);
-                let del = Button::with_label("删除");
+                let del = Button::new();
+                { let b = del.clone(); app.tr_text(move || b.set_label(&tr!("btn.del"))); }
                 del.set_css_classes(&["flat"]);
                 let app_del = app.clone();
                 let list_del = list.clone();
@@ -153,7 +157,8 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     let misc_row = Box::new(Orientation::Horizontal, 8);
     {
         let app_diag = app.clone();
-        let diag_btn = Button::with_label("运行诊断…");
+        let diag_btn = Button::new();
+        { let b = diag_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.diag"))); }
         diag_btn.set_tooltip_text(Some(
             "自检版本 / 本机 IP / 端口 / 防火墙 / mDNS（网络发现）",
         ));
@@ -162,14 +167,16 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     }
     {
         let app_about = app.clone();
-        let about_btn = Button::with_label("关于 Hermitix Twin");
+        let about_btn = Button::new();
+        { let b = about_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.about"))); }
         about_btn.connect_clicked(move |_| show_about(&app_about));
         misc_row.append(&about_btn);
     }
     {
         // 退出：与「点关闭最小化」互斥的显式出口（开着最小化策略也能真正退出）。
         let app_exit = app.clone();
-        let exit_btn = Button::with_label("退出 Hermitix Twin");
+        let exit_btn = Button::new();
+        { let b = exit_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.exit"))); }
         exit_btn.set_css_classes(&["destructive-action"]);
         exit_btn.set_tooltip_text(Some("立即退出应用（与「点关闭最小化」不同，这是真正退出）"));
         exit_btn.connect_clicked(move |_| app_exit.exit_app());
@@ -180,21 +187,25 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     {
         // 沉浸模式手动切换：与「连接后自动进入的窗口形态」互补（后者只在新连接时生效）。
         let app_fs = app.clone();
-        let fs_btn = Button::with_label("全屏");
+        let fs_btn = Button::new();
+        { let b = fs_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.fullscreen"))); }
         fs_btn.set_tooltip_text(Some("立即进入全屏（等同于 F11 往返）"));
         fs_btn.connect_clicked(move |_| app_fs.set_immersive(ImmersiveMode::Fullscreen));
         immersive_row.append(&fs_btn);
         let app_bl = app.clone();
-        let bl_btn = Button::with_label("无边框");
+        let bl_btn = Button::new();
+        { let b = bl_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.borderless"))); }
         bl_btn.set_tooltip_text(Some("无边框窗口铺满工作区"));
         bl_btn.connect_clicked(move |_| app_bl.set_immersive(ImmersiveMode::Borderless));
         immersive_row.append(&bl_btn);
         let app_wd = app.clone();
-        let wd_btn = Button::with_label("常规窗口");
+        let wd_btn = Button::new();
+        { let b = wd_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.windowed"))); }
         wd_btn.set_tooltip_text(Some("退出沉浸态，恢复标题栏与页边距"));
         wd_btn.connect_clicked(move |_| app_wd.set_immersive(ImmersiveMode::Windowed));
         immersive_row.append(&wd_btn);
-        let immersive_label = Label::new(Some("沉浸模式："));
+        let immersive_label = Label::new(None);
+        { let l = immersive_label.clone(); app.tr_text(move || l.set_text(&tr!("lbl.immersive"))); }
         immersive_label.set_css_classes(&["muted"]);
         immersive_label.set_valign(Align::Center);
         immersive_row.prepend(&immersive_label);

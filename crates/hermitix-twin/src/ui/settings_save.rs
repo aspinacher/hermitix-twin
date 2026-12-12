@@ -94,11 +94,11 @@ pub(crate) fn sec_save(
             // —— 旧 1s 太短 ✗ 用户视线在别处就错过 ✗「以为没保存」✗
             // （同类成功确认时长差 4 倍 ✗ 口径不一致 ✓ 本轮统一 ✓）✓。
             save_for_feedback.set_sensitive(false);
-            save_for_feedback.set_label("已保存");
+            save_for_feedback.set_label(&tr!("btn.saved"));
             let btn_back = save_for_feedback.clone();
             glib::timeout_add_seconds_local(4, move || {
                 btn_back.set_sensitive(true);
-                btn_back.set_label("保存并应用");
+                btn_back.set_label(&tr!("btn.save_apply"));
                 glib::ControlFlow::Break
             });
         });

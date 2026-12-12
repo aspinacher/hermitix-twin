@@ -20,7 +20,8 @@ pub(crate) fn sec_update(
     let (update_card, _update_head, update_box) = section_card(app, "sec.update");
     let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
     setting_row(&update_box, "当前版本", &current_label);
-    let latest_label = Label::new(Some("未检查"));
+    let latest_label = Label::new(None);
+    { let l = latest_label.clone(); app.tr_text(move || l.set_text(&tr!("lbl.not_checked"))); }
     setting_row(&update_box, "最新版本", &latest_label);
     let last_check_label = Label::new(Some(&describe_last_check(
         app.last_check.load(Ordering::SeqCst),
@@ -51,13 +52,14 @@ pub(crate) fn sec_update(
     }
     setting_row(&update_box, "检查周期", &interval_combo);
     block_scroll_warp(&interval_combo, &scroll);
-    let auto_dl_check = CheckButton::with_label("发现新版本后自动下载（仍会提示后再应用）");
+    let auto_dl_check = CheckButton::new();
+    { let c = auto_dl_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.auto_dl")))); }
     auto_dl_check.set_active(app.config.borrow().auto_download);
     update_box.append(&auto_dl_check);
     // v0.5.0 auto_apply：下载校验通过即自动安装并重启，无需人工点「应用并重启」。
     // 会话（共享/观看）进行中则推迟到结束后，不打断正在进行的连接。
-    let auto_apply_check =
-        CheckButton::with_label("下载完成后自动安装并重启（会话进行中则推迟到结束后）");
+    let auto_apply_check = CheckButton::new();
+    { let c = auto_apply_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.auto_apply")))); }
     auto_apply_check.set_active(app.config.borrow().auto_apply);
     update_box.append(&auto_apply_check);
     let update_btn_row = Box::new(Orientation::Horizontal, 8);

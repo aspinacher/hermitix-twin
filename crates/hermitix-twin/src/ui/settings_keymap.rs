@@ -25,21 +25,27 @@ pub(crate) fn sec_keymap(
     // 组合录制：按钮进入录制态后，下一次真实按键组合（含修饰，用 gdk 事件
     // 自带的修饰状态）即被捕获，经 core KeyCombo 规范渲染后填入对应槽位；
     // 捕获完成自动退出录制态，不再手打黑话。
-    let record_src_btn = Button::with_label("录制源组合");
-    let record_dst_btn = Button::with_label("录制目标组合");
-    let src_slot = Label::new(Some("（源组合未录制）"));
-    let dst_slot = Label::new(Some("（目标组合未录制）"));
+    let record_src_btn = Button::new();
+    { let b = record_src_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.record_src"))); }
+    let record_dst_btn = Button::new();
+    { let b = record_dst_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.record_dst"))); }
+    let src_slot = Label::new(None);
+    { let l = src_slot.clone(); app.tr_text(move || l.set_text(&tr!("lbl.src_empty"))); }
+    let dst_slot = Label::new(None);
+    { let l = dst_slot.clone(); app.tr_text(move || l.set_text(&tr!("lbl.dst_empty"))); }
     src_slot.set_css_classes(&["muted"]);
     dst_slot.set_css_classes(&["muted"]);
     install_combo_recorder(app, &record_src_btn, &src_slot, "录制源组合");
     install_combo_recorder(app, &record_dst_btn, &dst_slot, "录制目标组合");
     // 生效键表：列出全部可映射键（协议键名 + 中文展示名双列），点击插入目标。
-    let keylist_btn = Button::with_label("生效键表");
+    let keylist_btn = Button::new();
+    { let b = keylist_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.keymap_list"))); }
     {
         let popover = build_key_table_popover(&keylist_btn, &dst_slot);
         keylist_btn.connect_clicked(move |_| popover.popup());
     }
-    let add_binding_btn = Button::with_label("添加映射");
+    let add_binding_btn = Button::new();
+    { let b = add_binding_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.add_binding"))); }
     let record_row = Box::new(Orientation::Horizontal, 8);
     record_row.append(&record_src_btn);
     record_row.append(&src_slot);
@@ -53,7 +59,8 @@ pub(crate) fn sec_keymap(
     // （目标修饰 + 安全键 + Tap），主机注入失败以同一 seq 回 Nack，
     // 超时无回执的条目标「未在对端生效」——修 A6「配错映射无反馈」。
     let probe_row = Box::new(Orientation::Horizontal, 8);
-    let probe_btn = Button::with_label("自检ping");
+    let probe_btn = Button::new();
+    { let b = probe_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.probe"))); }
     probe_btn.set_tooltip_text(Some(
         "对每条已保存的按键映射发一次探针组合；2 秒内无主机回执的目标组合会标为「未在对端生效」。",
     ));

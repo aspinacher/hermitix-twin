@@ -32,13 +32,12 @@ pub(crate) fn sec_watch(
     // 主机自动发现：v0.5 起选设备的唯一来源（无手动输入兜底），恒开不再可关——
     // 原「自动发现局域网主机」开关已移除；旧配置的 auto_discover 字段保留兼容但不再读取。
 
-    let keymap_title = Label::new(Some("客户端按键映射（每行：源组合=目标组合）"));
+    let keymap_title = Label::new(None);
+    { let l = keymap_title.clone(); app.tr_text(move || l.set_text(&tr!("lbl.keymap_title"))); }
     keymap_title.set_xalign(0.0);
     watch_box.append(&keymap_title);
-    let keymap_hint = Label::new(Some(
-        "例如 f1=home、ctrl+alt+f1=ctrl+alt+delete。修饰段用 ctrl/alt/shift/win。\
-         可用下方「录制」按钮直接按下组合，或从「生效键表」选取键名。",
-    ));
+    let keymap_hint = Label::new(None);
+    { let l = keymap_hint.clone(); app.tr_text(move || l.set_text(&tr!("lbl.keymap_hint"))); }
     keymap_hint.set_xalign(0.0);
     keymap_hint.set_wrap(true);
     keymap_hint.set_css_classes(&["muted"]);

@@ -100,9 +100,9 @@ pub fn build(app: &Application, config: Config) {
         guide_reason: Label::new(None),
         guide_steps: Label::new(None),
         guide_screen: gtk4::Picture::new(),
-        guide_retry: Button::with_label("返回主机列表"),
-        guide_dismiss: Button::with_label("知道了"),
-        guide_capture: Button::with_label("立即抓取主机画面"),
+        guide_retry: Button::new(),
+        guide_dismiss: Button::new(),
+        guide_capture: Button::new(),
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
         pin_rotation_hint: Label::new(None),
@@ -124,10 +124,10 @@ pub fn build(app: &Application, config: Config) {
         client_error: Label::new(None),
         ra_pin_entry: Entry::new(),
         dev_pin_entry: Entry::new(),
-        dev_connect_btn: Button::with_label("连接"),
-        connect_btn: Button::with_label("连接"),
+        dev_connect_btn: Button::new(),
+        connect_btn: Button::new(),
         connect_spinner: Spinner::new(),
-        client_audio: CheckButton::with_label("播放主机声音"),
+        client_audio: CheckButton::new(),
         ra_disc_status: Label::new(None),
         ra_polls: Cell::new(0),
         ra_host_switch: Switch::new(),
@@ -135,15 +135,15 @@ pub fn build(app: &Application, config: Config) {
         ra_host_ident: Label::new(None),
         ra_host_pin: Label::new(None),
         ra_host_status: Label::new(None),
-        ra_host_copy_pin: Button::with_label("复制配对码"),
-        ra_host_copy_ip: Button::with_label("复制地址"),
-        ra_host_refresh_pin: Button::with_label("刷新配对码"),
-        ra_host_stop: Button::with_label("停止共享"),
+        ra_host_copy_pin: Button::new(),
+        ra_host_copy_ip: Button::new(),
+        ra_host_refresh_pin: Button::new(),
+        ra_host_stop: Button::new(),
         // 协议 §12：接管请求提示（默认隐藏，收到请求时显示）。
         takeover_box: Box::new(Orientation::Vertical, 6),
         takeover_label: Label::new(None),
-        takeover_allow: Button::with_label("允许接管"),
-        takeover_deny: Button::with_label("拒绝"),
+        takeover_allow: Button::new(),
+        takeover_deny: Button::new(),
         ra_dev_count: Label::new(None),
         nav_list: ListBox::new(),
         nav_syncing: Cell::new(false),
@@ -238,6 +238,15 @@ pub fn build(app: &Application, config: Config) {
         app.tr_text(move || b.set_label(&tr!("btn.got_it")));
         let c = app.client_audio.clone();
         app.tr_text(move || c.set_label(Some(&tr!("chk.play_audio"))));
+        // R-163 ✓：以下字段按钮构造期曾硬编码中文 ✗ 语言切换后不变 ✗ 补登记 ✓
+        let b = app.dev_connect_btn.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.connect")));
+        let b = app.guide_capture.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.capture_screen")));
+        let b = app.takeover_allow.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.allow_takeover")));
+        let b = app.takeover_deny.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.deny")));
     }
 
     app.client_audio

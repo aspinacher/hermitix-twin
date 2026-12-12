@@ -218,4 +218,19 @@ mod tests {
         assert_eq!(tr!("test.only_zh"), "仅中文词条");
         set_lang(Lang::ZhCn);
     }
+    #[test]
+    fn locale_tables_must_have_same_keys() {
+        // R-163 ✓：新增词条必须双表同时加 ✗ 只加一张表 = 另一语言回落/缺键 ✗。
+        // 名含 must ✓ 进机检 ✓。
+        let tables = embedded();
+        let zh: std::collections::BTreeSet<&String> =
+            tables.get("zh-CN").unwrap().keys().collect();
+        let en: std::collections::BTreeSet<&String> = tables.get("en").unwrap().keys().collect();
+        let only_zh: Vec<&String> = zh.difference(&en).filter(|k| !k.starts_with("test.")).cloned().collect();
+        let only_en: Vec<&String> = en.difference(&zh).filter(|k| !k.starts_with("test.")).cloned().collect();
+        assert!(
+            only_zh.is_empty() && only_en.is_empty(),
+            "i18n 双表键集合不一致 ✗ 仅 zh-CN 有 {only_zh:?} 仅 en 有 {only_en:?} —— 新词条须双表同时加 ✓（R-163 ✓）"
+        );
+    }
 }

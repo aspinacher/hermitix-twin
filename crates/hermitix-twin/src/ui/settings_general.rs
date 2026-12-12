@@ -14,16 +14,17 @@ pub(crate) fn sec_general(
     // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
     let cfg = app.config.borrow();
     let (general_card, _general_head, general_box) = section_card(app, "sec.general");
-    let single_check = CheckButton::with_label("同时只运行一个实例（关闭后下次启动可多开）");
+    let single_check = CheckButton::new();
+    { let c = single_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.single_instance")))); }
     single_check.set_active(cfg.single_instance);
     general_box.append(&single_check);
-    let close_check =
-        CheckButton::with_label("点关闭按钮最小化而非退出（设置页「退出」仍真正退出）");
+    let close_check = CheckButton::new();
+    { let c = close_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.minimize_close")))); }
     close_check.set_active(cfg.minimize_on_close);
     general_box.append(&close_check);
     // 托盘开关：最小化去向通知区域（托盘小图标）而非任务栏；关闭时置灰。
-    let tray_check =
-        CheckButton::with_label("最小化到任务栏通知区域（托盘小图标，左键恢复/右键菜单）");
+    let tray_check = CheckButton::new();
+    { let c = tray_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.tray")))); }
     tray_check.set_active(cfg.minimize_to_tray);
     tray_check.set_sensitive(cfg.minimize_on_close);
     general_box.append(&tray_check);
@@ -35,7 +36,8 @@ pub(crate) fn sec_general(
     // 原 ☰ 菜单「显示日志区域」：底部日志面板显隐（状态栏常驻折叠按钮，
     // 展开后可拖分隔条调高度，收起只折面板不折状态栏）。下一次启动仍按
     // config.log_area_visible 恢复。
-    let log_area_check = CheckButton::with_label("显示日志区域（底部可拖拽调整高度）");
+    let log_area_check = CheckButton::new();
+    { let c = log_area_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.log_area")))); }
     log_area_check.set_active(app.log_area_visible.get());
     {
         let app_log = app.clone();
@@ -75,8 +77,8 @@ pub(crate) fn sec_general(
     general_box.append(&keep_login_check);
     // R3 一键重启（可配置选项，默认关）：开启后客户端观看页出现「重启主机」
     // 按钮（破坏性动作，点击仍需对话框二次确认）。开关即时持久化。
-    let reboot_check =
-        CheckButton::with_label("允许在观看页一键重启对方主机（破坏性操作，执行前会二次确认）");
+    let reboot_check = CheckButton::new();
+    { let c = reboot_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.allow_reboot")))); }
     reboot_check.set_active(cfg.allow_reboot_host);
     {
         let app_reboot = app.clone();
@@ -140,7 +142,8 @@ pub(crate) fn sec_general(
     general_box.append(&secure_status);
     {
         let app_helper = app.clone();
-        let secure_btn = Button::with_label("启用锁屏画面抓取（一次管理员授权）");
+        let secure_btn = Button::new();
+        { let b = secure_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.secure_capture"))); }
         secure_btn.set_tooltip_text(Some(
             "授权后：RDP 占用/锁屏时可直接看到主机本机画面；全程只授权这一次，之后不再弹窗",
         ));
@@ -179,7 +182,8 @@ pub(crate) fn sec_general(
     // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
     // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
     // 标题行（含统计），不受本开关影响。
-    let stats_check = CheckButton::with_label("显示帧率/码率等统计（远程协助页与观看页）");
+    let stats_check = CheckButton::new();
+    { let c = stats_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.stats")))); }
     stats_check.set_active(app.config.borrow().show_stats);
     {
         let app_stats = app.clone();

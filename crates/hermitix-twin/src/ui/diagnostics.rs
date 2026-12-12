@@ -258,7 +258,8 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
     report.set_css_classes(&["stat-mono"]);
 
     // 协议 §10：手动触发密钥轮换 ✓（24h / 2²⁴ 包是自动触发 ✓，手动是补充 ✓）。
-    let rotate_btn = Button::with_label("手动轮换会话密钥（协议 §10）");
+    let rotate_btn = Button::new();
+    { let b = rotate_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.rotate_key"))); }
     rotate_btn.set_halign(Align::Start);
     rotate_btn.set_css_classes(&["suggested-action"]);
     {
@@ -291,7 +292,8 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
         });
     }
 
-    let allow_btn = Button::with_label("一键放行防火墙（需要管理员确认）");
+    let allow_btn = Button::new();
+    { let b = allow_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.allow_fw"))); }
     allow_btn.set_halign(Align::Start);
     allow_btn.set_css_classes(&["suggested-action"]);
 
@@ -346,7 +348,8 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
     diag_box.append(&report);
     diag_box.append(&rotate_btn);
     diag_box.append(&allow_btn);
-    let close = Button::with_label("关闭");
+    let close = Button::new();
+    { let b = close.clone(); app.tr_text(move || b.set_label(&tr!("btn.close"))); }
     close.set_halign(Align::End);
     diag_box.append(&close);
     let scroll = ScrolledWindow::new();
@@ -414,7 +417,8 @@ pub(crate) fn show_about(app: &AppRef) {
     ));
     desc.set_justify(gtk4::Justification::Center);
     desc.set_css_classes(&["muted"]);
-    let close = Button::with_label("关闭");
+    let close = Button::new();
+    { let b = close.clone(); app.tr_text(move || b.set_label(&tr!("btn.close"))); }
     close.set_halign(Align::Center);
     row_box.append(&name);
     row_box.append(&ver);
