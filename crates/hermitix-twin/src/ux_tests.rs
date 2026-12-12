@@ -194,3 +194,44 @@ fn devices_connect_flow_is_self_contained() {
         "app_runtime 缺统一连接入口 start_client_with_pin ✓（两页共用 ✓）✓"
     );
 }
+
+/// **设置页四组分组存在且按序**（2026-12-13 增设 ✓ 阶段 2 ✓）
+///
+/// 治什么 ✓：15 个分节原本纵向塞满一页 ✗ 无分组标识 ✓ 用户找一项靠滚动盲扫 ✗。
+/// 四组标题 = 视觉路标 ✓；依赖链（video→display→vdd→driver 等）决定**组序必须固定** ✓
+/// —— 守卫同时锁「存在」与「顺序」✓；全部 sec_ 调用必须仍在（分组只加标题 ✓）✓。
+#[test]
+fn settings_page_has_four_ordered_groups() {
+    let ui = include_str!("ui.rs");
+    const GROUPS: [&str; 4] = [
+        "① 通用 · 更新与主机",
+        "② 视频与显示（采集 / 虚拟显示器 / 驱动）",
+        "③ 观看 · 按键与游戏模式",
+        "④ 通用配置与安全（端口 / 加密）",
+    ];
+    let mut last = 0usize;
+    for g in GROUPS {
+        let at = ui.find(g).unwrap_or_else(|| panic!("缺组标题 {g}"));
+        assert!(at > last, "组标题顺序错 {g}");
+        last = at;
+    }
+    for sec in [
+        "sec_header(",
+        "sec_update(",
+        "sec_share(",
+        "sec_video(",
+        "sec_display(",
+        "sec_vdd(",
+        "sec_driver(",
+        "sec_watch(",
+        "sec_keymap(",
+        "sec_game(",
+        "sec_general(",
+        "sec_port(",
+        "sec_cipher(",
+        "sec_static(",
+        "sec_save(",
+    ] {
+        assert!(ui.contains(sec), "设置分节缺失 {sec}");
+    }
+}

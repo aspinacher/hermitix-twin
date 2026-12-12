@@ -616,6 +616,18 @@ fn collect_into_staged(collectors: &[SettingCollector], staged: &mut Config) -> 
     Ok(())
 }
 
+/// 设置页**分组标题**（2026-12-13 阶段 2 ✓ R-146 方案 ✓）：
+/// 15 个分节按依赖序归入 4 组 ✓（组序必须保住依赖链 ✓：
+/// video→display→vdd→driver ✓ / watch→keymap→game ✓ / general→port→cipher ✓）✓。
+/// 纯中文直排 ✓（与空态文案同惯例 ✓ 不新增 tr 键 ✓）✓。
+fn settings_group_header(form: &gtk4::Box, title: &str) {
+    let g = Label::new(Some(title));
+    g.set_xalign(0.0);
+    g.set_margin_top(8);
+    g.set_css_classes(&["page-subtitle"]);
+    form.append(&g);
+}
+
 fn build_settings_page(app: &AppRef) -> Box {
     let outer = Box::new(Orientation::Vertical, 16);
     outer.set_margin_start(24);
@@ -642,8 +654,10 @@ fn build_settings_page(app: &AppRef) -> Box {
 
     // 各节顺序与拆分前一致（决定页面上的分节顺序）。
     let save = sec_header(app, outer.clone());
+    settings_group_header(&form, "① 通用 · 更新与主机");
     sec_update(app, form.clone(), scroll.clone(), &mut collectors);
     let host_pointer = sec_share(app);
+    settings_group_header(&form, "② 视频与显示（采集 / 虚拟显示器 / 驱动）");
     sec_video(
         app,
         form.clone(),
@@ -654,6 +668,7 @@ fn build_settings_page(app: &AppRef) -> Box {
     let (dual_card, dual_box) = sec_display(app, scroll.clone(), &mut collectors);
     sec_vdd(app, scroll.clone(), dual_box.clone(), &mut collectors);
     sec_driver(form.clone(), dual_card.clone(), dual_box.clone());
+    settings_group_header(&form, "③ 观看 · 按键与游戏模式");
     let (watch_card, watch_box) = sec_watch(app, scroll.clone(), &mut collectors);
     sec_keymap(app, watch_box.clone(), &mut collectors);
     sec_game(
@@ -663,6 +678,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         watch_box.clone(),
         &mut collectors,
     );
+    settings_group_header(&form, "④ 通用配置与安全（端口 / 加密）");
     let (general_card, general_box) = sec_general(app, scroll.clone(), &mut collectors);
     sec_port(app, scroll.clone(), general_box.clone(), &mut collectors);
     sec_cipher(
