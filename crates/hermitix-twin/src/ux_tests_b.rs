@@ -190,7 +190,9 @@ fn stale_ui_state_must_be_cleared_on_transitions() {
 /// 其余文件（设置页/设备页/诊断）留 P2 二期 ✓ 台账记账 ✓。
 #[test]
 fn core_status_copy_must_use_i18n_templates() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     for f in ["app_runtime.rs", "app_session.rs"] {
         let src = std::fs::read_to_string(ui_dir.join(f)).unwrap();
         let mut bad = Vec::new();
@@ -203,9 +205,15 @@ fn core_status_copy_must_use_i18n_templates() {
                 bad.push(format!("{f}:{}", i + 1));
             }
         }
-        assert!(bad.is_empty(), "{f} 仍有裸 format! 状态文案 {bad:?} —— 走 tr!/trf! 词条 ✓（R-166 P2 一期 ✓）");
+        assert!(
+            bad.is_empty(),
+            "{f} 仍有裸 format! 状态文案 {bad:?} —— 走 tr!/trf! 词条 ✓（R-166 P2 一期 ✓）"
+        );
     }
     // trf 模板机制必须在 ✓（i18n.rs ✓）
     let i18n = std::fs::read_to_string(ui_dir.join("..").join("i18n.rs")).unwrap();
-    assert!(i18n.contains("pub fn trf"), "缺 trf 带参模板查找 ✓（R-166 ✓）");
+    assert!(
+        i18n.contains("pub fn trf"),
+        "缺 trf 带参模板查找 ✓（R-166 ✓）"
+    );
 }

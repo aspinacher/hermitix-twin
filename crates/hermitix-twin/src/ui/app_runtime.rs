@@ -192,7 +192,8 @@ impl App {
             }
             Err(e) => {
                 updater::log_event("error", &format!("apply failed: {e}"));
-                self.update_status.set_text(&trf!("status.update_failed", &[("e", &e.to_string())]));
+                self.update_status
+                    .set_text(&trf!("status.update_failed", &[("e", &e.to_string())]));
             }
         }
     }
@@ -211,10 +212,14 @@ impl App {
                 // v0.5.4：真实对端推流中 = 自动更新的「会话进行中」判据置真。
                 self.session_active.set(true);
                 logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
-                self.header_status
-                    .set_text(&trf!("status.host_streaming", &[("client", client.as_str())]));
-                self.ra_host_status
-                    .set_text(&trf!("status.host_connected", &[("client", client.as_str())]));
+                self.header_status.set_text(&trf!(
+                    "status.host_streaming",
+                    &[("client", client.as_str())]
+                ));
+                self.ra_host_status.set_text(&trf!(
+                    "status.host_connected",
+                    &[("client", client.as_str())]
+                ));
                 // v0.4.0：不再切「投屏/副屏」页面（已移除）——用户留在当前页，
                 // 本机识别码卡（含配对码/统计）即在远程协助页原地更新。
             }
@@ -223,7 +228,8 @@ impl App {
                 logsink::push_ui(LogLevel::Info, "客户端 · 进入观看页");
                 self.header_status.set_text(&tr!("status.client_watching"));
                 self.watch_title.set_text(&tr!("status.watching"));
-                self.watch_stats.set_text(&tr!("status.waiting_first_frame"));
+                self.watch_stats
+                    .set_text(&tr!("status.waiting_first_frame"));
                 self.page.set(PAGE_WATCH);
                 self.stack.set_visible_child_name(PAGE_WATCH);
                 // 沉浸模式（v0.3.5）：按设置的「自动进入」应用（默认常规窗口）。
@@ -257,12 +263,20 @@ impl App {
                     &format!("客户端 · 自动重连第 {attempt} 次 → {target}"),
                 );
                 // 断线自动重连：留在观看页，明确告知后台正在重连（不闪回连接页）。
-                self.header_status.set_text(&tr!("status.client_reconnecting"));
+                self.header_status
+                    .set_text(&tr!("status.client_reconnecting"));
                 self.watch_title.set_text(&tr!("status.watch_reconnecting"));
-                self.watch_stats
-                    .set_text(&trf!("status.reconnect_count", &[("attempt", &attempt.to_string()), ("target", target.as_str())]));
-                self.watch_stats
-                    .set_tooltip_text(Some(&trf!("status.reconnect_tooltip", &[("target", target.as_str())])));
+                self.watch_stats.set_text(&trf!(
+                    "status.reconnect_count",
+                    &[
+                        ("attempt", &attempt.to_string()),
+                        ("target", target.as_str())
+                    ]
+                ));
+                self.watch_stats.set_tooltip_text(Some(&trf!(
+                    "status.reconnect_tooltip",
+                    &[("target", target.as_str())]
+                )));
             }
             UiMessage::Pin(p) => {
                 // 远程协助本机区同步（主机启动/刷新后的当前生效配对码）。
@@ -368,10 +382,18 @@ impl App {
                     &format!("主机指令：{} — {}", report.outcome.label(), report.detail),
                 );
                 if self.page.get() == PAGE_WATCH {
-                    self.watch_stats.set_text(&trf!("status.host_cmd_full", &[("label", report.outcome.label()), ("detail", &report.detail)]));
+                    self.watch_stats.set_text(&trf!(
+                        "status.host_cmd_full",
+                        &[
+                            ("label", report.outcome.label()),
+                            ("detail", &report.detail)
+                        ]
+                    ));
                 }
-                self.header_status
-                    .set_text(&trf!("status.host_cmd", &[("label", report.outcome.label())]));
+                self.header_status.set_text(&trf!(
+                    "status.host_cmd",
+                    &[("label", report.outcome.label())]
+                ));
             }
             UiMessage::Failed(kind, m) => {
                 // v0.5.4：致命失败 = 会话终结（自动更新「会话进行中」判据置假）。
@@ -417,7 +439,8 @@ impl App {
                     }
                 }
                 if self.page.get() == PAGE_WATCH {
-                    self.watch_title.set_text(&trf!("status.watching_stats", &[("s", s.as_str())]));
+                    self.watch_title
+                        .set_text(&trf!("status.watching_stats", &[("s", s.as_str())]));
                 }
                 // v0.14.0（R1）：握手完成 = 指令通道可用。此时补发暂存的
                 // 「切采集屏」意图——首连即生效，不必让用户重连。
@@ -517,8 +540,10 @@ impl App {
                     if self.config.borrow().auto_apply {
                         if self.session_active.get() {
                             *self.pending_auto_apply.borrow_mut() = true;
-                            self.update_status
-                                .set_text(&trf!("status.update_staged", &[("latest", latest.as_str())]));
+                            self.update_status.set_text(&trf!(
+                                "status.update_staged",
+                                &[("latest", latest.as_str())]
+                            ));
                             updater::log_event("info", "auto-apply deferred: session active");
                         } else {
                             updater::log_event("info", "auto-apply: staged, applying now");
@@ -537,9 +562,11 @@ impl App {
             UiMessage::Error(e) => {
                 logsink::push_ui(LogLevel::Error, &e);
                 if self.page.get() == PAGE_WATCH {
-                    self.watch_stats.set_text(&trf!("status.warn", &[("e", &e.to_string())]));
+                    self.watch_stats
+                        .set_text(&trf!("status.warn", &[("e", &e.to_string())]));
                 } else if self.host_mode.get() {
-                    self.ra_host_status.set_text(&trf!("status.warn", &[("e", &e.to_string())]));
+                    self.ra_host_status
+                        .set_text(&trf!("status.warn", &[("e", &e.to_string())]));
                 }
             }
             // 协议 §12：接管请求提示（5s 内主人确认；超时自动拒绝）。
