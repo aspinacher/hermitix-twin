@@ -2,15 +2,15 @@
   "schema": 1,
   "latest": "0.16.14",
   "min_supported": "0.16.12",
-  "published_at": "2026-12-13T06:21:28+08:00",
+  "published_at": "2026-12-13T06:33:17+08:00",
   "channel": "stable",
   "notes": "# v0.16.14 发布说明（2026-12-13）\r\n\r\ni18n 收官版（P5 完成）。R-181~R-193：更新器文案、UiMessage 状态消息、连接失败文案、游戏模式错误、开机自启错误、安全桌面抓取错误、ui/ 残余状态/校验/窗口标题、显示模式结果、VDD 帧通道错误、驱动安装/卸载结果、虚拟鼠标状态行——全部入词条，zh-CN/en 双表 parity + en 全翻译守卫 ✓。\r\n\r\n治理：非 e2e 全量 314/0/0，clippy 0，fmt 0；15 个守卫；台账 R-159~R-193 完整。\r\n\r\n遗留：runtime e2e 8 例为环境性首帧超时（干净树 A/B 验证与代码无关，待环境恢复复验）；真机验收见 UI 验收清单。",
   "assets": [
     {
       "name": "hermitix-twin-v0.16.14-win64-portable.zip",
       "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.14/hermitix-twin-v0.16.14-win64-portable.zip",
-      "sha256": "428c8705fbbc137efd1fb2ec2a71f413234c348d761828b20227f9d30b3b56ac",
-      "size_bytes": 27360591
+      "sha256": "c1617c5e31ac0eb3d688ca5c33773ea62d0c968052bbd6a1075d84bacacc046c",
+      "size_bytes": 27360635
     }
   ]
 }
