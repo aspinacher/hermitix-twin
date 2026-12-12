@@ -558,8 +558,15 @@ impl App {
                 self.takeover_label
                     .set_text(&format!("「{name}」请求接管控制权——5 秒内未确认则拒绝"));
                 self.takeover_box.set_visible(true);
+                // R-164 ✓：世代号防连续接管请求时旧 5s 计时器误拒新请求 ✗
+                let serial = self.feedback_serial.get().wrapping_add(1);
+                self.feedback_serial.set(serial);
                 let box_timeout = self.takeover_box.clone();
+                let app_ser = self.self_ref.borrow().as_ref().expect("App 自引用未初始化").clone();
                 glib::timeout_add_local(Duration::from_secs(5), move || {
+                    if app_ser.feedback_serial.get() != serial {
+                        return glib::ControlFlow::Break;
+                    }
                     // 超时 = 无响应 = 拒绝（协议 §12）。
                     crate::runtime::confirm_takeover(false);
                     box_timeout.set_visible(false);

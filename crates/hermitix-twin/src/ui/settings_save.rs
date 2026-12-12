@@ -1,4 +1,4 @@
-﻿//! 设置页分节：保存（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+//! 设置页分节：保存（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
 //!
 //! 分节只做两件事：搭建本节控件、登记本节的**采集闭包**（控件 → 配置值）。
 //! 保存由 `settings_save.rs` 统一执行各节闭包（先全部校验、再落盘）。
@@ -96,7 +96,14 @@ pub(crate) fn sec_save(
             save_for_feedback.set_sensitive(false);
             save_for_feedback.set_label(&tr!("btn.saved"));
             let btn_back = save_for_feedback.clone();
+            // R-164 ✓：世代号防连点保存时旧计时器提前还原按钮 ✗
+            let serial = app.feedback_serial.get().wrapping_add(1);
+            app.feedback_serial.set(serial);
+            let app_ser = app.clone();
             glib::timeout_add_seconds_local(4, move || {
+                if app_ser.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
                 btn_back.set_sensitive(true);
                 btn_back.set_label(&tr!("btn.save_apply"));
                 glib::ControlFlow::Break

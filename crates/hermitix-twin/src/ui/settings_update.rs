@@ -163,7 +163,14 @@ pub(crate) fn sec_update(
             let app_btn2 = app_btn.clone();
             let b2 = b.clone();
             // 300ms 后恢复按钮（检查本身是异步线程， busy 未起效前给视觉反馈即可）。
+            // R-164 ✓：世代号防连点 ✗
+            let serial = app_btn.feedback_serial.get().wrapping_add(1);
+            app_btn.feedback_serial.set(serial);
+            let app_ser = app_btn.clone();
             glib::timeout_add_local(Duration::from_millis(300), move || {
+                if app_ser.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
                 b2.set_sensitive(true);
                 glib::ControlFlow::Break
             });

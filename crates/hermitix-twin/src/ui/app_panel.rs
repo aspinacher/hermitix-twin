@@ -165,7 +165,13 @@ impl App {
     /// —— 由 motion 控制器在沉浸态调用本方法重启计时）。
     pub(crate) fn schedule_immersive_hint_fade(self: &AppRef) {
         let app = self.clone();
+        // R-164 ✓：世代号防重入时旧计时器提前淡出新提示 ✗
+        let serial = app.feedback_serial.get().wrapping_add(1);
+        app.feedback_serial.set(serial);
         glib::timeout_add_local(Duration::from_secs(4), move || {
+            if app.feedback_serial.get() != serial {
+                return glib::ControlFlow::Break;
+            }
             // 期间用户可能已退出沉浸：仅仍沉浸才淡出。
             if app.immersive.get().is_immersive() {
                 app.immersive_hint.set_visible(false);

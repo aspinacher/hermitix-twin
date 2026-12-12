@@ -67,11 +67,16 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 let t_for_future = b_title.clone();
                 let body_for_future = b_body.clone();
                 let cta_for_future = b_cta.clone();
+                let app_ser0 = app.clone();
                 b_cta.connect_clicked(move |btn| {
                     if !btn.is_sensitive() {
                         return;
                     }
                     btn.set_sensitive(false);
+                    // R-164 ✓：每次触发安装横幅提示都 bump 世代号 ✗
+                    let app_ser = app_ser0.clone();
+                    let serial = app_ser.feedback_serial.get().wrapping_add(1);
+                    app_ser.feedback_serial.set(serial);
                     body_for_future
                         .set_text("正在一键安装并配置（一次管理员授权）…请留意 UAC 弹窗并点「是」");
                     let (tx, rx) = async_channel::unbounded::<(String, bool)>();
@@ -86,7 +91,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                     let t2 = t_for_future.clone();
                     let bd2 = body_for_future.clone();
                     let cta2 = cta_for_future.clone();
-                    glib::spawn_future_local(async move {
+                    glib::spawn_future_local(async move { // 捕获 serial / app_ser 供 4s 隐藏计时器核对世代 ✓
                         if let Ok((text, ok)) = rx.recv().await {
                             if ok {
                                 let again = crate::vdd_control::StartupCheck::probe();
@@ -108,7 +113,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                                     // 提示**停留数秒再隐藏** ✓（不是立刻隐 ✗）
                                     // —— 用户要能看见「装好了」这个结论 ✓。
                                     // 复用外层已 clone 的 b2 ✓（Fn 闭包不能再 move 捕获 ✓）
+                                    // R-164 ✓：世代号防旧计时器提前隐藏新提示 ✗
+                                    let serial = app_ser.feedback_serial.get();
                                     glib::timeout_add_seconds_local(4, move || {
+                                        if app_ser.feedback_serial.get() != serial {
+                                            return glib::ControlFlow::Break;
+                                        }
                                         b3.set_visible(false);
                                         glib::ControlFlow::Break
                                     });
@@ -440,8 +450,14 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             copy_to_clipboard(&text);
             b.set_label(&tr!("btn.copied"));
             let btn_reset = b.clone();
-            // R-162 ✓：成功确认统一 4s（与「已保存」/安装引导同口径 ✓ 2s 偏短 ✗）
+            // R-162 ✓ 4s ✓；R-164 ✓ 世代号防连点时旧计时器提前还原 ✗
+            let serial = app.feedback_serial.get().wrapping_add(1);
+            app.feedback_serial.set(serial);
+            let app_ser = app.clone();
             glib::timeout_add_local(Duration::from_secs(4), move || {
+                if app_ser.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
                 btn_reset.set_label(&tr!("btn.copy_pin"));
                 glib::ControlFlow::Break
             });
@@ -459,8 +475,14 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             copy_to_clipboard(&text);
             b.set_label(&tr!("btn.copied"));
             let btn_reset = b.clone();
-            // R-162 ✓：成功确认统一 4s ✓
+            // R-162 ✓ 4s ✓；R-164 ✓ 世代号 ✓
+            let serial = app.feedback_serial.get().wrapping_add(1);
+            app.feedback_serial.set(serial);
+            let app_ser = app.clone();
             glib::timeout_add_local(Duration::from_secs(4), move || {
+                if app_ser.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
                 btn_reset.set_label(&tr!("btn.copy_addr"));
                 glib::ControlFlow::Break
             });

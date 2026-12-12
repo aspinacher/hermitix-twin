@@ -190,6 +190,11 @@ pub(crate) struct App {
     /// 对回具体按钮，驱动设计 4.7 要求的「3 秒非模态 toast」——用户点
     /// Win+Tab 打到不支持的主机时，明确知道是哪一个组合被拒。
     combo_sent: RefCell<Vec<(u32, String, std::time::Instant)>>,
+    /// R-164 ✓：一次性反馈还原计时器的统一世代号（「已复制」/「已保存」/撤销确认窗/沉浸提示）✗
+    /// 旧实现各自裸 timer ✗ 连点时旧计时器会把新反馈提前还原 ✗（R-130 combo toast 同族 ✗）✓。
+    /// 每次触发反馈时 +1 ✗ 只有世代匹配的计时器才允许还原 ✓
+    feedback_serial: Cell<u64>,
+
     /// toast 定时器世代号：连续多次提示时只有最新一个的计时器生效，
     /// 防止旧计时器把新 toast 提前隐藏。
     combo_toast_serial: Cell<u64>,

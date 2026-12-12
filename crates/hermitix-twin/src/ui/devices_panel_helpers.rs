@@ -261,7 +261,14 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                 if btn.label().as_deref() != Some(confirm_label) {
                     btn.set_label(confirm_label);
                     let btn_reset = btn.clone();
+                    // R-164 ✓：世代号防连点时旧计时器提前还原确认态 ✗
+                    let serial = app.feedback_serial.get().wrapping_add(1);
+                    app.feedback_serial.set(serial);
+                    let app_ser = app.clone();
                     glib::timeout_add_local(Duration::from_secs(3), move || {
+                        if app_ser.feedback_serial.get() != serial {
+                            return glib::ControlFlow::Break;
+                        }
                         btn_reset.set_label(if entry_revoked { "解除撤销" } else { "撤销" });
                         glib::ControlFlow::Break
                     });

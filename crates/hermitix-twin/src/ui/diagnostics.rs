@@ -344,7 +344,14 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
             let exe_path_delay = exe_path_c.clone();
             // 已连接客户端快照要**先克隆**再进 'static 闭包（不能把 RefCell 借条带出）。
             let clients_delay = app_c.host_clients.borrow().clone();
+            // R-164 ✓：世代号防连点时旧 1.5s 重查覆盖新结果 ✗
+            let serial = app_c.feedback_serial.get().wrapping_add(1);
+            app_c.feedback_serial.set(serial);
+            let app_ser = app_c.clone();
             glib::timeout_add_local(Duration::from_millis(1500), move || {
+                if app_ser.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
                 run_diagnostics(&report_delay, &allow_btn_delay, &exe_path_delay, &clients_delay);
                 glib::ControlFlow::Break
             });

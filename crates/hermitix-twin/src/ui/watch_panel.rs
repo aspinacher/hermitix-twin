@@ -292,8 +292,15 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
                     }
                 });
             // 2 秒后恢复按钮（无论成败都可再试）。
+            // R-164 ✓：世代号防连点时旧计时器提前恢复 ✗
             let b2 = b.clone();
+            let serial = app.feedback_serial.get().wrapping_add(1);
+            app.feedback_serial.set(serial);
+            let app_ser = app.clone();
             glib::timeout_add_local(Duration::from_secs(2), move || {
+                if app_ser.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
                 b2.set_sensitive(true);
                 glib::ControlFlow::Break
             });

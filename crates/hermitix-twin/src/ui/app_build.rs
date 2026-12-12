@@ -173,6 +173,7 @@ pub fn build(app: &Application, config: Config) {
         combo_sent: RefCell::new(Vec::new()),
         combo_toast: RefCell::new(None),
         combo_toast_serial: Cell::new(0),
+        feedback_serial: Cell::new(0), // R-164 ✓ 一次性反馈还原世代号 ✓
         combo_btn_widgets: RefCell::new(Vec::new()),
         combo_host_caps: Cell::new(0),
 
