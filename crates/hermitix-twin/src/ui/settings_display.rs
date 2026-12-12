@@ -19,7 +19,10 @@ pub(crate) fn sec_display(
 
     // === 服务端（本机推流时）===
     let host_head = Label::new(None);
-    { let l = host_head.clone(); app.tr_text(move || l.set_text(&tr!("lbl.host_side"))); }
+    {
+        let l = host_head.clone();
+        app.tr_text(move || l.set_text(&tr!("lbl.host_side")));
+    }
     host_head.set_css_classes(&["section-title"]);
     host_head.set_xalign(0.0);
     dual_box.append(&host_head);
@@ -82,7 +85,10 @@ pub(crate) fn sec_display(
 
     // 服务端关屏
     let host_blank_check = CheckButton::new();
-    { let c = host_blank_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.blank_monitor")))); }
+    {
+        let c = host_blank_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.blank_monitor"))));
+    }
     host_blank_check.set_active(cfg.host_display.blank_screen);
     dual_box.append(&host_blank_check);
     // 关屏不是无条件可用：采集源须为虚拟显示器，且不能与「保持屏幕常亮」同开。
@@ -141,7 +147,10 @@ pub(crate) fn sec_display(
 
     // === 客户端（本机观看时）===
     let client_head = Label::new(None);
-    { let l = client_head.clone(); app.tr_text(move || l.set_text(&tr!("lbl.client_side"))); }
+    {
+        let l = client_head.clone();
+        app.tr_text(move || l.set_text(&tr!("lbl.client_side")));
+    }
     client_head.set_css_classes(&["section-title"]);
     client_head.set_xalign(0.0);
     dual_box.append(&client_head);

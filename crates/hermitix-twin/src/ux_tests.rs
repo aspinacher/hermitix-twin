@@ -686,7 +686,7 @@ fn copy_feedback_must_last_four_secs() {
     );
     // 已复制点必须存在（防整个反馈被删 ✗）✓
     assert!(
-        rp.matches("set_label(\"已复制\")").count() >= 2,
+        rp.matches("set_label(&tr!(\"btn.copied\"))").count() >= 2, // R-163 ✓ 已复制走词条后 needle 同步 ✓
         "ra 页缺「已复制」反馈 ✓"
     );
 }
@@ -700,7 +700,9 @@ fn copy_feedback_must_last_four_secs() {
 /// 注释行跳过 ✓ 含 tr! 的行不算 ✓ 动态 set_text 状态行属 P2 分期不扫 ✓。
 #[test]
 fn static_ui_copy_must_use_tr_entries() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     let mut sources: Vec<(String, String)> = Vec::new();
     sources.push((
         "ui.rs".to_string(),
@@ -709,7 +711,10 @@ fn static_ui_copy_must_use_tr_entries() {
     for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+            sources.push((
+                format!("ui/{name}"),
+                std::fs::read_to_string(e.path()).unwrap(),
+            ));
         }
     }
     let mut bad: Vec<String> = Vec::new();
@@ -719,14 +724,23 @@ fn static_ui_copy_must_use_tr_entries() {
             if t.starts_with("//") || t.contains("tr!") {
                 continue;
             }
-            for kw in ["with_label(\"", "Label::new(Some(\"", "set_placeholder_text(Some(\""] {
+            for kw in [
+                "with_label(\"",
+                "Label::new(Some(\"",
+                "set_placeholder_text(Some(\"",
+            ] {
                 if let Some(at) = t.find(kw) {
                     let rest = &t[at + kw.len()..];
                     if let Some(close) = rest.find('"') {
                         let s = &rest[..close];
                         let has_zh = s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
                         if has_zh && !s.contains("Hermitix Twin") {
-                            bad.push(format!("{name}:{} {}{}\" —— 静态文案须走 tr! 词条 ✓", i + 1, kw, s));
+                            bad.push(format!(
+                                "{name}:{} {}{}\" —— 静态文案须走 tr! 词条 ✓",
+                                i + 1,
+                                kw,
+                                s
+                            ));
                         }
                     }
                 }

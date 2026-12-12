@@ -81,7 +81,10 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     // connect_btn 同策略 ✓ 防对空选择误触 ✓ ✓）✓。
     let dev_pin_row = Box::new(Orientation::Horizontal, 8);
     let dev_pin_cap = Label::new(None);
-    { let l = dev_pin_cap.clone(); app.tr_text(move || l.set_text(&tr!("lbl.pin"))); }
+    {
+        let l = dev_pin_cap.clone();
+        app.tr_text(move || l.set_text(&tr!("lbl.pin")));
+    }
     dev_pin_cap.set_valign(Align::Center);
     dev_pin_cap.set_css_classes(&["muted"]);
     dev_pin_row.append(&dev_pin_cap);

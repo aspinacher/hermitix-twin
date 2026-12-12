@@ -33,11 +33,17 @@ pub(crate) fn sec_watch(
     // 原「自动发现局域网主机」开关已移除；旧配置的 auto_discover 字段保留兼容但不再读取。
 
     let keymap_title = Label::new(None);
-    { let l = keymap_title.clone(); app.tr_text(move || l.set_text(&tr!("lbl.keymap_title"))); }
+    {
+        let l = keymap_title.clone();
+        app.tr_text(move || l.set_text(&tr!("lbl.keymap_title")));
+    }
     keymap_title.set_xalign(0.0);
     watch_box.append(&keymap_title);
     let keymap_hint = Label::new(None);
-    { let l = keymap_hint.clone(); app.tr_text(move || l.set_text(&tr!("lbl.keymap_hint"))); }
+    {
+        let l = keymap_hint.clone();
+        app.tr_text(move || l.set_text(&tr!("lbl.keymap_hint")));
+    }
     keymap_hint.set_xalign(0.0);
     keymap_hint.set_wrap(true);
     keymap_hint.set_css_classes(&["muted"]);

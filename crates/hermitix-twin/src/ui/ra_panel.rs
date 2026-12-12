@@ -41,7 +41,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             let b_cta = Button::with_label(check.cta_label());
             b_cta.set_css_classes(&["suggested-action"]);
             let b_later = Button::new();
-            { let b = b_later.clone(); app.tr_text(move || b.set_label(&tr!("btn.later"))); }
+            {
+                let b = b_later.clone();
+                app.tr_text(move || b.set_label(&tr!("btn.later")));
+            }
             b_later.set_css_classes(&["flat"]);
             btn_col.append(&b_cta);
             btn_col.append(&b_later);
@@ -242,7 +245,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     // 无手动输入兜底：主机只能来自自动发现，确认流程零配置。
     let pick_row = Box::new(Orientation::Horizontal, 8);
     let pick_cap = Label::new(None);
-    { let l = pick_cap.clone(); app.tr_text(move || l.set_text(&tr!("lbl.pick_device"))); }
+    {
+        let l = pick_cap.clone();
+        app.tr_text(move || l.set_text(&tr!("lbl.pick_device")));
+    }
     pick_cap.set_css_classes(&["muted"]);
     pick_cap.set_xalign(0.0);
     pick_row.append(&pick_cap);

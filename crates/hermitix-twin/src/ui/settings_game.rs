@@ -18,13 +18,19 @@ pub(crate) fn sec_game(
     // 桌面搞乱（切窗口/开开始菜单）。开启后由 game_mode 模块装全局
     // 键盘钩子吞掉这些组合；退出组合键（可自定义）用来解除控制模式。
     let gm_check = CheckButton::new();
-    { let c = gm_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.game_mode")))); }
+    {
+        let c = gm_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.game_mode"))));
+    }
     gm_check.set_active(crate::game_mode::is_active());
     watch_box.append(&gm_check);
 
     // 退出组合键：复用键位映射同款录制器（避免第二套录制逻辑）。
     let gm_record_btn = Button::new();
-    { let b = gm_record_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.record_exit"))); }
+    {
+        let b = gm_record_btn.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.record_exit")));
+    }
     let gm_exit_slot = Label::new(None);
     {
         let text = app.game_exit_combo.borrow().clone();

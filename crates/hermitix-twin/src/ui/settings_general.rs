@@ -15,16 +15,25 @@ pub(crate) fn sec_general(
     let cfg = app.config.borrow();
     let (general_card, _general_head, general_box) = section_card(app, "sec.general");
     let single_check = CheckButton::new();
-    { let c = single_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.single_instance")))); }
+    {
+        let c = single_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.single_instance"))));
+    }
     single_check.set_active(cfg.single_instance);
     general_box.append(&single_check);
     let close_check = CheckButton::new();
-    { let c = close_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.minimize_close")))); }
+    {
+        let c = close_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.minimize_close"))));
+    }
     close_check.set_active(cfg.minimize_on_close);
     general_box.append(&close_check);
     // 托盘开关：最小化去向通知区域（托盘小图标）而非任务栏；关闭时置灰。
     let tray_check = CheckButton::new();
-    { let c = tray_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.tray")))); }
+    {
+        let c = tray_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.tray"))));
+    }
     tray_check.set_active(cfg.minimize_to_tray);
     tray_check.set_sensitive(cfg.minimize_on_close);
     general_box.append(&tray_check);
@@ -37,7 +46,10 @@ pub(crate) fn sec_general(
     // 展开后可拖分隔条调高度，收起只折面板不折状态栏）。下一次启动仍按
     // config.log_area_visible 恢复。
     let log_area_check = CheckButton::new();
-    { let c = log_area_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.log_area")))); }
+    {
+        let c = log_area_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.log_area"))));
+    }
     log_area_check.set_active(app.log_area_visible.get());
     {
         let app_log = app.clone();
@@ -78,7 +90,10 @@ pub(crate) fn sec_general(
     // R3 一键重启（可配置选项，默认关）：开启后客户端观看页出现「重启主机」
     // 按钮（破坏性动作，点击仍需对话框二次确认）。开关即时持久化。
     let reboot_check = CheckButton::new();
-    { let c = reboot_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.allow_reboot")))); }
+    {
+        let c = reboot_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.allow_reboot"))));
+    }
     reboot_check.set_active(cfg.allow_reboot_host);
     {
         let app_reboot = app.clone();
@@ -143,7 +158,10 @@ pub(crate) fn sec_general(
     {
         let app_helper = app.clone();
         let secure_btn = Button::new();
-        { let b = secure_btn.clone(); app.tr_text(move || b.set_label(&tr!("btn.secure_capture"))); }
+        {
+            let b = secure_btn.clone();
+            app.tr_text(move || b.set_label(&tr!("btn.secure_capture")));
+        }
         secure_btn.set_tooltip_text(Some(
             "授权后：RDP 占用/锁屏时可直接看到主机本机画面；全程只授权这一次，之后不再弹窗",
         ));
@@ -183,7 +201,10 @@ pub(crate) fn sec_general(
     // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
     // 标题行（含统计），不受本开关影响。
     let stats_check = CheckButton::new();
-    { let c = stats_check.clone(); app.tr_text(move || c.set_label(Some(&tr!("chk.stats")))); }
+    {
+        let c = stats_check.clone();
+        app.tr_text(move || c.set_label(Some(&tr!("chk.stats"))));
+    }
     stats_check.set_active(app.config.borrow().show_stats);
     {
         let app_stats = app.clone();
