@@ -259,10 +259,15 @@ mod tests {
         let en = embedded().get("en").unwrap();
         let bad: Vec<&String> = en
             .iter()
-            .filter(|(k, v)| !k.starts_with("test.") && v.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)))
+            .filter(|(k, v)| {
+                !k.starts_with("test.") && v.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            })
             .map(|(k, _)| k)
             .collect();
-        assert!(bad.is_empty(), "en 表仍有未翻译的中文值 {bad:?}（R-168 P3 ✓）");
+        assert!(
+            bad.is_empty(),
+            "en 表仍有未翻译的中文值 {bad:?}（R-168 P3 ✓）"
+        );
     }
 
     #[test]
