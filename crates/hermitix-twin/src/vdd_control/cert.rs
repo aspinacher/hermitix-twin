@@ -49,7 +49,8 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
         CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE, X509_ASN_ENCODING,
     };
 
-    let bytes = std::fs::read(cer_path).map_err(|e| trf!("vc.read_cert_fail", &[("e", &e.to_string())]))?;
+    let bytes =
+        std::fs::read(cer_path).map_err(|e| trf!("vc.read_cert_fail", &[("e", &e.to_string())]))?;
     unsafe {
         // 返回裸指针（非 Result），NULL 视为失败。
         let ctx = CertCreateCertificateContext(X509_ASN_ENCODING, &bytes);
@@ -75,7 +76,10 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
             let store = match store {
                 Ok(h) => h,
                 Err(e) => {
-                    fail = Some(trf!("vc.store_open_fail", &[("n", &name.to_string()), ("e", &e.to_string())]));
+                    fail = Some(trf!(
+                        "vc.store_open_fail",
+                        &[("n", &name.to_string()), ("e", &e.to_string())]
+                    ));
                     break;
                 }
             };
@@ -85,7 +89,10 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
             match added {
                 Ok(()) => imported.push(name),
                 Err(e) => {
-                    fail = Some(trf!("vc.import_fail", &[("n", &name.to_string()), ("e", &e.to_string())]));
+                    fail = Some(trf!(
+                        "vc.import_fail",
+                        &[("n", &name.to_string()), ("e", &e.to_string())]
+                    ));
                     break;
                 }
             }

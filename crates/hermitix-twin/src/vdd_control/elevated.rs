@@ -3,8 +3,8 @@
 //! 与具体安装/卸载步骤无关，是执行通道：未提权时自动弹 UAC 并等 --result 文件。
 //! 公开路径经 vdd_control 的 re-export 不变。
 
-use crate::{tr, trf}; // R-194 ✓
 use super::*;
+use crate::{tr, trf}; // R-194 ✓
 
 /// 解析提权子进程的结果文件内容（纯函数，可单测）。
 ///

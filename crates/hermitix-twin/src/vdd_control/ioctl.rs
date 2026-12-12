@@ -119,7 +119,14 @@ impl std::fmt::Display for ControlError {
             ControlError::OpenFailed(e) => write!(f, "打开 ZakoVDD 控制接口失败：{e}"),
 
             ControlError::IoFailed { ioctl, source } => {
-                write!(f, "{}", trf!("vio.ioctl_fail", &[("i", &ioctl.to_string()), ("s", &source.to_string())]))
+                write!(
+                    f,
+                    "{}",
+                    trf!(
+                        "vio.ioctl_fail",
+                        &[("i", &ioctl.to_string()), ("s", &source.to_string())]
+                    )
+                )
             }
         }
     }
