@@ -328,14 +328,15 @@ pub fn parse_exit_combo(text: &str) -> Result<(u32, u32), String> {
             "alt" => mods |= MOD_ALT,
             "shift" => mods |= MOD_SHIFT,
             // Win 系组合被系统保留，做退出键不可靠——明确拒绝而不是假装支持。
-            "win" | "super" | "meta" => {
-                return Err(tr!("gm.exit_win").into())
-            }
+            "win" | "super" | "meta" => return Err(tr!("gm.exit_win").into()),
             other => {
                 if main.is_some() {
                     return Err(trf!("gm.exit_multi_main", &[("t", text)]));
                 }
-                main = Some(name_to_vk(other).ok_or_else(|| trf!("gm.exit_unknown_key", &[("k", other)]))?);
+                main = Some(
+                    name_to_vk(other)
+                        .ok_or_else(|| trf!("gm.exit_unknown_key", &[("k", other)]))?,
+                );
             }
         }
     }
