@@ -8,6 +8,7 @@
 //! 3. 切换后回读当前拓扑校验；不符合同样回退扩展并回报，绝不留下不可恢复配置；
 //! 4. 执行入口只在主机角色的加密会话内被调用（与输入回传同密钥域，非广播命令）。
 
+use crate::{tr, trf}; // R-189 ✓ 显示模式文案走词条 ✓
 use hermitix_core::{DisplayInfo, DisplayMode, DisplayReport};
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
             return DisplayReport {
                 mode,
                 applied: false,
-                detail: format!("{reason}——已保持当前显示模式不变。"),
+                detail: trf!("disp.keep", &[("r", &reason)]),
                 displays,
             };
         }
@@ -37,7 +38,7 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                     DisplayReport {
                         mode,
                         applied: true,
-                        detail: format!("已切换为「{}」（{} 台活动显示器）。", mode.label(), count),
+                        detail: trf!("disp.applied", &[("m", &mode.label()), ("n", &count.to_string())]),
                         displays,
                     }
                 } else {
@@ -97,7 +98,7 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
         DisplayReport {
             mode,
             applied: false,
-            detail: "显示模式切换目前仅支持 Windows 主机（Windows CCD 拓扑）。".into(),
+            detail: tr!("disp.win_only"),
             displays: Vec::new(),
         }
     }
@@ -247,7 +248,7 @@ pub fn restore_topology(snap: &TopologySnapshot) -> Result<(), String> {
     }
     let rep = apply_display_mode(snap.mode);
     if !rep.applied {
-        return Err(format!("恢复拓扑失败：{}", rep.detail));
+        return Err(trf!("disp.restore_fail", &[("d", &rep.detail)]));
     }
     if let Some(gdi) = &snap.primary_gdi {
         let still_primary = enumerate_displays()
@@ -255,7 +256,7 @@ pub fn restore_topology(snap: &TopologySnapshot) -> Result<(), String> {
             .any(|d| d.primary && &d.name == gdi);
         if !still_primary {
             if let Err(e) = set_primary_display(gdi) {
-                return Err(format!("拓扑已恢复，但主屏归还原物理屏失败：{e}"));
+                return Err(trf!("disp.restore_primary_fail", &[("e", &e.to_string())]));
             }
         }
     }
@@ -264,7 +265,7 @@ pub fn restore_topology(snap: &TopologySnapshot) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn restore_topology(_snap: &TopologySnapshot) -> Result<(), String> {
-    Err("非 Windows 平台".into())
+    Err(tr!("disp.non_win").into())
 }
 /// 回读当前 CCD 拓扑（QueryDisplayConfig 的 currenttopologyid）。
 ///
@@ -406,12 +407,12 @@ pub fn set_primary_display(gdi_device: &str) -> Result<(), String> {
             None,
         );
         if r != DISP_CHANGE_SUCCESSFUL {
-            return Err(format!("设主屏失败（DISP_CHANGE {}）——系统保持原配置", r.0));
+            return Err(trf!("disp.set_primary_fail", &[("r", &r.0.to_string())]));
         }
         // 提交：无设备名 + 无 DEVMODE 的调用应用全部累积变更。
         let r2 = ChangeDisplaySettingsExW(PCWSTR::null(), None, HWND::default(), CDS_TYPE(0), None);
         if r2 != DISP_CHANGE_SUCCESSFUL {
-            return Err(format!("主屏变更提交失败（DISP_CHANGE {}）", r2.0));
+            return Err(trf!("disp.commit_fail", &[("r", &r2.0.to_string())]));
         }
         Ok(())
     }

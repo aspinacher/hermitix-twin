@@ -466,5 +466,13 @@
   "win.about": "关于",
   "keymap.row_n": "第 {r} 行",
   "perm.revoked_hint": "该设备已撤销——请先「解除撤销」再调整授权",
-  "st.app_started": "Hermitix Twin {v} 已启动"
+  "st.app_started": "Hermitix Twin {v} 已启动",
+  "disp.keep": "{r}——已保持当前显示模式不变。",
+  "disp.applied": "已切换为「{m}」（{n} 台活动显示器）。",
+  "disp.win_only": "显示模式切换目前仅支持 Windows 主机（Windows CCD 拓扑）。",
+  "disp.restore_fail": "恢复拓扑失败：{d}",
+  "disp.restore_primary_fail": "拓扑已恢复，但主屏归还原物理屏失败：{e}",
+  "disp.non_win": "非 Windows 平台",
+  "disp.set_primary_fail": "设主屏失败（DISP_CHANGE {r}）——系统保持原配置",
+  "disp.commit_fail": "主屏变更提交失败（DISP_CHANGE {r}）"
 }

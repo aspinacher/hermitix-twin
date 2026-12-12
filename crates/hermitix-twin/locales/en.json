@@ -465,5 +465,13 @@
   "win.about": "About",
   "keymap.row_n": "row {r}",
   "perm.revoked_hint": "This device is revoked — click \"Lift revocation\" first, then adjust permissions.",
-  "st.app_started": "Hermitix Twin {v} started"
+  "st.app_started": "Hermitix Twin {v} started",
+  "disp.keep": "{r} — kept the current display mode unchanged.",
+  "disp.applied": "Switched to \"{m}\" ({n} active displays).",
+  "disp.win_only": "Display-mode switching is only supported on Windows hosts (Windows CCD topology).",
+  "disp.restore_fail": "Failed to restore topology: {d}",
+  "disp.restore_primary_fail": "Topology restored, but failed to return the primary display to the original physical monitor: {e}",
+  "disp.non_win": "Non-Windows platform.",
+  "disp.set_primary_fail": "Failed to set the primary display (DISP_CHANGE {r}) — system keeps the previous configuration.",
+  "disp.commit_fail": "Failed to commit the primary-display change (DISP_CHANGE {r})."
 }
