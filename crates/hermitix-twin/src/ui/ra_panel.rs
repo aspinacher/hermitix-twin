@@ -432,7 +432,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             copy_to_clipboard(&text);
             b.set_label("已复制");
             let btn_reset = b.clone();
-            glib::timeout_add_local(Duration::from_secs(2), move || {
+            // R-162 ✓：成功确认统一 4s（与「已保存」/安装引导同口径 ✓ 2s 偏短 ✗）
+            glib::timeout_add_local(Duration::from_secs(4), move || {
                 btn_reset.set_label("复制配对码");
                 glib::ControlFlow::Break
             });
@@ -450,7 +451,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             copy_to_clipboard(&text);
             b.set_label("已复制");
             let btn_reset = b.clone();
-            glib::timeout_add_local(Duration::from_secs(2), move || {
+            // R-162 ✓：成功确认统一 4s ✓
+            glib::timeout_add_local(Duration::from_secs(4), move || {
                 btn_reset.set_label("复制地址");
                 glib::ControlFlow::Break
             });

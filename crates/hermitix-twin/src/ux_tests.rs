@@ -659,3 +659,30 @@ fn ra_device_combo_must_be_scroll_warped() {
         "watch 页出现了 ScrolledWindow —— volume_scale 也必须挂 block_scroll_warp ✗"
     );
 }
+/// **成功确认停留必须统一 4s**（2026-12-13 增设 ✓ R-162 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：R-157 把「已保存」从 1s 统一到 4s ✓ 但「已复制」按钮反馈仍是 2s ✗ ——
+/// 同为操作成功确认 ✗ 时长差 2 倍 ✗ 用户视线在别处就错过复制成功 ✗（R-157 同族 ✗）✓。
+/// 判据 ✓：ra_panel.rs 每个 set_label("已复制") 之后 12 行内必须是 4s 还原点
+/// （from_secs(4) 或 timeout_add_seconds_local(4, ✓）✓ 改回 2s 即红 ✓
+#[test]
+fn copy_feedback_must_last_four_secs() {
+    let rp = include_str!("ui/ra_panel.rs");
+    let lines: Vec<&str> = rp.lines().collect();
+    let mut missed: Vec<usize> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.contains("set_label(\"已复制\")") {
+            let window = lines[i..(i + 12).min(lines.len())].join("\n");
+            let ok = window.contains("from_secs(4)") || window.contains("timeout_add_seconds_local(4,");
+            if !ok {
+                missed.push(i + 1);
+            }
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "「已复制」成功确认未统一 4s ✗ 行号 {missed:?}（R-162 ✓ 与「已保存」同口径 ✓）"
+    );
+    // 已复制点必须存在（防整个反馈被删 ✗）✓
+    assert!(rp.matches("set_label(\"已复制\")").count() >= 2, "ra 页缺「已复制」反馈 ✓");
+}
