@@ -554,5 +554,8 @@
   "vio.win32_err": "Win32 错误 {c}",
   "vio.win32_err5": "Win32 错误 5",
   "about.version": "版本 {v} · 协议 v1",
-  "about.author": "作者：aspinacher（一颗菠菜）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin"
+  "about.author": "作者：aspinacher（一颗菠菜）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
+  "gpu.init_fail": "初始化失败",
+  "gpu.demoted": "（#{a} 已因试采纯色被禁选）",
+  "gpu.switched": "设置所选显卡 #{want} 未能启用（{why}）{dem}，本次自动改用显卡 #{got}"
 }

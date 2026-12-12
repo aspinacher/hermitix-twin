@@ -553,5 +553,8 @@
   "vio.win32_err": "Win32 error {c}",
   "vio.win32_err5": "Win32 error 5",
   "about.version": "Version {v} · protocol v1",
-  "about.author": "Author: aspinacher (a spinach)\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin"
+  "about.author": "Author: aspinacher (a spinach)\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
+  "gpu.init_fail": "initialization failed",
+  "gpu.demoted": "(#{a} was disabled after a solid-color trial capture)",
+  "gpu.switched": "The selected GPU #{want} could not be enabled ({why}){dem}; automatically switched to GPU #{got} for this session."
 }

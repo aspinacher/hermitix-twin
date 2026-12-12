@@ -1,5 +1,6 @@
 //! runtime 的pipe段（按规则 22 从 runtime.rs 拆出）。
 
+use crate::{tr, trf}; // R-198 ✓ 显卡切换说明走词条 ✓
 use super::*;
 
 pub(crate) fn tune_udp_buffers(socket: &UdpSocket) {
@@ -165,16 +166,14 @@ pub(crate) fn start_gpu_pipe(
             vec![0]
         };
         let switch_note = (*adapter != settings.gpu_adapter).then(|| {
-            let note = plan.switch_reason.as_deref().unwrap_or("初始化失败");
+            let note_owned = plan.switch_reason.clone().unwrap_or_else(|| tr!("gpu.init_fail"));
+            let note = note_owned.as_str();
             let demotion_note = if demoted.contains(adapter) {
-                format!("（#{adapter} 已因试采纯色被禁选）")
+                trf!("gpu.demoted", &[("a", &adapter.to_string())])
             } else {
                 String::new()
             };
-            format!(
-                "设置所选显卡 #{} 未能启用（{}）{}，本次自动改用显卡 #{}",
-                settings.gpu_adapter, note, demotion_note, adapter
-            )
+            trf!("gpu.switched", &[("want", &settings.gpu_adapter.to_string()), ("why", note), ("dem", &demotion_note), ("got", &adapter.to_string())])
         });
         for output_index in outputs {
             match try_gpu_pipe(
