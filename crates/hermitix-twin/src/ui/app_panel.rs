@@ -337,9 +337,9 @@ impl App {
             return;
         }
         let (title, reason, steps) = guide_content(state);
-        self.guide_title.set_text(title);
-        self.guide_reason.set_text(reason);
-        self.guide_steps.set_text(steps);
+        self.guide_title.set_text(&title);
+        self.guide_reason.set_text(&reason);
+        self.guide_steps.set_text(&steps);
         self.guide_card.set_visible(true);
         *self.guide_state.borrow_mut() = Some(state);
         // v0.13.0：桌面不可见时进程内直抓一张安全桌面截图（未提权时

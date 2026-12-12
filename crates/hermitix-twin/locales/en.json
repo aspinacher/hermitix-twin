@@ -378,5 +378,11 @@
   "sess.rdp": "RDP remote session (session {id}, {e})",
   "sess.secure": "Lock/secure desktop (UAC or login screen, {e})",
   "sess.console": "Local console session (session {id}, {e})",
-  "sess.elevated": "elevated"
+  "sess.elevated": "elevated",
+  "guide.steps_rdp": "1. The frame above is the host's current lock/occupied screen (captured by the session assistant; needs one-time admin grant on first run);\n2. Ask the host side to restore the remote-control window (don't minimize it), or disconnect the RDP session;\n3. Unattended host: from the controlling side press Ctrl+Alt+End → \"Sign out\" to return to the host's local desktop;\n4. Once the host desktop is back, click \"Back to host list\" and reconnect.",
+  "guide.steps_secure": "1. The frame above is the host's Windows login/lock screen (secure-desktop capture; one-time admin grant on first run) — see it first, then decide;\n2. If the host is truly locked (no session to return to): ask the host side to enter the password locally to unlock;\n3. If the host is showing a UAC prompt: the secure desktop disappears a few seconds after confirmation, the picture recovers shortly;\n4. After recovery click \"Back to host list\" and reconnect; if still abnormal, have them run diagnostics in Settings.",
+  "guide.steps_unknown": "1. The peer runs an older version (no session-state report): check the \"Runtime environment\" line in the host's status bar;\n2. If the frame stays a solid color, ask the host to restore the desktop and retry;\n3. For troubleshooting, open Settings → Run diagnostics, or show the log area to read runtime logs.",
+  "guide.title_ok": "Host desktop is normal",
+  "guide.title_unavail": "Host desktop currently unavailable",
+  "guide.title_unknown": "Host desktop state unknown"
 }

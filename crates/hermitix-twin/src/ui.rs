@@ -534,35 +534,27 @@ pub(crate) use self::permission_switch::*;
 /// 步骤对齐《远程连接与桌面会话设计》§8 引导层与 §12 M4-B：恢复主机桌面显示 /
 /// 回到控制台会话 / 勿锁屏。Available 不需要引导（步骤留空，UI 不弹卡）。
 /// v0.3.6 M4-C：RDP/锁屏两态追加凭证登录一句话（引导卡内含账号口令表单）。
-pub fn guide_content(state: HostSessionState) -> (&'static str, &'static str, &'static str) {
+pub fn guide_content(state: HostSessionState) -> (String, String, String) {
     match state {
         HostSessionState::Available => (
-            "主机桌面正常",
-            HostSessionState::Available.reason(),
-            "",
+            tr!("guide.title_ok"),
+            HostSessionState::Available.reason().to_string(),
+            String::new(),
         ),
         HostSessionState::RdpRemote => (
-            "主机桌面当前不可用",
-            HostSessionState::RdpRemote.reason(),
-            "1. 上方画面即主机本机当前锁屏/占用画面（由会话助手抓取，需首次运行时的一次管理员授权）；\n\
-             2. 让主机方把远控窗口恢复显示（勿最小化），或直接断开 RDP；\n\
-             3. 主机无人值守时：也可在主控端按 Ctrl+Alt+End →「注销」回到主机本地桌面；\n\
-             4. 主机桌面恢复后，点「返回主机列表」重新连接即可续看。",
+            tr!("guide.title_unavail"),
+            HostSessionState::RdpRemote.reason().to_string(),
+            tr!("guide.steps_rdp"),
         ),
         HostSessionState::SecureDesktop => (
-            "主机桌面当前不可用",
-            HostSessionState::SecureDesktop.reason(),
-            "1. 上方画面即主机 Windows 登录/锁屏界面（安全桌面抓取，需首次运行时的一次管理员授权）——先看到画面，再决定下一步；\n\
-             2. 若主机是真锁屏（没有任何可接回的会话）：请让主机方在本机输入口令解除锁屏；\n\
-             3. 若主机正在弹 UAC：安全桌面在确认后数秒自动消失，稍候画面即恢复；\n\
-             4. 恢复后点「返回主机列表」重新连接；仍异常可让对方在「设置」页运行「诊断」自检。",
+            tr!("guide.title_unavail"),
+            HostSessionState::SecureDesktop.reason().to_string(),
+            tr!("guide.steps_secure"),
         ),
         HostSessionState::Unknown => (
-            "主机桌面状态未知",
-            HostSessionState::Unknown.reason(),
-            "1. 对方主机版本较旧（未回报会话状态）：先看主机侧状态栏的「运行环境」一行；\n\
-             2. 若画面持续纯色，请让主机方恢复桌面显示后重试；\n\
-             3. 需要排障时打开「设置」页运行「诊断」自检，或「显示日志区域」查看运行日志。",
+            tr!("guide.title_unknown"),
+            HostSessionState::Unknown.reason().to_string(),
+            tr!("guide.steps_unknown"),
         ),
     }
 }
