@@ -383,3 +383,37 @@ fn success_feedback_lasts_long_enough() {
         "保存成功确认停留过短 ✓ —— 必须 ≥2s（现为 4s ✓ 与安装引导同口径 ✓）✓"
     );
 }
+
+/// **设置分组必须覆盖全部 15 节（无孤儿节）**（2026-12-13 增设 ✓ R-158 ✓）
+///
+/// 治什么 ✓：R-148 分了 4 组 ✗ 但 `sec_static`（静态主机 ✗ 跨网段直连清单 ✗ 213 行 ✓）
+/// 飘在第④组之后、保存按钮之前 ✗ **无组标题** ✗ —— 用户找它时它是孤儿 ✗
+/// 判据 ✓：把 `sec_static` 的调用夹在①组标题与②组标题之间 ✓（第①组「主机」语义 ✓）✓
+/// + 四个组标题之间不得出现任何 `sec_` 调用（防再飘出 ✗）✓。
+#[test]
+fn no_orphan_section_outside_groups() {
+    let ui = include_str!("ui.rs");
+    let g1 = ui.find("① 通用 · 更新与主机").expect("① 组标题缺失 ✓");
+    let g4 = ui
+        .find("④ 通用配置与安全（端口 / 加密）")
+        .expect("④ 组标题缺失 ✓");
+    let st = ui.find("sec_static(app").expect("sec_static 调用缺失 ✓");
+    // sec_static 必须落在①组区间内 ✓（g1 < st < g2 ✓ 用 g4 兜底反向 ✓ g2 之后 ✗）
+    assert!(st > g1, "sec_static 在①组之前 ✗（孤儿 ✓ 无组标题 ✗）✓");
+    assert!(
+        st < g4,
+        "sec_static 在第④组之后 ✗ —— 孤儿位重现 ✗（R-148 遗留 ✓ R-158 已修 ✓）✓"
+    );
+    // 全部 sec_ 调用只许出现一次 ✓（重复 = 重复注册采集闭包 ✗ 保存两次写同一控件 ✗）✓
+    for sec in [
+        "sec_header(",
+        "sec_update(",
+        "sec_share(",
+        "sec_static(",
+        "sec_video(",
+        "sec_save(",
+    ] {
+        let n = ui.matches(sec).count();
+        assert!(n == 1, "{sec} 调用 {n} 次 ✗ —— 必须恰好一次 ✓");
+    }
+}

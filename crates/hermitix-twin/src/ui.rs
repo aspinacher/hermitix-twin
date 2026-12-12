@@ -666,6 +666,9 @@ fn build_settings_page(app: &AppRef) -> Box {
     settings_group_header(&form, "① 通用 · 更新与主机");
     sec_update(app, form.clone(), scroll.clone(), &mut collectors);
     let host_pointer = sec_share(app);
+    // R-158 ✓：静态主机并入第①组「主机」语义 ✓ —— 孤儿位（第④组后 ✗ 无组标题 ✗）移除 ✓。
+    // 参数只含 (app, form) ✓ 不返回被依赖值 ✓ 前移安全 ✓（仅改视觉顺序 ✓）✓。
+    sec_static(app, form.clone());
     settings_group_header(&form, "② 视频与显示（采集 / 虚拟显示器 / 驱动）");
     sec_video(
         app,
@@ -698,7 +701,6 @@ fn build_settings_page(app: &AppRef) -> Box {
         general_box.clone(),
         &mut collectors,
     );
-    sec_static(app, form.clone());
     sec_save(app, save.clone(), error_label.clone(), collectors);
 
     outer
