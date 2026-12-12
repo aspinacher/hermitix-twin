@@ -20,9 +20,9 @@ pub(crate) fn sec_vdd(
     // 本节需要配置快照（借条只在本节内有效，避免与后续 borrow_mut 重叠）。
     let cfg = app.config.borrow();
     let vdd_combo = ComboBoxText::new();
-    vdd_combo.append(Some("auto"), "自动（有 Zako 优先 Zako，否则 Mtt）");
-    vdd_combo.append(Some("zako"), "ZakoVDD（自研）· 锁屏画面可用");
-    vdd_combo.append(Some("mtt"), "MttVDD（社区）· 锁屏画面不可用");
+    vdd_combo.append(Some("auto"), &tr!("opt.vdd.vdd.auto"));
+    vdd_combo.append(Some("zako"), &tr!("opt.vdd.vdd.zako"));
+    vdd_combo.append(Some("mtt"), &tr!("opt.vdd.vdd.mtt"));
     vdd_combo.set_active_id(Some(
         crate::vdd_backend::VddBackendKind::parse(&cfg.vdd_backend).as_str(),
     ));

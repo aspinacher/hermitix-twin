@@ -29,7 +29,7 @@ pub(crate) fn sec_display(
 
     // 服务端分辨率
     let host_res_combo = ComboBoxText::new();
-    host_res_combo.append(Some("native"), "原生分辨率（不缩放）");
+    host_res_combo.append(Some("native"), &tr!("opt.disp.host_res.native"));
     host_res_combo.append(Some("1080p"), "1920 × 1080");
     host_res_combo.append(Some("1440p"), "2560 × 1440");
     host_res_combo.append(Some("4k"), "3840 × 2160");
@@ -56,7 +56,7 @@ pub(crate) fn sec_display(
 
     // 服务端帧率
     let host_fps_combo = ComboBoxText::new();
-    host_fps_combo.append(Some("native"), "跟随源（不额外限制）");
+    host_fps_combo.append(Some("native"), &tr!("opt.disp.host_fps.native"));
     for f in [30u32, 60, 90, 120, 144] {
         host_fps_combo.append(Some(&f.to_string()), &format!("{f} fps"));
     }
@@ -78,9 +78,9 @@ pub(crate) fn sec_display(
 
     // 服务端 HDR
     let host_hdr_combo = ComboBoxText::new();
-    host_hdr_combo.append(Some("auto"), "跟随源");
-    host_hdr_combo.append(Some("sdr"), "强制 SDR（兼容性最好）");
-    host_hdr_combo.append(Some("hdr"), "强制 HDR");
+    host_hdr_combo.append(Some("auto"), &tr!("opt.disp.host_hdr.auto"));
+    host_hdr_combo.append(Some("sdr"), &tr!("opt.disp.host_hdr.sdr"));
+    host_hdr_combo.append(Some("hdr"), &tr!("opt.disp.host_hdr.hdr"));
     host_hdr_combo.set_active_id(Some(match cfg.host_display.profile.hdr {
         hermitix_core::HdrMode::Auto => "auto",
         hermitix_core::HdrMode::Sdr => "sdr",
@@ -162,7 +162,7 @@ pub(crate) fn sec_display(
     dual_box.append(&client_head);
 
     let client_res_combo = ComboBoxText::new();
-    client_res_combo.append(Some("native"), "跟随流（不额外缩放）");
+    client_res_combo.append(Some("native"), &tr!("opt.disp.client_res.native"));
     client_res_combo.append(Some("1080p"), "1920 × 1080");
     client_res_combo.append(Some("1440p"), "2560 × 1440");
     client_res_combo.append(Some("4k"), "3840 × 2160");
@@ -187,7 +187,7 @@ pub(crate) fn sec_display(
     block_scroll_warp(&client_res_combo, &scroll);
 
     let client_fps_combo = ComboBoxText::new();
-    client_fps_combo.append(Some("native"), "跟随流");
+    client_fps_combo.append(Some("native"), &tr!("opt.disp.client_fps.native"));
     for f in [30u32, 60, 90, 120, 144] {
         client_fps_combo.append(Some(&f.to_string()), &format!("{f} fps"));
     }
@@ -206,9 +206,9 @@ pub(crate) fn sec_display(
     block_scroll_warp(&client_fps_combo, &scroll);
 
     let client_hdr_combo = ComboBoxText::new();
-    client_hdr_combo.append(Some("auto"), "跟随源");
-    client_hdr_combo.append(Some("sdr"), "强制 SDR");
-    client_hdr_combo.append(Some("hdr"), "强制 HDR");
+    client_hdr_combo.append(Some("auto"), &tr!("opt.disp.client_hdr.auto"));
+    client_hdr_combo.append(Some("sdr"), &tr!("opt.disp.client_hdr.sdr"));
+    client_hdr_combo.append(Some("hdr"), &tr!("opt.disp.client_hdr.hdr"));
     client_hdr_combo.set_active_id(Some(match cfg.client_display.profile.hdr {
         hermitix_core::HdrMode::Auto => "auto",
         hermitix_core::HdrMode::Sdr => "sdr",
@@ -219,10 +219,10 @@ pub(crate) fn sec_display(
 
     // 客户端屏幕选择（可多选是本侧独有能力；服务端恒单屏）。
     let client_screens_combo = ComboBoxText::new();
-    client_screens_combo.append(Some("primary"), "主屏幕（默认）");
-    client_screens_combo.append(Some("multi0"), "屏幕 0");
-    client_screens_combo.append(Some("multi01"), "屏幕 0 + 1（多屏）");
-    client_screens_combo.append(Some("all"), "全部屏幕");
+    client_screens_combo.append(Some("primary"), &tr!("opt.disp.client_screens.primary"));
+    client_screens_combo.append(Some("multi0"), &tr!("opt.disp.client_screens.multi0"));
+    client_screens_combo.append(Some("multi01"), &tr!("opt.disp.client_screens.multi01"));
+    client_screens_combo.append(Some("all"), &tr!("opt.disp.client_screens.all"));
     // 先按当前值补出对应选项，再选中——自定义值（任意索引组合）也要能正确回显。
     let (screens_id, screens_add): (String, Option<(String, String)>) =
         match &cfg.client_display.profile.screens {
@@ -255,9 +255,9 @@ pub(crate) fn sec_display(
     // 客户端窗口模式（设计 §4.3，v0.44.0 补齐）。
     // 缺它时用户只能手动最大化/Alt+Enter——「设计有、实现零命中」的缺口。
     let client_window_combo = ComboBoxText::new();
-    client_window_combo.append(Some("window"), "窗口");
-    client_window_combo.append(Some("borderless"), "无边框");
-    client_window_combo.append(Some("fullscreen"), "全屏");
+    client_window_combo.append(Some("window"), &tr!("opt.disp.client_window.window"));
+    client_window_combo.append(Some("borderless"), &tr!("opt.disp.client_window.borderless"));
+    client_window_combo.append(Some("fullscreen"), &tr!("opt.disp.client_window.fullscreen"));
     client_window_combo.set_active_id(Some(match cfg.client_display.window_mode {
         hermitix_core::WindowMode::Fullscreen => "fullscreen",
         hermitix_core::WindowMode::Borderless => "borderless",

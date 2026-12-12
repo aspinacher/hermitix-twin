@@ -21,8 +21,8 @@ pub(crate) fn sec_port(
     // 本节需要配置快照（借条只在本节内有效，避免与后续 borrow_mut 重叠）。
     let cfg = app.config.borrow();
     let port_mode_combo = ComboBoxText::new();
-    port_mode_combo.append(Some("auto"), "自动选择（被占用则退避，默认）");
-    port_mode_combo.append(Some("fixed"), "固定端口（被占用则报错，不换端口）");
+    port_mode_combo.append(Some("auto"), &tr!("opt.port.port_mode.auto"));
+    port_mode_combo.append(Some("fixed"), &tr!("opt.port.port_mode.fixed"));
     port_mode_combo.set_active_id(Some(match cfg.port_mode {
         hermitix_core::PortMode::Auto => "auto",
         hermitix_core::PortMode::Fixed => "fixed",

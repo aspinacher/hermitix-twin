@@ -225,11 +225,11 @@ pub(crate) fn sec_general(
     // 系统亮度决定（GTK4 CSS 无 prefers-color-scheme，运行时探针窗口前景亮度）；
     // 「跟随系统」即默认品牌紫罗兰相。切换即时物化新色板并持久化。
     let theme_combo = ComboBoxText::new();
-    theme_combo.append(Some("auto"), "跟随系统（默认 · 品牌紫罗兰）");
-    theme_combo.append(Some("saas"), "SaaS 靛蓝");
-    theme_combo.append(Some("mobile"), "移动绿");
-    theme_combo.append(Some("commerce"), "商务红");
-    theme_combo.append(Some("brand"), "品牌紫罗兰");
+    theme_combo.append(Some("auto"), &tr!("opt.theme.theme.auto"));
+    theme_combo.append(Some("saas"), &tr!("opt.theme.theme.saas"));
+    theme_combo.append(Some("mobile"), &tr!("opt.theme.theme.mobile"));
+    theme_combo.append(Some("commerce"), &tr!("opt.theme.theme.commerce"));
+    theme_combo.append(Some("brand"), &tr!("opt.theme.theme.brand"));
     let theme_id = match cfg.theme {
         ThemeChoice::Auto => "auto",
         ThemeChoice::Saas => "saas",

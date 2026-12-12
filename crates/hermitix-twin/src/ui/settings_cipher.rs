@@ -21,9 +21,9 @@ pub(crate) fn sec_cipher(
     // 本节需要配置快照（借条只在本节内有效，避免与后续 borrow_mut 重叠）。
     let cfg = app.config.borrow();
     let cipher_combo = ComboBoxText::new();
-    cipher_combo.append(Some("auto"), "自动（双方都支持时优先 AES-256-GCM）");
-    cipher_combo.append(Some("aes"), "强制 AES-256-GCM");
-    cipher_combo.append(Some("chacha"), "强制 ChaCha20-Poly1305");
+    cipher_combo.append(Some("auto"), &tr!("opt.cipher.cipher.auto"));
+    cipher_combo.append(Some("aes"), &tr!("opt.cipher.cipher.aes"));
+    cipher_combo.append(Some("chacha"), &tr!("opt.cipher.cipher.chacha"));
     cipher_combo.set_active_id(Some(match cfg.cipher_choice {
         hermitix_core::CipherChoice::Auto => "auto",
         hermitix_core::CipherChoice::Aes256Gcm => "aes",

@@ -24,8 +24,8 @@ pub(crate) fn sec_video(
     setting_row(&video_box, "设备名（局域网内对方可见的名称）", &name_entry);
 
     let backend_combo = ComboBoxText::new();
-    backend_combo.append(Some("cpu"), "CPU 兼容采集");
-    backend_combo.append(Some("gpu"), "GPU 采集/转换");
+    backend_combo.append(Some("cpu"), &tr!("opt.video.backend.cpu"));
+    backend_combo.append(Some("gpu"), &tr!("opt.video.backend.gpu"));
     backend_combo.set_active_id(Some(match cfg.capture_backend {
         hermitix_core::CaptureBackend::Cpu => "cpu",
         hermitix_core::CaptureBackend::Gpu => "gpu",
@@ -37,9 +37,9 @@ pub(crate) fn sec_video(
     // 强制档的回落与提示由运行时负责（编码器不可用提示一次并回落 JPEG，
     // JpegSw 档主机固定走 CPU 全软链）。
     let enc_combo = ComboBoxText::new();
-    enc_combo.append(Some("auto"), "自动（H.264 硬编优先，JPEG 兜底）");
-    enc_combo.append(Some("h264hw"), "强制 H.264 硬编（不可用回落 JPEG）");
-    enc_combo.append(Some("jpegsw"), "强制 JPEG 软编（走 CPU 采集）");
+    enc_combo.append(Some("auto"), &tr!("opt.video.enc.auto"));
+    enc_combo.append(Some("h264hw"), &tr!("opt.video.enc.h264hw"));
+    enc_combo.append(Some("jpegsw"), &tr!("opt.video.enc.jpegsw"));
     enc_combo.set_active_id(Some(match cfg.video_encoder {
         hermitix_core::VideoEncoderChoice::Auto => "auto",
         hermitix_core::VideoEncoderChoice::H264Hw => "h264hw",
@@ -49,9 +49,9 @@ pub(crate) fn sec_video(
     block_scroll_warp(&enc_combo, &scroll);
 
     let dec_combo = ComboBoxText::new();
-    dec_combo.append(Some("auto"), "自动（H.264 硬解优先）");
-    dec_combo.append(Some("h264hw"), "强制 H.264 硬解");
-    dec_combo.append(Some("jpeg"), "仅 JPEG 软解（H.264 流将报错）");
+    dec_combo.append(Some("auto"), &tr!("opt.video.dec.auto"));
+    dec_combo.append(Some("h264hw"), &tr!("opt.video.dec.h264hw"));
+    dec_combo.append(Some("jpeg"), &tr!("opt.video.dec.jpeg"));
     dec_combo.set_active_id(Some(match cfg.video_decoder {
         hermitix_core::VideoDecoderChoice::Auto => "auto",
         hermitix_core::VideoDecoderChoice::H264Hw => "h264hw",
@@ -79,9 +79,9 @@ pub(crate) fn sec_video(
     // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏；
     // 复制（R6 P2 v0.11）= 恒推主屏 + 客户端画面铺满（镜像显示器语义）。
     let mode_combo = ComboBoxText::new();
-    mode_combo.append(Some("primary_only"), "仅电脑屏幕（恒推主显示器）");
-    mode_combo.append(Some("secondary_only"), "仅第二屏（推下方所选显示器）");
-    mode_combo.append(Some("mirror"), "复制（镜像主显示器，客户端画面铺满）");
+    mode_combo.append(Some("primary_only"), &tr!("opt.video.mode.primary_only"));
+    mode_combo.append(Some("secondary_only"), &tr!("opt.video.mode.secondary_only"));
+    mode_combo.append(Some("mirror"), &tr!("opt.video.mode.mirror"));
     mode_combo.set_active_id(Some(match cfg.screen_mode {
         hermitix_core::ScreenMode::PrimaryOnly => "primary_only",
         hermitix_core::ScreenMode::SecondaryOnly => "secondary_only",
@@ -93,7 +93,7 @@ pub(crate) fn sec_video(
     let monitor_combo = ComboBoxText::new();
     let monitors = monitor_choices();
     if monitors.is_empty() {
-        monitor_combo.append(Some("0"), "未检测到显示器（将回退第一块屏幕）");
+        monitor_combo.append(Some("0"), &tr!("opt.video.monitor.0"));
     } else {
         for (position, (index, label)) in monitors.iter().enumerate() {
             monitor_combo.append(Some(&index.to_string()), label);
@@ -122,7 +122,7 @@ pub(crate) fn sec_video(
     let gpu_combo = ComboBoxText::new();
     let adapters = adapter_choices();
     if adapters.is_empty() {
-        gpu_combo.append(Some("0"), "未发现硬件 GPU（将自动使用 CPU）");
+        gpu_combo.append(Some("0"), &tr!("opt.video.gpu.0"));
     } else {
         // 标注 + 默认选择（v0.3.2 输出级探测；v0.3.3 虚拟显示驱动识别）：
         // - 疑似虚拟显示驱动（向日葵 IDD 等——DXGI 经它回传纯色）显式标注，
@@ -131,21 +131,16 @@ pub(crate) fn sec_video(
         //   仍会按 gpu_adapter_plan 自动裁决并在状态栏播报，这里只是预设。
         let mut selected: Option<u32> = None;
         for (position, adapter) in adapters.iter().enumerate() {
-            let mut label = format!(
-                "#{} {}（专用显存 {} MB）",
-                adapter.index,
-                adapter.name,
-                adapter.vram_bytes / 1024 / 1024
-            );
+            let mut label = trf!("opt.video.gpu.label", &[("idx", &adapter.index.to_string()), ("name", &adapter.name), ("mb", &(adapter.vram_bytes / 1024 / 1024).to_string())]);
             if adapter.primary && adapter.has_desktop_output {
-                label.push_str(" · 主屏");
+                label.push_str(&tr!("opt.video.gpu.primary"));
             }
             if adapter.virtual_suspect {
-                label.push_str(" · 疑似虚拟显示驱动（桌面复制会出纯色，不可选）");
+                label.push_str(&tr!("opt.video.gpu.virtual_suspect"));
             } else if !adapter.has_desktop_output {
-                label.push_str(" · 无桌面输出（不可用于桌面复制）");
+                label.push_str(&tr!("opt.video.gpu.no_output"));
             } else if adapter.vram_bytes == 0 {
-                label.push_str(" · 显存 0（疑似虚拟显示驱动）");
+                label.push_str(&tr!("opt.video.gpu.vram0"));
             }
             gpu_combo.append(Some(&adapter.index.to_string()), &label);
             // 配置项可信（有桌面输出且非虚拟嫌疑）才作为预设；否则让位。
