@@ -188,7 +188,9 @@ fn devices_connect_flow_is_self_contained() {
     );
     // ② 内嵌表单 ✓
     assert!(
-        dp.contains("dev_pin.set_max_length(6)") && dp.contains("start_client_with_pin"),
+        dp.contains("app.dev_pin_entry.set_max_length(6)")
+            && dp.contains("start_client_with_pin")
+            && (dp.matches("app.dev_pin_entry.set_sensitive(false)").count() >= 3),
         "设备页缺内嵌配对码表单或就地连接入口 ✓"
     );
     // ③ 交互核心统一 ✓（不复制逻辑 ✓）✓
@@ -282,7 +284,7 @@ fn checklist_v01612_covers_interaction_phases() {
     }
     // 源码侧关键形态仍在 ✓（清单引用的东西不能被后续改动删掉 ✓）✓
     assert!(
-        dp.contains("dev_pin.set_max_length(6)"),
+        dp.contains("app.dev_pin_entry.set_max_length(6)"),
         "设备页内嵌表单缺失 ✓"
     );
     assert!(ui.contains("① 通用 · 更新与主机"), "设置四组标题缺失 ✓");

@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.11",
-  "min_supported": "0.16.10",
-  "published_at": "2026-12-11T22:07:44+08:00",
+  "latest": "0.16.12",
+  "min_supported": "0.16.11",
+  "published_at": "2026-12-12T09:13:37+08:00",
   "channel": "stable",
-  "notes": "# v0.16.11 发布说明\n\n> 编写日期：2026-12-12\n>\n> 本版修**驱动面板的三处叠加缺陷** ✓ —— 全部是用户实测提出来的 ✓（原话见下 ✓）✓。\n\n## 一、缺陷（三条抱怨 = 三个真 bug ✓）\n\n① **两个驱动没分开** ✗ —— 显示器栏的**主按钮**是「一键安装并配置（**显示器+鼠标**）」✓\n   → 点一次同时动两个驱动 ✓ 结果混成一句 ✓ **分不清是谁成的** ✗。\n\n② **点完不刷新状态行** ✗ —— 代码把状态标签 clone 出来准备刷新 ✓ 然后 `_` 掉 ✗\n   → 结果行写「完成」✓ 状态行还写着安装**之前**探到的「未安装」✗ **两行自相矛盾 ✓**\n   → 用户看到的「没提示」✓ 其实是「提示和状态对不上 ✓ 不敢信」✗。\n\n③ **二态把中间态吃了** ✗ —— 只有「完成/失败」两个词 ✓ 「包注册成功但设备没建成」\n   这种**装了一半**的情况只能显示「失败」✗ → 看不出「其实成了一半」✓ 也判断不了\n   该重试还是该排障 ✗。\n\n## 二、修法\n\n| # | 修法 |\n|---|---|\n| ① | **显示器栏只放显示器操作** ✓ / **鼠标栏只放鼠标操作** ✓；「一次装两个」降级为**底部独立一栏** ✓ 按钮明标「一次装两个（显示器 + 鼠标）」✓ 不再冒充任何一栏主按钮 ✓ |\n| ② | `driver_pane` 增加 `probe` 形参 ✓ **点完真复检自己的状态行** ✓（vdd/vmouse 各自探针 ✓ 都从既有探针取 ✓ 不造新口径 ✓）✓ |\n| ③ | 三态判定 `result_mark(text, ok)` ✓ —— `部分完成`前缀 ⇒ **中间态** ✓；`run_driver_op` 的「包成设备败」改为带该前缀 ✓ **不再被压成失败** ✗ ✓ |\n\n## 三、验证（正反例都有 ✓）\n\n- 正例：`result_mark_separates_three_states` —— 三态各归各位 ✓；\n- 反例：`partial_mark_requires_the_prefix` —— **没有前缀的部分失败不得冒充实态** ✓\n  （防把任何带\"但\"的文案都当部分完成 ✗）✓；\n- 回归：op 一致性守卫（UI / CLI / 分派三处 ✓）**仍过** ✓（新增 UI op `install` 三处齐备 ✓）✓。\n\n## 四、门禁\n\n- cargo test --workspace --all-targets：exit 0（0 failed）\n- cargo clippy --workspace --all-targets -- -D warnings：0 warning\n- cargo fmt --all -- --check：exit 0\n- 文档 >15,360 B：0；代码 >800 行：0",
+  "notes": "见仓库提交历史与 RELEASE 记录。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.11-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.11/hermitix-twin-v0.16.11-win64-portable.zip",
-      "sha256": "244e3bd3d73015d43e91ba9dfbe9194ff93fb63b8b7b75a967411e9a2b10f2ff",
-      "size_bytes": 27276887
+      "name": "hermitix-twin-v0.16.12-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.12/hermitix-twin-v0.16.12-win64-portable.zip",
+      "sha256": "90616198b8797172627edeec51e6573331e26688d9aeb70595f566f76d7b74f1",
+      "size_bytes": 27285672
     }
   ]
 }

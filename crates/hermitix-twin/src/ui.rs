@@ -100,6 +100,10 @@ pub(crate) struct App {
     client_error: Label,
     /// 远程协助他人：6 位配对码。
     ra_pin_entry: Entry,
+    /// 设备页内嵌连接表单（阶段 1 ✓ R-147 ✓）：配对码输入 + 连接按钮。
+    /// **App 字段**（2026-12-13 R-151 ✓）：三处清选中点要能禁用它 ✓ 局部变量做不到 ✗。
+    dev_pin_entry: Entry,
+    dev_connect_btn: Button,
     connect_btn: Button,
     connect_spinner: Spinner,
     client_audio: CheckButton,

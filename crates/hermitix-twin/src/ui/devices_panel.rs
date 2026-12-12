@@ -84,25 +84,22 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     dev_pin_cap.set_valign(Align::Center);
     dev_pin_cap.set_css_classes(&["muted"]);
     dev_pin_row.append(&dev_pin_cap);
-    let dev_pin = Entry::new();
-    dev_pin.set_max_length(6);
-    dev_pin.set_width_chars(10);
-    dev_pin.set_css_classes(&["pin-code"]);
-    dev_pin.set_placeholder_text(Some("——————"));
-    dev_pin.set_sensitive(false);
-    dev_pin_row.append(&dev_pin);
-    let dev_connect = Button::with_label("连接");
-    dev_connect.set_css_classes(&["suggested-action"]);
-    dev_connect.set_sensitive(false);
-    dev_pin_row.append(&dev_connect);
+    // R-151 ✓：提升为 App 字段 ✓（三处清选中点要能禁用 ✓ 局部变量做不到 ✗）✓
+    app.dev_pin_entry.set_max_length(6);
+    app.dev_pin_entry.set_width_chars(10);
+    app.dev_pin_entry.set_css_classes(&["pin-code"]);
+    app.dev_pin_entry.set_placeholder_text(Some("——————"));
+    app.dev_pin_entry.set_sensitive(false);
+    dev_pin_row.append(&app.dev_pin_entry);
+    app.dev_connect_btn.set_css_classes(&["suggested-action"]);
+    app.dev_connect_btn.set_sensitive(false);
+    dev_pin_row.append(&app.dev_connect_btn);
 
     // 互信设备行点击：只选中主机 + 就地反馈，不跳转（v0.5.4 用户报障）——
     // 在线设备（发现列表按名匹配到地址）选中并点亮远程协助页连接按钮；
     // 未在线仅提示等对方开共享（无手动 IP 输入）。
     {
         let app = app.clone();
-        let dev_pin_c = dev_pin.clone();
-        let dev_conn_c = dev_connect.clone();
         let list = app.trusted_list.clone();
         list.connect_row_activated(move |_, row| {
             let idx = row.index() as usize;
@@ -114,8 +111,8 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                 Some(d) => {
                     *app.selected_host.borrow_mut() = Some(d.clone());
                     app.connect_btn.set_sensitive(true);
-                    dev_pin_c.set_sensitive(true);
-                    dev_conn_c.set_sensitive(true);
+                    app.dev_pin_entry.set_sensitive(true);
+                    app.dev_connect_btn.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{}（{}）", d.name, d.addr)));
                     // v0.7.1 设备管理报障修复：在线 + 互信（Mutual）设备点行即
@@ -137,8 +134,8 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                 None => {
                     *app.selected_host.borrow_mut() = None;
                     app.connect_btn.set_sensitive(false);
-                    dev_pin_c.set_sensitive(false);
-                    dev_conn_c.set_sensitive(false);
+                    app.dev_pin_entry.set_sensitive(false);
+                    app.dev_connect_btn.set_sensitive(false);
                     app.ra_device_combo.set_tooltip_text(Some(&format!(
                         "「{}」当前离线——等对方开启共享后将自动出现在列表。",
                         entry.name
@@ -155,8 +152,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     // 配对码在本页下方输入（阶段 1 连接一体化 ✓ 不再跨页 ✓）✓。
     {
         let app = app.clone();
-        let dev_pin_c = dev_pin.clone();
-        let dev_conn_c = dev_connect.clone();
         let list = app.device_list.clone();
         list.connect_row_selected(move |_, row| {
             if app.dev_syncing.get() {
@@ -173,8 +168,8 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
                     app.connect_btn.set_sensitive(true);
-                    dev_pin_c.set_sensitive(true);
-                    dev_conn_c.set_sensitive(true);
+                    app.dev_pin_entry.set_sensitive(true);
+                    app.dev_connect_btn.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
                     // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
@@ -203,9 +198,10 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     // 错误显示在 dev_select_hint ✓（本页可见 ✓ 不依赖 ra 页的 client_error ✓）✓。
     {
         let app = app.clone();
-        let dev_pin = dev_pin.clone();
+        let dev_pin = app.dev_pin_entry.clone();
+        let dev_connect = app.dev_connect_btn.clone();
         dev_connect.connect_clicked(move |_| {
-            let pin = dev_pin.clone().text().trim().to_string();
+            let pin = dev_pin.text().trim().to_string();
             if let Err(msg) = app.start_client_with_pin(&pin) {
                 app.dev_select_hint.set_text(&msg);
             }
@@ -213,7 +209,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     }
     {
         let app = app.clone();
-        let dev_pin = dev_pin.clone();
+        let dev_pin = app.dev_pin_entry.clone();
         dev_pin.clone().connect_activate(move |_| {
             let pin = dev_pin.text().trim().to_string();
             if let Err(msg) = app.start_client_with_pin(&pin) {
@@ -350,8 +346,11 @@ pub(crate) fn rebuild_ra_device_combo(
     });
     if keep.is_none() && had_prev {
         // 原选中的在线主机已消失：清陈旧选中并禁连接按钮（避免连到已下线地址）。
+        // R-151 ✓：内嵌表单同禁 ✓（与 connect_btn 同步 ✓ 状态单一来源 ✓）✓
         *app.selected_host.borrow_mut() = None;
         app.connect_btn.set_sensitive(false);
+        app.dev_pin_entry.set_sensitive(false);
+        app.dev_connect_btn.set_sensitive(false);
     }
     app.ra_device_combo.set_active_id(keep.as_deref());
     app.dev_syncing.set(false);
@@ -482,6 +481,9 @@ pub(crate) fn refresh_devices(app: &App) {
         // 选中目标已消失：清掉引用，避免连接按钮连到已下线的设备。
         if selected_id.is_some() {
             *app.selected_host.borrow_mut() = None;
+            // R-151 ✓：内嵌表单同禁 ✓
+            app.dev_pin_entry.set_sensitive(false);
+            app.dev_connect_btn.set_sensitive(false);
         }
         return;
     }
@@ -516,7 +518,12 @@ pub(crate) fn refresh_devices(app: &App) {
                     *app.selected_host.borrow_mut() = Some(d);
                 }
             }
-            None => *app.selected_host.borrow_mut() = None,
+            None => {
+                *app.selected_host.borrow_mut() = None;
+                // R-151 ✓：内嵌表单同禁 ✓
+                app.dev_pin_entry.set_sensitive(false);
+                app.dev_connect_btn.set_sensitive(false);
+            }
         }
         app.dev_syncing.set(false);
     }

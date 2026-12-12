@@ -122,6 +122,8 @@ pub fn build(app: &Application, config: Config) {
         host_clients: RefCell::new(Vec::new()),
         client_error: Label::new(None),
         ra_pin_entry: Entry::new(),
+        dev_pin_entry: Entry::new(),
+        dev_connect_btn: Button::with_label("连接"),
         connect_btn: Button::with_label("连接"),
         connect_spinner: Spinner::new(),
         client_audio: CheckButton::with_label("播放主机声音"),
