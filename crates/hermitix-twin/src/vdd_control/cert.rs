@@ -49,12 +49,12 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
         CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE, X509_ASN_ENCODING,
     };
 
-    let bytes = std::fs::read(cer_path).map_err(|e| format!("读证书失败：{e}"))?;
+    let bytes = std::fs::read(cer_path).map_err(|e| trf!("vc.read_cert_fail", &[("e", &e.to_string())]))?;
     unsafe {
         // 返回裸指针（非 Result），NULL 视为失败。
         let ctx = CertCreateCertificateContext(X509_ASN_ENCODING, &bytes);
         if ctx.is_null() {
-            return Err("解析证书失败（CertCreateCertificateContext 返回空）".into());
+            return Err(tr!("vc.cert_parse_fail").into());
         }
 
         // 回滚提示：指纹可用 certutil -hashfile <cer> SHA1 自行计算，
@@ -75,7 +75,7 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
             let store = match store {
                 Ok(h) => h,
                 Err(e) => {
-                    fail = Some(format!("打开 {name} 存储失败：{e}"));
+                    fail = Some(trf!("vc.store_open_fail", &[("n", &name.to_string()), ("e", &e.to_string())]));
                     break;
                 }
             };
@@ -85,7 +85,7 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
             match added {
                 Ok(()) => imported.push(name),
                 Err(e) => {
-                    fail = Some(format!("导入 {name} 失败：{e}"));
+                    fail = Some(trf!("vc.import_fail", &[("n", &name.to_string()), ("e", &e.to_string())]));
                     break;
                 }
             }
@@ -93,7 +93,8 @@ pub fn import_driver_cert(cer_path: &str) -> Result<String, String> {
         let _ = CertFreeCertificateContext(Some(ctx));
         match fail {
             Some(e) => Err(e),
-            None => Ok(format!("已导入 {}", imported.join(" + "))),
+            None => Ok(trf!("vc.imported", &[("i", &imported.join(" + "))])),
         }
     }
 }
+use crate::{tr, trf}; // R-194 ✓

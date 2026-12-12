@@ -62,6 +62,7 @@
 
 #![cfg(windows)]
 
+use crate::{tr, trf}; // R-194 ✓
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 
 use windows::Win32::Foundation::*;
@@ -118,7 +119,7 @@ impl std::fmt::Display for ControlError {
             ControlError::OpenFailed(e) => write!(f, "打开 ZakoVDD 控制接口失败：{e}"),
 
             ControlError::IoFailed { ioctl, source } => {
-                write!(f, "{ioctl} 调用失败：{source}")
+                write!(f, "{}", trf!("vio.ioctl_fail", &[("i", &ioctl.to_string()), ("s", &source.to_string())]))
             }
         }
     }
@@ -388,7 +389,7 @@ impl ControlChannel {
             return Err(ControlError::IoFailed {
                 ioctl: name,
 
-                source: format!("Win32 错误 {}", e.0),
+                source: trf!("vio.win32_err", &[("c", &e.0.to_string())]),
             });
         }
 
@@ -593,7 +594,7 @@ mod tests {
         let msg = ControlError::IoFailed {
             ioctl: "IOCTL_VDD_PING",
 
-            source: "Win32 错误 5".into(),
+            source: tr!("vio.win32_err5"),
         }
         .to_string();
 

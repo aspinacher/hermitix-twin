@@ -542,5 +542,14 @@
   "vm.win_only": "Driver management is only available on Windows ({o}).",
   "vm.mouse_note": "Virtual mouse driver: {w} (doesn't affect video; only in-game mouse).",
   "vr.online": "Driver registered ({v}) and the frame channel is online.",
-  "vr.no_screen": "Driver registered ({v}), but no active virtual display yet (create one from Settings)."
+  "vr.no_screen": "Driver registered ({v}), but no active virtual display yet (create one from Settings).",
+  "vc.read_cert_fail": "Failed to read the certificate: {e}",
+  "vc.cert_parse_fail": "Failed to parse the certificate (CertCreateCertificateContext returned null).",
+  "vc.store_open_fail": "Failed to open the {n} store: {e}",
+  "vc.import_fail": "Failed to import {n}: {e}",
+  "vc.imported": "Imported {i}",
+  "ve.self_path_fail": "Failed to get own path: {e}",
+  "vio.ioctl_fail": "{i} call failed: {s}",
+  "vio.win32_err": "Win32 error {c}",
+  "vio.win32_err5": "Win32 error 5"
 }

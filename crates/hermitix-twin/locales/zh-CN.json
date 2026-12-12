@@ -543,5 +543,14 @@
   "vm.win_only": "驱动管理仅 Windows 可用（{o}）",
   "vm.mouse_note": "虚拟鼠标驱动：{w}（不影响画面；仅影响游戏内鼠标）",
   "vr.online": "驱动已注册（{v}）且帧通道在线",
-  "vr.no_screen": "驱动已注册（{v}），但尚无活动虚拟屏（可在设置页一键创建）"
+  "vr.no_screen": "驱动已注册（{v}），但尚无活动虚拟屏（可在设置页一键创建）",
+  "vc.read_cert_fail": "读证书失败：{e}",
+  "vc.cert_parse_fail": "解析证书失败（CertCreateCertificateContext 返回空）",
+  "vc.store_open_fail": "打开 {n} 存储失败：{e}",
+  "vc.import_fail": "导入 {n} 失败：{e}",
+  "vc.imported": "已导入 {i}",
+  "ve.self_path_fail": "取自身路径失败：{e}",
+  "vio.ioctl_fail": "{i} 调用失败：{s}",
+  "vio.win32_err": "Win32 错误 {c}",
+  "vio.win32_err5": "Win32 错误 5"
 }

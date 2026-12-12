@@ -3,6 +3,7 @@
 //! 与具体安装/卸载步骤无关，是执行通道：未提权时自动弹 UAC 并等 --result 文件。
 //! 公开路径经 vdd_control 的 re-export 不变。
 
+use crate::{tr, trf}; // R-194 ✓
 use super::*;
 
 /// 解析提权子进程的结果文件内容（纯函数，可单测）。
@@ -40,7 +41,7 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
         }
         let exe = match std::env::current_exe() {
             Ok(p) => p,
-            Err(e) => return (format!("取自身路径失败：{e}"), false),
+            Err(e) => return (trf!("ve.self_path_fail", &[("e", &e.to_string())]), false),
         };
         let result_path =
             std::env::temp_dir().join(format!("hermitix-vdd-op-{}.txt", std::process::id()));
