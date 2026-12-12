@@ -1,6 +1,5 @@
 //! runtime 的 io 段（按规则 22 拆出）。
 
-
 use super::*;
 use crate::{tr, trf}; // R-180 ✓ 状态消息走词条 ✓
 
@@ -60,7 +59,13 @@ pub(crate) fn run_host_input(
         }
         Err(reason) => {
             // 只告知一次，且说清怎么恢复——不每次鼠标事件都刷。
-            let _ = tx.send_blocking(UiMessage::Status(trf!("io.mouse_inject", &[("t", &crate::vmouse_bridge::MouseBackend::SendInput.label()), ("r", &reason.to_string())])));
+            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                "io.mouse_inject",
+                &[
+                    ("t", &crate::vmouse_bridge::MouseBackend::SendInput.label()),
+                    ("r", &reason.to_string())
+                ]
+            )));
             tracing::warn!(%reason, "虚拟鼠标不可用，回退 SendInput");
             None
         }
@@ -81,7 +86,10 @@ pub(crate) fn run_host_input(
     let init_report = crate::display::current_display_report();
     let _ = tx.send_blocking(UiMessage::DisplayReport(init_report.clone()));
     if let Err(e) = disp_result_tx.send_report(&init_report, peer) {
-        let _ = tx.send_blocking(UiMessage::Error(trf!("io.snap_report_fail", &[("e", &e.to_string())])));
+        let _ = tx.send_blocking(UiMessage::Error(trf!(
+            "io.snap_report_fail",
+            &[("e", &e.to_string())]
+        )));
     }
     // S2：包由收包泵按源地址投递 ✓（队列里只有本会话的包 ✓）。
     // R-13：拒收计数与 Nack 节流时钟（首个拒收立即回执，之后每秒最多一条）。
@@ -402,7 +410,10 @@ pub(crate) fn run_host_input(
                         }
                         hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
                             tracing::warn!("§10：拒绝轮换请求（{reason}）");
-                            let _ = tx.send_blocking(UiMessage::Status(trf!("io.rekey_rejected", &[("r", &reason.to_string())])));
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "io.rekey_rejected",
+                                &[("r", &reason.to_string())]
+                            )));
                         }
                         hermitix_transport::secure::rotation::RotationStep::Switch { .. } => {
                             tracing::warn!("§10：主机侧不应收到轮换确认（协议方向错配）");
@@ -622,7 +633,10 @@ pub(crate) fn run_host_input(
                     // v0.6 按键映射（修 A6）：注入失败（未知键名/不支持组合）经
                     // Nack 回执告知客户端——用户配错映射不再静默「按键没反应」。
                     // seq 取本包线序号（feed_packet 成功后窗口的 highest 即指向它）。
-                    let _ = tx.send_blocking(UiMessage::Error(trf!("io.inject_fail", &[("e", &e.to_string())])));
+                    let _ = tx.send_blocking(UiMessage::Error(trf!(
+                        "io.inject_fail",
+                        &[("e", &e.to_string())]
+                    )));
                     if let Some(seq) = receiver.last_packet_seq() {
                         let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
                         if let Err(ne) = sender.send_nack_with_code(
@@ -633,8 +647,10 @@ pub(crate) fn run_host_input(
                             &e.to_string(),
                             peer,
                         ) {
-                            let _ = tx
-                                .send_blocking(UiMessage::Error(trf!("io.input_ack_fail", &[("e", &ne.to_string())])));
+                            let _ = tx.send_blocking(UiMessage::Error(trf!(
+                                "io.input_ack_fail",
+                                &[("e", &ne.to_string())]
+                            )));
                         }
                     }
                 }
@@ -729,7 +745,10 @@ pub(crate) fn run_host_audio(
             }
             Ok(None) => { /* 静默/未到周期：稍等再读 */ }
             Err(e) => {
-                let _ = tx.send_blocking(UiMessage::Error(trf!("io.audio_capture_fail", &[("e", &e.to_string())])));
+                let _ = tx.send_blocking(UiMessage::Error(trf!(
+                    "io.audio_capture_fail",
+                    &[("e", &e.to_string())]
+                )));
                 break;
             }
         }
@@ -777,7 +796,10 @@ pub(crate) fn run_client_audio(
             }
         };
         if let Err(e) = player.write_frame(&frame.unwrap_or_else(|| silence.clone()), gain) {
-            let _ = tx.send_blocking(UiMessage::Error(trf!("io.audio_play_fail", &[("e", &e.to_string())])));
+            let _ = tx.send_blocking(UiMessage::Error(trf!(
+                "io.audio_play_fail",
+                &[("e", &e.to_string())]
+            )));
             break;
         }
         if last_level.elapsed() >= Duration::from_millis(500) {
