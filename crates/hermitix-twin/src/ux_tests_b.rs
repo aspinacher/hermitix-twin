@@ -290,3 +290,26 @@ fn all_ui_copy_must_use_i18n_entries() {
         n = bad.len()
     );
 }
+/// **主窗口尺寸必须持久化**（2026-12-13 增设 ✓ R-169 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：窗口曾固定 default 1180×760 ✗ 重启后用户调好的尺寸丢失 ✗（常见 UX 缺陷 ✗）✓。
+/// 判据 ✓：① config.rs 须有 window_width/window_height（serde default ✓）✓；
+/// ② app_build.rs default_width/height 须引用配置 ✓ ③ exit_app 须调 write_window_size ✓
+/// ④ close_request 真退出分支须调 write_window_size ✓。
+#[test]
+fn window_size_must_persist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cfg = std::fs::read_to_string(root.join("../hermitix-core/src/config.rs")).unwrap();
+    assert!(cfg.contains("pub window_width: u32") && cfg.contains("pub window_height: u32"), "Config 缺 window_width/height ✓（R-169 ✓）");
+    let build = include_str!("ui/app_build.rs");
+    assert!(build.contains("config.window_width") && build.contains("config.window_height"), "建窗未用持久化尺寸 ✓（R-169 ✓）");
+    let runtime = include_str!("ui/app_runtime.rs");
+    let exit_at = runtime.find("fn exit_app").expect("缺 exit_app ✓");
+    let exit_body = &runtime[exit_at..runtime[exit_at..].find("\n    }").map(|e| exit_at + e).unwrap_or(runtime.len())];
+    assert!(exit_body.contains("write_window_size"), "exit_app 未落盘窗口尺寸 ✗（R-169 ✓）");
+    let close_at = build.find("connect_close_request").expect("缺 close_request ✓");
+    let close_body = &build[close_at..(close_at + 3000).min(build.len())];
+    assert!(close_body.contains("write_window_size"), "close_request 真退出分支未落盘窗口尺寸 ✗（R-169 ✓）");
+    let wp = include_str!("ui/watch_panel.rs");
+    assert!(wp.contains("fn write_window_size"), "缺 write_window_size helper ✓（R-169 ✓）");
+}

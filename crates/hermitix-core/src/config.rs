@@ -191,6 +191,11 @@ pub struct Config {
     /// 与 v0.3.0 及以前「折叠成一条状态栏」的形态不同：关闭态不留任何底部残条。
     #[serde(default = "default_log_area_visible")]
     pub log_area_visible: bool,
+    /// R-169 ✓：主窗口尺寸持久化（0 = 未设置 → 用默认 1180×760）。旧配置缺字段经 serde default 得 0 ✓。
+    #[serde(default)]
+    pub window_width: u32,
+    #[serde(default)]
+    pub window_height: u32,
     /// 客户端按键映射（按键映射 P3，方案 §4.4 结构化模型）：
     /// 组合 → 组合绑定表（含裸修饰特例）。旧 `keymap`（BTreeMap 单键改名）
     /// 读取时自动升级进本表（`migrate_legacy_keymap`，坏行跳过并计数）。
@@ -486,6 +491,8 @@ pub fn parse_static_host(input: &str) -> Result<StaticHost> {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            window_width: 0,
+            window_height: 0,
             device_name: format!("hermitix-{}", std::process::id()),
             port: crate::consts::DEFAULT_PORT,
             role: RoleMode::Dual,

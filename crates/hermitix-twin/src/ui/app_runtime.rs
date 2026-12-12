@@ -64,6 +64,7 @@ impl App {
     /// 拆托盘 → 退出 GApplication。
     pub(crate) fn exit_app(&self) {
         write_log_panel_height(self);
+        write_window_size(self); // R-169 ✓ 退出时落盘窗口尺寸 ✓
         self.stop_session();
         self.shutdown_tray();
         if let Some(gapp) = self

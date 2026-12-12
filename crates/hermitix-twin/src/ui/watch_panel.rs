@@ -350,6 +350,22 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
 }
 
 /// 把当前日志面板高度写入配置（保存失败仅记日志，不阻断交互/退出）。
+pub(crate) fn write_window_size(app: &App) {
+    let (w, h) = (app.win.width(), app.win.height());
+    if w <= 1 || h <= 1 {
+        return; // 布局未完成时的 0 尺寸不写盘 ✗
+    }
+    let mut cfg = app.config.borrow_mut();
+    if cfg.window_width == w as u32 && cfg.window_height == h as u32 {
+        return;
+    }
+    cfg.window_width = w as u32;
+    cfg.window_height = h as u32;
+    if let Err(e) = cfg.save() {
+        logsink::push_ui(LogLevel::Warn, &format!("保存窗口尺寸失败：{e}"));
+    }
+}
+
 pub(crate) fn write_log_panel_height(app: &App) {
     let height = app.log_height.get();
     app.config.borrow_mut().log_panel_height = height;

@@ -14,8 +14,9 @@ pub fn build(app: &Application, config: Config) {
     let win = ApplicationWindow::builder()
         .application(app)
         .title("Hermitix Twin")
-        .default_width(1180)
-        .default_height(760)
+        // R-169 ✓：窗口尺寸走配置持久化（0 = 未设置 → 默认 1180×760 ✓ 最小窗红线不变 ✓）
+        .default_width(if config.window_width > 0 { config.window_width as i32 } else { 1180 })
+        .default_height(if config.window_height > 0 { config.window_height as i32 } else { 760 })
         // 硬性最小窗 ✓（2026-12-11 用户三要求之「布局合理性」✓）：
         // 旧实现只给 default_size ✗ → 用户可以把窗缩到内容不可用 ✗
         // （侧栏 188px + 标题栏 + 状态栏一挤 ✓ 主内容区被压没 ✗ —— 调研反模式第 6 条 ✓）。
@@ -696,6 +697,7 @@ pub fn build(app: &Application, config: Config) {
                 // 真正退出路径：同步落盘日志面板高度（去抖定时器等不到）。
                 drop(cfg);
                 write_log_panel_height(&app);
+                write_window_size(&app); // R-169 ✓ 真退出路径也落盘窗口尺寸 ✓
                 app.stop_session();
                 app.shutdown_tray();
                 glib::Propagation::Proceed
