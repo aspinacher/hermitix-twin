@@ -30,8 +30,8 @@ pub(crate) fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
 /// 会话角色提示（纯函数产物）：当前进程在 RDP 会话时明确告知抓不到主机锁屏。
 pub(crate) fn session_role_hint() -> String {
     match crate::secure_desktop::in_console_session() {
-        Ok(true) => "本机控制台会话 · 可抓本机画面".to_string(),
-        Ok(false) => "远程(RDP)会话 · 抓不到主机控制台锁屏（远程端只观看）".to_string(),
+        Ok(true) => tr!("diag.console"),
+        Ok(false) => tr!("diag.rdp"),
         Err(e) => trf!("diag.role_unknown", &[("e", &e.to_string())]),
     }
 }

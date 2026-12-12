@@ -262,7 +262,7 @@ pub fn build(app: &Application, config: Config) {
     app.client_audio
         .set_active(app.config.borrow().audio_enabled);
     app.client_audio.set_tooltip_text(Some(
-        "是否播放对方主机的系统声音（与设置页「播放主机声音」同一开关）",
+        &tr!("tip.audio"),
     ));
     app.volume_scale
         .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
@@ -382,7 +382,7 @@ pub fn build(app: &Application, config: Config) {
     app.log_status.set_text(&logsink::latest_status());
     app.log_toggle.set_label(&log_toggle_label(log_area_init));
     app.log_toggle.set_tooltip_text(Some(
-        "展开/收起日志面板；展开后也可拖动上方分隔条手工调整高度",
+        &tr!("tip.log_toggle"),
     ));
     status_row.append(&app.log_status);
     status_row.append(&app.log_toggle);

@@ -72,9 +72,9 @@ impl App {
             Some(d) => (d.addr.clone(), d.port, d.name.clone()),
             None => {
                 let msg = if self.devices.borrow().is_empty() {
-                    "暂未发现主机——请确认对方已在「远程协助本机」开启共享，且与本机处于同一网络；主机出现后将自动加入列表。"
+                    &tr!("err.no_host")
                 } else {
-                    "请先选择一台主机。"
+                    &tr!("err.pick_host")
                 };
                 return Err(msg.to_string());
             }
@@ -82,7 +82,7 @@ impl App {
         let pin_ok = pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit());
         let fast = pin.is_empty() && TrustStore::load().has_mutual_named(&host_name);
         if !pin_ok && !fast {
-            return Err("请输入 6 位配对码。".to_string());
+            return Err(tr!("err.pin_format"));
         }
         if fast {
             self.set_connect_notice(&trf!(

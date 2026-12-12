@@ -221,7 +221,7 @@ impl App {
     ) {
         const MAX_ATTEMPTS: u32 = 120;
         if attempt > MAX_ATTEMPTS {
-            let msg = "开机自启执行超时（管理员授权窗口未响应）——可重新尝试";
+            let msg = tr!("err.autostart_timeout");
             self.show_boot_start_error(&autostart::BootStartError::new(msg));
             autostart::clear_apply_result(&result_path);
             // 子进程可能没读完口令就没了：暂存明文不得比流程活得更久。
@@ -237,7 +237,7 @@ impl App {
                     self.set_boot_start_status(msg);
                     logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{msg}"));
                 } else {
-                    self.set_boot_start_status("开机自启已开启：计划任务 + 自动登录均已生效");
+                    self.set_boot_start_status(&tr!("status.autostart_on"));
                     logsink::push_ui(
                         LogLevel::Info,
                         "开机自启已开启：开机计划任务 + Windows 自动登录均已生效",
@@ -298,7 +298,7 @@ impl App {
                 let Some(result_path) = autostart::staged_result_path() else {
                     logsink::push_ui(
                         LogLevel::Warn,
-                        "关闭开机自启失败：无法定位应用临时目录，结果回传路径未定",
+                        &tr!("err.autostart_tmp"),
                     );
                     return;
                 };

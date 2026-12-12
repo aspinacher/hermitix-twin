@@ -152,7 +152,7 @@ impl App {
             let note = if immersive {
                 trf!("status.immersive_entered", &[("mode", mode.label())])
             } else {
-                "已退出沉浸模式，恢复常规窗口".into()
+                tr!("status.immersive_exited")
             };
             let _ = tx.send_blocking(UiMessage::Status(note));
         }
@@ -264,7 +264,7 @@ impl App {
             }
             other => {
                 let msg = match other {
-                    Err(e) => format!("组合发送失败：{e}"),
+                    Err(e) => trf!("err.combo_send", &[("e", &e.to_string())]),
                     _ => combo_send_status(false).to_string(),
                 };
                 self.set_combo_status(&msg);
@@ -364,9 +364,7 @@ impl App {
                         let out = dir.join(format!("secure-{id}.jpg"));
                         let msg = match crate::secure_desktop::capture_to_jpeg(&out) {
                             Ok(_) => UiMessage::SecureShot(out.display().to_string()),
-                            Err(e) => UiMessage::Status(format!(
-                                "获取主机画面失败：{e}（锁屏抓取需要管理员权限）"
-                            )),
+                            Err(e) => UiMessage::Status(trf!("err.secure_shot", &[("e", &e.to_string())])),
                         };
                         let _ = tx.send_blocking(msg);
                     });

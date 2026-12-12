@@ -345,11 +345,12 @@ impl App {
                 } else {
                     gtk4::ContentFit::Contain
                 });
-                self.mirror_hint.set_text(if mirror {
-                    "复制模式：画面铺满（镜像主显示器）"
+                let mirror_text = if mirror {
+                    tr!("status.mirror_on")
                 } else {
-                    ""
-                });
+                    String::new()
+                };
+                self.mirror_hint.set_text(&mirror_text);
                 logsink::push_ui(
                     LogLevel::Info,
                     if mirror {
@@ -368,7 +369,7 @@ impl App {
                     self.guide_screen.set_visible(true);
                     logsink::push_ui(LogLevel::Info, "已获取主机当前画面（锁屏/登录界面）");
                 } else {
-                    self.set_secure_status("画面暂不可用（未提权或抓取失败）——可在设置页开启锁屏画面抓取（一次管理员授权）");
+                    self.set_secure_status(&tr!("status.secure_unavailable"));
                 }
             }
             UiMessage::HostCommandReport(report) => {
@@ -637,7 +638,7 @@ impl App {
                     {
                         self.watch_uniform_hint.set(true);
                         self.client_error.set_text(
-                            "收到的画面持续为纯色——主机桌面可能处于锁屏/冻屏/远程客户端最小化状态，或主机采集异常；请让主机方恢复桌面显示后重试",
+                            &tr!("status.uniform_frame"),
                         );
                     }
                 } else {

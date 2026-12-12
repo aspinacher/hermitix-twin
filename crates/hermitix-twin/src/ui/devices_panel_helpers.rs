@@ -108,7 +108,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
     }
     if entries.is_empty() {
         let empty = Label::new(Some(
-            "暂无互信设备——首次成功连接主机后自动记录（TOFU 密钥互信）；\n在「远程协助他人」选择发现到的主机并输入配对码即可发起首次连接。",
+            &tr!("empty.trusted"),
         ));
         empty.set_css_classes(&["muted"]);
         empty.set_xalign(0.0);
@@ -144,7 +144,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         let expiry_zh = if entry.expires_at == 0 {
             String::new()
         } else if entry.expires_at <= now_unix_secs() {
-            " · 控制授权已过期".to_string()
+            tr!("dev.perm_expired")
         } else {
             let hours = (entry.expires_at - now_unix_secs()) / 3600 + 1;
             trf!("dev.perm_expiry", &[("h", &hours.to_string())])
@@ -213,7 +213,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                                     LogLevel::Info,
                                     &format!(
                                         "授权变更：{dev_name} · {bit_label} → {}",
-                                        if enabled { "允许" } else { "关闭" }
+                                        if enabled { tr!("word.allowed") } else { tr!("word.closed") }
                                     ),
                                 );
                                 // 缓存失效 → 强制整表重排（权限不在行模型里 ✓）。
@@ -249,18 +249,16 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         // 自动复位；确认后删信任库条目（TOFU）或授权记录（凭证登录），
         // 下次连接该设备需重新配对/重新授权。
         // R-26：墓碑行的按钮变成「解除撤销」——撤销的唯一恢复入口是主人显式解除。
-        let del = Button::with_label(if entry.revoked {
-            "解除撤销"
-        } else {
-            "撤销"
-        });
+        let del_label = if entry.revoked { tr!("word.unrevoke") } else { tr!("word.revoke") };
+        let del = Button::with_label(del_label.as_str());
         del.set_css_classes(&["flat", "destructive-action"]);
         del.set_valign(Align::Center);
-        del.set_tooltip_text(Some(if entry.revoked {
-            "解除撤销：允许该设备重新配对（撤销本身不会自动恢复）"
+        let del_tip = if entry.revoked {
+            tr!("tip.unrevoke")
         } else {
-            trusted_delete_tooltip(is_connected)
-        }));
+            trusted_delete_tooltip(is_connected).to_string()
+        };
+        del.set_tooltip_text(Some(&del_tip));
         {
             // 行内闭包需要 'static AppRef：从 App 自引用取克隆（rebuild_* 只拿到 &App）。
             let app = app

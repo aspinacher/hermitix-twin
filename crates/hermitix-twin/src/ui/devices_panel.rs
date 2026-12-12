@@ -122,29 +122,17 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
                     // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
                     if TrustStore::load().has_mutual_named(&d.name) {
-                        app.set_dev_notice(&format!(
-                            "互信设备「{}」（{}）免配对码直连中…",
-                            d.name, d.addr
-                        ));
+                        app.set_dev_notice(&trf!("notice.mutual_dev", &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]));
                         app.connect_to_host(&d.addr, d.port, &d.name, "");
                     } else {
-                        app.set_dev_notice(&format!(
-                            "已选主机「{}」（{}）——在下方输入配对码后点「连接」。",
-                            d.name, d.addr
-                        ));
+                        app.set_dev_notice(&trf!("notice.trusted_picked", &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]));
                     }
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
                     app.set_connect_form_enabled(false);
-                    app.ra_device_combo.set_tooltip_text(Some(&format!(
-                        "「{}」当前离线——等对方开启共享后将自动出现在列表。",
-                        entry.name
-                    )));
-                    app.set_dev_notice(&format!(
-                        "「{}」当前离线——等对方开启共享后将自动出现在列表。",
-                        entry.name
-                    ));
+                    app.ra_device_combo.set_tooltip_text(Some(&trf!("notice.trusted_offline", &[("name", &entry.name.to_string())])));
+                    app.set_dev_notice(&trf!("notice.trusted_offline", &[("name", &entry.name.to_string())]));
                 }
             }
         });
@@ -175,13 +163,11 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     )));
                     // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
                     let fast_hint = if TrustStore::load().has_mutual_named(&name) {
-                        "（互信设备：配对码可留空直连）"
+                        &tr!("notice.fast_hint")
                     } else {
                         ""
                     };
-                    app.set_dev_notice(&format!(
-                        "已选主机「{name}」（{addr}）——在下方输入配对码后点「连接」{fast_hint}。"
-                    ));
+                    app.set_dev_notice(&trf!("notice.online_picked", &[("name", &name.to_string()), ("addr", &addr.to_string()), ("fast", &fast_hint.to_string())]));
                 }
             }
         });
@@ -471,7 +457,7 @@ pub(crate) fn refresh_devices(app: &App) {
     }
     if devices.is_empty() {
         let empty = Label::new(Some(
-            "未发现主机——请确认对方已在「远程协助 → 共享本机屏幕」开启共享，\n且与本机处于同一网络；对方开启共享后将自动出现在本列表。",
+            &tr!("empty.devices"),
         ));
         empty.set_css_classes(&["muted"]);
         empty.set_margin_top(12);
