@@ -105,7 +105,7 @@
 ## 本轮制品记录（v0.16.14，2026-12-13 · i18n 收官版 / P5 完成）
 
 - 版本要点：R-181~R-193 ✓ 更新器/状态消息/失败文案/游戏模式/开机自启/安全桌面/ui 残余/显示模式/帧通道/驱动装卸/虚拟鼠标文案全部入词条 ✓ 双表中英 parity ✓ en 全翻译守卫 ✓
-- 制品（待构建）：`dist/hermitix-twin-v0.16.14-win64-portable.zip`（sha 以 manifest 实测回填 ✓）
+- 制品（本地已构建 ✓）：`dist/hermitix-twin-v0.16.14-win64-portable.zip`（27,360,591 B，sha256 `428c8705fbbc137efd1fb2ec2a71f413234c348d761828b20227f9d30b3b56ac`（manifest 实测 ✓ 含 R-194 ✓））
 - ProductCode `{B16DC509-B82D-4F42-B295-6B8E99321616}`（packaging/windows/product_code.txt ✓）
 - 发布记录（Release id）：**未创建 ✗** —— GITEE_TOKEN 为空 ✗ 待授权后 `scripts/release.sh` 断点续跑 ✓
 - 门禁：非 e2e 全量 314/0/0 ✓ clippy 0 ✓ fmt 0 ✓（runtime e2e 环境性波动见 R-174 台账 ✓）
