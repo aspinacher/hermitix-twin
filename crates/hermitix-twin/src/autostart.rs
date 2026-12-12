@@ -72,8 +72,7 @@ fn shell_run(program: &str, args: &[&str]) -> std::io::Result<bool> {
 /// - 动作：直接运行本 exe（主机模式启动由应用自身按配置决定）。
 #[cfg(windows)]
 pub fn enable_plan_task() -> Result<(), BootStartError> {
-    let exe = current_exe_path()
-        .ok_or_else(|| BootStartError::new(tr!("boot.no_exe_path")))?;
+    let exe = current_exe_path().ok_or_else(|| BootStartError::new(tr!("boot.no_exe_path")))?;
     let exe_arg = format!("\"{}\"", exe.display());
     // 删除旧的同名任务再建（/F 覆盖，避免已存在报错；不存在也属预期）。
     let _ = shell_run("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
@@ -323,8 +322,7 @@ pub fn clear_apply_result(path: &Path) {
 /// 写口令载荷（父进程调用）。写完不关句柄语义——落盘即交，调用方 drop String。
 #[cfg(windows)]
 pub fn stage_password(password: &str) -> Result<PathBuf, BootStartError> {
-    let path = payload_path("pw")
-        .ok_or_else(|| BootStartError::new(tr!("boot.no_tmp")))?;
+    let path = payload_path("pw").ok_or_else(|| BootStartError::new(tr!("boot.no_tmp")))?;
     std::fs::write(&path, password)
         .map_err(|e| BootStartError::new(trf!("boot.pw_save_fail", &[("e", &e.to_string())])))?;
     Ok(path)
