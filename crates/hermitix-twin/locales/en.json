@@ -431,5 +431,19 @@
   "boot.pw_win_only": "Password staging is only supported on Windows.",
   "boot.pwr_win_only": "Password reading is only supported on Windows.",
   "boot.elev_win_only": "Elevated execution is only supported on Windows.",
-  "boot.del_fail": "Failed to delete {n}."
+  "boot.del_fail": "Failed to delete {n}.",
+  "sd.no_session": "Cannot query the current process session.",
+  "sd.session_fail": "Session detection failed ({e}).",
+  "sd.thread_desktop_fail": "Failed to read the current thread's desktop ({e}).",
+  "sd.open_input_fail": "Failed to open the input desktop ({e}) — may not be at login/lock screen.",
+  "sd.switch_fail": "Failed to switch to the input desktop ({e}).",
+  "sd.shot_ok": "Secure-desktop screenshot {w}x{h}",
+  "sd.win_only": "Lock-screen capture is only supported on Windows.",
+  "sd.size_fail": "Screen size detection failed.",
+  "sd.dc_fail": "Failed to get the desktop DC.",
+  "sd.bitmap_fail": "Failed to create a compatible DC/bitmap.",
+  "sd.bitblt_fail": "BitBlt capture failed.",
+  "sd.dibits_fail": "GetDIBits frame read failed.",
+  "sd.jpeg_fail": "JPEG encoding failed ({e}).",
+  "sd.shot_win_only": "Secure-desktop screenshot is only supported on Windows."
 }

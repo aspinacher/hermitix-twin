@@ -432,5 +432,19 @@
   "boot.pw_win_only": "口令暂存仅支持 Windows",
   "boot.pwr_win_only": "口令读取仅支持 Windows",
   "boot.elev_win_only": "提权执行仅支持 Windows",
-  "boot.del_fail": "删除 {n} 失败"
+  "boot.del_fail": "删除 {n} 失败",
+  "sd.no_session": "无法查询当前进程会话",
+  "sd.session_fail": "会话检测失败（{e}）",
+  "sd.thread_desktop_fail": "读取当前线程桌面失败（{e}）",
+  "sd.open_input_fail": "打开输入桌面失败（{e}）——可能不在登录/锁屏态",
+  "sd.switch_fail": "切入输入桌面失败（{e}）",
+  "sd.shot_ok": "安全桌面截图 {w}x{h}",
+  "sd.win_only": "锁屏抓取仅支持 Windows",
+  "sd.size_fail": "屏幕尺寸探测失败",
+  "sd.dc_fail": "获取桌面 DC 失败",
+  "sd.bitmap_fail": "创建兼容 DC/位图失败",
+  "sd.bitblt_fail": "BitBlt 抓屏失败",
+  "sd.dibits_fail": "GetDIBits 读帧失败",
+  "sd.jpeg_fail": "JPEG 编码失败（{e}）",
+  "sd.shot_win_only": "安全桌面截图仅支持 Windows"
 }

@@ -17,6 +17,7 @@
 //! 缺失），登录界面本身不受影响；DXGI 在高权限下能否跨会话抓 Winlogon 未在本机
 //! 验证——故取 GDI 这条已被广泛使用的路径。
 
+use crate::{tr, trf}; // R-185 ✓ 安全桌面文案走词条 ✓
 use std::path::{Path, PathBuf};
 
 /// 安全桌面截图的临时目录（应用 tmp 目录下；随会话清理）。
@@ -38,7 +39,7 @@ pub fn in_console_session() -> Result<bool, String> {
     let console = unsafe { WTSGetActiveConsoleSessionId() };
     let mut mine = 0u32;
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) }.is_err() {
-        return Err("无法查询当前进程会话".into());
+        return Err(tr!("sd.no_session").into());
     }
     Ok(mine == console)
 }
@@ -70,13 +71,13 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
                     .into(),
             );
         }
-        Err(e) => return Err(format!("会话检测失败（{e}）")),
+        Err(e) => return Err(trf!("sd.session_fail", &[("e", &e.to_string())])),
     }
 
     let thread = unsafe { GetCurrentThreadId() };
     // GetThreadDesktop 返回 Result<HDESK>：拿不到原桌面就不切（避免回不去）。
     let orig =
-        unsafe { GetThreadDesktop(thread) }.map_err(|e| format!("读取当前线程桌面失败（{e}）"))?;
+        unsafe { GetThreadDesktop(thread) }.map_err(|e| trf!("sd.thread_desktop_fail", &[("e", &e.to_string())]))?;
     // GENERIC_ALL（0x10000000）：读屏 + SetThreadDesktop 所需的最大权限。
     let desk = unsafe {
         OpenInputDesktop(
@@ -85,13 +86,13 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
             DESKTOP_ACCESS_FLAGS(0x1000_0000), // GENERIC_ALL
         )
     }
-    .map_err(|e| format!("打开输入桌面失败（{e}）——可能不在登录/锁屏态"))?;
+    .map_err(|e| trf!("sd.open_input_fail", &[("e", &e.to_string())]))?;
     if unsafe { SetThreadDesktop(desk) }.is_err() {
         let err = unsafe { GetLastError() };
         unsafe {
             let _ = CloseDesktop(desk);
         }
-        return Err(format!("切入输入桌面失败（{err:?}）"));
+        return Err(trf!("sd.switch_fail", &[("e", &format!("{err:?}"))]));
     }
     let capture = grab_screen();
     let _ = unsafe { SetThreadDesktop(orig) };
@@ -106,7 +107,7 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
 pub fn capture_to_jpeg(out: &Path) -> Result<String, String> {
     let (w, h, bgra) = grab_input_desktop_bgra()?;
     encode_jpeg(out, w, h, &bgra)?;
-    Ok(format!("安全桌面截图 {w}x{h}"))
+    Ok(trf!("sd.shot_ok", &[("w", &w.to_string()), ("h", &h.to_string())]))
 }
 
 /// BGRA → RGBA 纯转换（与 capture_cpu_frame 的编码器输入同序：R=src[2],G=src[1],B=src[0],A=255）。
@@ -140,7 +141,7 @@ pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
 /// 非 Windows：无 Winlogon 概念，明确报不可用。
 #[cfg(not(windows))]
 pub fn capture_to_rgba() -> Result<(Vec<u8>, u32, u32), String> {
-    Err("锁屏抓取仅支持 Windows".into())
+    Err(tr!("sd.win_only").into())
 }
 
 /// BitBlt 当前线程桌面的整屏（32bpp BGRA）。
@@ -155,11 +156,11 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
     let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     if w <= 0 || h <= 0 {
-        return Err("屏幕尺寸探测失败".into());
+        return Err(tr!("sd.size_fail").into());
     }
     let screen = unsafe { GetDC(None) };
     if screen.is_invalid() {
-        return Err("获取桌面 DC 失败".into());
+        return Err(tr!("sd.dc_fail").into());
     }
     let mem = unsafe { CreateCompatibleDC(screen) };
     let bmp = unsafe { CreateCompatibleBitmap(screen, w, h) };
@@ -169,7 +170,7 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
             let _ = DeleteDC(mem);
             ReleaseDC(None, screen);
         }
-        return Err("创建兼容 DC/位图失败".into());
+        return Err(tr!("sd.bitmap_fail").into());
     }
     let old = unsafe { SelectObject(mem, bmp) };
     let blitted = unsafe { BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY) };
@@ -180,7 +181,7 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
             let _ = DeleteDC(mem);
             ReleaseDC(None, screen);
         }
-        return Err("BitBlt 抓屏失败".into());
+        return Err(tr!("sd.bitblt_fail").into());
     }
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -213,7 +214,7 @@ fn grab_screen() -> Result<(i32, i32, Vec<u8>), String> {
         ReleaseDC(None, screen);
     }
     if got == 0 {
-        return Err("GetDIBits 读帧失败".into());
+        return Err(tr!("sd.dibits_fail").into());
     }
     Ok((w, h, buf))
 }
@@ -227,13 +228,13 @@ fn encode_jpeg(out: &Path, w: i32, h: i32, bgra: &[u8]) -> Result<(), String> {
     }
     image::DynamicImage::ImageRgb8(rgb)
         .save(out)
-        .map_err(|e| format!("JPEG 编码失败（{e}）"))
+        .map_err(|e| trf!("sd.jpeg_fail", &[("e", &e.to_string())]))
 }
 
 /// 非 Windows：无 Winlogon 概念，明确报不可用。
 #[cfg(not(windows))]
 pub fn capture_to_jpeg(_out: &Path) -> Result<String, String> {
-    Err("安全桌面截图仅支持 Windows".into())
+    Err(tr!("sd.shot_win_only").into())
 }
 
 #[cfg(test)]
