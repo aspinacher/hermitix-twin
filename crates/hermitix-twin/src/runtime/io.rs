@@ -746,7 +746,6 @@ pub(crate) fn run_host_audio(
             last_stat = Instant::now();
             frames = 0;
         }
-        // 节奏控制：一帧 10ms；读耗时超过则立即继续（追帧）。
         let used = t0.elapsed();
         if used < AUDIO_TICK {
             std::thread::sleep(AUDIO_TICK - used);
@@ -754,9 +753,6 @@ pub(crate) fn run_host_audio(
     }
     Ok(())
 }
-
-/// Client 音频播放线程：抖动缓冲 pop → WASAPI 渲染（独立 10ms 节奏）。
-/// 欠载/未起播时写静音，保持设备时钟连续；音量由 UI 经 AtomicU32 实时调整。
 pub(crate) fn run_client_audio(
     stop: Arc<AtomicBool>,
     session_done: Arc<AtomicBool>,
@@ -779,7 +775,6 @@ pub(crate) fn run_client_audio(
                 .map_err(|_| HermitixError::Protocol("音频抖动缓冲锁被污染".into()))?;
             jb.set_prefill_frames(jitter_frames.load(Ordering::Relaxed) as usize);
             if !audio_on.load(Ordering::Relaxed) {
-                // 关闭期间：不消费缓冲（防清空）、写静音保设备时钟连续。
                 None
             } else {
                 jb.pop()

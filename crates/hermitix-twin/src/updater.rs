@@ -209,11 +209,11 @@ fn hex_lower(bytes: &[u8]) -> String {
 pub fn describe_http_failure(what: &str, status: u16) -> String {
     match status {
         404 => trf!("upd.http404", &[("what", what), ("url", RELEASES_PAGE_URL)]),
-        403 => 
-            trf!("upd.http403", &[("what", what)])
-        ,
+        403 => trf!("upd.http403", &[("what", what)]),
         429 => trf!("upd.http429", &[("what", what)]),
-        s if (500..600).contains(&s) => trf!("upd.http5xx", &[("what", what), ("s", &s.to_string())]),
+        s if (500..600).contains(&s) => {
+            trf!("upd.http5xx", &[("what", what), ("s", &s.to_string())])
+        }
         s => trf!("upd.http_other", &[("what", what), ("s", &s.to_string())]),
     }
 }
@@ -267,9 +267,7 @@ fn describe_request_failure(what: &str, e: ureq::Error) -> String {
                 .and_then(|s| s.downcast_ref::<std::io::Error>())
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
             if timed_out {
-                
-                    trf!("upd.timeout", &[("what", what)])
-                
+                trf!("upd.timeout", &[("what", what)])
             } else {
                 trf!("upd.net_err", &[("what", what), ("e", &e.to_string())])
             }
@@ -327,21 +325,34 @@ impl UpdatePhase {
                 current,
                 min_supported,
             } => {
-                
-                    trf!("upd.unsupported", &[("cur", current), ("min", min_supported)])
-                
+                trf!(
+                    "upd.unsupported",
+                    &[("cur", current), ("min", min_supported)]
+                )
             }
             UpdatePhase::NewAvailable { latest } => {
-                trf!("upd.new_avail", &[("latest", latest), ("cur", env!("CARGO_PKG_VERSION"))])
+                trf!(
+                    "upd.new_avail",
+                    &[("latest", latest), ("cur", env!("CARGO_PKG_VERSION"))]
+                )
             }
             UpdatePhase::Downloading { recv, total } => {
                 if *total > 0 {
                     let pct = (recv * 100 / total).min(100);
-                    
-                        trf!("upd.downloading", &[("pct", &pct.to_string()), ("recv", &format!("{:.1}", *recv as f64 / 1048576.0)), ("total", &format!("{:.1}", *total as f64 / 1048576.0))])
-                    
+
+                    trf!(
+                        "upd.downloading",
+                        &[
+                            ("pct", &pct.to_string()),
+                            ("recv", &format!("{:.1}", *recv as f64 / 1048576.0)),
+                            ("total", &format!("{:.1}", *total as f64 / 1048576.0))
+                        ]
+                    )
                 } else {
-                    trf!("upd.downloading_nosize", &[("mb", &format!("{:.1}", *recv as f64 / 1048576.0))])
+                    trf!(
+                        "upd.downloading_nosize",
+                        &[("mb", &format!("{:.1}", *recv as f64 / 1048576.0))]
+                    )
                 }
             }
             UpdatePhase::Verifying => tr!("upd.verifying"),

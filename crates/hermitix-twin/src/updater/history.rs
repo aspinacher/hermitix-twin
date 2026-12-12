@@ -1,7 +1,7 @@
 //! updater 的目录/历史/备份/staging/应用段（按规则 22 从 updater.rs 拆出）。
 
-use crate::{tr, trf}; // R-181 ✓
 use super::*;
+use crate::{tr, trf}; // R-181 ✓
 
 /// 更新工作目录：`应用根/tmp/`（v0.3.2 起严禁 %TEMP%：下载 zip、staging、
 /// helper bat 全部落在应用自身目录，且与安装目录天然同分区，替换零跨卷代价）。
