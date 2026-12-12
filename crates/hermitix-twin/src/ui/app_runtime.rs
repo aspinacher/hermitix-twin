@@ -637,9 +637,7 @@ impl App {
                         && since.elapsed() >= std::time::Duration::from_secs(3)
                     {
                         self.watch_uniform_hint.set(true);
-                        self.client_error.set_text(
-                            &tr!("status.uniform_frame"),
-                        );
+                        self.client_error.set_text(&tr!("status.uniform_frame"));
                     }
                 } else {
                     *self.watch_uniform.borrow_mut() = None;

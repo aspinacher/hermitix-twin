@@ -364,7 +364,9 @@ impl App {
                         let out = dir.join(format!("secure-{id}.jpg"));
                         let msg = match crate::secure_desktop::capture_to_jpeg(&out) {
                             Ok(_) => UiMessage::SecureShot(out.display().to_string()),
-                            Err(e) => UiMessage::Status(trf!("err.secure_shot", &[("e", &e.to_string())])),
+                            Err(e) => {
+                                UiMessage::Status(trf!("err.secure_shot", &[("e", &e.to_string())]))
+                            }
                         };
                         let _ = tx.send_blocking(msg);
                     });

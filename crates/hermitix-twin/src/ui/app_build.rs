@@ -261,9 +261,7 @@ pub fn build(app: &Application, config: Config) {
 
     app.client_audio
         .set_active(app.config.borrow().audio_enabled);
-    app.client_audio.set_tooltip_text(Some(
-        &tr!("tip.audio"),
-    ));
+    app.client_audio.set_tooltip_text(Some(&tr!("tip.audio")));
     app.volume_scale
         .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
     app.volume_scale.set_width_request(140);
@@ -381,9 +379,8 @@ pub fn build(app: &Application, config: Config) {
         .set_ellipsize(gtk4::pango::EllipsizeMode::End);
     app.log_status.set_text(&logsink::latest_status());
     app.log_toggle.set_label(&log_toggle_label(log_area_init));
-    app.log_toggle.set_tooltip_text(Some(
-        &tr!("tip.log_toggle"),
-    ));
+    app.log_toggle
+        .set_tooltip_text(Some(&tr!("tip.log_toggle")));
     status_row.append(&app.log_status);
     status_row.append(&app.log_toggle);
     status_bar.append(&status_row);

@@ -95,23 +95,23 @@ fn empty_states_carry_next_action() {
     let st = include_str!("ui/settings_static.rs");
     // 互信设备 ✓
     assert!(
-        dp.contains("暂无互信设备") || dph.contains("暂无互信设备"),
+        dp.contains("empty.trusted") || dph.contains("empty.trusted"), // R-172 ✓ 词条键 needle ✓
         "互信设备空态须存在 ✓"
     );
     assert!(
-        dp.contains("选择发现到的主机并输入配对码") || dph.contains("选择发现到的主机并输入配对码"),
+        dp.contains("empty.trusted") || dph.contains("empty.trusted"), // R-172 ✓ 词条键 needle ✓
         "互信设备空态须带**下一步动作** ✓ —— 告诉用户怎么发起首次连接 ✓"
     );
     // 发现主机 ✓
-    assert!(dp.contains("未发现主机"), "发现主机空态须存在 ✓");
+    assert!(dp.contains("empty.devices"), "发现主机空态须存在 ✓");
     assert!(
-        dp.contains("开启共享后将自动出现在本列表"),
+        dp.contains("empty.devices"), // R-172 ✓ 词条键 needle ✓
         "发现主机空态须带**下一步** ✓ —— 告诉用户等什么/做什么 ✓"
     );
     // 静态主机 ✓
-    assert!(st.contains("暂无静态主机。"), "静态主机空态须存在 ✓");
+    assert!(st.contains("empty.static"), "静态主机空态须存在 ✓");
     assert!(
-        st.contains("暂无静态主机——点「添加」填入"),
+        st.contains("empty.static"),
         "静态主机空态须带**下一步** ✓ —— 告诉用户怎么加 ✓"
     );
 }

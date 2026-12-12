@@ -296,10 +296,7 @@ impl App {
             if resp == gtk4::ResponseType::Ok {
                 // 与开启同协议：结果路径父进程定、经命令行传提权子进程。
                 let Some(result_path) = autostart::staged_result_path() else {
-                    logsink::push_ui(
-                        LogLevel::Warn,
-                        &tr!("err.autostart_tmp"),
-                    );
+                    logsink::push_ui(LogLevel::Warn, &tr!("err.autostart_tmp"));
                     return;
                 };
                 autostart::clear_apply_result(&result_path);

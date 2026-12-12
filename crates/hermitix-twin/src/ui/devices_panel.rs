@@ -122,17 +122,29 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
                     // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
                     if TrustStore::load().has_mutual_named(&d.name) {
-                        app.set_dev_notice(&trf!("notice.mutual_dev", &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]));
+                        app.set_dev_notice(&trf!(
+                            "notice.mutual_dev",
+                            &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]
+                        ));
                         app.connect_to_host(&d.addr, d.port, &d.name, "");
                     } else {
-                        app.set_dev_notice(&trf!("notice.trusted_picked", &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]));
+                        app.set_dev_notice(&trf!(
+                            "notice.trusted_picked",
+                            &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]
+                        ));
                     }
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
                     app.set_connect_form_enabled(false);
-                    app.ra_device_combo.set_tooltip_text(Some(&trf!("notice.trusted_offline", &[("name", &entry.name.to_string())])));
-                    app.set_dev_notice(&trf!("notice.trusted_offline", &[("name", &entry.name.to_string())]));
+                    app.ra_device_combo.set_tooltip_text(Some(&trf!(
+                        "notice.trusted_offline",
+                        &[("name", &entry.name.to_string())]
+                    )));
+                    app.set_dev_notice(&trf!(
+                        "notice.trusted_offline",
+                        &[("name", &entry.name.to_string())]
+                    ));
                 }
             }
         });
@@ -167,7 +179,14 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     } else {
                         ""
                     };
-                    app.set_dev_notice(&trf!("notice.online_picked", &[("name", &name.to_string()), ("addr", &addr.to_string()), ("fast", &fast_hint.to_string())]));
+                    app.set_dev_notice(&trf!(
+                        "notice.online_picked",
+                        &[
+                            ("name", &name.to_string()),
+                            ("addr", &addr.to_string()),
+                            ("fast", fast_hint)
+                        ]
+                    ));
                 }
             }
         });
@@ -456,9 +475,7 @@ pub(crate) fn refresh_devices(app: &App) {
         app.device_list.remove(&child);
     }
     if devices.is_empty() {
-        let empty = Label::new(Some(
-            &tr!("empty.devices"),
-        ));
+        let empty = Label::new(Some(&tr!("empty.devices")));
         empty.set_css_classes(&["muted"]);
         empty.set_margin_top(12);
         empty.set_margin_bottom(12);

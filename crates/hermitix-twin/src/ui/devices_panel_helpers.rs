@@ -107,9 +107,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         app.trusted_list.remove(&child);
     }
     if entries.is_empty() {
-        let empty = Label::new(Some(
-            &tr!("empty.trusted"),
-        ));
+        let empty = Label::new(Some(&tr!("empty.trusted")));
         empty.set_css_classes(&["muted"]);
         empty.set_xalign(0.0);
         empty.set_margin_top(12);
@@ -213,7 +211,11 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                                     LogLevel::Info,
                                     &format!(
                                         "授权变更：{dev_name} · {bit_label} → {}",
-                                        if enabled { tr!("word.allowed") } else { tr!("word.closed") }
+                                        if enabled {
+                                            tr!("word.allowed")
+                                        } else {
+                                            tr!("word.closed")
+                                        }
                                     ),
                                 );
                                 // 缓存失效 → 强制整表重排（权限不在行模型里 ✓）。
@@ -249,7 +251,11 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         // 自动复位；确认后删信任库条目（TOFU）或授权记录（凭证登录），
         // 下次连接该设备需重新配对/重新授权。
         // R-26：墓碑行的按钮变成「解除撤销」——撤销的唯一恢复入口是主人显式解除。
-        let del_label = if entry.revoked { tr!("word.unrevoke") } else { tr!("word.revoke") };
+        let del_label = if entry.revoked {
+            tr!("word.unrevoke")
+        } else {
+            tr!("word.revoke")
+        };
         let del = Button::with_label(del_label.as_str());
         del.set_css_classes(&["flat", "destructive-action"]);
         del.set_valign(Align::Center);

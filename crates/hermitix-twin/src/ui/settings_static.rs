@@ -70,9 +70,11 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
             // 空态须带**下一步动作** ✓（2026-12-13 修 ✗ UX 守卫抓到 ✓）✓：
             // 旧文案「暂无静态主机。」六个字 ✓ 用户不知道**怎么加** ✗
             // → 只能乱点/退出重进 ✗（用户「没提示」同型 ✗ ✓）✓。
-            let empty = Label::new(Some(
-                "暂无静态主机——点「添加」填入对方 IP/端口即可；适合跨网段或对方未开发现广播的场景。"
-            ));
+            let empty = Label::new(None);
+            {
+                let l = empty.clone();
+                app.tr_text(move || l.set_text(&tr!("empty.static")));
+            }
             empty.set_xalign(0.0);
             empty.set_css_classes(&["muted"]);
             list.append(&empty);

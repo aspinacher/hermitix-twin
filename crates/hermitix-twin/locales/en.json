@@ -335,5 +335,6 @@
   "dev.perm_expired": " · control permission expired",
   "tip.unrevoke": "Lift revocation: allow this device to pair again (revocation itself is not auto-undone)",
   "diag.console": "Local console session · can capture this PC's screen",
-  "diag.rdp": "Remote (RDP) session · cannot capture the host console lock screen (remote side only watches)"
+  "diag.rdp": "Remote (RDP) session · cannot capture the host console lock screen (remote side only watches)",
+  "empty.static": "No static hosts — click Add and enter the peer's IP/port; useful across subnets or when the peer doesn't broadcast discovery."
 }
