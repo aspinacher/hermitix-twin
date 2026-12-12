@@ -532,7 +532,6 @@ pub(crate) fn run_host_input(
                 }
             }
             // 协议 §12 默认单控制者：控制权在别的活跃设备手里则拒收并回 Nack；
-            // 当前控制器空闲满 60s 则自动让出控制权（此时放行）。
             if requires_input_permission(&event) {
                 let decision = {
                     let mut state = control_arbitration::shared()
@@ -545,7 +544,6 @@ pub(crate) fn run_host_input(
                     )
                 };
                 if let ControlDecision::Deny { controller } = decision {
-                    // 协议 §12：主人 5 s 内确认才切换 → 发起接管请求并通知 UI。
                     let request = {
                         let mut state = control_arbitration::shared()
                             .lock()
@@ -588,12 +586,9 @@ pub(crate) fn run_host_input(
                 }
             }
             // v0.40.0 鼠标分流：启用虚拟鼠标时鼠标事件走 HID 相对增量，
-            // 键盘/触摸仍走 injector。理由：raw input 游戏不收 SendInput，
-            // 而键盘/触摸没有等价 HID 路径。vmouse 失效时回落 injector。
             let mut took_vmouse = false;
             if let Some(vm) = vmouse.as_ref() {
                 if !vm.is_available() {
-                    // 只提醒一次：这是状态变化，不是每个事件都刷。
                     if !vmouse_warned.swap(true, Ordering::Relaxed) {
                         let _ = tx.send_blocking(UiMessage::Status(
                             "虚拟鼠标已失效，鼠标回退 SendInput（raw input 游戏可能不收）".into(),
@@ -603,14 +598,12 @@ pub(crate) fn run_host_input(
                     vmouse_warned.store(false, Ordering::Relaxed);
                     match &event {
                         hermitix_core::InputEvent::MouseMove { nx, ny } => {
-                            // 采集矩形已知才敢换算增量；未知则交给 injector 处理。
                             if let Some((_, _, w, h)) = monitor_rect {
                                 vm.move_abs(*nx, *ny, w, h);
                                 took_vmouse = true;
                             }
                         }
                         hermitix_core::InputEvent::MouseButton { button, down } => {
-                            // 侧键（3/4）也走 HID——raw input 游戏才收得到
                             // SIDE/EXTRA（v0.43.2 修复：此前 _ => 0 静默丢弃）。
                             let mask = crate::vmouse_bridge::button_mask_for(*button);
                             if mask != 0 {
@@ -619,8 +612,6 @@ pub(crate) fn run_host_input(
                             }
                         }
                         hermitix_core::InputEvent::Scroll { dx, dy } => {
-                            // 滚轮也走 HID（raw input 游戏可能只认 HID 滚轮）；
-                            // 语义换算在 bridge.scroll 内（(dx,dy) → (垂直,水平)）。
                             vm.scroll(*dx, *dy);
                             took_vmouse = true;
                         }
@@ -631,8 +622,6 @@ pub(crate) fn run_host_input(
             if !took_vmouse {
                 if let Err(e) = injector.apply(&event) {
                     // v0.6 按键映射（修 A6）：注入失败（未知键名/不支持组合）经
-                    // Nack 回执告知客户端——用户配错映射不再静默「按键没反应」。
-                    // seq 取本包线序号（feed_packet 成功后窗口的 highest 即指向它）。
                     let _ = tx.send_blocking(UiMessage::Error(trf!(
                         "io.inject_fail",
                         &[("e", &e.to_string())]
@@ -659,7 +648,6 @@ pub(crate) fn run_host_input(
     }
     Ok(())
 }
-
 pub(crate) fn hex4(b: [u8; 4]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
