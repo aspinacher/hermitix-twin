@@ -69,7 +69,7 @@ pub fn explain_open_error(e: hermitix_vmouse_client::VmouseError) -> String {
             "未找到虚拟鼠标设备（VID 1ACE / PID 0002）——请先在设置页「驱动管理」安装虚拟鼠标驱动"
                 .into()
         }
-        other => format!("虚拟鼠标打开失败：{other}"),
+        other => trf!("vm.open_fail", &[("o", &other.to_string())]),
     }
 }
 
@@ -415,7 +415,7 @@ pub fn install() -> (String, bool) {
             crate::vdd_control::VMOUSE_CLASS_GUID,
         );
         if !r2.ok {
-            return (format!("{}；但{}", r1.detail, r2.detail), false);
+            return (trf!("vm.but", &[("a", &r1.detail), ("b", &r2.detail)]), false);
         }
         (format!("{}；{}", r1.detail, r2.detail), true)
     }
@@ -528,12 +528,12 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
         return match op {
             "install" => install(),
             "uninstall" => uninstall(),
-            _ => (format!("未知操作：{op}"), false),
+            _ => (trf!("vm.unknown_op", &[("o", &op.to_string())]), false),
         };
     }
     let exe = match std::env::current_exe() {
         Ok(p) => p,
-        Err(e) => return (format!("取自身路径失败：{e}"), false),
+        Err(e) => return (trf!("vm.self_path_fail", &[("e", &e.to_string())]), false),
     };
     let result_path =
         std::env::temp_dir().join(format!("hermitix-vmouse-op-{}.txt", std::process::id()));
@@ -595,7 +595,7 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
 
 #[cfg(not(windows))]
 pub fn run_elevated_op(op: &str) -> (String, bool) {
-    (format!("驱动管理仅 Windows 可用（{op}）"), false)
+    (trf!("vm.win_only", &[("o", &op.to_string())]), false)
 }
 
 /// 供 UI 分栏状态行复用的一句话状态 ✓（2026-12-12 增设 ✓ 与 probe_reason 同源 ✓）。
@@ -604,7 +604,7 @@ pub fn probe_summary() -> String {
     if online {
         "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）".to_string()
     } else {
-        format!("虚拟鼠标驱动：{why}（不影响画面；仅影响游戏内鼠标）")
+        trf!("vm.mouse_note", &[("w", &why.to_string())])
     }
 }
 #[cfg(test)]
@@ -694,3 +694,4 @@ mod side_button_mask_tests {
         assert_eq!(button_mask_for(255), 0);
     }
 }
+use crate::{tr, trf}; // R-193 ✓

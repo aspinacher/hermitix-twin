@@ -1,5 +1,6 @@
 //! vdd_control 的report段（按规则 22 从 vdd_control.rs 拆出）。
 
+use crate::{tr, trf}; // R-193 ✓
 use super::*;
 
 // ---- CLI（驱动调试入口）------------------------------------------------
@@ -55,13 +56,13 @@ impl DriverReport {
             self.driver_version.clone()
         };
         if self.frame_channel_online {
-            format!("驱动已注册（{ver}）且帧通道在线")
+            trf!("vr.online", &[("v", &ver.to_string())])
         } else if !self.control_ready {
             // 第三档 ✓：包在、节点在，但驱动没在跑 —— 建屏必败 ✓ →
             // 指向**重装/重启** ✓ 而不是「一键创建」✗（那条路此刻打不开控制接口 ✗）。
             "驱动包已注册，但控制接口未就绪（驱动未在跑）——请点「一键重装」把它拉起来；仍无效则重启机器".into()
         } else {
-            format!("驱动已注册（{ver}），但尚无活动虚拟屏（可在设置页一键创建）")
+            trf!("vr.no_screen", &[("v", &ver.to_string())])
         }
     }
 }
