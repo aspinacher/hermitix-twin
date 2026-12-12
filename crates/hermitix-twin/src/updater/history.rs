@@ -1,5 +1,6 @@
 //! updater 的目录/历史/备份/staging/应用段（按规则 22 从 updater.rs 拆出）。
 
+use crate::{tr, trf}; // R-181 ✓
 use super::*;
 
 /// 更新工作目录：`应用根/tmp/`（v0.3.2 起严禁 %TEMP%：下载 zip、staging、
@@ -282,13 +283,13 @@ pub(crate) fn summarize_events(
 ) -> Option<String> {
     let replace = entries.iter().find(|(s, _, _)| s == "replace")?;
     match replace.1.as_str() {
-        "ok" => Some(format!("上次更新到 v{current} 成功")),
+        "ok" => Some(trf!("upd.last_ok", &[("v", current)])),
         "failed" => {
             let rolled = entries.iter().any(|(s, r, _)| s == "rollback" && r == "ok");
             Some(if rolled {
-                "上次更新失败，已自动回滚到旧版本".into()
+                tr!("upd.last_rolled_back")
             } else {
-                "上次更新失败，回滚也未成功——请联系作者或手动恢复备份".into()
+                tr!("upd.last_rollback_failed")
             })
         }
         _ => None,

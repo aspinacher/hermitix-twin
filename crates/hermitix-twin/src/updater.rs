@@ -2,6 +2,7 @@
 //! 设计见《docs/研发实施/自动更新方案.md》——制品托管于公开 Gitee 仓库
 //! `aspinacher/hermitix-twin`（release 附件直链匿名可拉，应用不携带任何凭据）。
 
+use crate::{tr, trf}; // R-181 ✓ 更新文案走词条 ✓
 use hermitix_core::{HermitixError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -207,16 +208,13 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// 映射为「带下一步动作」的可读原因，并附发布页链接。
 pub fn describe_http_failure(what: &str, status: u16) -> String {
     match status {
-        404 => format!(
-            "{what}失败：远端资源不存在（HTTP 404）。若为下载制品，多为该版本的 Gitee Release 尚未创建或附件未上传—— \
-             可打开发布页 {RELEASES_PAGE_URL} 手动下载，或稍后重试"
-        ),
-        403 => format!(
-            "{what}失败：访问被拒绝（HTTP 403）。若为下载制品，多为 Gitee 匿名下载限额/风控——请稍后重试或改从发布页下载"
-        ),
-        429 => format!("{what}失败：请求过于频繁（HTTP 429），请稍后重试"),
-        s if (500..600).contains(&s) => format!("{what}失败：Gitee 服务端错误（HTTP {s}），请稍后重试"),
-        s => format!("{what}失败：HTTP {s}"),
+        404 => trf!("upd.http404", &[("what", what), ("url", RELEASES_PAGE_URL)]),
+        403 => 
+            trf!("upd.http403", &[("what", what)])
+        ,
+        429 => trf!("upd.http429", &[("what", what)]),
+        s if (500..600).contains(&s) => trf!("upd.http5xx", &[("what", what), ("s", &s.to_string())]),
+        s => trf!("upd.http_other", &[("what", what), ("s", &s.to_string())]),
     }
 }
 
@@ -269,11 +267,11 @@ fn describe_request_failure(what: &str, e: ureq::Error) -> String {
                 .and_then(|s| s.downcast_ref::<std::io::Error>())
                 .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
             if timed_out {
-                format!(
-                    "{what}失败：网络超时（连接 10s / 读取 30s 内无响应）。请检查网络、代理或防火墙设置后重试"
-                )
+                
+                    trf!("upd.timeout", &[("what", what)])
+                
             } else {
-                format!("{what}失败：{e}。请检查网络连接后重试")
+                trf!("upd.net_err", &[("what", what), ("e", &e.to_string())])
             }
         }
     }
@@ -320,42 +318,37 @@ impl UpdatePhase {
     /// 状态 → 用户可见文案（单一映射点，设置页状态标签与主窗口提示同源）。
     pub fn describe(&self) -> String {
         match self {
-            UpdatePhase::Idle => "尚未检查更新".into(),
-            UpdatePhase::Checking => "正在检查更新…".into(),
+            UpdatePhase::Idle => tr!("upd.idle"),
+            UpdatePhase::Checking => tr!("upd.checking"),
             UpdatePhase::UpToDate => {
-                format!("已是最新版本 v{}", env!("CARGO_PKG_VERSION"))
+                trf!("upd.uptodate", &[("v", env!("CARGO_PKG_VERSION"))])
             }
             UpdatePhase::UnsupportedVersion {
                 current,
                 min_supported,
             } => {
-                format!(
-                    "当前版本 v{current} 已低于最低支持版本 v{min_supported}——请手动下载并安装新版 ✓"
-                )
+                
+                    trf!("upd.unsupported", &[("cur", current), ("min", min_supported)])
+                
             }
             UpdatePhase::NewAvailable { latest } => {
-                format!(
-                    "发现新版本 v{latest}（当前 v{}）",
-                    env!("CARGO_PKG_VERSION")
-                )
+                trf!("upd.new_avail", &[("latest", latest), ("cur", env!("CARGO_PKG_VERSION"))])
             }
             UpdatePhase::Downloading { recv, total } => {
                 if *total > 0 {
                     let pct = (recv * 100 / total).min(100);
-                    format!(
-                        "下载中 {pct}%（{:.1}/{:.1} MB）",
-                        *recv as f64 / 1048576.0,
-                        *total as f64 / 1048576.0
-                    )
+                    
+                        trf!("upd.downloading", &[("pct", &pct.to_string()), ("recv", &format!("{:.1}", *recv as f64 / 1048576.0)), ("total", &format!("{:.1}", *total as f64 / 1048576.0))])
+                    
                 } else {
-                    format!("下载中 {:.1} MB", *recv as f64 / 1048576.0)
+                    trf!("upd.downloading_nosize", &[("mb", &format!("{:.1}", *recv as f64 / 1048576.0))])
                 }
             }
-            UpdatePhase::Verifying => "正在校验完整性…".into(),
+            UpdatePhase::Verifying => tr!("upd.verifying"),
             UpdatePhase::Staged { latest, .. } => {
-                format!("v{latest} 已下载并通过校验，暂存就绪")
+                trf!("upd.staged", &[("v", latest)])
             }
-            UpdatePhase::Failed { reason } => format!("更新失败：{reason}"),
+            UpdatePhase::Failed { reason } => trf!("upd.failed", &[("r", reason)]),
         }
     }
 }
