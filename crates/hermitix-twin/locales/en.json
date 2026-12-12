@@ -419,5 +419,17 @@
   "gm.exit_need_mod": "Exit hotkey needs at least one modifier (ctrl/alt/shift).",
   "gm.hook_bad_exit": "Invalid exit hotkey: {e}",
   "gm.hook_blocked": "Blocked local Win key, Win+L/D/Tab, Alt+Tab, Alt+F4.",
-  "gm.hook_fail": "Failed to install keyboard hook: {e}. System hotkeys will not be blocked."
+  "gm.hook_fail": "Failed to install keyboard hook: {e}. System hotkeys will not be blocked.",
+  "boot.no_exe_path": "Cannot locate the current program path; boot autostart not enabled.",
+  "boot.reg_fail": "reg call failed ({e}); Windows auto-login not enabled.",
+  "boot.no_tmp": "Cannot locate the app temp dir; password not staged.",
+  "boot.pw_save_fail": "Failed to stage the password ({e}) — auto-login not enabled.",
+  "boot.pw_read_fail": "Failed to read the staged password ({e}).",
+  "boot.no_exe": "Cannot locate the current program path.",
+  "boot.win_only": "Boot autostart is only supported on Windows.",
+  "boot.logon_win_only": "Auto-login is only supported on Windows.",
+  "boot.pw_win_only": "Password staging is only supported on Windows.",
+  "boot.pwr_win_only": "Password reading is only supported on Windows.",
+  "boot.elev_win_only": "Elevated execution is only supported on Windows.",
+  "boot.del_fail": "Failed to delete {n}."
 }

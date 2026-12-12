@@ -19,6 +19,7 @@
 //!
 //! 非 Windows：全部空实现（返回不可用），本地单测覆盖路径分支。
 
+use crate::{tr, trf}; // R-184 ✓ 开机自启文案走词条 ✓
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,7 +73,7 @@ fn shell_run(program: &str, args: &[&str]) -> std::io::Result<bool> {
 #[cfg(windows)]
 pub fn enable_plan_task() -> Result<(), BootStartError> {
     let exe = current_exe_path()
-        .ok_or_else(|| BootStartError::new("无法定位当前程序路径，开机自启未启用"))?;
+        .ok_or_else(|| BootStartError::new(tr!("boot.no_exe_path")))?;
     let exe_arg = format!("\"{}\"", exe.display());
     // 删除旧的同名任务再建（/F 覆盖，避免已存在报错；不存在也属预期）。
     let _ = shell_run("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
@@ -169,7 +170,7 @@ pub fn write_autologon(account: &str, domain: &str, password: &str) -> Result<()
         let out = Command::new("reg")
             .args(["add", key, "/v", name, "/t", kind, "/d", value, "/f"])
             .output()
-            .map_err(|e| BootStartError::new(format!("调用 reg 失败（{e}），自动登录未启用")))?;
+            .map_err(|e| BootStartError::new(trf!("boot.reg_fail", &[("e", &e.to_string())])))?;
         if !out.status.success() {
             return Err(BootStartError::new(format!(
                 "写入自动登录配置 {name} 失败。请确认应用以管理员身份运行。"
@@ -202,7 +203,7 @@ pub fn clear_autologon() -> Result<(), BootStartError> {
                     || stderr.contains("cannot be opened")
                     || stderr.contains("ERROR: 系统找不到指定的注册表项或值");
                 if !missing {
-                    last_err = Some(format!("删除 {name} 失败"));
+                    last_err = Some(trf!("boot.del_fail", &[("n", name)]));
                 }
             }
         }
@@ -323,9 +324,9 @@ pub fn clear_apply_result(path: &Path) {
 #[cfg(windows)]
 pub fn stage_password(password: &str) -> Result<PathBuf, BootStartError> {
     let path = payload_path("pw")
-        .ok_or_else(|| BootStartError::new("无法定位应用临时目录，口令未暂存"))?;
+        .ok_or_else(|| BootStartError::new(tr!("boot.no_tmp")))?;
     std::fs::write(&path, password)
-        .map_err(|e| BootStartError::new(format!("口令暂存失败（{e}）——自动登录未启用")))?;
+        .map_err(|e| BootStartError::new(trf!("boot.pw_save_fail", &[("e", &e.to_string())])))?;
     Ok(path)
 }
 
@@ -333,7 +334,7 @@ pub fn stage_password(password: &str) -> Result<PathBuf, BootStartError> {
 #[cfg(windows)]
 pub fn take_staged_password(path: &Path) -> Result<String, BootStartError> {
     let pw = std::fs::read_to_string(path)
-        .map_err(|e| BootStartError::new(format!("读取口令暂存失败（{e}）")))?;
+        .map_err(|e| BootStartError::new(trf!("boot.pw_read_fail", &[("e", &e.to_string())])))?;
     let _ = std::fs::remove_file(path);
     Ok(pw)
 }
@@ -344,7 +345,7 @@ pub fn elevate_apply(args_suffix: &str) -> Result<(), BootStartError> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let exe = current_exe_path().ok_or_else(|| BootStartError::new("无法定位当前程序路径"))?;
+    let exe = current_exe_path().ok_or_else(|| BootStartError::new(tr!("boot.no_exe")))?;
     // Windows 路径是 UTF-16 窄字符串；to_string_lossy 后 encode_utf16 重建结零宽数组。
     let exe_wide: Vec<u16> = exe
         .to_string_lossy()
@@ -480,12 +481,12 @@ pub const LSA_SECRET_NAME: &str = "DefaultPassword";
 
 #[cfg(not(windows))]
 pub fn enable_plan_task() -> Result<(), BootStartError> {
-    Err(BootStartError::new("开机自启仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.win_only")))
 }
 
 #[cfg(not(windows))]
 pub fn disable_plan_task() -> Result<(), BootStartError> {
-    Err(BootStartError::new("开机自启仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.win_only")))
 }
 
 #[cfg(not(windows))]
@@ -495,12 +496,12 @@ pub fn plan_task_ready() -> bool {
 
 #[cfg(not(windows))]
 pub fn write_autologon(_a: &str, _d: &str, _p: &str) -> Result<(), BootStartError> {
-    Err(BootStartError::new("自动登录仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.logon_win_only")))
 }
 
 #[cfg(not(windows))]
 pub fn clear_autologon() -> Result<(), BootStartError> {
-    Err(BootStartError::new("自动登录仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.logon_win_only")))
 }
 
 #[cfg(not(windows))]
@@ -510,17 +511,17 @@ pub fn auto_logon_ready() -> bool {
 
 #[cfg(not(windows))]
 pub fn stage_password(_p: &str) -> Result<PathBuf, BootStartError> {
-    Err(BootStartError::new("口令暂存仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.pw_win_only")))
 }
 
 #[cfg(not(windows))]
 pub fn take_staged_password(_p: &Path) -> Result<String, BootStartError> {
-    Err(BootStartError::new("口令读取仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.pwr_win_only")))
 }
 
 #[cfg(not(windows))]
 pub fn elevate_apply(_a: &str) -> Result<(), BootStartError> {
-    Err(BootStartError::new("提权执行仅支持 Windows"))
+    Err(BootStartError::new(tr!("boot.elev_win_only")))
 }
 
 #[cfg(not(windows))]

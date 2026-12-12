@@ -420,5 +420,17 @@
   "gm.exit_need_mod": "退出快捷键至少需要一个修饰键（ctrl/alt/shift）",
   "gm.hook_bad_exit": "退出快捷键无效：{e}",
   "gm.hook_blocked": "已屏蔽本机 Win 键、Win+L/D/Tab、Alt+Tab、Alt+F4。",
-  "gm.hook_fail": "键盘钩子安装失败：{e}。系统快捷键将无法屏蔽。"
+  "gm.hook_fail": "键盘钩子安装失败：{e}。系统快捷键将无法屏蔽。",
+  "boot.no_exe_path": "无法定位当前程序路径，开机自启未启用",
+  "boot.reg_fail": "调用 reg 失败（{e}），自动登录未启用",
+  "boot.no_tmp": "无法定位应用临时目录，口令未暂存",
+  "boot.pw_save_fail": "口令暂存失败（{e}）——自动登录未启用",
+  "boot.pw_read_fail": "读取口令暂存失败（{e}）",
+  "boot.no_exe": "无法定位当前程序路径",
+  "boot.win_only": "开机自启仅支持 Windows",
+  "boot.logon_win_only": "自动登录仅支持 Windows",
+  "boot.pw_win_only": "口令暂存仅支持 Windows",
+  "boot.pwr_win_only": "口令读取仅支持 Windows",
+  "boot.elev_win_only": "提权执行仅支持 Windows",
+  "boot.del_fail": "删除 {n} 失败"
 }
