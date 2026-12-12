@@ -82,11 +82,15 @@ fn ux_error_copy_is_human_readable() {
 #[test]
 fn empty_states_carry_next_action() {
     let dp = include_str!("ui/devices_panel.rs");
+    let dph = include_str!("ui/devices_panel_helpers.rs"); // 互信空态文案在 helper（R-147 拆分 ✓）
     let st = include_str!("ui/settings_static.rs");
     // 互信设备 ✓
-    assert!(dp.contains("暂无互信设备"), "互信设备空态须存在 ✓");
     assert!(
-        dp.contains("选择发现到的主机并输入配对码"),
+        dp.contains("暂无互信设备") || dph.contains("暂无互信设备"),
+        "互信设备空态须存在 ✓"
+    );
+    assert!(
+        dp.contains("选择发现到的主机并输入配对码") || dph.contains("选择发现到的主机并输入配对码"),
         "互信设备空态须带**下一步动作** ✓ —— 告诉用户怎么发起首次连接 ✓"
     );
     // 发现主机 ✓
@@ -160,5 +164,33 @@ fn ui_labels_are_human_readable() {
         bad.is_empty(),
         "非人话 UI 文案 {n} 处 {bad:?}",
         n = bad.len()
+    );
+}
+
+/// **阶段 1 连接一体化**（2026-12-13 增设 ✓ R-146 方案 A ✓）
+///
+/// 治什么 ✓：用户实测「操作不舒服」的头号根因 ✗ —— 设备页选了主机 ✗
+/// 必须跨页去「远程协助」输配对码 ✗（devices_panel 旧文案原话「前往…页」✗）✓。
+///
+/// 判据 ✓：① 旧跨页文案**必须消失** ✓ ② 设备页内嵌表单存在（6 位输入 ✓
+/// 就地连接入口 ✓）③ 交互核心统一在 app_runtime（两页共用 ✓ 不复制逻辑 ✓）✓。
+#[test]
+fn devices_connect_flow_is_self_contained() {
+    let dp = include_str!("ui/devices_panel.rs");
+    // ① 跨页文案必须消失 ✓（含注释 ✓ 不留过期说法 ✓）✓
+    assert!(
+        !dp.contains("前往「远程协助」页"),
+        "设备页仍有跨页指引 ✓ —— 阶段 1 连接一体化未完成 ✗（R-146 缺陷 1 ✓）✓"
+    );
+    // ② 内嵌表单 ✓
+    assert!(
+        dp.contains("dev_pin.set_max_length(6)") && dp.contains("start_client_with_pin"),
+        "设备页缺内嵌配对码表单或就地连接入口 ✓"
+    );
+    // ③ 交互核心统一 ✓（不复制逻辑 ✓）✓
+    let rt = include_str!("ui/app_runtime.rs");
+    assert!(
+        rt.contains("pub(crate) fn start_client_with_pin"),
+        "app_runtime 缺统一连接入口 start_client_with_pin ✓（两页共用 ✓）✓"
     );
 }

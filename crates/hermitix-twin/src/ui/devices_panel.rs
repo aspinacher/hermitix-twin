@@ -3,8 +3,6 @@
 //! 包含：设备页构建、设备/互信列表重建、发现列表与下拉候选签名、发现状态文案。
 //! 公开路径经母文件 `pub(crate) use` re-export 不变（调用方无需改路径）。
 
-use hermitix_session::PermissionBits;
-
 use super::*;
 /// 设备页（v0.4.0 重构）：主区 = 已完成认证互信的设备列表
 /// （TOFU 信任库 + 登录授权记录）；次级区 = 局域网在线主机（mDNS 发现）。
@@ -76,11 +74,35 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         let app = app.clone();
         refresh_btn.connect_clicked(move |_| refresh_devices(&app));
     }
+    // ---- 阶段 1 连接一体化（2026-12-13 ✓ R-146 方案 A ✓）----
+    // 选中主机后**同页**输配对码并连接 ✓ 不再跨页去「远程协助」（旧文案明说
+    // 「前往…页」✗ 用户往返两页 ✗）✓。表单在两个列表的处理闭包**之前**创建 ✓
+    // （闭包要 move 克隆 ✓）✓；未选中主机时输入与按钮**不可用** ✓（与 ra 页
+    // connect_btn 同策略 ✓ 防对空选择误触 ✓ ✓）✓。
+    let dev_pin_row = Box::new(Orientation::Horizontal, 8);
+    let dev_pin_cap = Label::new(Some("配对码"));
+    dev_pin_cap.set_valign(Align::Center);
+    dev_pin_cap.set_css_classes(&["muted"]);
+    dev_pin_row.append(&dev_pin_cap);
+    let dev_pin = Entry::new();
+    dev_pin.set_max_length(6);
+    dev_pin.set_width_chars(10);
+    dev_pin.set_css_classes(&["pin-code"]);
+    dev_pin.set_placeholder_text(Some("——————"));
+    dev_pin.set_sensitive(false);
+    dev_pin_row.append(&dev_pin);
+    let dev_connect = Button::with_label("连接");
+    dev_connect.set_css_classes(&["suggested-action"]);
+    dev_connect.set_sensitive(false);
+    dev_pin_row.append(&dev_connect);
+
     // 互信设备行点击：只选中主机 + 就地反馈，不跳转（v0.5.4 用户报障）——
     // 在线设备（发现列表按名匹配到地址）选中并点亮远程协助页连接按钮；
     // 未在线仅提示等对方开共享（无手动 IP 输入）。
     {
         let app = app.clone();
+        let dev_pin_c = dev_pin.clone();
+        let dev_conn_c = dev_connect.clone();
         let list = app.trusted_list.clone();
         list.connect_row_activated(move |_, row| {
             let idx = row.index() as usize;
@@ -92,6 +114,8 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                 Some(d) => {
                     *app.selected_host.borrow_mut() = Some(d.clone());
                     app.connect_btn.set_sensitive(true);
+                    dev_pin_c.set_sensitive(true);
+                    dev_conn_c.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{}（{}）", d.name, d.addr)));
                     // v0.7.1 设备管理报障修复：在线 + 互信（Mutual）设备点行即
@@ -105,7 +129,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                         app.connect_to_host(&d.addr, d.port, &d.name, "");
                     } else {
                         app.dev_select_hint.set_text(&format!(
-                            "已选主机「{}」（{}）——前往「远程协助」页输入配对码即可连接。",
+                            "已选主机「{}」（{}）——在下方输入配对码后点「连接」。",
                             d.name, d.addr
                         ));
                     }
@@ -113,6 +137,8 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                 None => {
                     *app.selected_host.borrow_mut() = None;
                     app.connect_btn.set_sensitive(false);
+                    dev_pin_c.set_sensitive(false);
+                    dev_conn_c.set_sensitive(false);
                     app.ra_device_combo.set_tooltip_text(Some(&format!(
                         "「{}」当前离线——等对方开启共享后将自动出现在列表。",
                         entry.name
@@ -126,9 +152,11 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         });
     }
     // 在线主机列表选中 → 选中该主机并就地反馈，不跳页（v0.5.4）——
-    // 配对码仍需在「远程协助」页手工输入（安全检查），用户自行前往。
+    // 配对码在本页下方输入（阶段 1 连接一体化 ✓ 不再跨页 ✓）✓。
     {
         let app = app.clone();
+        let dev_pin_c = dev_pin.clone();
+        let dev_conn_c = dev_connect.clone();
         let list = app.device_list.clone();
         list.connect_row_selected(move |_, row| {
             if app.dev_syncing.get() {
@@ -145,6 +173,8 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                     let name = d.name.clone();
                     *app.selected_host.borrow_mut() = Some(d);
                     app.connect_btn.set_sensitive(true);
+                    dev_pin_c.set_sensitive(true);
+                    dev_conn_c.set_sensitive(true);
                     app.ra_device_combo
                         .set_tooltip_text(Some(&format!("已选主机：{name}（{addr}）")));
                     // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
@@ -154,7 +184,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                         ""
                     };
                     app.dev_select_hint.set_text(&format!(
-                        "已选主机「{name}」（{addr}）——前往「远程协助」页输入配对码即可连接{fast_hint}。"
+                        "已选主机「{name}」（{addr}）——在下方输入配对码后点「连接」{fast_hint}。"
                     ));
                 }
             }
@@ -166,8 +196,31 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     app.dev_select_hint.set_max_width_chars(72);
     app.dev_select_hint.set_css_classes(&["muted"]);
     app.dev_select_hint
-        .set_text("点击记录即选中主机（不离开本页）；选定后前往「远程协助」页输入配对码连接。");
+        .set_text("点击记录即选中主机（不离开本页）；在下方输入配对码后点「连接」。");
     page.append(&app.dev_select_hint);
+    page.append(&dev_pin_row);
+    // 就地连接 ✓（2026-12-13 阶段 1 ✓）：走 app_runtime 的统一入口 ✓
+    // 错误显示在 dev_select_hint ✓（本页可见 ✓ 不依赖 ra 页的 client_error ✓）✓。
+    {
+        let app = app.clone();
+        let dev_pin = dev_pin.clone();
+        dev_connect.connect_clicked(move |_| {
+            let pin = dev_pin.clone().text().trim().to_string();
+            if let Err(msg) = app.start_client_with_pin(&pin) {
+                app.dev_select_hint.set_text(&msg);
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        let dev_pin = dev_pin.clone();
+        dev_pin.clone().connect_activate(move |_| {
+            let pin = dev_pin.text().trim().to_string();
+            if let Err(msg) = app.start_client_with_pin(&pin) {
+                app.dev_select_hint.set_text(&msg);
+            }
+        });
+    }
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&page));
     scroll.set_vexpand(true);
@@ -302,335 +355,6 @@ pub(crate) fn rebuild_ra_device_combo(
     }
     app.ra_device_combo.set_active_id(keep.as_deref());
     app.dev_syncing.set(false);
-}
-
-/// 当前 Unix 秒（授权到期提示用；本机时钟回拨时按 0 处理）。
-fn now_unix_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// 互信设备列表签名（v0.5.4 纯函数，单测覆盖）：**条数** + 每行
-/// name|fingerprint|user|level|online。内容或在线态任一变化签名即变，
-/// `rebuild_trusted_list` 据此跳过整表重建（3s 发现刷新防抖）。
-///
-/// **条数必须进签名**：空列表签名与删除路径清空的 `trusted_sig`("") 及
-/// 初值撞车——v0.5.4 用户实证「剩余最后一条记录的时候删除不掉」：盘上
-/// 互信记录删除已成功落盘，但新签名（条目为空时的 `"\n"`）与旧签名
-/// （删除路径清空的 `""`）字符串相等 → rebuild 提前 return → 最后一条
-/// 已删记录残留 UI（重启后才消失）。空态签名恒为 `"0\n"`，与任何非空态
-/// 及空串互异。
-pub(crate) fn trusted_list_signature(
-    entries: &[TrustedEntry],
-    online: &std::collections::BTreeSet<&str>,
-) -> String {
-    let rows = entries
-        .iter()
-        .map(|e| {
-            format!(
-                "{}|{}|{}|{}|{}",
-                e.name,
-                e.fingerprint,
-                e.user.as_deref().unwrap_or(""),
-                e.level.label(),
-                online.contains(e.name.as_str())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("{}\n{}", entries.len(), rows)
-}
-
-/// 重建设备页互信设备列表（v0.4.0）：TOFU 信任库；在线态按当前发现
-/// 列表名匹配标注。行数据镜像到 trusted_snapshots 供点击取用。
-/// （v0.12.0：登录授权记录随凭证登录移除而删除。）
-pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
-    // 信任库文件未变（mtime + 长度）时复用缓存：3s 发现刷新不应每轮重读磁盘。
-    let file_stat = std::fs::metadata(TrustStore::path())
-        .ok()
-        .map(|m| (m.modified().ok(), m.len()));
-    let mut entries: Vec<TrustedEntry> = {
-        let cache = app.trust_cache.borrow().clone();
-        let cache_hit = matches!(
-            (&file_stat, &cache),
-            (
-                Some((Some(mtime), len)),
-                Some((Some(cached_mtime), cached_len, cached))
-            ) if mtime == cached_mtime && len == cached_len
-        );
-        if cache_hit {
-            cache.map(|c| c.2).unwrap_or_default()
-        } else {
-            let fresh: Vec<TrustedEntry> = TrustStore::load()
-                .entries()
-                .into_iter()
-                .map(|(fp, t)| TrustedEntry {
-                    name: t.name,
-                    fingerprint: fp,
-                    user: None,
-                    first_seen: t.first_seen,
-                    level: t.level,
-                    revoked: t.revoked,
-                    permissions: t.permissions,
-                    expires_at: t.expires_at,
-                })
-                .collect();
-            // 只有取到文件元数据时才写缓存（None 时下轮继续尝试读盘）。
-            if let Some((mtime, len)) = &file_stat {
-                *app.trust_cache.borrow_mut() = Some((*mtime, *len, fresh.clone()));
-            }
-            fresh
-        }
-    };
-    // 最近互信在前（desc）；时间戳相同（同毫秒批量写入）时按名称稳定 tiebreak，
-    // 否则 3s 发现刷新会让互信列表在两行之间反复跳动（「凭证授权」指纹同串更需稳定）。
-    entries.sort_by(|a, b| {
-        b.first_seen
-            .cmp(&a.first_seen)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    // 签名（内容 + 在线态 + 已连接态）未变 → 跳过整表重建：3s 刷新不重排行，
-    // 行内焦点/选中不丢，也不再闪一下（snapshots 与上轮一致，无需重写）。
-    let online: std::collections::BTreeSet<&str> =
-        devices.iter().map(|d| d.name.as_str()).collect();
-    // R-14：已连接态按**指纹**判定（设备名可仿冒，不参与判定）。
-    let connected = connected_fingerprints(&app.host_clients.borrow());
-    let connected_sig = connected.iter().cloned().collect::<Vec<_>>().join(",");
-    let signature = format!(
-        "{}\n{}",
-        trusted_list_signature(&entries, &online),
-        connected_sig
-    );
-    if *app.trusted_sig.borrow() == signature {
-        return;
-    }
-    *app.trusted_sig.borrow_mut() = signature;
-    *app.trusted_snapshots.borrow_mut() = entries.clone();
-
-    while let Some(child) = app.trusted_list.first_child() {
-        app.trusted_list.remove(&child);
-    }
-    if entries.is_empty() {
-        let empty = Label::new(Some(
-            "暂无互信设备——首次成功连接主机后自动记录（TOFU 密钥互信）；\n在「远程协助他人」选择发现到的主机并输入配对码即可发起首次连接。",
-        ));
-        empty.set_css_classes(&["muted"]);
-        empty.set_xalign(0.0);
-        empty.set_margin_top(12);
-        empty.set_margin_bottom(12);
-        app.trusted_list.append(&empty);
-        return;
-    }
-    for entry in entries {
-        let row = ListBoxRow::new();
-        // v0.4.3：Legacy 旧记录灰显——不参与免 PIN 判定，避免用户误以为可直连。
-        let legacy = matches!(entry.level, TrustLevel::Legacy);
-        if legacy {
-            row.set_css_classes(&["legacy-row"]);
-        }
-        let row_box = Box::new(Orientation::Horizontal, 8);
-        row_box.set_margin_start(8);
-        row_box.set_margin_end(8);
-        row_box.set_margin_top(8);
-        row_box.set_margin_bottom(8);
-        let text_col = Box::new(Orientation::Vertical, 2);
-        text_col.set_hexpand(true);
-        let name = Label::new(Some(&trusted_row_text(&entry)));
-        name.set_xalign(0.0);
-        name.set_selectable(true);
-        text_col.append(&name);
-        let online = devices.iter().any(|d| d.name == entry.name);
-        // R-14：已连接按指纹判定——「正在看本机画面」的行要点明删除的后果。
-        let is_connected = connected.contains(&entry.fingerprint);
-        // R-28：授权位随行展示（用户要能看见自己授了什么）。
-        let permissions_zh = PermissionBits::new(entry.permissions).describe_zh();
-        // 授权到期提示（协议 §12）：到期后只剩 VIEW。
-        let expiry_zh = if entry.expires_at == 0 {
-            String::new()
-        } else if entry.expires_at <= now_unix_secs() {
-            " · 控制授权已过期".to_string()
-        } else {
-            let hours = (entry.expires_at - now_unix_secs()) / 3600 + 1;
-            format!(" · 控制授权 {hours} 小时后到期")
-        };
-        let meta_text = trusted_row_meta_text(
-            online,
-            is_connected,
-            legacy,
-            entry.revoked,
-            &permissions_zh,
-            &expiry_zh,
-        );
-        let meta = Label::new(Some(&meta_text));
-        meta.set_css_classes(&[if online { "online-text" } else { "muted" }]);
-        meta.set_xalign(0.0);
-        text_col.append(&meta);
-        // R-52：授权位做成**可选能力开关**（默认全亮＝授权即可信 ✓；观看也可关 ✓）。
-        // 墓碑行不给开关（撤销需显式解除 ✓ → 避免顺带复活 ✓）。
-        if !entry.revoked {
-            let switch_row = Box::new(Orientation::Horizontal, 6);
-            for (bit, label_text, tip) in PERMISSION_SWITCHES {
-                let toggle = gtk4::ToggleButton::with_label(label_text);
-                toggle.set_active(capability_enabled(entry.permissions, bit));
-                toggle.set_tooltip_text(Some(tip));
-                toggle.set_css_classes(&["flat"]);
-                {
-                    let app = app
-                        .self_ref
-                        .borrow()
-                        .as_ref()
-                        .expect("App 自引用未初始化（build 时即应写入）")
-                        .clone();
-                    let fp = entry.fingerprint.clone();
-                    let dev_name = entry.name.clone();
-                    let current_bits = entry.permissions;
-                    let entry_revoked = entry.revoked;
-                    let bit_label = label_text.to_string();
-                    toggle.connect_clicked(move |btn| {
-                        let enabled = btn.is_active();
-                        // UI 侧防线 ✓（墓碑行本就不给开关 ✓；这里再挡一次状态过期 ✓）。
-                        if let Err(msg) = ensure_permission_editable(entry_revoked) {
-                            btn.set_active(!enabled);
-                            app.header_status.set_text(&msg);
-                            return;
-                        }
-                        let next_bits = toggle_permission_bits(current_bits, bit, enabled);
-                        match crate::trust_actions::set_trust_permissions(&fp, next_bits) {
-                            Ok(true) => {
-                                app.header_status.set_text(&format!(
-                                    "已更新「{dev_name}」的授权：{bit_label} {}",
-                                    if enabled { "已允许" } else { "已关闭" }
-                                ));
-                                logsink::push_ui(
-                                    LogLevel::Info,
-                                    &format!(
-                                        "授权变更：{dev_name} · {bit_label} → {}",
-                                        if enabled { "允许" } else { "关闭" }
-                                    ),
-                                );
-                                // 缓存失效 → 强制整表重排（权限不在行模型里 ✓）。
-                                *app.trust_cache.borrow_mut() = None;
-                                *app.trusted_sig.borrow_mut() = String::new();
-                                refresh_devices(&app);
-                            }
-                            Ok(false) => {
-                                // 无改动 / 记录不存在 → 如实说明并把开关拨回原状 ✓。
-                                btn.set_active(!enabled);
-                                app.header_status
-                                    .set_text(&format!("未找到该互信记录，授权未变更：{dev_name}"));
-                            }
-                            Err(e) => {
-                                // 落盘失败 → 如实报错 + 保留旧值 ✓（不得静默失败 ✓）。
-                                btn.set_active(!enabled);
-                                app.header_status.set_text(&format!("修改授权失败：{e}"));
-                            }
-                        }
-                    });
-                }
-                switch_row.append(&toggle);
-            }
-            text_col.append(&switch_row);
-        }
-        row_box.append(&text_col);
-        // 删除（v0.4.2）：两步确认防误触——首次点击按钮变「确认删除」并 3s 后
-        // 自动复位；确认后删信任库条目（TOFU）或授权记录（凭证登录），
-        // 下次连接该设备需重新配对/重新授权。
-        // R-26：墓碑行的按钮变成「解除撤销」——撤销的唯一恢复入口是主人显式解除。
-        let del = Button::with_label(if entry.revoked {
-            "解除撤销"
-        } else {
-            "撤销"
-        });
-        del.set_css_classes(&["flat", "destructive-action"]);
-        del.set_valign(Align::Center);
-        del.set_tooltip_text(Some(if entry.revoked {
-            "解除撤销：允许该设备重新配对（撤销本身不会自动恢复）"
-        } else {
-            trusted_delete_tooltip(is_connected)
-        }));
-        {
-            // 行内闭包需要 'static AppRef：从 App 自引用取克隆（rebuild_* 只拿到 &App）。
-            let app = app
-                .self_ref
-                .borrow()
-                .as_ref()
-                .expect("App 自引用未初始化（build 时即应写入）")
-                .clone();
-            let fp = entry.fingerprint.clone();
-            let dev_name = entry.name.clone();
-            // 墓碑行走「解除撤销」，其余行走「撤销」（R-26）。
-            let entry_revoked = entry.revoked;
-            del.connect_clicked(move |btn| {
-                let confirm_label = if entry_revoked { "确认解除" } else { "确认撤销" };
-                if btn.label().as_deref() != Some(confirm_label) {
-                    btn.set_label(confirm_label);
-                    let btn_reset = btn.clone();
-                    glib::timeout_add_local(Duration::from_secs(3), move || {
-                        btn_reset.set_label(if entry_revoked { "解除撤销" } else { "撤销" });
-                        glib::ControlFlow::Break
-                    });
-                    return;
-                }
-                // R-11/R-24：真的撤销（此前写死 false → 按钮是**死按钮**，tooltip 承诺
-                // 「撤销后下次连接需重新配对」从未兑现）。撤销 = 置墓碑 + 登记运行时撤销 →
-                // 在途会话立即断开且不自动重连（设计 §9 撤销语义）。
-                if entry_revoked {
-                    // 解除撤销：只清墓碑，不登记运行时撤销（没有会话需要断）。
-                    let cleared = crate::trust_actions::unrevoke_trust_entry(&fp);
-                    if cleared {
-                        app.header_status.set_text(&format!(
-                            "已解除对「{dev_name}」的撤销——它可以重新配对连接"
-                        ));
-                        logsink::push_ui(LogLevel::Info, &format!("已解除撤销：{dev_name}"));
-                    } else {
-                        app.header_status
-                            .set_text(&format!("未找到可解除撤销的互信记录：{dev_name}"));
-                    }
-                    refresh_devices(&app);
-                    return;
-                }
-                let revoked = crate::trust_actions::revoke_trust_entry(
-                    app.runtime.borrow().as_ref(),
-                    &fp,
-                );
-                let hit_selected = app
-                    .selected_host
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|d| d.name == dev_name);
-                if hit_selected {
-                    *app.selected_host.borrow_mut() = None;
-                }
-                // 缓存与签名失效，强制整表重排（授权记录路径无 mtime 变化可依）。
-                *app.trust_cache.borrow_mut() = None;
-                *app.trusted_sig.borrow_mut() = String::new();
-
-                match revoked {
-                    crate::trust_actions::RevokeOutcome::Revoked => {
-                        app.header_status.set_text(&format!(
-                            "已撤销互信设备「{dev_name}」——当前会话已断开，不会自动重连；下次连接需重新配对（重新配对后自动恢复互信）"
-                        ));
-                        logsink::push_ui(LogLevel::Info, &format!("互信设备已撤销：{dev_name}"));
-                    }
-                    crate::trust_actions::RevokeOutcome::AlreadyRevoked => {
-                        app.header_status.set_text(&format!(
-                            "互信设备「{dev_name}」已是撤销状态（记录保留，重新配对可恢复）"
-                        ));
-                    }
-                    crate::trust_actions::RevokeOutcome::NotFound => {
-                        app.header_status
-                            .set_text(&format!("未找到可撤销的互信记录：{dev_name}"));
-                    }
-                }
-                refresh_devices(&app);
-            });
-        }
-        row_box.append(&del);
-        row.set_child(Some(&row_box));
-        app.trusted_list.append(&row);
-    }
 }
 
 pub(crate) fn refresh_devices(app: &App) {

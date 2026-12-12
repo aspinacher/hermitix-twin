@@ -505,9 +505,11 @@ pub(crate) use self::diagnostics::*;
 mod settings_helpers;
 pub(crate) use self::settings_helpers::*;
 mod devices_panel;
+mod devices_panel_helpers; // 按规则 22 拆出（母件超 800 行 ✓）
 mod permission_switch;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::devices_panel::*;
+pub(crate) use self::devices_panel_helpers::*;
 pub(crate) use self::permission_switch::*;
 
 // ---------------------------------------------------------------- P4 观看页

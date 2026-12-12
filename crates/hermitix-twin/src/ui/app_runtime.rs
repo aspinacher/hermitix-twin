@@ -12,30 +12,40 @@ impl App {
         // （F-DIS-003，id=static:addr:port，port=登记值）。端口一律取
         // DeviceInfo.port——静态主机为登记端口，发现主机为 mDNS 报文端口；
         // 0 值经 Runtime 层语义回落协议默认端口。
+        let pin = self.ra_pin_entry.text().trim().to_string();
+        let r = self.start_client_with_pin(&pin);
+        if let Err(msg) = r {
+            self.client_error.set_text(&msg);
+        }
+    }
+
+    /// 连接入口的**纯逻辑核心**（2026-12-13 交互重构阶段 1 ✓）：主机解析 + 校验 + 发起。
+    /// 错误以 `Err(人话)` 返回 ✓ 由调用方决定显示在哪 ✓（ra 页 client_error ✓ /
+    /// 设备页 dev_select_hint ✓ —— 连接一体化后**两页都能就地发起** ✓）✓。
+    pub(crate) fn start_client_with_pin(&self, pin: &str) -> Result<(), String> {
+        let pin = pin.trim().to_string();
         let (host_addr, host_port, host_name) = match self.selected_host.borrow().as_ref() {
             Some(d) => (d.addr.clone(), d.port, d.name.clone()),
             None => {
                 let msg = if self.devices.borrow().is_empty() {
                     "暂未发现主机——请确认对方已在「远程协助本机」开启共享，且与本机处于同一网络；主机出现后将自动加入列表。"
                 } else {
-                    "请先在上方「选择设备」下拉中选择一台主机。"
+                    "请先选择一台主机。"
                 };
-                self.client_error.set_text(msg);
-                return;
+                return Err(msg.to_string());
             }
         };
-        let pin = self.ra_pin_entry.text().trim().to_string();
         let pin_ok = pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit());
         let fast = pin.is_empty() && TrustStore::load().has_mutual_named(&host_name);
         if !pin_ok && !fast {
-            self.client_error.set_text("请输入 6 位配对码。");
-            return;
+            return Err("请输入 6 位配对码。".to_string());
         }
         if fast {
             self.client_error
                 .set_text(&format!("互信设备「{host_name}」免配对码直连中…"));
         }
         self.connect_to_host(&host_addr, host_port, &host_name, &pin);
+        Ok(())
     }
 
     /// 连接主机的公共尾部：UI 态置起 → Runtime 启动客户端 → 失败分类。
