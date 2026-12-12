@@ -411,5 +411,13 @@
   "upd.new_avail": "New version v{latest} available (current v{cur}).",
   "upd.last_ok": "Last update to v{v} succeeded.",
   "upd.last_rolled_back": "Last update failed; automatically rolled back to the previous version.",
-  "upd.last_rollback_failed": "Last update failed and rollback also failed — please contact the author or restore from backup manually."
+  "upd.last_rollback_failed": "Last update failed and rollback also failed — please contact the author or restore from backup manually.",
+  "gm.exit_win": "Exit hotkey must not include the Win key (the system reserves it and can't trigger reliably).",
+  "gm.exit_multi_main": "「{t}」 has multiple main keys — only one is allowed.",
+  "gm.exit_unknown_key": "Unrecognized key 「{k}」.",
+  "gm.exit_no_main": "「{t}」 has no main key (e.g. q).",
+  "gm.exit_need_mod": "Exit hotkey needs at least one modifier (ctrl/alt/shift).",
+  "gm.hook_bad_exit": "Invalid exit hotkey: {e}",
+  "gm.hook_blocked": "Blocked local Win key, Win+L/D/Tab, Alt+Tab, Alt+F4.",
+  "gm.hook_fail": "Failed to install keyboard hook: {e}. System hotkeys will not be blocked."
 }

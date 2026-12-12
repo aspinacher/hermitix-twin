@@ -412,5 +412,13 @@
   "upd.new_avail": "发现新版本 v{latest}（当前 v{cur}）",
   "upd.last_ok": "上次更新到 v{v} 成功",
   "upd.last_rolled_back": "上次更新失败，已自动回滚到旧版本",
-  "upd.last_rollback_failed": "上次更新失败，回滚也未成功——请联系作者或手动恢复备份"
+  "upd.last_rollback_failed": "上次更新失败，回滚也未成功——请联系作者或手动恢复备份",
+  "gm.exit_win": "退出快捷键不能包含 Win 键（会被系统抢占，无法可靠触发）",
+  "gm.exit_multi_main": "「{t}」含多个主键，只允许一个",
+  "gm.exit_unknown_key": "无法识别的按键「{k}」",
+  "gm.exit_no_main": "「{t}」缺少主键（如 q）",
+  "gm.exit_need_mod": "退出快捷键至少需要一个修饰键（ctrl/alt/shift）",
+  "gm.hook_bad_exit": "退出快捷键无效：{e}",
+  "gm.hook_blocked": "已屏蔽本机 Win 键、Win+L/D/Tab、Alt+Tab、Alt+F4。",
+  "gm.hook_fail": "键盘钩子安装失败：{e}。系统快捷键将无法屏蔽。"
 }

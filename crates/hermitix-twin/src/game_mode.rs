@@ -29,6 +29,7 @@
 #![allow(dead_code)]
 #![cfg(windows)]
 
+use crate::{tr, trf}; // R-183 ✓ 游戏模式文案走词条 ✓
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
@@ -328,20 +329,20 @@ pub fn parse_exit_combo(text: &str) -> Result<(u32, u32), String> {
             "shift" => mods |= MOD_SHIFT,
             // Win 系组合被系统保留，做退出键不可靠——明确拒绝而不是假装支持。
             "win" | "super" | "meta" => {
-                return Err("退出快捷键不能包含 Win 键（会被系统抢占，无法可靠触发）".into())
+                return Err(tr!("gm.exit_win").into())
             }
             other => {
                 if main.is_some() {
-                    return Err(format!("「{text}」含多个主键，只允许一个"));
+                    return Err(trf!("gm.exit_multi_main", &[("t", text)]));
                 }
-                main = Some(name_to_vk(other).ok_or_else(|| format!("无法识别的按键「{other}」"))?);
+                main = Some(name_to_vk(other).ok_or_else(|| trf!("gm.exit_unknown_key", &[("k", other)]))?);
             }
         }
     }
-    let main = main.ok_or_else(|| format!("「{text}」缺少主键（如 q）"))?;
+    let main = main.ok_or_else(|| trf!("gm.exit_no_main", &[("t", text)]))?;
     // 单键退出太容易误触：至少要求一个修饰。
     if mods == 0 {
-        return Err("退出快捷键至少需要一个修饰键（ctrl/alt/shift）".into());
+        return Err(tr!("gm.exit_need_mod").into());
     }
     Ok((mods, main))
 }
@@ -400,7 +401,7 @@ pub fn install(blocked: Vec<u32>, exit_combo: &str) -> HookStatus {
         Err(e) => {
             return HookStatus {
                 installed: false,
-                detail: format!("退出快捷键无效：{e}"),
+                detail: trf!("gm.hook_bad_exit", &[("e", &e.to_string())]),
             }
         }
     };
@@ -416,12 +417,12 @@ pub fn install(blocked: Vec<u32>, exit_combo: &str) -> HookStatus {
             ACTIVE.store(true, Ordering::SeqCst);
             HookStatus {
                 installed: true,
-                detail: "已屏蔽本机 Win 键、Win+L/D/Tab、Alt+Tab、Alt+F4。".into(),
+                detail: tr!("gm.hook_blocked"),
             }
         }
         Err(e) => HookStatus {
             installed: false,
-            detail: format!("键盘钩子安装失败：{e}。系统快捷键将无法屏蔽。"),
+            detail: trf!("gm.hook_fail", &[("e", &e.to_string())]),
         },
     }
 }
