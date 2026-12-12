@@ -35,6 +35,7 @@
 
 #![cfg(windows)]
 
+use crate::{tr, trf}; // R-190 ✓ 帧通道错误走词条 ✓
 use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
@@ -144,9 +145,9 @@ impl RawChannel {
         let meta_name = wide(&format!("Global\\ZakoVDD_Meta_{monitor}"));
         let meta_map =
             unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(meta_name.as_ptr())) }
-                .map_err(|e| VddError::Reinit(format!("Meta_{monitor} 打不开：{e}")))?;
+                .map_err(|e| VddError::Reinit(trf!("vch.meta_open", &[("m", &monitor.to_string()), ("e", &e.to_string())])))?;
         if meta_map.is_invalid() {
-            return Err(VddError::Reinit(format!("Meta_{monitor} 句柄无效")));
+            return Err(VddError::Reinit(trf!("vch.meta_handle", &[("m", &monitor.to_string())])));
         }
 
         let meta_ptr = unsafe { MapViewOfFile(meta_map, FILE_MAP_READ, 0, 0, META_SIZE) };
@@ -154,7 +155,7 @@ impl RawChannel {
             unsafe {
                 let _ = CloseHandle(meta_map);
             }
-            return Err(VddError::Reinit(format!("Meta_{monitor} 映射失败")));
+            return Err(VddError::Reinit(trf!("vch.meta_map", &[("m", &monitor.to_string())])));
         }
         let meta_ptr = meta_ptr.Value as *const u8;
 
@@ -180,7 +181,7 @@ impl RawChannel {
                 PCWSTR(event_name.as_ptr()),
             )
         }
-        .map_err(|e| VddError::Reinit(format!("FrameReady_{monitor} 打不开：{e}")))?;
+        .map_err(|e| VddError::Reinit(trf!("vch.fr_open", &[("m", &monitor.to_string()), ("e", &e.to_string())])))?;
 
         let meta = unsafe { read_meta(meta_ptr) };
         let slots = meta.slot_count.clamp(1, MAX_SLOTS);
@@ -219,7 +220,7 @@ impl RawChannel {
                 let _ = CloseHandle(meta_map);
                 let _ = CloseHandle(event);
             }
-            return Err(VddError::Reinit(format!("显示器 {monitor} 无可读纹理")));
+            return Err(VddError::Reinit(trf!("vch.no_texture", &[("m", &monitor.to_string())])));
         }
 
         Ok(Self {
@@ -264,7 +265,7 @@ impl RawChannel {
             return Ok(None);
         }
         if wait != WAIT_OBJECT_0 {
-            return Err(VddError::Reinit(format!("FrameReady 等待异常：{wait:?}")));
+            return Err(VddError::Reinit(trf!("vch.fr_wait", &[("w", &format!("{wait:?}"))])));
         }
 
         let meta = self
@@ -310,7 +311,7 @@ impl RawChannel {
             unsafe {
                 device
                     .CreateTexture2D(&desc, None, Some(&mut staging))
-                    .map_err(|e| VddError::Fatal(format!("staging 纹理创建失败：{e}")))?;
+                    .map_err(|e| VddError::Fatal(trf!("vch.staging_create", &[("e", &e.to_string())])))?;
             }
             self.staging = staging;
             self.staging_for = key;
@@ -327,7 +328,7 @@ impl RawChannel {
             ctx.CopyResource(staging, src);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .map_err(|e| VddError::Reinit(format!("staging 映射失败：{e}")))?;
+                .map_err(|e| VddError::Reinit(trf!("vch.staging_map", &[("e", &e.to_string())])))?;
 
             let w = meta.width as usize;
             let h = meta.height as usize;
@@ -462,7 +463,7 @@ impl VddChannel {
                 Some(&mut level),
                 Some(&mut ctx),
             )
-            .map_err(|e| VddError::Fatal(format!("D3D11 设备创建失败：{e}")))?;
+            .map_err(|e| VddError::Fatal(trf!("vch.d3d11_fail", &[("e", &e.to_string())])))?;
         }
         self.device = dev;
         self.ctx = ctx;
@@ -474,12 +475,12 @@ impl VddChannel {
         // 重发现节流：避免每帧都做完整 8 秒扫描拖垮采集。
         if let Some(t) = self.last_reinit {
             if t.elapsed() < RETRY_DELAY {
-                return Err(VddError::Reinit("重发现节流中".into()));
+                return Err(VddError::Reinit(tr!("vch.throttled")));
             }
         }
         self.ensure_device()?;
         let Some(device) = self.device.as_ref().cloned() else {
-            return Err(VddError::Reinit("device 未就绪（不变量被破坏）".into()));
+            return Err(VddError::Reinit(tr!("vch.dev_not_ready")));
         };
 
         let deadline = Instant::now() + DISCOVERY_WINDOW;
@@ -516,10 +517,10 @@ impl VddChannel {
             self.discover()?;
         }
         let Some(device) = self.device.as_ref().cloned() else {
-            return Err(VddError::Reinit("device 未就绪（不变量被破坏）".into()));
+            return Err(VddError::Reinit(tr!("vch.dev_not_ready")));
         };
         let Some(ctx) = self.ctx.as_ref().cloned() else {
-            return Err(VddError::Reinit("ctx 未就绪（不变量被破坏）".into()));
+            return Err(VddError::Reinit(tr!("vch.ctx_not_ready")));
         };
         let ch = self.channel.as_mut().unwrap();
 

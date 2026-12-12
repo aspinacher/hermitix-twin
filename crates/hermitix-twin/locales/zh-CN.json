@@ -474,5 +474,17 @@
   "disp.restore_primary_fail": "拓扑已恢复，但主屏归还原物理屏失败：{e}",
   "disp.non_win": "非 Windows 平台",
   "disp.set_primary_fail": "设主屏失败（DISP_CHANGE {r}）——系统保持原配置",
-  "disp.commit_fail": "主屏变更提交失败（DISP_CHANGE {r}）"
+  "disp.commit_fail": "主屏变更提交失败（DISP_CHANGE {r}）",
+  "vch.meta_open": "Meta_{m} 打不开：{e}",
+  "vch.meta_handle": "Meta_{m} 句柄无效",
+  "vch.meta_map": "Meta_{m} 映射失败",
+  "vch.fr_open": "FrameReady_{m} 打不开：{e}",
+  "vch.no_texture": "显示器 {m} 无可读纹理",
+  "vch.fr_wait": "FrameReady 等待异常：{w}",
+  "vch.staging_create": "staging 纹理创建失败：{e}",
+  "vch.staging_map": "staging 映射失败：{e}",
+  "vch.d3d11_fail": "D3D11 设备创建失败：{e}",
+  "vch.throttled": "重发现节流中",
+  "vch.ctx_not_ready": "ctx 未就绪（不变量被破坏）",
+  "vch.dev_not_ready": "device 未就绪（不变量被破坏）"
 }

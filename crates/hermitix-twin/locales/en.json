@@ -473,5 +473,17 @@
   "disp.restore_primary_fail": "Topology restored, but failed to return the primary display to the original physical monitor: {e}",
   "disp.non_win": "Non-Windows platform.",
   "disp.set_primary_fail": "Failed to set the primary display (DISP_CHANGE {r}) — system keeps the previous configuration.",
-  "disp.commit_fail": "Failed to commit the primary-display change (DISP_CHANGE {r})."
+  "disp.commit_fail": "Failed to commit the primary-display change (DISP_CHANGE {r}).",
+  "vch.meta_open": "Cannot open Meta_{m}: {e}",
+  "vch.meta_handle": "Meta_{m} handle invalid",
+  "vch.meta_map": "Failed to map Meta_{m}",
+  "vch.fr_open": "Cannot open FrameReady_{m}: {e}",
+  "vch.no_texture": "Display {m} has no readable texture",
+  "vch.fr_wait": "FrameReady wait error: {w}",
+  "vch.staging_create": "Failed to create staging texture: {e}",
+  "vch.staging_map": "Failed to map staging: {e}",
+  "vch.d3d11_fail": "Failed to create D3D11 device: {e}",
+  "vch.throttled": "Re-discovery throttled",
+  "vch.ctx_not_ready": "ctx not ready (invariant violated)",
+  "vch.dev_not_ready": "device not ready (invariant violated)"
 }
