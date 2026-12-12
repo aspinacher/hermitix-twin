@@ -363,5 +363,21 @@
   "opt.video.keyframe.0": "每帧 IDR（最稳，码率最高）",
   "opt.video.keyframe.1": "约 1 秒（默认）",
   "opt.video.keyframe.2": "约 2 秒",
-  "opt.video.keyframe.3": "约 3 秒"
+  "opt.video.keyframe.3": "约 3 秒",
+  "chk.keep_login": "开启远程协助时保持被控端登录状态（不锁屏、不息屏、不启动屏保；关闭则尊重本机电源策略）",
+  "chk.boot_start": "无人值守：开机后自动登录本机并启动本程序（开启需管理员授权，会要求输入开机口令）",
+  "pane.display": "驱动 1 / 2：虚拟显示器驱动（锁屏捕获）",
+  "pane.mouse": "驱动 2 / 2：虚拟鼠标驱动（游戏内 HID 输入）",
+  "pane.display_note": "负责采集锁屏/登录界面画面，是“连上了却没画面”与否的前提。",
+  "pane.mouse_note": "负责把键鼠送进游戏（raw input 可见），不影响画面。",
+  "diag.elevated": "本进程具备锁屏画面抓取能力（提权态）——RDP 占用/锁屏时可直接看到主机本机画面",
+  "diag.not_elevated": "当前非提权态——锁屏/登录画面抓取需要管理员权限（下方按钮一次性授权，之后不再弹窗）",
+  "diag.boot_both": "已开启：开机计划任务与自动登录均已生效（重启后生效）",
+  "diag.boot_task_only": "开机计划任务已就绪；Windows 自动登录未配置",
+  "diag.boot_logon_only": "Windows 自动登录已配置；开机计划任务未注册",
+  "diag.boot_none": "未开启（开启需一次管理员授权）",
+  "sess.rdp": "RDP 远程会话（会话 {id}，{e}）",
+  "sess.secure": "锁屏/安全桌面（UAC 或登录界面，{e}）",
+  "sess.console": "本地控制台会话（会话 {id}，{e}）",
+  "sess.elevated": "已提权"
 }

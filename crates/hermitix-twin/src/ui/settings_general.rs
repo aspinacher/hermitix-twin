@@ -63,7 +63,7 @@ pub(crate) fn sec_general(
     // 守卫，失败仅日志不阻断会话。开启时若本机有组策略/第三方锁屏接管，
     // 以其为准（产品不引导用户改系统设置）。
     let keep_login_check = CheckButton::with_label(
-        "开启远程协助时保持被控端登录状态（不锁屏、不息屏、不启动屏保；关闭则尊重本机电源策略）",
+        &tr!("chk.keep_login"),
     );
     keep_login_check.set_active(cfg.keep_display_awake);
     {
@@ -114,7 +114,7 @@ pub(crate) fn sec_general(
     // auto_boot_start 只存用户意愿，真实状态以 schtasks/Winlogon 为准。
     let boot_status = autostart::status();
     let boot_start_check = CheckButton::with_label(
-        "无人值守：开机后自动登录本机并启动本程序（开启需管理员授权，会要求输入开机口令）",
+        &tr!("chk.boot_start"),
     );
     boot_start_check.set_widget_name("boot_start_check");
     boot_start_check

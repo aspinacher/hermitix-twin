@@ -38,19 +38,18 @@ pub(crate) fn session_role_hint() -> String {
 
 pub(crate) fn secure_capture_status_text() -> String {
     if crate::winsession::is_elevated() {
-        "本进程具备锁屏画面抓取能力（提权态）——RDP 占用/锁屏时可直接看到主机本机画面".to_string()
+        tr!("diag.elevated")
     } else {
-        "当前非提权态——锁屏/登录画面抓取需要管理员权限（下方按钮一次性授权，之后不再弹窗）"
-            .to_string()
+        tr!("diag.not_elevated")
     }
 }
 
 pub(crate) fn boot_start_status_text(status: &autostart::BootStartStatus) -> String {
     match (status.plan_task_ready, status.auto_logon_ready) {
-        (true, true) => "已开启：开机计划任务与自动登录均已生效（重启后生效）".to_string(),
-        (true, false) => "开机计划任务已就绪；Windows 自动登录未配置".to_string(),
-        (false, true) => "Windows 自动登录已配置；开机计划任务未注册".to_string(),
-        (false, false) => "未开启（开启需一次管理员授权）".to_string(),
+        (true, true) => tr!("diag.boot_both"),
+        (true, false) => tr!("diag.boot_task_only"),
+        (false, true) => tr!("diag.boot_logon_only"),
+        (false, false) => tr!("diag.boot_none"),
     }
 }
 

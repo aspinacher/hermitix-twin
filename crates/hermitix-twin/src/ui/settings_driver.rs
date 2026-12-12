@@ -16,16 +16,16 @@ enum DriverPane {
 }
 
 impl DriverPane {
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            DriverPane::Display => "驱动 1 / 2：虚拟显示器驱动（锁屏捕获）",
-            DriverPane::Mouse => "驱动 2 / 2：虚拟鼠标驱动（游戏内 HID 输入）",
+            DriverPane::Display => tr!("pane.display"),
+            DriverPane::Mouse => tr!("pane.mouse"),
         }
     }
-    fn scope_note(self) -> &'static str {
+    fn scope_note(self) -> String {
         match self {
-            DriverPane::Display => "负责采集锁屏/登录界面画面，是“连上了却没画面”与否的前提。",
-            DriverPane::Mouse => "负责把键鼠送进游戏（raw input 可见），不影响画面。",
+            DriverPane::Display => tr!("pane.display_note"),
+            DriverPane::Mouse => tr!("pane.mouse_note"),
         }
     }
 }
@@ -84,11 +84,11 @@ fn driver_pane(
     let box_ = Box::new(Orientation::Vertical, 6);
     box_.set_margin_top(8);
     box_.set_margin_bottom(12);
-    let title = Label::new(Some(pane.title()));
+    let title = Label::new(Some(&pane.title()));
     title.set_xalign(0.0);
     title.set_css_classes(&["heading"]);
     box_.append(&title);
-    let note = Label::new(Some(pane.scope_note()));
+    let note = Label::new(Some(&pane.scope_note()));
     note.set_xalign(0.0);
     note.set_wrap(true);
     note.set_css_classes(&["muted"]);

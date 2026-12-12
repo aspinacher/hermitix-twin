@@ -362,5 +362,21 @@
   "opt.video.keyframe.0": "Every frame (IDR, most stable, highest bitrate)",
   "opt.video.keyframe.1": "~1s (default)",
   "opt.video.keyframe.2": "~2s",
-  "opt.video.keyframe.3": "~3s"
+  "opt.video.keyframe.3": "~3s",
+  "chk.keep_login": "Keep the host logged in during remote assist (no lock/sleep/screensaver; off = follow this PC's power policy)",
+  "chk.boot_start": "Unattended: auto-login this PC at boot and start the app (needs one-time admin grant; you'll be asked for the boot password)",
+  "pane.display": "Driver 1/2: virtual display driver (lock-screen capture)",
+  "pane.mouse": "Driver 2/2: virtual mouse driver (in-game HID input)",
+  "pane.display_note": "Captures the lock/login screen — the prerequisite for \"connected but no picture\".",
+  "pane.mouse_note": "Sends keyboard/mouse into games (raw input visible); doesn't affect video.",
+  "diag.elevated": "This process can capture the lock screen (elevated) — during RDP takeover or lock, you can see the host's local screen directly.",
+  "diag.not_elevated": "Not elevated — lock/login screen capture needs admin rights (one-time grant via the button below; no more prompts after).",
+  "diag.boot_both": "Enabled: scheduled task and Windows auto-login both active (effective after reboot).",
+  "diag.boot_task_only": "Scheduled task ready; Windows auto-login not configured.",
+  "diag.boot_logon_only": "Windows auto-login configured; scheduled task not registered.",
+  "diag.boot_none": "Off (enabling needs one-time admin grant).",
+  "sess.rdp": "RDP remote session (session {id}, {e})",
+  "sess.secure": "Lock/secure desktop (UAC or login screen, {e})",
+  "sess.console": "Local console session (session {id}, {e})",
+  "sess.elevated": "elevated"
 }

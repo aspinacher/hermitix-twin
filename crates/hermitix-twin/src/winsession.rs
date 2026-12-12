@@ -13,6 +13,7 @@
 //! 抓取改为**本进程内直抓**（用户裁决：不允许外部独立进程）——本模块只保留
 //! 会话环境探测与提权态自检。
 
+use crate::{tr, trf};
 use hermitix_session::HostSessionState;
 
 /// 当前会话环境的一句话描述（供失败日志 / 状态栏引用）。
@@ -20,16 +21,16 @@ use hermitix_session::HostSessionState;
 /// 未提权则引导用户到设置页做一次性授权）。
 pub fn session_kind() -> String {
     let elevation = if is_elevated() {
-        "已提权"
+        &tr!("sess.elevated")
     } else {
-        "普通权限"
+        &tr!("sess.normal")
     };
     if is_remote_session() {
-        format!("RDP 远程会话（会话 {}，{elevation}）", session_id())
+        trf!("sess.rdp", &[("id", &session_id().to_string()), ("e", elevation)])
     } else if on_secure_desktop() {
-        format!("锁屏/安全桌面（UAC 或登录界面，{elevation}）")
+        trf!("sess.secure", &[("e", elevation)])
     } else {
-        format!("本地控制台会话（会话 {}，{elevation}）", session_id())
+        trf!("sess.console", &[("id", &session_id().to_string()), ("e", elevation)])
     }
 }
 
@@ -188,6 +189,6 @@ mod tests {
     #[test]
     fn session_kind_mentions_privilege_state() {
         let kind = session_kind();
-        assert!(kind.contains("已提权") || kind.contains("普通权限"));
+        assert!(kind.contains("已提权") || kind.contains(&tr!("sess.normal")));
     }
 }
