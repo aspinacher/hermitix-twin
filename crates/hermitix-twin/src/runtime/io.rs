@@ -1,6 +1,7 @@
 //! runtime 的 io 段（按规则 22 拆出）。
 
 use super::*;
+use crate::{tr, trf}; // R-180 ✓ 状态消息走词条 ✓
 
 /// Host 输入分发循环：同一 socket 收包 → 输入事件解密 → 注入系统。
 /// 线程管线参数直传：拆参数结构体会拉长全部调用点且无行为收益，按管线惯例放行。
@@ -77,7 +78,7 @@ pub(crate) fn run_host_input(
         )));
     }
     // S2：读超时由队列等待承担 ✓（socket 的读权归收包泵 ✓ —— 本线程不再读 socket ✓）。
-    let _ = tx.send_blocking(UiMessage::Status("输入注入已就绪（单端口）".into()));
+    let _ = tx.send_blocking(UiMessage::Status(tr!("status.input_ready")));
     // M4-E：会话建立即回报当前显示模式与显示器清单（客户端下拉初始值）。
     let init_report = crate::display::current_display_report();
     let _ = tx.send_blocking(UiMessage::DisplayReport(init_report.clone()));
@@ -208,8 +209,10 @@ pub(crate) fn run_host_input(
                 // 设备页「已连接」撤掉 ✓ / 线程与队列回收 ✓）。
                 Some(HostCommand::SessionClose { reason }) => {
                     tracing::info!(peer = %peer, "客户端主动结束会话：{reason}");
-                    let _ =
-                        tx.send_blocking(UiMessage::Status(format!("客户端已结束会话：{reason}")));
+                    let _ = tx.send_blocking(UiMessage::Status(trf!(
+                        "status.client_left",
+                        &[("r", reason)]
+                    )));
                     return Ok(());
                 }
                 // 协议 §10：客户端回的**轮换确认** ✓（主机发起 ✓ → 角色对称 ✓）。
@@ -736,7 +739,10 @@ pub(crate) fn run_host_audio(
         }
         if last_stat.elapsed() >= Duration::from_secs(1) {
             let f = frames as f64 / last_stat.elapsed().as_secs_f64();
-            let _ = tx.send_blocking(UiMessage::AudioStatus(format!("音频推送 {f:.1} fps")));
+            let _ = tx.send_blocking(UiMessage::AudioStatus(trf!(
+                "status.audio_push_fps",
+                &[("f", &f.to_string())]
+            )));
             last_stat = Instant::now();
             frames = 0;
         }
@@ -761,7 +767,7 @@ pub(crate) fn run_client_audio(
     jitter_frames: Arc<AtomicU32>,
 ) -> Result<()> {
     let mut player = AudioPlayer::new()?;
-    let _ = tx.send_blocking(UiMessage::AudioStatus("音频播放中（默认输出设备）".into()));
+    let _ = tx.send_blocking(UiMessage::AudioStatus(tr!("status.audio_playing")));
     let silence = vec![0i16; AUDIO_FRAME_SAMPLES];
     let mut last_level = Instant::now();
     while !stop.load(Ordering::Relaxed) && !session_done.load(Ordering::Relaxed) {

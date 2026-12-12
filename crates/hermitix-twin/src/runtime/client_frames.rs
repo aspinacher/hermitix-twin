@@ -1,6 +1,7 @@
 //! runtime 的 client_frames 段（按规则 22 拆出）。
 
 use super::*;
+use crate::{tr, trf}; // R-180 ✓ 状态消息走词条 ✓
 
 /// R1：HDR 桌面实况文案（探测结果 + 实际编码链档位 → 设置页「HDR 桌面」行）。
 /// `hdr_chain` = 当前管线是否 HDR 链（HEVC Main10）：HDR 桌面但链为 SDR
@@ -309,7 +310,7 @@ pub(crate) fn run_client_frames(
                                 epoch,
                                 switch_at_seq,
                             );
-                            let _ = tx.send_blocking(UiMessage::Status("会话密钥已轮换".into()));
+                            let _ = tx.send_blocking(UiMessage::Status(tr!("status.key_rotated")));
                         }
                         hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
                             tracing::warn!("§10：轮换确认被拒（{reason}）");

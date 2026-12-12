@@ -389,5 +389,11 @@
   "err.viewers_full": "只读观看者已满 {n} 路（共享同一编码帧）",
   "err.fail.pin_mismatch": "配对码未被主机接受——主机配对码会定时轮换（默认 {s} 秒，可在主机设置里调整），你读到的码可能已过期；请让主机点「刷新配对码」后用新码重试",
   "err.fail.rate_limited": "配对码错误次数过多，已被限速锁定——{s} 秒后再试（期间重复提交无效）",
-  "err.fail.timeout": "连接超时：{m}。请确认主机已开启共享；主机若正为上一位客户端推流，需先断开那一位再连；首次使用请检查防火墙是否放行 Hermitix Twin"
+  "err.fail.timeout": "连接超时：{m}。请确认主机已开启共享；主机若正为上一位客户端推流，需先断开那一位再连；首次使用请检查防火墙是否放行 Hermitix Twin",
+  "status.key_rotated": "会话密钥已轮换",
+  "status.audio_capture_exit": "音频采集退出: {e}",
+  "status.input_ready": "输入注入已就绪（单端口）",
+  "status.client_left": "客户端已结束会话：{r}",
+  "status.audio_push_fps": "音频推送 {f} fps",
+  "status.audio_playing": "音频播放中（默认输出设备）"
 }

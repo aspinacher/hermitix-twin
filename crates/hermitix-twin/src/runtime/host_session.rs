@@ -15,6 +15,7 @@
 
 use super::*;
 use crate::runtime::router::SessionRouter;
+use crate::{tr, trf}; // R-180 ✓ 状态消息走词条 ✓
 
 /// 一个主机会话所需的全部上下文 ✓。
 ///
@@ -151,7 +152,10 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         .name("host-audio".into())
         .spawn(move || {
             if let Err(e) = run_host_audio(stop_a, sess_a, sock_a, &peer_a, ctx_a, &tx_a, flag_a) {
-                let _ = tx_a.send_blocking(UiMessage::AudioStatus(format!("音频采集退出: {e}")));
+                let _ = tx_a.send_blocking(UiMessage::AudioStatus(trf!(
+                    "status.audio_capture_exit",
+                    &[("e", &e.to_string())]
+                )));
             }
         })
         .map_err(|e| HermitixError::Network(e.to_string()))?;

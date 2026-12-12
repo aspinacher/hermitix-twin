@@ -475,3 +475,41 @@ fn failure_copy_must_use_i18n() {
     }
     assert!(bad.is_empty(), "失败文案裸中文 {bad:?}（R-179 ✓）");
 }
+/// **UiMessage::Status/AudioStatus 状态消息必须走 i18n**（2026-12-13 增设 ✓ R-180 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：状态消息最终落 header_status / watch_audio_info ✓ 裸中文 ✗ 切英文仍中文 ✗（runtime/ 目录盲区 ✓）。
+/// 判据 ✓：扫描 ui/ + runtime/ 非测试源 ✓ 任何 UiMessage::Status/AudioStatus 调用行含中文且无 tr!/trf! 即红 ✓。
+#[test]
+fn status_messages_must_use_i18n() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    for sub in ["ui", "runtime"] {
+        let d = root.join(sub);
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.ends_with(".rs") && !name.contains("tests") {
+                    sources.push((
+                        format!("{sub}/{name}"),
+                        std::fs::read_to_string(e.path()).unwrap(),
+                    ));
+                }
+            }
+        }
+    }
+    let mut bad: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        for (i, l) in src.lines().enumerate() {
+            let t = l.trim();
+            if t.starts_with("//") || t.contains("tr!") || t.contains("trf!") {
+                continue;
+            }
+            if (t.contains("UiMessage::Status") || t.contains("UiMessage::AudioStatus"))
+                && t.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+            {
+                bad.push(format!("{name}:{} 状态消息裸中文 ✓", i + 1));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "状态消息裸中文 {bad:?}（R-180 ✓）");
+}
