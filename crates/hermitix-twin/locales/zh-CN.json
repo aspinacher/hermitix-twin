@@ -557,5 +557,16 @@
   "about.author": "作者：aspinacher（一颗菠菜）\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
   "gpu.init_fail": "初始化失败",
   "gpu.demoted": "（#{a} 已因试采纯色被禁选）",
-  "gpu.switched": "设置所选显卡 #{want} 未能启用（{why}）{dem}，本次自动改用显卡 #{got}"
+  "gpu.switched": "设置所选显卡 #{want} 未能启用（{why}）{dem}，本次自动改用显卡 #{got}",
+  "io.mouse_inject": "鼠标注入：{}——{reason}",
+  "io.snap_report_fail": "显示模式快照回报失败: {e}",
+  "io.rekey_bad_payload": "轮换请求载荷格式非法",
+  "io.rekey_rejected": "已拒绝密钥轮换请求：{reason}",
+  "io.disp_switched": "已切换采集显示器：{i}",
+  "io.enum_fail_ignored": "无法枚举显示器以校验客户端请求（{e}），已忽略",
+  "io.inject_fail": "注入失败: {e}",
+  "io.input_ack_fail": "输入回执发送失败: {e}",
+  "io.audio_capture_fail": "音频采集失败: {e}",
+  "io.audio_play_fail": "音频播放失败: {e}",
+  "io.ack_send_fail": "显示模式回执发送失败: {e}"
 }

@@ -556,5 +556,16 @@
   "about.author": "Author: aspinacher (a spinach)\nApache-2.0 License\ngitee.com/aspinacher/hermitix-twin",
   "gpu.init_fail": "initialization failed",
   "gpu.demoted": "(#{a} was disabled after a solid-color trial capture)",
-  "gpu.switched": "The selected GPU #{want} could not be enabled ({why}){dem}; automatically switched to GPU #{got} for this session."
+  "gpu.switched": "The selected GPU #{want} could not be enabled ({why}){dem}; automatically switched to GPU #{got} for this session.",
+  "io.mouse_inject": "Mouse injection: {t} — {r}",
+  "io.snap_report_fail": "Failed to report the display-mode snapshot: {e}",
+  "io.rekey_bad_payload": "Key-rotation request payload is malformed.",
+  "io.rekey_rejected": "Key-rotation request rejected: {r}",
+  "io.disp_switched": "Switched capture to display: {i}",
+  "io.enum_fail_ignored": "Could not enumerate displays to validate the client request ({e}); ignored.",
+  "io.inject_fail": "Injection failed: {e}",
+  "io.input_ack_fail": "Failed to send the input acknowledgement: {e}",
+  "io.audio_capture_fail": "Audio capture failed: {e}",
+  "io.audio_play_fail": "Audio playback failed: {e}",
+  "io.ack_send_fail": "Failed to send the display-mode acknowledgement: {e}"
 }
