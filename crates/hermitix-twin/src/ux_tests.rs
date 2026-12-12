@@ -517,7 +517,9 @@ fn connect_form_enable_must_have_single_entry() {
 /// ③ devices_panel.rs 每个 start_client_with_pin 调用之后 6 行内必须有 set_dev_error ✓
 #[test]
 fn dev_hint_error_must_be_red_text() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     let mut sources: Vec<(String, String)> = Vec::new();
     sources.push((
         "ui.rs".to_string(),
@@ -526,7 +528,10 @@ fn dev_hint_error_must_be_red_text() {
     for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+            sources.push((
+                format!("ui/{name}"),
+                std::fs::read_to_string(e.path()).unwrap(),
+            ));
         }
     }
     let mut bad: Vec<String> = Vec::new();
@@ -536,7 +541,9 @@ fn dev_hint_error_must_be_red_text() {
         }
         let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         if flat.contains("dev_select_hint.set_text(") {
-            bad.push(format!("{name} 裸写 dev_select_hint.set_text —— 走 set_dev_notice/set_dev_error ✓"));
+            bad.push(format!(
+                "{name} 裸写 dev_select_hint.set_text —— 走 set_dev_notice/set_dev_error ✓"
+            ));
         }
     }
     assert!(
@@ -547,10 +554,22 @@ fn dev_hint_error_must_be_red_text() {
     let ac = std::fs::read_to_string(ui_dir.join("app_connect.rs")).unwrap();
     let notice_at = ac.find("fn set_dev_notice").expect("缺 set_dev_notice ✓");
     let error_at = ac.find("fn set_dev_error").expect("缺 set_dev_error ✓");
-    let notice_end = ac[notice_at..].find("\n    }").map(|e| notice_at + e).unwrap_or(ac.len());
-    let error_end = ac[error_at..].find("\n    }").map(|e| error_at + e).unwrap_or(ac.len());
-    assert!(ac[notice_at..notice_end].contains("muted"), "set_dev_notice 必须灰字 muted ✗");
-    assert!(ac[error_at..error_end].contains("error-text"), "set_dev_error 必须红字 error-text ✗");
+    let notice_end = ac[notice_at..]
+        .find("\n    }")
+        .map(|e| notice_at + e)
+        .unwrap_or(ac.len());
+    let error_end = ac[error_at..]
+        .find("\n    }")
+        .map(|e| error_at + e)
+        .unwrap_or(ac.len());
+    assert!(
+        ac[notice_at..notice_end].contains("muted"),
+        "set_dev_notice 必须灰字 muted ✗"
+    );
+    assert!(
+        ac[error_at..error_end].contains("error-text"),
+        "set_dev_error 必须红字 error-text ✗"
+    );
     let dp = std::fs::read_to_string(ui_dir.join("devices_panel.rs")).unwrap();
     let lines: Vec<&str> = dp.lines().collect();
     let mut missed: Vec<usize> = Vec::new();
@@ -562,5 +581,8 @@ fn dev_hint_error_must_be_red_text() {
             }
         }
     }
-    assert!(missed.is_empty(), "设备页发起连接的错误未走 set_dev_error ✗ 行号 {missed:?}（R-160 ✓）");
+    assert!(
+        missed.is_empty(),
+        "设备页发起连接的错误未走 set_dev_error ✗ 行号 {missed:?}（R-160 ✓）"
+    );
 }
