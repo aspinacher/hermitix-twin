@@ -62,7 +62,7 @@ pub(crate) fn run_host_input(
             let _ = tx.send_blocking(UiMessage::Status(trf!(
                 "io.mouse_inject",
                 &[
-                    ("t", &crate::vmouse_bridge::MouseBackend::SendInput.label()),
+                    ("t", crate::vmouse_bridge::MouseBackend::SendInput.label()),
                     ("r", &reason.to_string())
                 ]
             )));
