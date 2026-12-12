@@ -235,3 +235,24 @@ fn settings_page_has_four_ordered_groups() {
         assert!(ui.contains(sec), "设置分节缺失 {sec}");
     }
 }
+/// **首屏主次：协助他人卡必须挂首位**（2026-12-13 增设 ✓ 阶段 3 ✓）
+/// 治什么 ✓：旧版两卡 1:1 ✗ 高频「协助他人」与低频「共享本机」平分首屏 ✗（R-146 缺陷 4 ✓）✓
+#[test]
+fn ra_page_peer_card_mounted_first() {
+    let rp = include_str!("ui/ra_panel.rs");
+    let peer = rp
+        .find("page.append(&peer_card);")
+        .expect("peer_card 挂载缺失 ✓");
+    let mine = rp
+        .find("page.append(&my_card);")
+        .expect("my_card 挂载缺失 ✓");
+    assert!(
+        peer < mine,
+        "首屏主次颠倒 ✓ —— 高频「协助他人」必须挂第一卡 ✓（低频「共享本机」第二 ✓）✓"
+    );
+    // 「他人」卡保留 vexpand ✓（窗口拉伸给高频卡 ✓）✓
+    assert!(
+        rp.contains("peer_card.set_vexpand(true)"),
+        "peer_card 必须保留 vexpand ✓ —— 窗口拉伸增量给高频卡 ✓"
+    );
+}

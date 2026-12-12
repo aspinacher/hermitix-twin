@@ -222,7 +222,11 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_status
         .set_text("打开开关后，本机即可被局域网内的对方连接（配对码将自动生成）。");
     my_box.append(&app.ra_host_status);
-    page.append(&my_card);
+    // ---- 阶段 3 首屏主次（2026-12-13 ✓ R-146 方案 ✓）----
+    // 高频「协助他人」升为**首屏第一卡** ✓（旧版两卡 1:1 ✗ 主次不分 ✗）✓；
+    // 低频「共享本机」降为第二卡 ✓（收起时只占一行卡片头 ✓）✓。
+    // 构造顺序不变 ✓（my_card 先建 ✓ 只是挂载顺序对调 ✓）✓。
+    // （两卡挂载统一移至 peer_card 构建完成后 ✓ 阶段 3 顺序：peer 先、my 后 ✓）
 
     // ---- 区二：远程协助他人（v0.4.4：Frame → section_card；设备计数与
     //      v0.4.9：原「查看设备」按钮按用户裁决移除（与侧边栏「设备」行重复，
@@ -276,9 +280,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.client_error.set_css_classes(&["error-text"]);
     peer_box.append(&app.client_error);
 
+    // 低频「共享本机」挂第二位 ✓（vexpand=false ✓ 不与高频争空间 ✓）✓。
     page.append(&peer_card);
-    // 「他人」卡占据剩余空间：首屏两卡按 1:1 视觉权重，他人卡随窗口拉伸。
     peer_card.set_vexpand(true);
+    page.append(&my_card);
 
     {
         let app = app.clone();
