@@ -253,6 +253,19 @@ mod tests {
     }
 
     #[test]
+    fn en_table_must_be_translated() {
+        // R-168 P3 ✓：en 内嵌表不得残留中文值（test. 前缀测试键豁免 ✓ 纯符号串无中文自动豁免 ✓）。
+        // 名含 must ✓ 进机检 ✓。
+        let en = embedded().get("en").unwrap();
+        let bad: Vec<&String> = en
+            .iter()
+            .filter(|(k, v)| !k.starts_with("test.") && v.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)))
+            .map(|(k, _)| k)
+            .collect();
+        assert!(bad.is_empty(), "en 表仍有未翻译的中文值 {bad:?}（R-168 P3 ✓）");
+    }
+
+    #[test]
     fn locale_tables_must_have_same_keys() {
         // R-163 ✓：新增词条必须双表同时加 ✗ 只加一张表 = 另一语言回落/缺键 ✗。
         // 名含 must ✓ 进机检 ✓。
