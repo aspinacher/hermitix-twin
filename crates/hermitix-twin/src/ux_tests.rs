@@ -597,7 +597,9 @@ fn dev_hint_error_must_be_red_text() {
 /// ③ watch_panel.rs 不得出现 ScrolledWindow（加了 scroll 就必须给 volume_scale 也挂 ✗）✓
 #[test]
 fn ra_device_combo_must_be_scroll_warped() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
     let mut sources: Vec<(String, String)> = Vec::new();
     sources.push((
         "ui.rs".to_string(),
@@ -606,7 +608,10 @@ fn ra_device_combo_must_be_scroll_warped() {
     for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+            sources.push((
+                format!("ui/{name}"),
+                std::fs::read_to_string(e.path()).unwrap(),
+            ));
         }
     }
     // ① ra 页设备下拉必须挂 ✓
@@ -625,7 +630,9 @@ fn ra_device_combo_must_be_scroll_warped() {
             }
             let Some(at) = t.find("let ") else { continue };
             let rest = &t[at + 4..];
-            let Some(var) = rest.split(|c: char| c == ' ' || c == '=' || c == ':').next() else { continue };
+            let Some(var) = rest.split([' ', '=', ':']).next() else {
+                continue;
+            };
             let var = var.trim();
             if var.is_empty() {
                 continue;
@@ -640,8 +647,15 @@ fn ra_device_combo_must_be_scroll_warped() {
             }
         }
     }
-    assert!(unguarded.is_empty(), "滚动区内下拉漏挂滚轮透传 {n} 处 {unguarded:?}（R-161 ✓）", n = unguarded.len());
+    assert!(
+        unguarded.is_empty(),
+        "滚动区内下拉漏挂滚轮透传 {n} 处 {unguarded:?}（R-161 ✓）",
+        n = unguarded.len()
+    );
     // ③ watch 页不得出现 ScrolledWindow（出现则 volume_scale 也要挂 ✗）✓
     let wp = std::fs::read_to_string(ui_dir.join("watch_panel.rs")).unwrap();
-    assert!(!wp.contains("ScrolledWindow"), "watch 页出现了 ScrolledWindow —— volume_scale 也必须挂 block_scroll_warp ✗");
+    assert!(
+        !wp.contains("ScrolledWindow"),
+        "watch 页出现了 ScrolledWindow —— volume_scale 也必须挂 block_scroll_warp ✗"
+    );
 }
