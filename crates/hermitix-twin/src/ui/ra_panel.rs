@@ -459,6 +459,9 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     // 整页可滚动：远程协助页合并了本机共享 + 协助他人两区，矮窗口下内容
     // 超出视口必须可滚（否则下方「连接」一行会被挤出屏幕）。
     let scroll = ScrolledWindow::new();
+    // R-161 ✓：ra 页可滚 ✓ 设备下拉在滚动区内 ✗ 滚轮停在下拉上会改选中主机 ✗
+    // 并触发 connect_changed 副作用 ✗（v0.5.4「翻滚改配置值」同族 ✗）→ 挂滚轮透传 ✓
+    block_scroll_warp(&app.ra_device_combo, &scroll);
     scroll.set_child(Some(&page));
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);

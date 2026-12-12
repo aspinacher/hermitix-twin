@@ -586,3 +586,62 @@ fn dev_hint_error_must_be_red_text() {
         "设备页发起连接的错误未走 set_dev_error ✗ 行号 {missed:?}（R-160 ✓）"
     );
 }
+/// **滚动区内的下拉/滑杆必须挂 block_scroll_warp**（2026-12-13 增设 ✓ R-161 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：v0.5.4 用户报障「设置页翻滚时配置被悄悄改了」✓ 已用 block_scroll_warp 修复设置页 ✓
+/// 但 ra 页设备下拉 ra_device_combo 漏挂 ✗ —— ra 页可滚 ✗ 滚轮停在下拉上会改选中主机 ✗
+/// 并触发 connect_changed 副作用（改 selected_host / 按钮敏感态 / 弹提示）✗ 同族 ✗。
+/// 判据 ✓：① ra_panel.rs 必须给 ra_device_combo 挂 block_scroll_warp ✓
+/// ② 每个 ComboBoxText::new() 的变量要么已挂 block_scroll_warp ✓ 要么在白名单
+/// （app_build.rs 的 ra_device_combo 由①管 ✓ watch_display_combo 所在 watch 页无 scroll ✓ 由③锁）✓
+/// ③ watch_panel.rs 不得出现 ScrolledWindow（加了 scroll 就必须给 volume_scale 也挂 ✗）✓
+#[test]
+fn ra_device_combo_must_be_scroll_warped() {
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ui");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    sources.push((
+        "ui.rs".to_string(),
+        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
+    ));
+    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".rs") && !name.contains("tests") {
+            sources.push((format!("ui/{name}"), std::fs::read_to_string(e.path()).unwrap()));
+        }
+    }
+    // ① ra 页设备下拉必须挂 ✓
+    let rp = std::fs::read_to_string(ui_dir.join("ra_panel.rs")).unwrap();
+    assert!(
+        rp.contains("block_scroll_warp(&app.ra_device_combo"),
+        "ra 页设备下拉未挂 block_scroll_warp ✗ —— 滚动会改选中主机并触发副作用 ✗（R-161 ✓ v0.5.4 同族 ✓）"
+    );
+    // ② 每个 ComboBoxText::new() 变量必须已挂或在白名单 ✓
+    let mut unguarded: Vec<String> = Vec::new();
+    for (name, src) in &sources {
+        for line in src.lines() {
+            let t = line.trim();
+            if !t.contains("ComboBoxText::new()") {
+                continue;
+            }
+            let Some(at) = t.find("let ") else { continue };
+            let rest = &t[at + 4..];
+            let Some(var) = rest.split(|c: char| c == ' ' || c == '=' || c == ':').next() else { continue };
+            let var = var.trim();
+            if var.is_empty() {
+                continue;
+            }
+            // app_build.rs 里的两个 App 字段：ra_device_combo 由①管 ✓ watch_display_combo 在无 scroll 的 watch 页 ✓
+            if name == "ui/app_build.rs" {
+                continue;
+            }
+            let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !flat.contains(&format!("block_scroll_warp(&{var},")) {
+                unguarded.push(format!("{name} 的 {var} 未挂 block_scroll_warp ✓"));
+            }
+        }
+    }
+    assert!(unguarded.is_empty(), "滚动区内下拉漏挂滚轮透传 {n} 处 {unguarded:?}（R-161 ✓）", n = unguarded.len());
+    // ③ watch 页不得出现 ScrolledWindow（出现则 volume_scale 也要挂 ✗）✓
+    let wp = std::fs::read_to_string(ui_dir.join("watch_panel.rs")).unwrap();
+    assert!(!wp.contains("ScrolledWindow"), "watch 页出现了 ScrolledWindow —— volume_scale 也必须挂 block_scroll_warp ✗");
+}
