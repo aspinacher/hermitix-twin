@@ -384,5 +384,9 @@
   "guide.steps_unknown": "1. The peer runs an older version (no session-state report): check the \"Runtime environment\" line in the host's status bar;\n2. If the frame stays a solid color, ask the host to restore the desktop and retry;\n3. For troubleshooting, open Settings → Run diagnostics, or show the log area to read runtime logs.",
   "guide.title_ok": "Host desktop is normal",
   "guide.title_unavail": "Host desktop currently unavailable",
-  "guide.title_unknown": "Host desktop state unknown"
+  "guide.title_unknown": "Host desktop state unknown",
+  "err.viewers_full": "Read-only viewer slots full ({n} max, sharing one encoded stream).",
+  "err.fail.pin_mismatch": "The host did not accept the pairing code — host codes rotate on a timer (default {s}s, adjustable in host settings), so the code you read may have expired; ask the host to click \"Refresh pairing code\" and retry with the new one.",
+  "err.fail.rate_limited": "Too many wrong pairing codes — rate-limited; retry in {s}s (further attempts are ignored during the lockout).",
+  "err.fail.timeout": "Connection timed out: {m}. Make sure the host has sharing enabled; if the host is still streaming to a previous client, disconnect that one first; on first use, check that the firewall allows Hermitix Twin."
 }

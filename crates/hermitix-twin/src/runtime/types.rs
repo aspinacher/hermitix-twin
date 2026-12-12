@@ -211,7 +211,7 @@ pub fn viewer_cap_gate(clients: HostClients) -> hermitix_session::AdmissionGate 
         if viewers >= MAX_VIEWERS {
             Some((
                 hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SEC),
-                format!("只读观看者已满 {MAX_VIEWERS} 路（共享同一编码帧）"),
+                trf!("err.viewers_full", &[("n", &MAX_VIEWERS.to_string())]),
             ))
         } else {
             None
@@ -360,17 +360,12 @@ pub(crate) fn classify_failure(e: &HermitixError) -> (FailKind, String) {
         // 用户报障：配对码正确却配对失败）。必须给出可执行的下一步 ✓。
         HermitixError::PinMismatch => (
             FailKind::PinMismatch,
-            format!(
-                "配对码未被主机接受——主机配对码会定时轮换（默认 {} 秒，可在主机设置里调整），你读到的码可能已过期；请让主机点「刷新配对码」后用新码重试",
-                hermitix_core::config::PIN_REFRESH_DEFAULT_SECS
-            ),
+            trf!("err.fail.pin_mismatch", &[("s", &hermitix_core::config::PIN_REFRESH_DEFAULT_SECS.to_string())]),
         ),
         // F-DIS-004：已限速锁定 → 如实告知剩余秒数（不是「再试一次」）。
         HermitixError::PinLocked { retry_after_secs } => (
             FailKind::RateLimited,
-            format!(
-                "配对码错误次数过多，已被限速锁定——{retry_after_secs} 秒后再试（期间重复提交无效）"
-            ),
+            trf!("err.fail.rate_limited", &[("s", &retry_after_secs.to_string())]),
         ),
         // v0.4.3：互信被对端撤销 / 配对码已轮换——「重新配对」而非「核对当前码」。
         HermitixError::TrustRevoked(m) => (FailKind::RePair, m.clone()),
@@ -379,9 +374,7 @@ pub(crate) fn classify_failure(e: &HermitixError) -> (FailKind, String) {
         // 文案必须把两个方向都点出来 ✓，否则用户只会反复点「连接」✓。
         HermitixError::Network(m) if is_timeout_message(m) => (
             FailKind::Timeout,
-            format!(
-                "连接超时：{m}。请确认主机已开启共享；主机若正为上一位客户端推流，需先断开那一位再连；首次使用请检查防火墙是否放行 Hermitix Twin"
-            ),
+            trf!("err.fail.timeout", &[("m", m)]),
         ),
         other => (FailKind::Other, format!("{other}")),
     };
@@ -703,3 +696,4 @@ pub(crate) fn effective_port_mode(
         }
     }
 }
+use crate::{tr, trf}; // R-179 ✓ 失败文案走词条 ✓

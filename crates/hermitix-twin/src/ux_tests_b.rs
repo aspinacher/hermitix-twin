@@ -441,3 +441,30 @@ fn vdd_watch_thread_must_be_stoppable() {
         "Runtime::stop 未停 VDD 监听线程 ✗（R-176 ✓）"
     );
 }
+/// **连接失败文案必须走 i18n**（2026-12-13 增设 ✓ R-179 ✓ 名含 must ✓ 进机检 ✓）
+///
+/// 治什么 ✓：classify_failure 的失败文案是用户唯一看到的提示 ✗ 裸 format! 中文 ✗ 切英文仍中文 ✗（runtime/types.rs 不在 ui/ 扫描范围 ✗ 盲区 ✓）。
+/// 判据 ✓：runtime/types.rs 的 classify_failure 窗口内不得有裸 format! 中文 ✓ 须走 trf! ✓。
+#[test]
+fn failure_copy_must_use_i18n() {
+    let t = include_str!("runtime/types.rs");
+    let at = t.find("fn classify_failure").expect("缺 classify_failure ✓");
+    let body = t.get(at..(at + 4000).min(t.len())).unwrap_or(&t[at..]);
+    let mut bad = Vec::new();
+    for (i, l) in body.lines().enumerate() {
+        let s = l.trim();
+        if s.starts_with("//") || s.contains("trf!") { continue; }
+        if let Some(f) = s.find("format!(") {
+            let rest = &s[f..];
+            if let Some(q) = rest.find('"') {
+                let body2 = &rest[q + 1..];
+                if let Some(c) = body2.find('"') {
+                    if body2[..c].chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)) {
+                        bad.push(format!("types.rs classify 第 {} 行 裸中文 ✓", i + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "失败文案裸中文 {bad:?}（R-179 ✓）");
+}
