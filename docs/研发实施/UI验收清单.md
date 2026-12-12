@@ -97,7 +97,7 @@
 ## 历史制品记录（v0.16.2 / v0.16.3）已迁出专题件 ✓
 
 - 制品：`dist/hermitix-twin-v0.14.0-win64-portable.zip`（27,012,189 B，sha256 `2124397c73c7c1f385498c2fec771ea662f6de9c9219d6b870b10a65a7392bad`）；`dist/hermitix-twin-v0.14.0-x64.msi`（21,250,848 B，sha256 `1faeb2ea8b40eb8d43be8291f46715550d0e112053fc37dae2e3d441ca7c213f`）
-- ProductCode `{0D080817-8742-483D-AAFF-0EE72C426FA6}`（旧 `{AD1B3EAF-E046-44F7-A97E-280228AB8811}` 已落入 `packaging/windows/product_code.txt` 历史）
+- ProductCode `{F63A3F05-81F4-458F-BBE5-AF93360E1682}`（重建 MSI 反查回写 ✓）
 - manifest latest=0.14.0；Gitee Release id **待回填**（本机令牌失效，API 401，未创建远端 Release）
 - 本版要点：协议 §12 授权能力开关（可选按钮/默认全位）、§10 密钥轮换闭环、§9 撤销黏性化、单控制者与接管请求、授权到期降级、Nack 稳定码呈现、诊断补授权现状
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
@@ -105,7 +105,7 @@
 ## 本轮制品记录（v0.16.12，2026-12-13 · 驱动面板三处缺陷 + 布局治理收口版）
 
 - 版本要点：① 两驱动彻底分开（显示器栏只管显示器、鼠标栏只管鼠标、「一次装两个」降为底部独立栏并明标）② 分栏状态行点后真刷新 ③ 结果三态（部分完成不再被压成完成/失败）④ 按钮异常路径也恢复 ⑤ 轮询线程可停止 ⑥ 侧栏定宽 208~240px ⑦ 按钮 32/24px 红线 ⑧ 4pt 网格纳入机检 ⑨ 错误/空态/全部 set_text 文案人话守卫
-- 制品（本地已构建 ✓）：`dist/hermitix-twin-v0.16.12-win64-portable.zip`（27,285,672 B，sha256 `90616198b8797172…`（manifest 实测 ✓））/ `dist/hermitix-twin-v0.16.12-x64.msi`（21,484,456 B，sha256 `b3d32da207123a091d417720d0b1fc4dafc433d751a10d465b45268d87292397`，R-152 源码修复后重建 ✓）
+- 制品（本地已构建 ✓）：`dist/hermitix-twin-v0.16.12-win64-portable.zip`（27,284,773 B，sha256 `7c3217f4aebff8f4…`（manifest 实测 ✓））/ `dist/hermitix-twin-v0.16.12-x64.msi`（21,480,360 B，sha256 `7b12f7da817a34bd…`（R-152 源码修复后重建 ✓ 与 zip 同源 ✓））
 - ProductCode `{B970BE10-6BB0-4F14-BD03-CB0F302C6A03}`（重建 MSI 反查回写 ✓）
 - 发布记录（Release id）：**未创建 ✗** —— Gitee 令牌 401 失效 ✗ 待用户重新授权后由 `scripts/release.sh` 断点续跑上传。
 - 本版验收点：见 `docs/交付成果/v0.16.12-真机验收操作清单.md`（20 步，A 驱动面板 / B 布局三口径 / C 文案三态 / D 交互重构三阶段）
