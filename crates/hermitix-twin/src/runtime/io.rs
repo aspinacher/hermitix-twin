@@ -663,9 +663,6 @@ pub(crate) fn run_host_input(
 pub(crate) fn hex4(b: [u8; 4]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
-
-/// Host 音频采集线程：WASAPI loopback（系统混音）→ 定长 10ms PCM → 加密分片发送。
-/// read_frame 返回 None = 当前无音频活动（静默期不上传，省带宽；Client 侧补静音）。
 pub(crate) fn run_host_audio(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
@@ -676,7 +673,6 @@ pub(crate) fn run_host_audio(
     audio_on: Arc<AtomicBool>,
 ) -> Result<()> {
     // R-15（§12 AUDIO 位）：未获授音频权限的客户端，主机**连采集都不开**
-    // ——不外发系统混音，也省下采集开销；授权到位后立即生效（不必重连）。
     let gate = PermissionGate::new(&ctx.peer_pubkey);
     let mut denied_notified = false;
     loop {
@@ -708,7 +704,6 @@ pub(crate) fn run_host_audio(
     )));
     let session_id = ctx.session_id;
     let mut sender = SecureAudioSender::shared(socket, ctx);
-    // 协议 §10：轮换切换 —— 本线程持有的发送端消费「待应用轮换」✓。
     if crate::runtime::apply_pending_to(&mut sender, session_id) {
         tracing::info!("§10：音频发送端已切换到新纪元 {}", sender.epoch());
     }
@@ -717,7 +712,6 @@ pub(crate) fn run_host_audio(
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
         let user_on = audio_on.load(Ordering::Relaxed);
-        // 权限在会话期间可能被收回 → 每轮复查（闸门 TTL 250ms 内生效）。
         let admission = audio_admission(user_on, gate.current());
         if !admission {
             if user_on && !denied_notified {
@@ -727,7 +721,6 @@ pub(crate) fn run_host_audio(
                     gate.current().describe_zh()
                 )));
             }
-            // 关闭期间保持读时钟（丢弃样本），恢复时无陈旧数据突刺。
             let _ = capturer.read_frame();
             std::thread::sleep(AUDIO_TICK);
             continue;
