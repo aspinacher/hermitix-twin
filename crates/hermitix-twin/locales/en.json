@@ -624,5 +624,12 @@
   "vb.clone_note": "Clone topology: the VDD mirrors the physical display; lock-screen frames can be captured.",
   "vb.extend_reason": "Current topology is Extend: VDD and the physical display output separately; in lock screen the VDD has no content.",
   "vb.only_pc_reason": "Current mode is \"PC screen only\": VDD not enabled, no frames to read. Switch to \"Duplicate\".",
-  "vb.only_ext_reason": "Current mode is \"Second screen only\": the physical display is off, so there is no lock-screen source."
+  "vb.only_ext_reason": "Current mode is \"Second screen only\": the physical display is off, so there is no lock-screen source.",
+  "ve.no_detail": "(no detail)",
+  "ve.uac_cancel": "Elevation cancelled (UAC window closed) — you can retry anytime.",
+  "ve.elev_fail": "Failed to start the elevated process.",
+  "ve.elev_fail_code": "{w} (error code {c}; screenshot this for support).",
+  "ve.elev_timeout": "Timed out waiting for admin grant/install (180s) — approve the UAC prompt and retry.",
+  "ve.no_result": "The elevated helper returned no result (UAC denied or blocked by security software) — run this app as administrator and retry.",
+  "ve.non_win": "Non-Windows platform."
 }

@@ -625,5 +625,12 @@
   "vb.clone_note": "克隆拓扑：VDD 镜像物理屏，锁屏画面可被捕获",
   "vb.extend_reason": "当前是扩展拓扑：VDD 与物理屏各自出图，锁屏时 VDD 没有内容。",
   "vb.only_pc_reason": "当前是「仅电脑屏幕」：VDD 未启用，无帧可读。请切到「复制」",
-  "vb.only_ext_reason": "当前是「仅第二屏幕」：物理屏已停用，锁屏画面没有来源。"
+  "vb.only_ext_reason": "当前是「仅第二屏幕」：物理屏已停用，锁屏画面没有来源。",
+  "ve.no_detail": "（无详细说明）",
+  "ve.uac_cancel": "用户取消了提权（关闭了 UAC 授权窗口）——可随时重试",
+  "ve.elev_fail": "提权启动失败",
+  "ve.elev_fail_code": "{w}（错误码 {c}，可截图反馈给作者）",
+  "ve.elev_timeout": "等待管理员授权/安装超时（180 秒）——请确认 UAC 窗口并重试",
+  "ve.no_result": "提权子进程没有回传结果（可能被 UAC 拒绝或被安全软件拦截）——请以管理员身份运行本程序再试",
+  "ve.non_win": "非 Windows 平台"
 }

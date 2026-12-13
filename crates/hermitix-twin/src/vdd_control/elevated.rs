@@ -18,7 +18,7 @@ pub fn parse_result_file(text: &str) -> (bool, String) {
     (
         ok,
         if detail.is_empty() {
-            "（无详细说明）".into()
+            tr!("ve.no_detail")
         } else {
             detail
         },
@@ -68,17 +68,17 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
         if unsafe { ShellExecuteExW(&mut info) }.is_err() {
             let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
             let why = if code == 1223 {
-                "用户取消了提权"
+                tr!("ve.uac_cancel")
             } else {
-                "提权启动失败"
+                tr!("ve.elev_fail")
             };
-            return (format!("{why}（win32={code}）"), false);
+            return (trf!("ve.elev_fail_code", &[("w", &why.to_string()), ("c", &code.to_string())]), false);
         }
         // 等提权子进程干完活（装驱动要数秒，含等拓扑切换）。
         let wait = unsafe { WaitForSingleObject(info.hProcess, 180_000) };
         if wait != WAIT_OBJECT_0 {
             let _ = unsafe { windows::Win32::Foundation::CloseHandle(info.hProcess) };
-            return ("等待提权操作超时（180 秒）".into(), false);
+            return (tr!("ve.elev_timeout"), false);
         }
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(info.hProcess) };
         match std::fs::read_to_string(&result_path) {
@@ -88,7 +88,7 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
                 (detail, ok)
             }
             Err(_) => (
-                "提权子进程没有回传结果（可能被 UAC 拒绝或提前退出）".into(),
+                tr!("ve.no_result"),
                 false,
             ),
         }
@@ -96,6 +96,6 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
     #[cfg(not(windows))]
     {
         let _ = op;
-        ("非 Windows 平台".into(), false)
+        (tr!("ve.non_win"), false)
     }
 }
