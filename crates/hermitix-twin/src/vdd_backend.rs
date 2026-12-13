@@ -30,6 +30,7 @@
 #![allow(dead_code)]
 #![cfg(windows)]
 
+use crate::{tr, trf}; // R-202 ✓ VDD 后端说明走词条 ✓
 use serde::{Deserialize, Serialize};
 
 /// 虚拟显示驱动后端种类。
@@ -142,7 +143,7 @@ pub fn probe_zako() -> BackendProbe {
         BackendProbe {
             kind: VddBackendKind::Zako,
             available: true,
-            detail: format!("已检测到 {found} 个 ZakoVDD 虚拟显示器，支持锁屏捕获。"),
+            detail: trf!("vb.detected", &[("n", &found.to_string())]),
             display_count: found,
             driver_version: zako_driver_version(),
         }
@@ -150,7 +151,7 @@ pub fn probe_zako() -> BackendProbe {
         BackendProbe {
             kind: VddBackendKind::Zako,
             available: false,
-            detail: "未检测到 ZakoVDD 虚拟显示器（驱动未安装，或未创建虚拟屏）。".into(),
+            detail: tr!("vb.not_detected"),
             display_count: 0,
             driver_version: String::new(),
         }
@@ -175,7 +176,7 @@ pub fn probe_mtt() -> BackendProbe {
         BackendProbe {
             kind: VddBackendKind::Mtt,
             available: false,
-            detail: "未检测到 MttVDD 虚拟显示器（社区 Virtual-Display-Driver 未安装）。".into(),
+            detail: tr!("vb.mtt_not_detected"),
             display_count: 0,
             driver_version: String::new(),
         }
@@ -213,31 +214,27 @@ pub fn lock_screen_capture_ready(topo: Option<hermitix_core::DisplayMode>) -> Lo
     let zako = probe_zako().available;
     if !zako {
         return LockScreenVerdict::NotReady {
-            reason: "ZakoVDD 帧通道不在（未安装驱动，或未创建虚拟屏）".into(),
+            reason: tr!("vb.no_channel"),
         };
     }
     let Some(topo) = topo else {
         // 读不到拓扑（QueryDisplayConfig 失败）——不能假设它满足，如实说。
         return LockScreenVerdict::NotReady {
-            reason: "无法读取当前显示拓扑（QueryDisplayConfig 失败）".into(),
+            reason: tr!("vb.no_topo"),
         };
     };
     match topo {
         DisplayMode::Duplicate => LockScreenVerdict::Ready {
-            note: "克隆拓扑：VDD 镜像物理屏，锁屏画面可被捕获".into(),
+            note: tr!("vb.clone_note"),
         },
         DisplayMode::Extend => LockScreenVerdict::NotReady {
-            reason: "当前是扩展拓扑：VDD 与物理屏各自出图，锁屏时 VDD 没有内容。
-                请切到「复制」"
-                .into(),
+            reason: tr!("vb.extend_reason"),
         },
         DisplayMode::PrimaryOnly => LockScreenVerdict::NotReady {
-            reason: "当前是「仅电脑屏幕」：VDD 未启用，无帧可读。请切到「复制」".into(),
+            reason: tr!("vb.only_pc_reason"),
         },
         DisplayMode::SecondOnly => LockScreenVerdict::NotReady {
-            reason: "当前是「仅第二屏幕」：物理屏已停用，锁屏画面没有来源。
-                请切到「复制」"
-                .into(),
+            reason: tr!("vb.only_ext_reason"),
         },
     }
 }

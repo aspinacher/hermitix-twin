@@ -615,5 +615,14 @@
   "uph.locate_exe_fail": "Failed to locate the current program: {e}",
   "uph.write_helper_fail": "Failed to write the updater helper: {e}",
   "uph.spawn_helper_fail": "Failed to launch the updater helper: {e}",
-  "uph.mk_parent_fail": "Failed to create parent directory {p}: {e}"
+  "uph.mk_parent_fail": "Failed to create parent directory {p}: {e}",
+  "vb.detected": "Detected {n} ZakoVDD virtual displays; lock-screen capture supported.",
+  "vb.not_detected": "No ZakoVDD virtual display detected (driver not installed, or no virtual screen created).",
+  "vb.mtt_not_detected": "No MttVDD virtual display detected (community Virtual-Display-Driver not installed).",
+  "vb.no_channel": "ZakoVDD frame channel missing (driver not installed, or no virtual screen created).",
+  "vb.no_topo": "Failed to read the current display topology (QueryDisplayConfig failed).",
+  "vb.clone_note": "Clone topology: the VDD mirrors the physical display; lock-screen frames can be captured.",
+  "vb.extend_reason": "Current topology is Extend: VDD and the physical display output separately; in lock screen the VDD has no content.",
+  "vb.only_pc_reason": "Current mode is \"PC screen only\": VDD not enabled, no frames to read. Switch to \"Duplicate\".",
+  "vb.only_ext_reason": "Current mode is \"Second screen only\": the physical display is off, so there is no lock-screen source."
 }

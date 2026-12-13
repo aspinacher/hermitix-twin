@@ -616,5 +616,14 @@
   "uph.locate_exe_fail": "定位当前程序失败: {e}",
   "uph.write_helper_fail": "写入更新助手失败: {e}",
   "uph.spawn_helper_fail": "拉起更新助手失败: {e}",
-  "uph.mk_parent_fail": "建父目录 {p} 失败: {e}"
+  "uph.mk_parent_fail": "建父目录 {p} 失败: {e}",
+  "vb.detected": "已检测到 {n} 个 ZakoVDD 虚拟显示器，支持锁屏捕获。",
+  "vb.not_detected": "未检测到 ZakoVDD 虚拟显示器（驱动未安装，或未创建虚拟屏）。",
+  "vb.mtt_not_detected": "未检测到 MttVDD 虚拟显示器（社区 Virtual-Display-Driver 未安装）。",
+  "vb.no_channel": "ZakoVDD 帧通道不在（未安装驱动，或未创建虚拟屏）",
+  "vb.no_topo": "无法读取当前显示拓扑（QueryDisplayConfig 失败）",
+  "vb.clone_note": "克隆拓扑：VDD 镜像物理屏，锁屏画面可被捕获",
+  "vb.extend_reason": "当前是扩展拓扑：VDD 与物理屏各自出图，锁屏时 VDD 没有内容。",
+  "vb.only_pc_reason": "当前是「仅电脑屏幕」：VDD 未启用，无帧可读。请切到「复制」",
+  "vb.only_ext_reason": "当前是「仅第二屏幕」：物理屏已停用，锁屏画面没有来源。"
 }
