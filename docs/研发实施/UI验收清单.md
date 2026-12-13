@@ -99,6 +99,9 @@
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
 - 待真人验收：GUI 冒烟（解包 zip 启动、窗口标题/30s 超时/远程端残留）、MSI 安装路径可写与卸载链、双机联查（见本清单待验收项）
 ## 历史制品记录（v0.16.17 ~ v0.16.19）已迁出专题件 ✓ —— 详见 `UI验收-历史制品记录-v0.16.13-v0.16.16.md`（文件名沿用 ✓）
+## 本轮制品记录（v0.16.22，2026-12-13 · 虚拟鼠标端到端打通）
+- 版本要点：R-206 ✓ 客户端 CreateFileW 改 dwDesiredAccess=0（对齐 Sunshine 官方实现 ✓）✓ vmouse install 前先 remove_device 保证 HID 子 PDO 完整创建 ✓ 根因文档：docs/交付成果/专题-驱动修复-第五轮-鼠标端到端打通-2026-12-13.md
+- 验收点：hermitix-twin.exe vmouse probe 应报「虚拟鼠标设备在线」✓ vmouse selftest 应报「selftest OK」✓ 设置页打开自动检测后鼠标行显示就绪 ✓ 游戏内鼠标可用 ✓
 ## 本轮制品记录（v0.16.21，2026-12-13 · 虚拟鼠标设备栈根因修复）
 - 版本要点：R-205 ✓ 虚拟鼠标驱动**设备栈根因修复** ✓ —— 上一版把 devnode `Service` 从 `mshidumdf` 写成 `WUDFRd`，把注册 HID 设备接口的传递驱动移出栈（设备 Started 但接口从未注册 → 客户端按 HID 接口枚举永远找不到 ✓）✓；本版改为微软官方 UMDF HID 栈（`Service=mshidumdf` + devnode `LowerFilters=WUDFRd` ✓ 本机 `hidbthle.inf` 工作栈实测 ✓），并清理误写到类键的 `LowerFilters` ✓
 - 后端：`fix_device_stack()` 重写 ✓（幂等 ✓ 三步骤：devnode Service → LowerFilters → 类键清理 ✓）✓
