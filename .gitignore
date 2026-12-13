@@ -21,3 +21,8 @@ cabi_probe.exe
 crates/hermitix-twin/target/runtime-ui-test-home/
 %SystemDrive%/
 .workbuddy/
+scripts/fin*.sh
+scripts/pub*.sh
+scripts/bump*.sh
+scripts/tmp-*.sh
+scripts/.gt*
