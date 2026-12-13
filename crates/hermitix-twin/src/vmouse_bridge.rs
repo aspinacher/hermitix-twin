@@ -392,12 +392,9 @@ mod install_flow;
 // 公开路径不变（调用方无需改路径）。
 pub use install_flow::install;
 mod install_fix;
-
-// 公开路径不变（调用方无需改路径）。
-use install_fix::{diagnose_device, fix_device_stack, install_umdf_dll};
+use install_fix::{diagnose_device, fix_device_stack, fix_umdf_service_version, install_umdf_dll};
 
 use install_fix::enumerate_devnode_instance;
-/// 卸载虚拟鼠标驱动（SetupUninstallOEMInf，纯 Win32）。
 pub fn uninstall() -> (String, bool) {
     #[cfg(windows)]
     {

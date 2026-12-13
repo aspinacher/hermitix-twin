@@ -207,8 +207,9 @@ pub(super) fn fix_device_stack() -> String {
                     }
                 }
 
-                // ③ devnode `WUDF\DeviceGroupId` = ZakoVirtualMouseGroup ✓
-                //    （v0.16.25 参考同项目 ZakoVDD 成功形态补 ✓）：UMDF 宿主按组认设备 ✓
+                // ③ devnode `Device Parameters\WUDF\DeviceGroupId` = ZakoVirtualMouseGroup ✓
+                //    （v0.16.25 参考同项目 ZakoVDD 成功形态补 ✓ **位置也对齐** ✗ 旧版写到
+                //     `0000\WUDF` 是错位置 ✓ 宿主只读 `Device Parameters\WUDF` ✓）✓。
                 //    缺这个键 → devnode 与 UMDF 服务绑不上 → WUDFHost 不加载 DLL →
                 //    子 PDO 不建 → HID 接口不激活 ✗（2026-12-14 证据链 ✓）。
                 //    随包 INF 缺 `[ZakoVMouse_Install.NT.hw]` 段（ZakoVDD 有）→
@@ -220,7 +221,7 @@ pub(super) fn fix_device_stack() -> String {
                         windows::Win32::System::Registry::REG_CREATE_KEY_DISPOSITION::default();
                     let created = RegCreateKeyExW(
                         h,
-                        PCWSTR(w("WUDF").as_ptr()),
+                        PCWSTR(w("Device Parameters\\WUDF").as_ptr()),
                         0,
                         PCWSTR::null(),
                         windows::Win32::System::Registry::REG_OPEN_CREATE_OPTIONS::default(),
@@ -410,5 +411,118 @@ pub(super) fn enumerate_devnode_instance() -> Option<String> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// **把 UMDF 服务键的框架版本压到系统实际提供的档位**（v0.16.26 修 ✗）。
+///
+/// 治什么 ✓：随包 INF 声明 `UmdfLibraryVersion=2.15.0` → 安装后服务键
+/// `WdfMajorVersion=2 / WdfMinorVersion=15` ✓ 而本机（Win10 20H2）只提供
+/// **UMDF 2.0 主机框架**（`WUDFx02000.dll` ✓ 系统目录实测 ✓）→ 宿主按版本
+/// 找不到匹配框架 → **不加载驱动 DLL** → 子 PDO 不建 → HID 接口不激活 ✗
+/// （2026-12-14 证据链：WUDFHost 模块列表无 Zako ✓ pnputil 报 device not
+/// connected ✓）。
+///
+/// 为什么改注册表而不是 INF ✓：改 INF 会让 CAT 签名失效（实测 0xE000024B ✗）。
+/// 版本写 `2.0`（框架真实提供的档 ✓ 宿主一定认 ✓）。
+///
+/// 返回一句人话（幂等 ✓）。
+pub(super) fn fix_umdf_service_version() -> String {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
+            KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD,
+        };
+
+        // 版本以 DWORD 写（框架服务键的实际类型 ✓ INF 的字符串只是安装期输入 ✓）。
+        fn w(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        unsafe fn read_dword(h: HKEY, name: &str) -> Option<u32> {
+            let n = w(name);
+            let mut ty = windows::Win32::System::Registry::REG_VALUE_TYPE::default();
+            let mut len: u32 = 0;
+            let r = unsafe {
+                RegQueryValueExW(
+                    h,
+                    PCWSTR(n.as_ptr()),
+                    None,
+                    Some(&mut ty),
+                    None,
+                    Some(&mut len),
+                )
+            };
+            if r != ERROR_SUCCESS || len < 4 {
+                return None;
+            }
+            let mut buf = vec![0u8; len as usize];
+            let r = unsafe {
+                RegQueryValueExW(
+                    h,
+                    PCWSTR(n.as_ptr()),
+                    None,
+                    Some(&mut ty),
+                    Some(buf.as_mut_ptr()),
+                    Some(&mut len),
+                )
+            };
+            if r != ERROR_SUCCESS {
+                return None;
+            }
+            Some(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
+        }
+        unsafe fn write_dword(h: HKEY, name: &str, v: u32) -> bool {
+            let n = w(name);
+            let bytes = v.to_le_bytes();
+            let r = unsafe { RegSetValueExW(h, PCWSTR(n.as_ptr()), 0, REG_DWORD, Some(&bytes)) };
+            r == ERROR_SUCCESS
+        }
+
+        const SVC: &str =
+            "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\WUDF\\Services\\ZakoVirtualMouse";
+        let path: Vec<u16> = format!("{SVC}\0").encode_utf16().collect();
+        let mut hk = HKEY::default();
+        let opened = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(path.as_ptr()),
+                0,
+                windows::Win32::System::Registry::REG_SAM_FLAGS(
+                    KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0,
+                ),
+                &mut hk,
+            )
+        };
+        if opened != ERROR_SUCCESS {
+            return "UMDF 服务键打不开（驱动包可能未注册）".to_string();
+        }
+        let major = unsafe { read_dword(hk, "WdfMajorVersion") };
+        let minor = unsafe { read_dword(hk, "WdfMinorVersion") };
+        let mut notes: Vec<String> = Vec::new();
+        // 目标：2.0（系统唯一提供的 UMDF 主机框架档 ✓）。
+        if major == Some(2) && minor == Some(0) {
+            notes.push("UMDF 框架版本：已是 2.0".into());
+        } else {
+            let m1 = unsafe { write_dword(hk, "WdfMajorVersion", 2) };
+            let m2 = unsafe { write_dword(hk, "WdfMinorVersion", 0) };
+            if m1 && m2 {
+                notes.push(format!(
+                    "UMDF 框架版本：{}.{} → 2.0（匹配系统 WUDFx02000 ✓）",
+                    major.unwrap_or(0),
+                    minor.unwrap_or(0)
+                ));
+            } else {
+                notes.push("UMDF 框架版本：写入失败（需管理员）".into());
+            }
+        }
+        let _ = unsafe { RegCloseKey(hk) };
+        notes.join("；")
+    }
+    #[cfg(not(windows))]
+    {
+        "UMDF 版本修正仅 Windows 可用".into()
     }
 }

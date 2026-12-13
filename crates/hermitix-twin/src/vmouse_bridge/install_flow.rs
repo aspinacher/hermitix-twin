@@ -76,7 +76,11 @@ pub fn install() -> (String, bool) {
             );
         }
 
-        // ④ 修设备栈（带竞态重试 ✓）：刚建的 devnode 注册表键可能延迟可见 ✓。
+        // ③b UMDF 服务键框架版本压到系统档位 ✓（v0.16.26 ✗）：**必须在 install 之后** ✓
+        //    —— install_device_with 会用 INF 重写服务键（实测：先跑会被覆盖回 2.15 ✗）✓。
+        //    INF 声明 2.15.0 而本机只有 UMDF 2.0 主机框架（WUDFx02000.dll ✓）→
+        //    宿主拒载 DLL → 子 PDO 不建 → HID 接口不激活 ✗（2026-12-14 证据链 ✓）。
+        let umdf_ver_note = fix_umdf_service_version();
         //    mshidumdf + LowerFilters=WUDFRd 是本机唯一验证过的工作栈 ✓
         //    （2026-12-13 真机：ROOT\DISPLAY / ROOT\ZAKOVDD 全是这个形态 ✓）。
         let mut stack_note = fix_device_stack();
@@ -111,8 +115,8 @@ pub fn install() -> (String, bool) {
 
         (
             format!(
-                "{}；{}；{}；{}；{}",
-                r1.detail, r2.detail, dll_note, stack_note, restart_note
+                "{}；{}；{}；{}；{}；{}",
+                r1.detail, r2.detail, dll_note, umdf_ver_note, stack_note, restart_note
             ),
             true,
         )
