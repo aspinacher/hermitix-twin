@@ -30,22 +30,40 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
     use hermitix_core::HermitixError;
     use std::io::Read as _;
 
-    let file = std::fs::File::open(zip_path)
-        .map_err(|e| HermitixError::Config(trf!("uph.read_fail", &[("p", &(zip_path.display()).to_string()), ("e", &e.to_string())])))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| HermitixError::Protocol(trf!("uph.open_zip_fail", &[("e", &e.to_string())])))?;
-    std::fs::create_dir_all(dest)
-        .map_err(|e| HermitixError::Config(trf!("uph.create_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
+    let file = std::fs::File::open(zip_path).map_err(|e| {
+        HermitixError::Config(trf!(
+            "uph.read_fail",
+            &[
+                ("p", &(zip_path.display()).to_string()),
+                ("e", &e.to_string())
+            ]
+        ))
+    })?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        HermitixError::Protocol(trf!("uph.open_zip_fail", &[("e", &e.to_string())]))
+    })?;
+    std::fs::create_dir_all(dest).map_err(|e| {
+        HermitixError::Config(trf!(
+            "uph.create_fail",
+            &[("p", &(dest.display()).to_string()), ("e", &e.to_string())]
+        ))
+    })?;
 
-    let canon = dest
-        .canonicalize()
-        .map_err(|e| HermitixError::Config(trf!("uph.normalize_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
+    let canon = dest.canonicalize().map_err(|e| {
+        HermitixError::Config(trf!(
+            "uph.normalize_fail",
+            &[("p", &(dest.display()).to_string()), ("e", &e.to_string())]
+        ))
+    })?;
     let mut skipped: Vec<String> = Vec::new();
 
     for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| HermitixError::Protocol(trf!("uph.read_entry_fail", &[("i", &i.to_string()), ("e", &e.to_string())])))?;
+        let mut entry = archive.by_index(i).map_err(|e| {
+            HermitixError::Protocol(trf!(
+                "uph.read_entry_fail",
+                &[("i", &i.to_string()), ("e", &e.to_string())]
+            ))
+        })?;
         let raw_name = entry.name().to_string();
         // ① 符号链接一律不落地 ✓（防 CVE-2026-115908 那类「借链接写到别处」✓）✓。
         if entry.is_symlink() {
@@ -65,21 +83,37 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
         }
         if entry.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| {
-                HermitixError::Config(trf!("uph.mk_dir_fail", &[("p", &(out.display()).to_string()), ("e", &e.to_string())]))
+                HermitixError::Config(trf!(
+                    "uph.mk_dir_fail",
+                    &[("p", &(out.display()).to_string()), ("e", &e.to_string())]
+                ))
             })?;
             continue;
         }
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                HermitixError::Config(trf!("uph.mk_parent_fail", &[("p", &(parent.display()).to_string()), ("e", &e.to_string())]))
+                HermitixError::Config(trf!(
+                    "uph.mk_parent_fail",
+                    &[
+                        ("p", &(parent.display()).to_string()),
+                        ("e", &e.to_string())
+                    ]
+                ))
             })?;
         }
         let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut buf)
-            .map_err(|e| HermitixError::Config(trf!("uph.read_entry_content_fail", &[("n", &raw_name), ("e", &e.to_string())])))?;
-        std::fs::write(&out, &buf)
-            .map_err(|e| HermitixError::Config(trf!("uph.write_fail", &[("p", &(out.display()).to_string()), ("e", &e.to_string())])))?;
+        entry.read_to_end(&mut buf).map_err(|e| {
+            HermitixError::Config(trf!(
+                "uph.read_entry_content_fail",
+                &[("n", &raw_name), ("e", &e.to_string())]
+            ))
+        })?;
+        std::fs::write(&out, &buf).map_err(|e| {
+            HermitixError::Config(trf!(
+                "uph.write_fail",
+                &[("p", &(out.display()).to_string()), ("e", &e.to_string())]
+            ))
+        })?;
     }
 
     if !skipped.is_empty() {
@@ -98,7 +132,9 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
 pub(crate) fn flatten_single_root(staging: &std::path::Path) -> Result<()> {
     use hermitix_core::HermitixError;
     let entries: Vec<_> = std::fs::read_dir(staging)
-        .map_err(|e| HermitixError::Config(trf!("uph.read_staging_fail", &[("e", &e.to_string())])))?
+        .map_err(|e| {
+            HermitixError::Config(trf!("uph.read_staging_fail", &[("e", &e.to_string())]))
+        })?
         .filter_map(|entry| entry.ok())
         .collect();
     if entries.len() != 1 {
@@ -360,8 +396,9 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
         .to_path_buf();
     let _ = std::fs::create_dir_all(logs_dir());
     let bat = download_dir().join("update.bat");
-    std::fs::write(&bat, render_update_bat())
-        .map_err(|e| HermitixError::Config(trf!("uph.write_helper_fail", &[("e", &e.to_string())])))?;
+    std::fs::write(&bat, render_update_bat()).map_err(|e| {
+        HermitixError::Config(trf!("uph.write_helper_fail", &[("e", &e.to_string())]))
+    })?;
 
     log_event(
         "info",
@@ -389,9 +426,9 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command
-        .spawn()
-        .map_err(|e| HermitixError::Config(trf!("uph.spawn_helper_fail", &[("e", &e.to_string())])))?;
+    command.spawn().map_err(|e| {
+        HermitixError::Config(trf!("uph.spawn_helper_fail", &[("e", &e.to_string())]))
+    })?;
     Ok(())
 }
 

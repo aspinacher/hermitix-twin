@@ -58,9 +58,9 @@ impl Manifest {
                 resp.status(),
             )));
         }
-        let text = resp
-            .into_string()
-            .map_err(|e| HermitixError::Network(trf!("upx.read_manifest_fail", &[("e", &e.to_string())])))?;
+        let text = resp.into_string().map_err(|e| {
+            HermitixError::Network(trf!("upx.read_manifest_fail", &[("e", &e.to_string())]))
+        })?;
         Self::parse(&text)
     }
 
@@ -133,15 +133,19 @@ pub fn download_asset(
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<()> {
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| HermitixError::Config(trf!("upx.mk_dir_fail", &[("e", &e.to_string())])))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            HermitixError::Config(trf!("upx.mk_dir_fail", &[("e", &e.to_string())]))
+        })?;
     }
     let resp = http_agent()
         .get(&asset.url)
         .set("User-Agent", "hermitix-twin-updater")
         .call()
         .map_err(|e| {
-            HermitixError::Network(describe_request_failure(&trf!("upx.download", &[("n", &asset.name)]), e))
+            HermitixError::Network(describe_request_failure(
+                &trf!("upx.download", &[("n", &asset.name)]),
+                e,
+            ))
         })?;
     if resp.status() != 200 {
         return Err(HermitixError::Network(describe_http_failure(
@@ -152,18 +156,26 @@ pub fn download_asset(
     let total = asset.size_bytes;
     let mut downloaded: u64 = 0;
     let mut reader = resp.into_reader();
-    let mut file = std::fs::File::create(dest)
-        .map_err(|e| HermitixError::Config(trf!("upx.create_file_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
+    let mut file = std::fs::File::create(dest).map_err(|e| {
+        HermitixError::Config(trf!(
+            "upx.create_file_fail",
+            &[("p", &(dest.display()).to_string()), ("e", &e.to_string())]
+        ))
+    })?;
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| HermitixError::Network(trf!("upx.stream_cut", &[("e", &e.to_string())])))?;
+        let n = reader.read(&mut buf).map_err(|e| {
+            HermitixError::Network(trf!("upx.stream_cut", &[("e", &e.to_string())]))
+        })?;
         if n == 0 {
             break;
         }
-        std::io::Write::write_all(&mut file, &buf[..n])
-            .map_err(|e| HermitixError::Config(trf!("upx.write_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
+        std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| {
+            HermitixError::Config(trf!(
+                "upx.write_fail",
+                &[("p", &(dest.display()).to_string()), ("e", &e.to_string())]
+            ))
+        })?;
         downloaded += n as u64;
         on_progress(downloaded, total);
     }
@@ -172,14 +184,21 @@ pub fn download_asset(
 
 /// SHA-256 校验：文件内容与期望值（小写十六进制）一致才通过。
 pub fn verify_asset(path: &Path, expected_sha256: &str) -> Result<()> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| HermitixError::Config(trf!("upx.open_fail", &[("p", &(path.display()).to_string()), ("e", &e.to_string())])))?;
+    let mut file = std::fs::File::open(path).map_err(|e| {
+        HermitixError::Config(trf!(
+            "upx.open_fail",
+            &[("p", &(path.display()).to_string()), ("e", &e.to_string())]
+        ))
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| HermitixError::Config(trf!("upx.read_fail", &[("p", &(path.display()).to_string()), ("e", &e.to_string())])))?;
+        let n = file.read(&mut buf).map_err(|e| {
+            HermitixError::Config(trf!(
+                "upx.read_fail",
+                &[("p", &(path.display()).to_string()), ("e", &e.to_string())]
+            ))
+        })?;
         if n == 0 {
             break;
         }
@@ -226,7 +245,10 @@ pub fn probe_asset(asset: &Asset) -> Result<()> {
         .set("User-Agent", "hermitix-twin-updater")
         .call()
         .map_err(|e| {
-            HermitixError::Network(describe_request_failure(&trf!("upx.probe", &[("n", &asset.name)]), e))
+            HermitixError::Network(describe_request_failure(
+                &trf!("upx.probe", &[("n", &asset.name)]),
+                e,
+            ))
         })?;
     if resp.status() != 200 {
         return Err(HermitixError::Network(describe_http_failure(
