@@ -176,6 +176,8 @@
   "keymap.cancelled": "(recording cancelled)",
   "keymap.press_prompt": "(press a key combination now)",
   "driver.running": "{label}: running…",
+  "driver.recheck": "Re-check",
+  "driver.auto_healing": "Auto-detecting and repairing…",
   "driver.result": "{label}: {mark} — {text}",
   "driver.windows_only": "Driver management is Windows-only",
   "driver.mouse_windows_only": "Virtual mouse driver is Windows-only",

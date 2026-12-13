@@ -22,6 +22,48 @@ fn has_code(src: &str, snippet: &str) -> bool {
     dense(src).contains(&dense(snippet))
 }
 
+/// **开页自动检测 + 自愈**守卫（v0.16.20 用户要求 ✓：检测本地能否正常工作 ✓
+/// 正常工作不提示安装 ✓ 缺失自行补全 ✓）。
+#[test]
+fn driver_card_auto_detects_and_self_heals() {
+    let ui = include_str!("settings_driver.rs");
+    assert!(
+        has_code(ui, "heal: fn() -> String"),
+        "driver_row 应接受 heal 自愈入口 ✓"
+    );
+    assert!(
+        has_code(ui, "let heal_for_init = heal;"),
+        "开页必须先跑自愈再探针 ✓ —— 否则又回到『只提示不修复』✗"
+    );
+    assert!(
+        has_code(ui, "self_heal_display"),
+        "显示器行应接 vdd 自愈入口 ✓"
+    );
+    assert!(
+        has_code(ui, "self_heal_mouse"),
+        "鼠标行应接 vmouse 自愈入口 ✓"
+    );
+    assert!(
+        has_code(ui, "重新检测"),
+        "每行应有『重新检测』按钮 ✓（手动重跑同一条自愈链 ✓）"
+    );
+    // 文案红线：不得再叫用户「去设置页安装」——设置页开页即自动修复 ✓
+    let vm = include_str!("../vmouse_bridge.rs");
+    assert!(
+        !vm.contains("请先在设置页"),
+        "vmouse 文案不得再提示『去设置页安装』✓（会被自愈链打脸 ✗）"
+    );
+    let vdd = include_str!("../vdd_control.rs");
+    assert!(
+        has_code(vdd, "pub fn self_heal_display()"),
+        "vdd 侧必须有 self_heal_display ✓"
+    );
+    assert!(
+        has_code(vm, "pub fn self_heal_mouse()"),
+        "vmouse 侧必须有 self_heal_mouse ✓"
+    );
+}
+
 /// 正例：三种状态各归各位 ✓
 #[test]
 fn result_mark_separates_three_states() {

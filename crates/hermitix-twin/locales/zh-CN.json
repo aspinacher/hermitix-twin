@@ -177,6 +177,8 @@
   "keymap.cancelled": "（已取消录制）",
   "keymap.press_prompt": "（请在键盘上按下组合）",
   "driver.running": "{label}：执行中…",
+  "driver.recheck": "重新检测",
+  "driver.auto_healing": "正在自动检测并修复…",
   "driver.result": "{label}：{mark}——{text}",
   "driver.windows_only": "驱动管理仅 Windows 可用",
   "driver.mouse_windows_only": "虚拟鼠标驱动仅 Windows 可用",

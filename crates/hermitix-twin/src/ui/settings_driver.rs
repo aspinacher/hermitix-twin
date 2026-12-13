@@ -82,6 +82,9 @@ fn driver_row(
     ops: &[(&'static str, &'static str)],
     // 本行状态探针 ✓（初值与点后复检**同一个** ✓ 两行各送各的 ✓）。
     probe: fn() -> String,
+    // 本行自愈入口（v0.16.20 用户要求 ✓：检测本地能否正常工作 ✓ 缺失自行补全 ✓
+    // 正常工作时不提示安装 ✓ —— 开页即跑、点「重新检测」也跑 ✓ 幂等 ✓）。
+    heal: fn() -> String,
 ) -> ListBoxRow {
     let row_box = Box::new(Orientation::Horizontal, 12);
     row_box.set_margin_start(12);
@@ -102,17 +105,22 @@ fn driver_row(
     });
     row_box.append(&name);
 
-    // 状态（本行独占 ✓ 初值也是**子线程**探 ✓ —— 探针会枚举注册表/开控制接口 ✓
-    // 主线程直接探 = 开页时卡一下 ✗（项目自己的铁律：探针一律子线程 ✓）✓）。
+    // 状态（本行独占 ✓）。开页即**自动检测 + 自愈** ✓（v0.16.20 用户要求 ✓）：
+    // 子线程先跑 heal（缺包/节点/接口/DLL/设备栈 自动补全 ✓ 已就绪则直接返回就绪文案 ✓
+    // 不再提示安装 ✓），再跑同一探针拿修复后状态 ✓ 主线程只 set_text ✓ 不卡界面 ✓ ——
+    // 探针会枚举注册表/开控制接口 ✓ 主线程直接探 = 开页时卡一下 ✗（项目铁律 ✓）✓.
     let status = Label::new(None);
     status.set_xalign(0.0);
     status.set_wrap(true);
     status.set_hexpand(true);
     status.set_css_classes(&["muted"]);
+    status.set_text(&tr!("driver.auto_healing"));
     {
         let (itx, irx) = async_channel::unbounded::<String>();
+        let heal_for_init = heal;
         let probe_for_init = probe;
         std::thread::spawn(move || {
+            let _healed = heal_for_init();
             let _ = itx.send_blocking(probe_for_init());
         });
         let status_for_init = status.clone();
@@ -182,6 +190,33 @@ fn driver_row(
             });
         });
     }
+    // 重新检测（手动重跑同一条自愈链 ✓ 子线程 ✓ 结果回主线程刷新本行状态 ✓）。
+    let recheck = Button::with_label(&tr!("driver.recheck"));
+    buttons.append(&recheck);
+    {
+        let heal_for_recheck = heal;
+        let status_for_recheck = status.clone();
+        recheck.connect_clicked(move |btn| {
+            if !btn.is_sensitive() {
+                return;
+            }
+            btn.set_sensitive(false);
+            let (tx, rx) = async_channel::unbounded::<String>();
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(heal_for_recheck());
+            });
+            let btn_ref = btn.clone();
+            let status_in = status_for_recheck.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(text) = rx.recv().await {
+                    if !text.is_empty() {
+                        status_in.set_text(&text);
+                    }
+                }
+                btn_ref.set_sensitive(true);
+            });
+        });
+    }
     row_box.append(&buttons);
 
     // 结果行（点操作后显示 ✓ 本行独占 ✓）。
@@ -229,6 +264,7 @@ pub(crate) fn sec_driver(app: &AppRef, form: gtk4::Box) {
             ("一键卸载", "uninstall"),
         ],
         display_status,
+        crate::vdd_control::self_heal_display,
     );
     // ---- 行 2：虚拟鼠标驱动 —— 只放**鼠标**操作 ✓ ----
     // 一键安装（幂等：重装即修复 ✓）/ 一键卸载。上游缺口（HID 设备接口未注册）
@@ -242,8 +278,9 @@ pub(crate) fn sec_driver(app: &AppRef, form: gtk4::Box) {
             ("一键卸载", "vmouse:uninstall"),
         ],
         // 复用 vmouse 侧现成的一句话状态 ✓（同一事实源 ✓ 不重复实现 ✓
-        // —— 两处各写一份文案必然漂移 ✗）✓。
+        // —— 两处各写一份文案必然漂移 ✗）✓.
         crate::vmouse_bridge::probe_summary,
+        crate::vmouse_bridge::self_heal_mouse,
     );
 
     // **每行只挂一次** ✓（重复挂 = UI 上出现重复行 ✗ 用户以为有两个功能 ✗）。

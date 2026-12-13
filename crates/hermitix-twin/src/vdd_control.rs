@@ -470,6 +470,31 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
     }
 }
 
+/// 设置页「自动检测 + 自愈」入口（v0.16.20 用户要求 ✓：能正常工作就不提示安装 ✓ 缺失自行补全 ✓）。
+///
+/// 幂等 ✓：包已注册 + 控制接口在线 = 已就绪 ✓ 直接返回就绪文案 ✓ 不弹 UAC ✓ 不重装 ✓；
+/// 否则走 `install_display` 完整链（装 → 等接口 → 建屏 ✓ 内部幂等短路 ✓ 自动弹 UAC ✓）→ 复检后返回新状态 ✓。
+#[cfg(windows)]
+pub fn self_heal_display() -> String {
+    let r = probe_driver();
+    if r.package_registered && r.control_ready {
+        return r.summary();
+    }
+    let (text, ok) = run_driver_op_elevated("install_display");
+    let after = probe_driver();
+    if ok && after.control_ready {
+        after.summary()
+    } else {
+        format!("自动修复未完成：{text}")
+    }
+}
+
+/// 非 Windows：无可检测 ✓ 如实说 ✓。
+#[cfg(not(windows))]
+pub fn self_heal_display() -> String {
+    "驱动管理仅 Windows 可用。".into()
+}
+
 // ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
 mod ioctl;
 pub use self::ioctl::*;

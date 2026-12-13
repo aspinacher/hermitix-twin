@@ -66,8 +66,9 @@ pub fn explain_open_error(e: hermitix_vmouse_client::VmouseError) -> String {
     use hermitix_vmouse_client::VmouseError as E;
     match e {
         E::NotFound => {
-            "未找到虚拟鼠标设备（VID 1ACE / PID 0002）——请先在设置页「驱动管理」安装虚拟鼠标驱动"
-                .into()
+            // v0.16.20：不再叫用户「去安装」——设置页开页即自动检测自愈 ✓
+            // 此处只陈述事实原因 ✓（自愈入口见 self_heal_mouse ✓）。
+            "未找到虚拟鼠标设备（VID 1ACE / PID 0002）".into()
         }
         other => trf!("vm.open_fail", &[("o", &other.to_string())]),
     }
@@ -666,11 +667,42 @@ pub fn probe_summary() -> String {
         trf!("vm.mouse_note", &[("w", &why.to_string())])
     }
 }
+
+/// 设置页「自动检测 + 自愈」入口（v0.16.20 用户要求 ✓：能正常工作就不提示安装 ✓ 缺失自行补全 ✓）。
+///
+/// 在线 → 直接返回就绪文案 ✓（不含任何「去安装」提示 ✓）；
+/// 不在线 → 幂等补全：落 UMDF DLL + 改设备栈（mshidumdf→WUDFRd）+ 重载设备 ✓
+/// （`run_elevated_op("install")` 内部已做 ✓ 未提权自动弹 UAC ✓）→ 复检后返回新状态 ✓；
+/// 设备已健康但仍无 HID 接口 → 如实报上游驱动缺陷 ✓ 不再提示重装 ✓。
+#[cfg(windows)]
+pub fn self_heal_mouse() -> String {
+    let (online, _why) = VmouseBridge::probe_reason();
+    if online {
+        return probe_summary();
+    }
+    let (text, ok) = run_elevated_op("install");
+    let (online2, why2) = VmouseBridge::probe_reason();
+    if online2 {
+        return probe_summary();
+    }
+    if ok {
+        format!("设备已启动，但驱动未注册 HID 设备接口，暂不可用（上游驱动缺陷，重装/重启均无效）——{why2}")
+    } else {
+        format!("自动修复失败：{text}")
+    }
+}
+
+/// 非 Windows：无可检测 ✓。
+#[cfg(not(windows))]
+pub fn self_heal_mouse() -> String {
+    "虚拟鼠标驱动仅 Windows 可用".into()
+}
+
+/// 归一化 → 增量：按屏幕尺寸换算，且方向符号必须保留。
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 归一化 → 增量：按屏幕尺寸换算，且方向符号必须保留。
     ///
     /// 这三个断言钉住的都是「用户能直接感知」的行为：向右是正、向左是负、
     /// 向下是正、向上是负。任何一条反了，鼠标就朝反方向飞。
