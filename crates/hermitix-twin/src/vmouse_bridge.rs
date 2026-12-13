@@ -387,111 +387,16 @@ pub fn bundled_vmouse_inf() -> Option<std::path::PathBuf> {
     None
 }
 
-/// 安装虚拟鼠标驱动（纯 Win32：SetupCopyOEMInf + UpdateDriverForPlugAndPlayDevices）。
-///
-/// **不调用任何外部安装器**——与 ZakoVDD 显示器驱动共用 vdd_control 里那套
-/// SetupAPI 封装（驱动能力由本项目自身提供）。
-///
-/// 两步都做：只注册不装设备 = 系统里看不到虚拟鼠标，客户端照样连不上。
-pub fn install() -> (String, bool) {
-    #[cfg(windows)]
-    {
-        let Some(inf) = bundled_vmouse_inf() else {
-            return (
-                "找不到随包分发的 ZakoVirtualMouse.inf——无法自包含安装".into(),
-                false,
-            );
-        };
-        // v0.16.20 修复：不再预卸 Store 里的旧副本。
-        // 旧逻辑会卸掉当前设备正在使用的 published name，导致设备失联
-        // （与 vdd install 同一个坑，2026-12-13 真机实证）。SetupCopyOEMInf
-        // 本身幂等；换包请用显式重装。
-        let r1 = crate::vdd_control::register_driver_package(&inf.display().to_string());
-        if !r1.ok {
-            return (r1.detail, false);
-        }
-        // 传**自己的** INF 与类 GUID：旧实现让 install_device 内部写死显示驱动的
-        // INF，vmouse 的 UpdateDriver 收到 (ZakoVDD.inf, Root\\ZakoVirtualMouse)，
-        // setupapi 直接 "no matching devices"（0xe000020b，2026-12-07 日志实证）。
-        let r2 = crate::vdd_control::install_device_with(
-            VMOUSE_HW_ID,
-            &inf,
-            crate::vdd_control::VMOUSE_CLASS_GUID,
-        );
-        if !r2.ok {
-            return (
-                trf!("vm.but", &[("a", &r1.detail), ("b", &r2.detail)]),
-                false,
-            );
-        }
-        // v0.16.21 实测补充（2026-12-13 目标轮）：**旧栈必须先移除再装**。
-        //
-        // 现象：只改注册表 + disable/enable 重载，设备能 Started、HID 接口能注册，
-        // 但 **HID 子 PDO 不出现**（Get-PnpDevice 只有 ROOT 父设备，没有
-        // HID-compliant mouse 子设备）→ Windows 不认鼠标、客户端拿不到可用接口。
-        // 实测：remove-device 后重装（UpdateDriverForPlugAndPlayDevices）才会
-        // 完整创建 PDO = HID 子设备 + Mouse 类子设备（Status OK）✓。
-        // 因此安装前先移除旧 devnode（设备不在时 remove 失败属正常，不阻断）。
-        let _ = crate::vdd_control::remove_device("ROOT\\ZAKOVIRTUALMOUSE\\0000");
+mod install_flow;
 
-        // v0.16.20 修复 CM_PROB_FAILED_START（0xC000009C）：安装后修正设备栈配置。
-        //
-        // # 根因（2026-12-13 真机实证）
-        //
-        // 随包 INF 把设备服务写成 `mshidumdf`。但 mshidumdf.sys 的文件描述是
-        // 「HID-UMDF 接口的**传输组件**」，它的 Owners 是
-        // {oem65.inf, hidbthle.inf, xinputhid.inf} —— 后两者都是真实 HID 传输
-        // （蓝牙 LE、XInput）。ROOT 枚举设备没有物理传输层，mshidumdf 无法为
-        // 其服务 → 设备报 CM_PROB_FAILED_START / problem status 0xC000009C
-        // (STATUS_DEVICE_DATA_ERROR)。
-        //
-        // 实测对照：本机 ROOT 枚举且用 WUDFRd 的设备（ROOT\DISPLAY、ROOT\ZAKOVDD）
-        // 全部 OK；用 mshidumdf 的一个都没有。改成 WUDFRd + LowerFilters=WUDFRd
-        // 后，设备立即变为「正常工作」，且 WUDFHost 真的加载了
-        // zakovirtualmouse.dll（模块列表实证）。
-        //
-        // 不改 INF 是因为改完 CAT 签名失效（实测报 0xE000024B
-        // SPAPI_E_INF_NOT_SIGNED），而本机没有 inf2cat/signtool 工具链。
-        // 直接写注册表效果等价且不影响签名。
-        let stack_note = fix_device_stack();
-
-        // v0.16.20 修复「装完设备起不来」：显式把随包 DLL 放到 UMDF 目录。
-        //
-        // 症状（2026-12-13 真机实证）：设备节点建好、驱动包注册成功，
-        // 但状态 CM_PROB_FAILED_START（服务启动失败），
-        // C:\Windows\System32\drivers\UMDF\ 下没有 ZakoVirtualMouse.dll。
-        // INF 的 CopyFiles/DefaultDestDir=13 本该做这件事，但
-        // UpdateDriverForPlugAndPlayDevicesW 走 PnP 快速路径，不保证执行
-        // 完整 INF 安装段落 → DLL 没落地 → UMDF 宿主加载失败。
-        // 这里按 INF 声明的目标目录显式补一次，幂等且不依赖 PnP 行为。
-        let dll_note = install_umdf_dll(&inf);
-
-        // 顺序要紧：先落 DLL、再改设备栈、最后重载设备。
-        // 反过来的话重载时 DLL 还不在位，UMDF 宿主仍加载不到。
-        let restart_note = match crate::vdd_control::restart_device("ROOT\\ZAKOVIRTUALMOUSE\\0000")
-        {
-            o if o.ok => "已重载设备（新配置生效）".to_string(),
-            o => format!("重载设备失败（{}）", o.detail),
-        };
-
-        (
-            format!(
-                "{}；{}；{}；{}；{}",
-                r1.detail, r2.detail, dll_note, stack_note, restart_note
-            ),
-            true,
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        ("驱动安装仅 Windows 可用".into(), false)
-    }
-}
+// 公开路径不变（调用方无需改路径）。
+pub use install_flow::install;
 mod install_fix;
 
 // 公开路径不变（调用方无需改路径）。
 use install_fix::{diagnose_device, fix_device_stack, install_umdf_dll};
 
+use install_fix::enumerate_devnode_instance;
 /// 卸载虚拟鼠标驱动（SetupUninstallOEMInf，纯 Win32）。
 pub fn uninstall() -> (String, bool) {
     #[cfg(windows)]

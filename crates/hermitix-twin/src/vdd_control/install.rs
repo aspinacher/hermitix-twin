@@ -523,6 +523,59 @@ pub fn restart_device(_hardware_id: &str) -> InstallOutcome {
     InstallOutcome::fail("设备重载仅 Windows 可用".into(), 2)
 }
 
+/// **查 devnode 是否存在**（v0.16.25 增设；install_device_with 的 Update 假成功防护用）。
+///
+/// 2026-12-14 真机实证：设备被 remove 后 UpdateDriver 会**静默返回 Ok 但不做任何事**
+/// （setupapi.dev.log 里 Delete 之后无 Create/Update 记录，文案却报「设备驱动安装完成」
+/// ——假成功）。故 Update 的 Ok 只在 devnode 真在时才算成功，否则必须走 create 兜底。
+#[cfg(windows)]
+fn devnode_exists(hardware_id: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    let leaf = hardware_id
+        .trim_start_matches("Root\\")
+        .trim_start_matches("ROOT\\")
+        .to_uppercase();
+    let path = format!("SYSTEM\\CurrentControlSet\\Enum\\ROOT\\{leaf}\0");
+    let wide: Vec<u16> = path.encode_utf16().collect();
+    let mut hk = HKEY::default();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(wide.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hk,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return false;
+    }
+    let mut any = false;
+    for n in 0..8u32 {
+        let name = format!("{n:04}");
+        let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sub = HKEY::default();
+        let ok = unsafe { RegOpenKeyExW(hk, PCWSTR(w.as_ptr()), 0, KEY_READ, &mut sub) };
+        if ok == ERROR_SUCCESS {
+            let _ = unsafe { RegCloseKey(sub) };
+            any = true;
+            break;
+        }
+    }
+    let _ = unsafe { RegCloseKey(hk) };
+    any
+}
+
+#[cfg(not(windows))]
+fn devnode_exists(_hardware_id: &str) -> bool {
+    false
+}
+
 /// 用随包 INF，不用系统里的——安装哪一版由我们说了算。
 pub fn install_device(hardware_id: &str) -> InstallOutcome {
     // 便捷包装：显示驱动路径（历史调用方）。INF 与类 GUID 都由本函数内定，
@@ -583,8 +636,13 @@ pub fn install_device_with(
                 Some(&mut reboot),
             )
         };
+        // v0.16.25 修 ✗（2026-12-14 真机实证 ✓）：UpdateDriver 对**不存在的设备**
+        // 会**静默返回 Ok 但不做任何事** ✓（setupapi.dev.log：Delete 之后无任何
+        // Create/Update 记录 ✓ 文案却报「设备驱动安装完成」✗ 假成功 ✓）。
+        // 故 Ok 只在 devnode **真在**时才算成功 ✓ 否则落 create 兜底 ✓
+        // （与 devcon install 对齐：设备不在就直接建 ✓）。
         match r {
-            Ok(()) => {
+            Ok(()) if devnode_exists(hardware_id) => {
                 let done = if reboot.as_bool() {
                     "设备驱动更新完成（需重启后完全生效）"
                 } else {
@@ -592,14 +650,13 @@ pub fn install_device_with(
                 };
                 InstallOutcome::ok(done.into())
             }
-            Err(_) => {
+            // Ok 但设备不在（上面守卫挡下 ✓）或 Err：都走 create 兜底 ✓。
+            _ => {
                 // 最常见失败：根枚举设备节点还不存在（UpdateDriver 只更新
                 // 已存在的设备）。创建节点 + DIF_INSTALLDEVICE（devcon install
                 // 的等价动作），成功即完成安装。
                 match create_root_devnode(class_guid, hardware_id, inf) {
                     Ok(()) => {
-                        // 节点已建且类安装器已绑定驱动；再跑一次 Update 做幂等兜底
-                        //（若类安装器选的驱动不是随包 INF，这一步会修正它）。
                         let mut rb2 = BOOL(0);
                         let r2 = unsafe {
                             UpdateDriverForPlugAndPlayDevicesW(

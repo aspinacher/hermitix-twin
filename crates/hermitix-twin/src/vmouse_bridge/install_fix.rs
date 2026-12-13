@@ -9,24 +9,25 @@
 //!
 //! 公开路径经母文件 `pub(super) use` 保持不变（调用方无需改路径）。
 
-/// 修正设备栈为 **Microsoft 官方 UMDF HID 栈**（对齐系统自带 hidbthle.inf 的实机样例）：
-/// - devnode `Service = mshidumdf` —— HID 传递驱动，**它负责注册 HID 设备接口**（关键！）
-/// - devnode `LowerFilters = WUDFRd` —— UMDF 反射器，负责把随包 DLL 加载进来
+/// 修正设备栈为 **UMDF 工作形态**（2026-12-14 同项目成功样例对照后改写 ✗）：
 ///
-/// # 2026-12-13 根因修正（上一轮改错了，真实失败原因在这）
+/// - devnode `Service = WUDFRd` —— 反射器作为功能驱动（**本形态** ✓）
+/// - devnode **无 LowerFilters**（同 ZakoVDD 成功样例 ✓）
 ///
-/// 旧实现把 Service 从 `mshidumdf` 改成 `WUDFRd`、并把 LowerFilters 写到**类键**。
-/// 结果：反射器加载了 DLL（设备能 Started），但 HID 传递驱动被移出设备栈 ——
-/// **HID 设备接口从未注册** → 客户端（按 HID 接口枚举 + VID 1ACE/PID 0002）永远找不到。
+/// # 为什么改（三栈对照，都是本机/本项目实测 ✓）
 ///
-/// 本机工作样例实测栈（BTHLE HID 设备，同为 HIDClass {745a17a0-...}）：
-/// - `Enum\BTHLEDevice\…` 的 Service=`mshidumdf`、devnode `LowerFilters`=`WUDFRd`、类键无过滤器
-/// - 其 INF（`C:\Windows\INF\hidbthle.inf`）同时声明
-///   `AddService=mshidumdf,…` 与 `HKR,,"LowerFilters",0x00010008,"WUDFRd"`。
+/// 本机 hidbthle（蓝牙 HID）用 `mshidumdf` + devnode `LowerFilters=WUDFRd` —— ✓ 工作，
+/// 但它有真实 HID 传输在下面。我们是 ROOT 枚举纯 UMDF 设备，同项目的 **ZakoVDD**
+/// （同一套签名链、同为 ROOT UMDF、实测工作）的形态才是应对照的：
+/// `Service=WUDFRd`、**无 LowerFilters**、HID 传递驱动由 INF 的
+/// `AddService=mshidumdf` 段作为下层参与。旧方案（v0.16.20~24）抄了蓝牙 HID 形态，
+/// devnode 上出现 mshidumdf + WUDFRd 组合 → CM_PROB_FAILED_START 0x0a（真机实证 ✓）。
 ///
-/// 原始 INF 为何失败：两条 AddService 都在，但**缺 `HKR LowerFilters`** →
-/// mshidumdf 起来了、反射器没挂上 → 设备 CM_PROB_FAILED_START（无 DLL 可加载）。
+/// # INF 结构性缺口（已知、靠本函数补 ✓）
 ///
+/// 随包 INF 缺 `[ZakoVMouse_Install.NT.hw]` 段（ZakoVDD 有 `[MyDevice_Install.NT.hw]`。
+/// 与 `HKR,,"DeviceGroupId"`）。改 INF 会让 CAT 签名失效（实测 0xE000024B ✗），
+/// 故本函数按注册表等价实现 ✓ 效果相同 ✓ 不影响签名 ✓。
 /// 返回一句人话说明（幂等，重复执行无副作用）。
 pub(super) fn fix_device_stack() -> String {
     #[cfg(windows)]
@@ -35,10 +36,16 @@ pub(super) fn fix_device_stack() -> String {
         use windows::Win32::Foundation::ERROR_SUCCESS;
         use windows::Win32::System::Registry::{
             RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_MULTI_SZ, REG_SZ,
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
         };
 
-        const ENUM_KEY: &str = "SYSTEM\\CurrentControlSet\\Enum\\ROOT\\ZAKOVIRTUALMOUSE\\0000";
+        // v0.16.25 修 ✗：ENUM_KEY 也按**真实实例 ID**拼 ✓——
+        // 0000 只是历史编号 ✓ 设备被 remove 重建后是 0001 ✗ 硬编码改不到真设备 ✗。
+        // 枚举不到时整条栈修跳过（返回说明文案 ✓ 不静默失败 ✓）。
+        let Some(real_id) = enumerate_devnode_instance() else {
+            return "设备栈修正跳过：当前没有 vmouse 设备节点（可能尚未创建）".to_string();
+        };
+        let enum_key = format!("SYSTEM\\CurrentControlSet\\Enum\\{}", real_id);
         const CLASS_KEY: &str =
             "SYSTEM\\CurrentControlSet\\Control\\Class\\{745a17a0-74d3-11d0-b6fe-00a0c90f57da}\\0016";
 
@@ -107,17 +114,6 @@ pub(super) fn fix_device_stack() -> String {
             Some(String::from_utf16_lossy(&u16s))
         }
 
-        unsafe fn write_multi(h: HKEY, name: &str, val: &str) -> bool {
-            let n = w(name);
-            // REG_MULTI_SZ：字符串 + 结尾双 NUL。
-            let mut data: Vec<u16> = val.encode_utf16().collect();
-            data.push(0);
-            data.push(0);
-            let bytes: Vec<u8> = data.iter().flat_map(|u| u.to_le_bytes()).collect();
-            let r = unsafe { RegSetValueExW(h, PCWSTR(n.as_ptr()), 0, REG_MULTI_SZ, Some(&bytes)) };
-            r == ERROR_SUCCESS
-        }
-
         unsafe fn write_sz(h: HKEY, name: &str, val: &str) -> bool {
             let n = w(name);
             let data = w(val);
@@ -183,40 +179,78 @@ pub(super) fn fix_device_stack() -> String {
         unsafe {
             let mut notes: Vec<String> = Vec::new();
 
-            if let Some(h) = open(ENUM_KEY, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
+            if let Some(h) = open(&enum_key, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
+                // ① Service = WUDFRd（ROOT UMDF 工作形态 ✓ 同 ZakoVDD ✓）。
                 let cur = read_sz(h, "Service").unwrap_or_default();
-                if cur.eq_ignore_ascii_case("mshidumdf") {
-                    notes.push("设备栈：Service 已是 mshidumdf".into());
-                } else if write_sz(h, "Service", "mshidumdf") {
-                    notes.push(format!("设备栈：Service {cur} → mshidumdf"));
+                if cur.eq_ignore_ascii_case("WUDFRd") {
+                    notes.push("设备栈：Service 已是 WUDFRd".into());
+                } else if write_sz(h, "Service", "WUDFRd") {
+                    notes.push(format!("设备栈：Service {cur} → WUDFRd"));
                 } else {
                     notes.push("设备栈：写 Service 失败（需管理员）".into());
                 }
-                // ② devnode LowerFilters = WUDFRd（反射器 —— 加载随包 UMDF DLL 的那层）。
-                //    必须挂在 **devnode** 上（hidbthle 工作样例实测），不是类键。
+                // ② LowerFilters：ROOT UMDF 形态**不应有** ✓（同 ZakoVDD ✓）——
+                //    旧方案写的 WUDFRd 会让反射器挂错层 ✓ 见到就删 ✓。
                 let lf_now = read_multi(h, "LowerFilters");
-                if lf_now.as_deref() == Some(&["WUDFRd".to_string()][..]) {
-                    notes.push("LowerFilters：已是 WUDFRd（devnode）".into());
-                } else if write_multi(h, "LowerFilters", "WUDFRd") {
-                    notes.push(format!(
-                        "LowerFilters：{} → WUDFRd（devnode）",
-                        lf_now
-                            .map(|v| if v.is_empty() {
-                                "空".to_string()
-                            } else {
-                                v.join("/")
-                            })
-                            .unwrap_or_else(|| "无".to_string())
-                    ));
+                if lf_now.as_deref() == Some(&[][..]) || lf_now.is_none() {
+                    notes.push("LowerFilters：本就无（干净）".into());
                 } else {
-                    notes.push("LowerFilters：写入失败（需管理员）".into());
+                    let n = w("LowerFilters");
+                    let dr = RegDeleteValueW(h, PCWSTR(n.as_ptr()));
+                    if dr == ERROR_SUCCESS {
+                        notes.push(format!(
+                            "LowerFilters：{} → 无（ROOT UMDF 工作形态 ✓）",
+                            lf_now.map(|v| v.join("/")).unwrap_or_default()
+                        ));
+                    } else {
+                        notes.push("LowerFilters：删除失败（需管理员）".into());
+                    }
                 }
-                let _ = RegCloseKey(h);
+
+                // ③ devnode `WUDF\DeviceGroupId` = ZakoVirtualMouseGroup ✓
+                //    （v0.16.25 参考同项目 ZakoVDD 成功形态补 ✓）：UMDF 宿主按组认设备 ✓
+                //    缺这个键 → devnode 与 UMDF 服务绑不上 → WUDFHost 不加载 DLL →
+                //    子 PDO 不建 → HID 接口不激活 ✗（2026-12-14 证据链 ✓）。
+                //    随包 INF 缺 `[ZakoVMouse_Install.NT.hw]` 段（ZakoVDD 有）→
+                //    注册表等价补 ✓ 子键不存在则先建（RegCreateKeyExW ✓）。
+                {
+                    use windows::Win32::System::Registry::RegCreateKeyExW;
+                    let mut gh = HKEY::default();
+                    let mut disp =
+                        windows::Win32::System::Registry::REG_CREATE_KEY_DISPOSITION::default();
+                    let created = RegCreateKeyExW(
+                        h,
+                        PCWSTR(w("WUDF").as_ptr()),
+                        0,
+                        PCWSTR::null(),
+                        windows::Win32::System::Registry::REG_OPEN_CREATE_OPTIONS::default(),
+                        windows::Win32::System::Registry::REG_SAM_FLAGS(
+                            KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0,
+                        ),
+                        None,
+                        &mut gh,
+                        Some(&mut disp),
+                    );
+                    if created == ERROR_SUCCESS {
+                        let cur = read_sz(gh, "DeviceGroupId").unwrap_or_default();
+                        if cur == "ZakoVirtualMouseGroup" {
+                            notes.push("DeviceGroupId：已是 ZakoVirtualMouseGroup".into());
+                        } else if write_sz(gh, "DeviceGroupId", "ZakoVirtualMouseGroup") {
+                            notes.push(format!("DeviceGroupId：[{cur}] → ZakoVirtualMouseGroup"));
+                        } else {
+                            notes.push("DeviceGroupId：写入失败（需管理员）".into());
+                        }
+                        let _ = RegCloseKey(gh);
+                    } else {
+                        notes.push("DeviceGroupId：WUDF 子键创建失败（需管理员）".into());
+                    }
+                    let _ = RegCloseKey(h);
+                }
             } else {
                 notes.push("设备栈：找不到设备键（驱动可能尚未装）".into());
             }
 
-            // ③ 类键 LowerFilters 清理（旧错版把它写在这 —— 反射器会挂错位置，必须删）。
+            // ③ 类键 LowerFilters 清理（旧错版把它写在这 —— 反射器挂错位置，必须删）。
             if let Some(h) = open(CLASS_KEY, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
                 let lf = read_multi(h, "LowerFilters");
                 let n = w("LowerFilters");
@@ -233,7 +267,6 @@ pub(super) fn fix_device_stack() -> String {
                 }
                 let _ = RegCloseKey(h);
             }
-
             notes.join("；")
         }
     }
@@ -242,8 +275,6 @@ pub(super) fn fix_device_stack() -> String {
         "设备栈修正仅 Windows 可用".into()
     }
 }
-
-/// 把随包 UMDF DLL 复制到系统 UMDF 目录（INF 里 `DefaultDestDir=13` 即此路径）。
 ///
 /// 已存在且大小一致则跳过（幂等）；失败只作为说明返回，不把整条安装判失败。
 pub(super) fn install_umdf_dll(inf: &std::path::Path) -> String {
@@ -279,8 +310,12 @@ pub(super) fn diagnose_device() -> String {
             CM_Get_DevNode_Status, CM_Locate_DevNodeW, CM_DEVNODE_STATUS_FLAGS,
             CM_LOCATE_DEVNODE_NORMAL, CM_PROB, CR_SUCCESS, DN_HAS_PROBLEM,
         };
-        // 与 INF 的 [Standard.NTamd64] 段一致。
-        let id: Vec<u16> = "ROOT\\ZAKOVIRTUALMOUSE\\0000\0".encode_utf16().collect();
+        // v0.16.25 修 ✗：实例 ID 也**不硬编码** ✓（0000 只是历史编号 ✓
+        // DICD_GENERATE_ID 会给下一个可用号 ✗）→ 枚举真实实例 ✓。
+        let Some(real_id) = enumerate_devnode_instance() else {
+            return String::new();
+        };
+        let id: Vec<u16> = format!("{real_id}\0").encode_utf16().collect();
         let mut dev = 0u32;
         let ok =
             unsafe { CM_Locate_DevNodeW(&mut dev, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) };
@@ -304,8 +339,6 @@ pub(super) fn diagnose_device() -> String {
         let name = match problem {
             10 => "CM_PROB_FAILED_START",
             28 => "CM_PROB_FAILED_INSTALL",
-            31 => "CM_PROB_FAILED_ADD",
-            43 => "CM_PROB_FAILED_POST_START",
             _ => "未知问题",
         };
         format!("（设备已安装但启动失败：{name}，问题码 {problem}。这是驱动自身缺陷，重装无效）")
@@ -313,5 +346,69 @@ pub(super) fn diagnose_device() -> String {
     #[cfg(not(windows))]
     {
         String::new()
+    }
+}
+
+/// **枚举当前真实的 vmouse devnode 实例 ID**（v0.16.25 修 ✗）。
+///
+/// 治什么 ✓：安装链里多处**硬编码** `ROOT\\ZAKOVIRTUALMOUSE\\0000` ✗ → 而
+/// `DICD_GENERATE_ID` 生成的是**下一个可用**实例 ID ✓（0000 曾被 remove 过就变
+/// 0001 ✗）→ 硬编码必 CONFIGRET(30) ✗（2026-12-14 真机实证：install 报
+/// 「重载设备失败：找不到设备 ROOT\\0000」✗）✓。
+///
+/// **不用 CM_Get_Device_ID_ListW** ✓（v0.16.25 二次修 ✗）：设备处于 Error 态
+/// （刚建 / DN_STARTED 未置位）时它带 PRESENT flag 返回 CR_SUCCESS 但**列表为空**
+/// ✓（PowerShell P/Invoke 实测 ✓）→ 枚举不到 ✓ 修栈/重载全跳过 ✗ devnode 卡 Error ✗。
+///
+/// 改用**注册表枚举** ✓：`Enum\\ROOT\\ZAKOVIRTUALMOUSE\\<实例号>` 子键只要
+/// devnode 存在就在 ✓ 与设备状态无关 ✓（Error 也读得到 ✓）。实例号由
+/// DICD_GENERATE_ID 分配 ✓ 不硬编码 ✓（0000~0007 逐个试 ✓ 取第一个 ✓）。
+pub(super) fn enumerate_devnode_instance() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        };
+
+        // v0.16.25 修 ✗（2026-12-14 真机实证 ✓）：`\\0` 是**反斜杠+数字0**（两个字 ✓）
+        // 不是 NUL ✓ → 路径 `...ZAKOVIRTUALMOUSE\0` RegOpenKey 必失败 ✗ 枚举恒 None ✗。
+        // NUL 结尾必须写**单反斜杠** `\0` ✓（Rust 字符串转义 ✓）。
+        let parent: Vec<u16> = "SYSTEM\\CurrentControlSet\\Enum\\ROOT\\ZAKOVIRTUALMOUSE\0"
+            .encode_utf16()
+            .collect();
+        let mut hk = HKEY::default();
+        let opened = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(parent.as_ptr()),
+                0,
+                KEY_READ,
+                &mut hk,
+            )
+        };
+        if opened != ERROR_SUCCESS {
+            return None;
+        }
+        // 子键名即实例号（4 位十进制）—— 取第一个存在的 ✓。
+        let mut found: Option<String> = None;
+        for n in 0..8u32 {
+            let name = format!("{n:04}");
+            let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut sub = HKEY::default();
+            let ok = unsafe { RegOpenKeyExW(hk, PCWSTR(w.as_ptr()), 0, KEY_READ, &mut sub) };
+            if ok == ERROR_SUCCESS {
+                let _ = unsafe { RegCloseKey(sub) };
+                found = Some(format!("ROOT\\ZAKOVIRTUALMOUSE\\{name}"));
+                break;
+            }
+        }
+        let _ = unsafe { RegCloseKey(hk) };
+        found
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
