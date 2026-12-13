@@ -83,7 +83,12 @@ cp target/release/hermitix-twin.exe "$OUT/"
 
 # ---- GTK 运行时 DLL 闭包 ----
 bash scripts/gtk_bundle_closure.sh "$GTK4_BIN" target/release/hermitix-twin.exe dist/.closure.txt
-while read -r dll; do cp "$GTK4_BIN/$dll" "$OUT/"; done < dist/.closure.txt
+# **必须跳过空行** ✓（2026-12-13 修 ✗）：闭包文件末行/中间的空行会让 $dll 为空
+# → cp "$GTK4_BIN/" 变成**拷贝整个 bin 目录** → cp 无 -r 直接失败 → bundle 中断 ✗
+while read -r dll; do
+    [[ -n $dll ]] || continue
+    cp "$GTK4_BIN/$dll" "$OUT/"
+done < dist/.closure.txt
 rm -f dist/.closure.txt
 
 # ---- VC 运行时（app-local 部署，无需用户机装 VCRedist）----
