@@ -20,6 +20,16 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+# **自备 PATH** ✓（2026-12-13 修 ✗）：闭包脚本依赖 `objdump` 解析导入表 ✓
+# 而本脚本**没有自备 PATH** ✗ → 由 release.sh 调用时 PATH 里有 objdump 能跑 ✓
+# 单独跑 / PATH 不全时 objdump 找不到 ✗ → imports_of 返回空 ✗ → 闭包只剩 3 个 DLL ✗
+# → bundle 缺整个 GTK 运行时 ✗（本机实测：7 MB vs 正常 64 MB ✗）✓。
+# MSYS2 ucrt64/bin 提供 objdump；Git cmd 提供 git（不直接用但保持与其他脚本一致 ✓）。
+for d in "/d/SoftWare/MSYS2/msys64/ucrt64/bin" "/d/SoftWare/MSYS2/msys64/usr/bin" \
+         "/d/SoftWare/Git/cmd" "/c/Program Files/Git/cmd"; do
+    [[ -d $d ]] && export PATH="$d:$PATH"
+done
+
 # ---- GTK 运行时目录（WinGet gvsbuild 包）----
 # ---- GTK 运行时目录 ----
 # 候选顺序（2026-12-05 v0.11.0：WinGet gvsbuild 包目录已损坏成幽灵条目——
