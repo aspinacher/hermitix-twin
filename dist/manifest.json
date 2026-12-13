@@ -2,14 +2,14 @@
   "schema": 1,
   "latest": "0.16.21",
   "min_supported": "0.16.20",
-  "published_at": "2026-12-13T19:44:01+08:00",
+  "published_at": "2026-12-13T19:55:35+08:00",
   "channel": "stable",
   "notes": "# v0.16.21 发布说明（2026-12-13）\n\n## 虚拟鼠标驱动：设备栈根因修复（本轮真实根因）\n\n上一版把 devnode 的 Service 从 mshidumdf 改成 WUDFRd —— 反射器确实加载了驱动 DLL，\n但注册 HID 设备接口的传递驱动（mshidumdf）被移出了设备栈，\n导致设备「已启动」却始终没有 HID 接口，客户端枚举不到。\n\n本版改为微软官方 UMDF HID 栈（本机 hidbthle 工作栈实测）：\n- devnode Service = mshidumdf\n- devnode LowerFilters = WUDFRd\n- 清理误写到类键的 LowerFilters\n\n自愈链（设置页开页自动检测 / 「重新检测」按钮）会自动完成上述修正。\n## 质量门禁\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0\n## 真机验收\n打开设置 → 驱动管理，等「正在自动检测并修复…」变为就绪文案；或 CLI：hermitix-twin.exe vmouse probe。",
   "assets": [
     {
       "name": "hermitix-twin-v0.16.21-win64-portable.zip",
       "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.21/hermitix-twin-v0.16.21-win64-portable.zip",
-      "sha256": "9d35fc9bb4487c356d0df5aa7c3685bbd8a929818635b7e2c41dd7c13e40bb63",
+      "sha256": "82f54ee4fa7e41d25a39b3d0890b5445b716895ce92b87da805284e7ab36940a",
       "size_bytes": 27379335
     }
   ]
