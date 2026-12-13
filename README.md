@@ -142,6 +142,7 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
+**v0.16.21（本地开发中 ✓ 未发布 ✓）**：**虚拟鼠标设备栈根因修复** —— 上一轮把 devnode Service 从 `mshidumdf` 换成 `WUDFRd`，把**注册 HID 设备接口的传递驱动移出了设备栈**（设备能启动但接口从未注册 → 客户端枚举不到）；本版改为微软官方 UMDF HID 栈（`Service=mshidumdf` + devnode `LowerFilters=WUDFRd`，本机 `hidbthle` 工作栈实测），并清理误写到类键的 LowerFilters。自愈链开页自动检测并修正。
 **v0.16.20（本地开发中 ✓ 未发布 ✓）**：**驱动管理列表式重构** —— 用户要求「驱动的界面上应该是完全分开的」✓ → 一个驱动一行 ✓ 行内自带**状态 + 一键安装 / 一键修复 / 一键卸载** ✓ 组合安装入口**移出驱动卡**（保留在协助页横幅 ✓）；「屏幕空间大量浪费」✓ → 三块分栏 + 总判定 + 说明段压成两行 ✓ 说明收进悬停提示 ✓；显示器驱动新增 `install_display` / `reinstall_display` / `uninstall` op ✓ CLI 与 UI 同一实现 ✓
 **v0.16.19（已发布 ✓ Gitee Release id 1444436，tag v0.16.19 已推送 ✓；zip 27,372,056 B，sha256 `f1103405…8074` ✓ 匿名复核通过 ✓）**：**更新器错误文案 i18n 全收口** —— R-201：34 词条双表 ✓ 全量 427/0/0（含 e2e）GATES_EXIT=0 ✓
 **v0.16.18（已发布 ✓ Gitee Release id 1444421，tag v0.16.18 已推送 ✓；zip 27,366,293 B，sha256 `3fae4d3a…0926` ✓ 匿名复核通过 ✓）**：**runtime 层状态/错误文案 i18n** —— R-200：14 词条双表 ✓ 全量 427/0/0（含 e2e）GATES_EXIT=0 ✓

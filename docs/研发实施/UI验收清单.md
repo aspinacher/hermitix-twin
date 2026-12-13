@@ -99,6 +99,12 @@
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
 - 待真人验收：GUI 冒烟（解包 zip 启动、窗口标题/30s 超时/远程端残留）、MSI 安装路径可写与卸载链、双机联查（见本清单待验收项）
 ## 历史制品记录（v0.16.17 ~ v0.16.19）已迁出专题件 ✓ —— 详见 `UI验收-历史制品记录-v0.16.13-v0.16.16.md`（文件名沿用 ✓）
+## 本轮制品记录（v0.16.21，2026-12-13 · 虚拟鼠标设备栈根因修复）
+- 版本要点：R-205 ✓ 虚拟鼠标驱动**设备栈根因修复** ✓ —— 上一版把 devnode `Service` 从 `mshidumdf` 写成 `WUDFRd`，把注册 HID 设备接口的传递驱动移出栈（设备 Started 但接口从未注册 → 客户端按 HID 接口枚举永远找不到 ✓）✓；本版改为微软官方 UMDF HID 栈（`Service=mshidumdf` + devnode `LowerFilters=WUDFRd` ✓ 本机 `hidbthle.inf` 工作栈实测 ✓），并清理误写到类键的 `LowerFilters` ✓
+- 后端：`fix_device_stack()` 重写 ✓（幂等 ✓ 三步骤：devnode Service → LowerFilters → 类键清理 ✓）✓
+- 制品（本地构建 ✓）：见 `dist/hermitix-twin-v0.16.21-win64-portable.zip`（由 release 流程回填 sha ✓）
+- 发布记录（Release id）：**由 release 流程回填** ✓
+- 验收点：设置 → 驱动管理 ✓ 等「正在自动检测并修复…」自动变成就绪文案 ✓ 或 CLI `hermitix-twin.exe vmouse probe` ✓ 应报「设备在线」✓
 ## 本轮制品记录（v0.16.20，2026-12-13 · 驱动管理列表式重构）
 - 版本要点：R-204 ✓ 驱动卡**列表式两行** ✓（一个驱动一行 ✓ 行内自带 状态 + 一键安装/修复/卸载 ✓）✓ 组合安装入口移出驱动卡（保留在协助页横幅 ✓）✓ 说明收进悬停提示 ✓ 总判定行与 5 秒轮询线程移除 ✓
 - 后端：显示器驱动新增 `install_display` / `reinstall_display` / `uninstall` op ✓（共用一条安装链 ✓ CLI 与 UI 同一实现 ✓）✓
