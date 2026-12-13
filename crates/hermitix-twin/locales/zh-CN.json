@@ -232,7 +232,6 @@
   "fps.custom": "自定义 {v} fps",
   "screen.single_id": "single{i}",
   "driver.partial": "部分完成：还差「{missing}」（它与另一个驱动互相独立）",
-  "driver.mouse_note": "虚拟鼠标驱动：{why}（不影响画面；仅影响游戏内鼠标）",
   "err.secure_capture": "锁屏抓取授权失败：{e}",
   "err.open_link": "打开链接失败（{url}）：ShellExecuteW 错误码 {code}",
   "time.minutes_ago": "{n} 分钟前",
@@ -363,8 +362,8 @@
   "opt.video.keyframe.3": "约 3 秒",
   "chk.keep_login": "开启远程协助时保持被控端登录状态（不锁屏、不息屏、不启动屏保；关闭则尊重本机电源策略）",
   "chk.boot_start": "无人值守：开机后自动登录本机并启动本程序（开启需管理员授权，会要求输入开机口令）",
-  "pane.display": "驱动 1 / 2：虚拟显示器驱动（锁屏捕获）",
-  "pane.mouse": "驱动 2 / 2：虚拟鼠标驱动（游戏内 HID 输入）",
+  "pane.display": "虚拟显示器驱动",
+  "pane.mouse": "虚拟鼠标驱动",
   "pane.display_note": "负责采集锁屏/登录界面画面，是“连上了却没画面”与否的前提。",
   "pane.mouse_note": "负责把键鼠送进游戏（raw input 可见），不影响画面。",
   "diag.elevated": "本进程具备锁屏画面抓取能力（提权态）——RDP 占用/锁屏时可直接看到主机本机画面",
@@ -635,5 +634,6 @@
   "ve.non_win": "非 Windows 平台",
   "vm.op_fail_code": "{w}（错误码 {c}，可截图反馈）",
   "vi.reg_cert_fail": "驱动包注册失败（错误码 {c}），且导入随包证书失败：{e}",
-  "vi.reg_fail": "{c}驱动包注册失败（错误码 {code}）{hint}"
+  "vi.reg_fail": "{c}驱动包注册失败（错误码 {code}）{hint}",
+  "sec.driver_mgmt": "驱动管理"
 }

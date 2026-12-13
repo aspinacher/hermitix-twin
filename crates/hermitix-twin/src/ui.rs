@@ -687,9 +687,13 @@ fn build_settings_page(app: &AppRef) -> Box {
         host_pointer.clone(),
         &mut collectors,
     );
-    let (dual_card, dual_box) = sec_display(app, scroll.clone(), &mut collectors);
+    let (_dual_card, dual_box) = sec_display(app, scroll.clone(), &mut collectors);
+    // 虚拟显示后端选择属于「视频与显示」卡 ✓（它选的是采集后端，不是驱动安装）✓
     sec_vdd(app, scroll.clone(), dual_box.clone(), &mut collectors);
-    sec_driver(form.clone(), dual_card.clone(), dual_box.clone());
+    // **驱动管理独立成卡 + 列表式两行** ✓（v0.16.20 用户要求「驱动的界面上应该
+    // 完全分开」✓）：一个驱动一行 ✓ 行内自带 状态 + 一键安装/修复/卸载 ✓
+    // 混装入口已从驱动卡移除 ✓（详见 settings_driver.rs 头注 ✓）。
+    sec_driver(app, form.clone());
     settings_group_header(&form, "③ 观看 · 按键与游戏模式");
     let (watch_card, watch_box) = sec_watch(app, scroll.clone(), &mut collectors);
     sec_keymap(app, watch_box.clone(), &mut collectors);

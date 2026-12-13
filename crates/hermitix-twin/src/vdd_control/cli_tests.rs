@@ -379,19 +379,36 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
             cli.contains(&quoted),
             "CLI 白名单缺 op {op} -> 命令行用户用不到该功能"
         );
+        // 分派臂可能是**多 op 合并写法** ✓（v0.16.20 起 install_display /
+        // reinstall_display / install_all 共用一条显示器链 ✓ → 写成
+        // `"a" | "b" => {}` ✓）→ 两种形态都算命中 ✓（只认 `"op" =>` 会误报 ✗）。
         let arm = format!("{Q}{op}{Q} =>");
-        assert!(dispatch.contains(&arm), "run_driver_op 分派处缺 op {op}");
-    }
-    for src in [ui, cli, dispatch] {
-        // **带引号才算** ✓（2026-12-13 修 ✗ 漏报实测 ✓）✓：首版查裸 `install_all` ✗
-        // → cli 的**用法文本**与**注释**里也有这词 ✓ → contains 恒真 ✗ → 白名单删了也不红 ✗
-        // → 升级为 `"install_all"`（带引号 ✓ 只认真 op ✓ 与 R-138 同族 ✗ ✓）✓。
-        let q_all = format!("{Q}install_all{Q}");
+        let arm_merged = format!("{Q}{op}{Q} |");
         assert!(
-            src.contains(&q_all),
-            "install_all 三处齐备 ✓（带引号 ✓ 只认真 op ✓）✓"
+            dispatch.contains(&arm) || dispatch.contains(&arm_merged),
+            "run_driver_op 分派处缺 op {op}"
         );
     }
+    // ---- install_all 的归属（v0.16.20 改口径 ✓）----
+    //
+    // 旧口径：install_all 在 **UI 驱动卡 / CLI / 分派** 三处齐备 ✓
+    // → 用户实测「驱动的界面上应该完全分开」✗ → 组合入口**从驱动卡移除** ✓
+    // → 组合安装只保留在**协助页横幅**（全新机器一把装 ✓ 那里有独立语境 ✓）。
+    let q_all = format!("{Q}install_all{Q}");
+    assert!(
+        cli.contains(&q_all) && dispatch.contains(&q_all),
+        "install_all 必须仍在 CLI 与分派处 ✓（组合入口只从驱动卡移走 ✓ 不是删除功能 ✓）"
+    );
+    assert!(
+        !ui.contains(&q_all),
+        "**驱动卡**不得再出现 install_all ✓ —— 用户要求两个驱动完全分开 ✓
+         （组合入口在协助页横幅 ra_panel.rs ✓）✓"
+    );
+    let ra = include_str!("../ui/ra_panel.rs");
+    assert!(
+        ra.contains(&q_all),
+        "协助页横幅必须保留 install_all ✓ —— 全新机器一把装完的场景在这 ✓"
+    );
     // ---- 发布脚本的唯一性守护 ✓ ----
     // manifest 的 min_supported 口径只在 release.sh 一处生成 ✓：
     // 别处若也写 manifest → 门槛口径就会漂移 ✓（2026-12-11 踩过 ✓）✓。
@@ -416,6 +433,8 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
     let usage = cli_usage();
     for op in [
         "install",
+        "install_display",
+        "reinstall_display",
         "install_all",
         "reinstall",
         "config",

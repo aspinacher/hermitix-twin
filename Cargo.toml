@@ -1,4 +1,4 @@
-﻿[workspace]
+[workspace]
 resolver = "2"
 members = [
     "crates/hermitix-core",
@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.16.19"
+version = "0.16.20"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"

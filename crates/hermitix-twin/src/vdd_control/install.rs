@@ -391,28 +391,136 @@ fn try_create_root_devnode(
 pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, String) {
     #[cfg(windows)]
     {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut tried = 0u32;
-        loop {
-            tried += 1;
-            if super::control_interface_present() {
-                return (true, trf!("vi.ctrl_ready", &[("n", &tried.to_string())]));
+        let wait_until = |deadline: std::time::Instant| -> (bool, u32) {
+            let mut tried = 0u32;
+            loop {
+                tried += 1;
+                if super::control_interface_present() {
+                    return (true, tried);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return (false, tried);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
-            if std::time::Instant::now() >= deadline {
-                return (
-                    false,
-                    "控制接口迟迟未就绪（驱动包与设备节点都在，但驱动没在跑）——建议重启机器后再试"
-                        .into(),
-                );
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
+        };
+
+        // 第一轮：正常等待（驱动启动/枚举时延）。
+        let (ok, tried) = wait_until(std::time::Instant::now() + timeout);
+        if ok {
+            return (true, trf!("vi.ctrl_ready", &[("n", &tried.to_string())]));
         }
+
+        // 第二轮：**自动恢复**。等不到接口的常见真因不是「装错了」，而是
+        // UMDF 宿主没加载驱动 DLL（2026-12-13 实证：设备 Status=OK、
+        // 注册表接口项在，但 WUDFHost 里没有任何进程加载 ZakoVDD.dll）。
+        // 禁用→启用一次就能让它重新加载（实测 ping 立刻恢复）。
+        // 这样用户不必自己去设备管理器折腾或重启。
+        let restarted = restart_device("Root\\ZakoVDD");
+        let (ok2, tried2) = wait_until(std::time::Instant::now() + timeout);
+        if ok2 {
+            return (
+                true,
+                format!(
+                    "控制接口已就绪（首轮未起，已自动重载设备后恢复；第 {} 次探测 ✓）",
+                    tried2
+                ),
+            );
+        }
+
+        (
+            false,
+            format!(
+                "控制接口迟迟未就绪（驱动包与设备节点都在，但驱动没在跑）；已尝试自动重载设备：{}——建议重启机器后再试",
+                restarted.detail
+            ),
+        )
     }
     #[cfg(not(windows))]
     {
         let _ = timeout;
         (false, "控制接口仅 Windows 可用".into())
     }
+}
+
+/// 重载指定硬件 ID 的设备（禁用 → 启用），强制 UMDF 宿主重新加载驱动 DLL。
+///
+/// # 为什么必须有它（2026-12-13 真机实证）
+///
+/// 症状：设备节点 Status=OK、控制接口注册表项也在，但 `vdd ping` 打不开、
+/// 帧通道离线、监视器停在 Unknown —— UMDF 宿主（WUDFHost）里**没有任何进程
+/// 加载 ZakoVDD.dll**。即 PnP 层「设备没问题」是假象，驱动用户态根本没跑起来。
+///
+/// 实测有效：`pnputil /disable-device` + `/enable-device` 之后 `vdd ping`
+/// 立刻返回 pong，随后 CREATEMONITOR 能把 `DISPLAY\ZAK2333` 建成 Status=OK。
+/// 同一手法对虚拟鼠标（CM_PROB_FAILED_START）无效——那是 mshidumdf 的问题，
+/// 需要重启；本函数只负责显示适配器这一路。
+///
+/// 用 SetupDi 而非 pnputil 子进程：与 install_device 同一套 API，不依赖外部工具。
+#[cfg(windows)]
+pub fn restart_device(hardware_id: &str) -> InstallOutcome {
+    // 用 CfgMgr 的 CM_* API 而不是 SetupDi 的 DIF_PROPERTYCHANGE。
+    //
+    // # 为什么换（2026-12-13 真机实证）
+    //
+    // 旧实现走 `SetupDiSetClassInstallParamsW` + `DIF_PROPERTYCHANGE`，
+    // 在本机稳定返回 0x800706F8（ERROR_INVALID_USER_BUFFER），无论
+    // 手写 repr(C) 还是用 crate 自带 SP_PROPCHANGE_PARAMS 都一样 ——
+    // 那条路要么参数布局苛刻，要么依赖 class installer 在场。
+    //
+    // `CM_Reenumerate_DevNode` 是 PnP 管理器自己的重枚举入口：
+    // 它让系统丢弃该 devnode 的现有驱动实例并重新走一遍启动流程，
+    // 效果等价于「设备管理里禁用→启用」，但只用一个调用、不碰安装参数。
+    use windows::core::PCWSTR;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
+    };
+
+    let id: Vec<u16> = hardware_id
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        // CM_Locate_DevNodeW 要的是**设备实例 ID**（ROOT\XXX\0000），
+        // 不是硬件 ID（Root\XXX）。只给硬件 ID 会得到 CR_NO_SUCH_DEVNODE(30)。
+        // 这里做个兜底：直接定位失败就补一个 \0000 再试。
+        let mut dev = 0u32;
+        let mut r = CM_Locate_DevNodeW(&mut dev, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL);
+        if r != CR_SUCCESS {
+            let inst = format!("{hardware_id}\\0000");
+            let id2: Vec<u16> = inst.encode_utf16().chain(std::iter::once(0)).collect();
+            r = CM_Locate_DevNodeW(&mut dev, PCWSTR(id2.as_ptr()), CM_LOCATE_DEVNODE_NORMAL);
+        }
+        if r != CR_SUCCESS {
+            return InstallOutcome::fail(
+                format!("找不到设备 {hardware_id}（CM_Locate_DevNode 返回 {r:?}）"),
+                1,
+            );
+        }
+        // 光重枚举不够（实测：CM_Reenumerate_DevNode 返回成功但设备仍
+        // CM_PROB_FAILED_START）——必须真的走一遍禁用→启用，让 PnP 管理器
+        // 把设备栈拆掉重建。这正是 pnputil /disable-device + /enable-device
+        // 做的事，对应 CM_Disable_DevNode / CM_Enable_DevNode。
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{
+            CM_Disable_DevNode, CM_Enable_DevNode,
+        };
+        let d = CM_Disable_DevNode(dev, 0);
+        if d != CR_SUCCESS {
+            return InstallOutcome::fail(format!("禁用设备失败（{d:?}）"), 1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let e = CM_Enable_DevNode(dev, 0);
+        if e != CR_SUCCESS {
+            return InstallOutcome::fail(format!("启用设备失败（{e:?}）"), 1);
+        }
+        InstallOutcome::ok(format!("已重载设备 {hardware_id}（禁用→启用）"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restart_device(_hardware_id: &str) -> InstallOutcome {
+    InstallOutcome::fail("设备重载仅 Windows 可用".into(), 2)
 }
 
 /// 用随包 INF，不用系统里的——安装哪一版由我们说了算。

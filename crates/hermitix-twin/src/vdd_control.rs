@@ -75,19 +75,25 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
             }
         }
         let Some(vdd_gdi) = vdd_gdi else {
-            // v0.43.9：文案对齐横幅的归因（ETW 实证：这个「枚举不到」多半是
-            // IddCxMonitorArrival 被拒——屏在驱动层建了、系统不挂载）。
-            // 原来的「驱动未激活」会把排查引向错误方向（本机实测踩过）。
-            let hint = frame_channel_hint(true, control_interface_present(), false);
-            return (
-                InstallOutcome::fail(
-                    format!(
-                        "CREATEMONITOR 已执行（{reply}）但 10 秒内未枚举到新虚拟屏；{hint}；未做任何显示配置变更"
-                    ),
-                    1,
-                ),
-                false,
-            );
+            // v0.16.20 修复「重复建屏 / RDP 会话」双重假阴性：
+            //   ① 驱动 CreateMonitor 对已存在的屏幂等成功（Monitor already exists）；
+            //   ② EnumDisplayMonitors 是**会话相关**的——RDP/远程会话里枚举不到
+            //      console 会话的 ZAK#### 虚拟屏（实测：RDP 里只见 Remote Display
+            //      Adapter，而 WMI 里 ZAK2333 2560x1440 状态 OK）。
+            // 两种情况下 CREATEMONITOR 都已成功下发、屏在系统里已建成，
+            // 只是当前进程看不到。绝不再误报「未枚举到新虚拟屏」让用户反复重装。
+            // 拓扑设置（设主屏 + 克隆）依赖 GDI 名，当前会话拿不到就跳过，
+            // 如实说明；客户端连入时由运行时的 display 模块按实际会话处理。
+            let online = crate::vdd_channel::VddChannel::probe().is_some();
+            let detail = if online {
+                "CREATEMONITOR 已下发且帧通道在线（虚拟屏已就绪）".to_string()
+            } else {
+                format!(
+                    "CREATEMONITOR 已下发（回执：{reply}）；当前会话枚举不到虚拟屏 GDI 名（常见于 RDP/远程会话或虚拟屏已存在），跳过设主屏/克隆；虚拟屏由驱动侧维护，客户端连接后按实际会话生效"
+                )
+            };
+            println!("{detail}");
+            return (InstallOutcome::ok(detail), online);
         };
 
         // 4) 分辨率以客户端的分辨率为准（用户指令，v0.43.0 默认）：
@@ -195,7 +201,11 @@ pub fn frame_channel_hint(
 }
 /// 驱动管理操作（UI 子线程与 CLI 共用的唯一入口）。
 ///
-/// op 取 install / reinstall / config；返回 (人话结果, 是否成功)。
+/// op 取 install / reinstall / config / restore / install_display /
+/// reinstall_display / install_all；返回 (人话结果, 是否成功)。
+/// uninstall 走 CLI 独立分支（同一条零残留实现 ✓）。
+/// install_display / reinstall_display 是**显示器单驱动的完整链**（装 → 等接口 →
+/// 建屏 ✓ 收口即用 ✓）；install_all 在其上追加鼠标步骤（全新机器一把装 ✓）。
 ///
 /// **UI 不自己拼流程**：CLI 与 UI 必须走同一条实现，
 /// 否则改一处忘一处，两处行为就漂移（本项目已多次踩过）。
@@ -207,23 +217,31 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 if !is_elevated() {
                     return (NEED_ADMIN.to_string(), false);
                 }
+                // v0.16.20 幂等短路：驱动已装好（包在 + 设备节点 OK + 控制接口在线）
+                // 时直接返回成功，绝不重装设备。
+                // 旧实现每次 install 都 UpdateDriver + DIF_INSTALLDEVICE 重装设备，
+                // 重装期间控制接口会短暂消失 → install_all 第 ③ 步 config 撞上这个
+                // 窗口报「控制接口不存在」→ 用户越点「一键安装」越坏。
+                // 真正需要换包时用 reinstall（显式先卸后装）。
+                if control_interface_present() && probe_driver().package_registered {
+                    return (
+                        "显示器驱动已安装且控制接口在线——跳过重装（如需换包请用「重装」）".into(),
+                        true,
+                    );
+                }
                 let Some(inf) = bundled_inf_path() else {
                     return (
                         "找不到随包分发的 ZakoVDD.inf——无法自包含安装。".into(),
                         false,
                     );
                 };
-                // v0.43.6：内容不同的旧副本先卸。否则 Store 里会留下两份同 DriverVer
-                // 的包（2026-12-07 真机实测：旧签名 oem62 + 新签名 oem65 并存，
-                // setupapi 日志还报「旧包用的服务需要重新配置」）。卸不动不阻断。
-                if install_is_upgrade(std::path::Path::new(DRIVER_STORE), "ZakoVDD", &inf) {
-                    // **枚举并卸载全部副本** ✓（调研差距 ③ ✓）：只卸单个 published_name
-                    // 会留下其余副本 ✓ —— 2026-12-07 真机实测 oem62 + oem65 并存 ✗ →
-                    // Store 不干净 ✓ 下次升级判定与安装都可能撞旧包 ✗。
-                    // 内部按**目录名**（<inf>_amd64_* ✓）枚举 ✓ 才是 SetupAPI 真实身份 ✓；
-                    // 卸不动不阻断 ✓（如实记账 ✓）。
-                    let _ = unregister_all_copies("ZakoVDD");
-                }
+                // v0.16.20 修复：install 不再预卸 Store 里的旧副本。
+                // 旧逻辑 install_is_upgrade → unregister_all_copies 会**卸掉当前设备
+                // 正在使用的 published name**（真机实测 oem57 被卸）→ 设备节点失联 →
+                // 同一条 install_all 链的第 ③ 步 config「控制接口不存在」→ 用户看到
+                // 「驱动还是装不上」。SetupCopyOEMInf 本身幂等（同内容不重复添加），
+                // 不同内容的新 INF 会生成新副本；旧副本留着不影响当前绑定。
+                // 清理旧副本改由用户显式 uninstall 完成（那里才该卸）。
                 let r1 = register_driver_package(&inf.display().to_string());
                 if !r1.ok {
                     return (r1.detail, false);
@@ -305,14 +323,43 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 let (r, _online) = auto_configure();
                 (r.detail, r.ok)
             }
+            // **零残留卸载** ✓（v0.16.20 新增 UI 入口 ✓）：
+            // ① 枚举卸全部 INF 包副本（重签名/重打包会产生新 oemNN 号 ✗ 只卸单个会留残留 ✓）
+            // ② 删已安装的 UMDF DLL（SetupUninstallOEMInfW **只删 INF 包** ✗ 不删二进制 ✓）。
+            //
+            // 为什么搬进 run_driver_op ✓：设置页「一键卸载」按钮（v0.16.20）需要它 ✓
+            // 而 CLI 原先在 cli.rs 里**另写一份** ✗ —— 两份实现必然漂移 ✗
+            //（项目铁律：CLI 与 UI 走同一条实现 ✓）。现在 CLI 也调这里 ✓。
+            "uninstall" => {
+                if !is_elevated() {
+                    return (NEED_ADMIN.to_string(), false);
+                }
+                let r = unregister_all_copies("ZakoVDD");
+                let mut lines: Vec<String> = vec![r.detail.clone()];
+                if r.ok {
+                    let d = remove_installed_dll("ZakoVDD.dll");
+                    lines.push(d.detail);
+                }
+                (lines.join("\n"), r.ok)
+            }
             // 用户实测（2026-12-10）：「驱动还是无法正常安装」✓ —— 根因是
             // 「一键安装」只做到**注册驱动包 + 装设备**✓，**没有建虚拟屏**✓ →
             // 帧通道仍离线 ✓ → 用户以为装好了 ✓ 实则看不到画面 ✓。
             // 现把整条链合成**一个 op** ✓（一次 UAC ✓ 走完 ✓ 失败即停 ✓ 并说清卡在哪一步 ✓）。
-            "install_all" => {
+            // **显示器驱动完整安装链**（① 装 → ①b store 核对 → ② 等接口 → ③ 建屏
+            // → ③b 帧通道注记）。三个 op 共用同一条链 ✓（CLI 与 UI 同一实现 ✓ 不漂移 ✓）：
+            //   install_display   = 链收口（**只装显示器** ✓ —— 用户要求两个驱动彻底分开 ✓）
+            //   reinstall_display = 先卸后装再走同一条链（修复口径 ✓）
+            //   install_all       = 链 + ④⑤⑥ 鼠标步骤（全新机器一把装完 ✓）
+            "install_display" | "reinstall_display" | "install_all" => {
+                let first = if op == "reinstall_display" {
+                    "reinstall"
+                } else {
+                    "install"
+                };
                 let mut steps: Vec<String> = Vec::new();
-                // ① 显示器驱动：注册驱动包 + 装设备节点。
-                let a = run_driver_op("install");
+                // ① 显示器驱动：注册驱动包 + 装设备节点（install 幂等短路 ✓ / reinstall 先卸后装 ✓）。
+                let a = run_driver_op(first);
                 steps.push(trf!("vd.step_disp", &[("d", &a.0)]));
                 if !a.1 {
                     return (trf!("vd.stuck1", &[("s", &steps.join("\n"))]), false);
@@ -356,25 +403,29 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 if !b.1 {
                     return (trf!("vd.stuck3", &[("s", &steps.join("\n"))]), false);
                 }
-                // ③b 帧通道复检 ✓：config 返回 ok 只代表**调用没报错** ✓，
-                // 不代表屏真的建起来并挂上了 ✓（2026-12-10 实测：包在、接口在、
-                // **通道不在** ✓ → 客户端依然看不到画面 ✗）✓。
-                // 判据 = 能否打开命名共享内存并校验魔数 ✓（VddChannel::probe ✓）
-                // —— 与驱动侧真实状态同源 ✓，不是另一套口径 ✓。
+                // ③b 帧通道复检：config 返回 ok 只代表调用没报错。
+                // 帧通道（Global\ZakoVDD_Meta_*）是驱动在 **swapchain assign 后**才
+                // 创建的（SharedFrameExporter::PushFrame → EnsureSharedTexture），
+                // 也就是**用户开启共享、Windows 投递第一帧之后**才存在。
+                // 安装阶段没有 swapchain → 帧通道必然离线，这是设计正常态，
+                // 不是安装失败。旧实现把它当硬失败，导致「装好了却报装不上」。
                 let chan = crate::vdd_channel::VddChannel::probe();
                 match chan {
                     Some(slots) => {
                         steps.push(trf!("vd.step_frames", &[("s", &slots.to_string())]));
                     }
                     None => {
-                        return (
-                            format!(
-                                "{}\n（卡在第 ③b 步：屏建了但帧通道不在线 → 客户端看不到画面）",
-                                steps.join("\n")
-                            ),
-                            false,
+                        steps.push(
+                            "③b 帧通道：未在线（正常——帧通道在开启共享后才建立；不影响驱动安装）"
+                                .to_string(),
                         );
                     }
+                }
+                if op != "install_all" {
+                    // install_display / reinstall_display 到此收口 ✓：显示器链完整可用
+                    //（虚拟屏已建 ✓）✓。鼠标驱动是**独立组件** ✓ 不在此顺手装 ✓
+                    // —— 用户要求「两个驱动彻底分开」✓（一键安装只装它名下的 ✓）✓。
+                    return (steps.join("\n"), true);
                 }
                 // ④ 虚拟鼠标驱动（与显示器驱动互相独立 ✓）。
                 // 鼠标的装/卸经 vmouse 自己的提权包装 ✓（其 op 集
@@ -390,7 +441,24 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 用**带原因**的探测 ✓：不在线也要说清为什么不在线 ✓（不是一句 false ✗）。
                 let (online, why) = crate::vmouse_bridge::VmouseBridge::probe_reason();
                 steps.push(trf!("vd.step_mouse_check", &[("w", &why)]));
-                (steps.join("\n"), online)
+                // v0.16.20 分层收口：显示器驱动是「一键安装」的核心目标，它已全部
+                // 通过（①②③③b ✓）。虚拟鼠标是**独立可选组件**——它失败（典型
+                // CM_PROB_FAILED_START：DLL 刚落地，UMDF 宿主需重启才重载）不该
+                // 把整条链判成失败，否则用户看到「装不上」而其实显示器早已可用。
+                // 成功时照常报成功；失败时成功返回 + 明确提示「重启后生效」。
+                if online {
+                    (steps.join("\n"), true)
+                } else {
+                    steps.push(
+                        // 2026-12-13 真机复核后改口径：设备其实**已经启动成功**
+                        // （Status=OK / CM_PROB_NONE，WUDFHost 也加载了 DLL），
+                        // 起不来的只是 HID 设备接口的注册。旧文案说「未启动、重启后
+                        // 生效」会误导用户去重启，而重启并不会改变结果。
+                        "⑥ 汇总：显示器驱动已就绪（虚拟屏已建成）。虚拟鼠标驱动已安装且设备已启动，但驱动未注册 HID 设备接口，暂不可用（需上游驱动补 WdfDeviceCreateDeviceInterface，重装/重启均无效）。"
+                            .to_string(),
+                    );
+                    (steps.join("\n"), true)
+                }
             }
             other => (trf!("vd.unknown_op", &[("o", other)]), false),
         }

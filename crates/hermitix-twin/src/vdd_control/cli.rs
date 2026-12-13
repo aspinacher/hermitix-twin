@@ -20,9 +20,11 @@ pub fn cli_usage() -> String {
         "  list            后端探测详情（含驱动版本/虚拟屏数）",
         "  driver          驱动安装态（是否注册/版本/DLL哈希/随包INF/帧通道）",
         "  install         一键安装（注册驱动包 + 装设备，需管理员）",
-        "  install_all     一键安装并配置（① 装设备 → ② 等控制接口 → ③ 建虚拟屏",
-        "                     → ③b 帧通道复检 → ④ 装鼠标 → ⑤ 鼠标复检；一次 UAC ✓）",
+        "  install_display 显示器驱动一键安装（① 装设备 → ② 等控制接口 → ③ 建虚拟屏，",
+        "                     只装显示器 ✓ 一次 UAC ✓）",
+        "  install_all     一键安装并配置（显示器链 + ④ 装鼠标 → ⑤ 鼠标复检；一次 UAC ✓）",
         "  reinstall       一键重装（先卸后装，需管理员）",
+        "  reinstall_display 显示器驱动一键修复（先卸后装 + 建屏，需管理员）",
         "  uninstall       卸载驱动（需管理员）",
         "  config          自动配置：建虚拟显示器 + 克隆拓扑（需管理员）",
         "  restore         恢复自动配置前的显示拓扑（需管理员）",
@@ -89,13 +91,13 @@ pub fn run_cli(args: &[String]) -> i32 {
             );
             0
         }
-        // 四类驱动管理走 run_driver_op——CLI 与设置页 UI 同一实现，
+        // 驱动管理走 run_driver_op——CLI 与设置页 UI 同一实现，
         // 不在这两处各写一遍（改一处忘另一处必然漂移）。
-        // install_all = 组合链 (① 注册+装节点 → ② 等控制接口 → ③ 建虚拟屏
-        //   → ③b 帧通道复检 → ④ 装鼠标 → ⑤ 鼠标复检) —— 与设置页主按钮
-        //   **同一实现** (run_driver_op 的 match 臂)。
-        // 漏了它 = UI 能一键装、命令行不能 → 又是「一处有一处没有」的分裂。
-        "install" | "install_all" | "reinstall" | "config" | "restore" => {
+        // install_display / reinstall_display = 显示器单驱动完整链（装 → 等接口 →
+        //   建屏 ✓ 收口即用 ✓ 不顺手装鼠标 ✓）；install_all = 同一条链 + 鼠标步骤。
+        // 漏列 = UI 能一键装、命令行不能 → 又是「一处有一处没有」的分裂。
+        "install" | "install_display" | "reinstall_display" | "install_all" | "reinstall"
+        | "config" | "restore" | "uninstall" => {
             // 未提权：用 runas 重启自己干（UAC 弹给用户），本进程等结果文件。
             // 少了这一步，`vdd install` 在未提权时只会打印 NEED_ADMIN 就退出
             // （2026-12-07 实测：一键安装弹不出 UAC，功能实际不可用）。
@@ -111,31 +113,6 @@ pub fn run_cli(args: &[String]) -> i32 {
                 0
             } else {
                 eprintln!("ERR: {text}");
-                1
-            }
-        }
-        "uninstall" => {
-            // 同 install：未提权先自提权，别让调用方只会看到一句 NEED_ADMIN。
-            if !is_elevated() {
-                return elevate_self(args);
-            }
-            // 零残留两段 ✓：① 枚举卸全部 INF 包副本 ✓ ② 删已安装的 UMDF DLL ✓
-            // （SetupUninstallOEMInf 只删 INF 包 ✓ **不删二进制** ✓ —— 调研差距 ② ✓）。
-            let r = unregister_all_copies("ZakoVDD");
-            let mut lines: Vec<String> = vec![r.detail.clone()];
-            if r.ok {
-                let d = remove_installed_dll("ZakoVDD.dll");
-                lines.push(d.detail);
-            }
-            let text = lines.join("\n");
-            println!("{text}");
-            if let Some(rp) = result_path {
-                let _ = std::fs::write(&rp, format!("{}\n{}\n", if r.ok { 1 } else { 0 }, text));
-            }
-            if r.ok {
-                0
-            } else {
-                eprintln!("ERR: win32={}", r.win32_error);
                 1
             }
         }

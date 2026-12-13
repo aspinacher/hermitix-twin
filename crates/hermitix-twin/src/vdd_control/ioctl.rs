@@ -451,10 +451,31 @@ pub fn is_elevated() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
 
-/// 探测控制接口是否存在（只枚举，不打开、不发 IOCTL）。
+/// 探测控制接口是否**真的可用**（枚举 + 实际打开一次）。
 ///
-/// 比 `open()` 便宜得多，适合设置页刷新——**不会唤醒驱动**。
+/// # 为什么必须真打开（2026-12-13 真机实证）
+///
+/// 旧实现只做 `SetupDiEnumDeviceInterfaces` —— 设备被禁用/驱动 DLL 没被
+/// UMDF 宿主加载时，**接口注册表项仍然在，枚举照样成功**，于是这个函数
+/// 谎报「就绪」。install_all 第 ② 步据此通过、第 ③ 步 `ControlChannel::open()`
+/// 却失败，报出「控制接口不存在——请先安装驱动」，用户看到的是一条
+/// 自相矛盾且指向错误方向的提示。
+///
+/// 现在改为「枚举到 + 能打开」才算就绪 —— 与第 ③ 步同一判据，
+/// 也让 `wait_control_interface_ready` 的自动重载分支能真正被触发。
 pub fn control_interface_present() -> bool {
+    if !control_interface_enumerable() {
+        return false;
+    }
+    // 真正打开一次再关掉：能打开才算驱动在跑。
+    ControlChannel::open().is_ok()
+}
+
+/// 只枚举接口是否存在（不打开）。
+///
+/// 保留它是因为有些场景只想知道「装没装」而不想唤醒驱动；
+/// 判断「能不能用」必须用上面的 `control_interface_present`。
+pub fn control_interface_enumerable() -> bool {
     let set = unsafe {
         SetupDiGetClassDevsW(
             Some(&ZAKO_VDD_CONTROL_GUID),

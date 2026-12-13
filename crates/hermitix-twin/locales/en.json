@@ -231,7 +231,6 @@
   "fps.custom": "Custom {v} fps",
   "screen.single_id": "single{i}",
   "driver.partial": "Partial: still missing \"{missing}\" (independent of the other driver)",
-  "driver.mouse_note": "Virtual mouse driver: {why} (no effect on video; only in-game mouse)",
   "err.secure_capture": "Lock-screen capture authorization failed: {e}",
   "err.open_link": "Failed to open link ({url}): ShellExecuteW error {code}",
   "time.minutes_ago": "{n} min ago",
@@ -362,8 +361,8 @@
   "opt.video.keyframe.3": "~3s",
   "chk.keep_login": "Keep the host logged in during remote assist (no lock/sleep/screensaver; off = follow this PC's power policy)",
   "chk.boot_start": "Unattended: auto-login this PC at boot and start the app (needs one-time admin grant; you'll be asked for the boot password)",
-  "pane.display": "Driver 1/2: virtual display driver (lock-screen capture)",
-  "pane.mouse": "Driver 2/2: virtual mouse driver (in-game HID input)",
+  "pane.display": "Virtual display driver",
+  "pane.mouse": "Virtual mouse driver",
   "pane.display_note": "Captures the lock/login screen — the prerequisite for \"connected but no picture\".",
   "pane.mouse_note": "Sends keyboard/mouse into games (raw input visible); doesn't affect video.",
   "diag.elevated": "This process can capture the lock screen (elevated) — during RDP takeover or lock, you can see the host's local screen directly.",
@@ -634,5 +633,6 @@
   "ve.non_win": "Non-Windows platform.",
   "vm.op_fail_code": "{w} (error code {c}; screenshot this for support).",
   "vi.reg_cert_fail": "Driver package registration failed (error code {c}), and importing the bundled certificate also failed: {e}",
-  "vi.reg_fail": "{c}Driver package registration failed (error code {code}){hint}"
+  "vi.reg_fail": "{c}Driver package registration failed (error code {code}){hint}",
+  "sec.driver_mgmt": "Driver management"
 }

@@ -194,6 +194,14 @@ pub fn store_copies_in(store_dir: &std::path::Path, inf_basename: &str) -> Vec<S
 /// 用途：安装前判断要不要先卸旧副本。同内容 = 重复安装（幂等，不卸）；
 /// 不同内容 = 包换过（如 Win11 风格 INF 换成 Win10 风格、或换了签名），
 /// 旧副本留着会出两份同 DriverVer 的包（2026-12-07 真机实测踩到）。
+///
+/// **v0.16.20 起运行路径不再调它** ✓ —— install 的「幂等短路」口径落地后 ✓
+/// 不再「装之前先卸旧副本」（真机实测：卸掉当前设备正在用的 published name ✗
+/// → 设备节点失联 ✗ → 用户看到「驱动还是装不上」✗）✓。
+/// 清理旧副本改由**显式卸载/一键修复**负责 ✓（那里才该卸 ✓）。
+/// 本函数**保留** ✓：升级判定语义仍有价值 ✓ 且有单测守着 ✓（install_tests.rs ✓）
+/// → 显式 allow ✓ 不让「仅测试使用」变成死代码告警 ✓。
+#[allow(dead_code)]
 pub fn install_is_upgrade(
     store_dir: &std::path::Path,
     inf_basename: &str,
