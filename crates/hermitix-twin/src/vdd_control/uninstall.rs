@@ -160,3 +160,70 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
         InstallOutcome::fail(tr!("vu.non_win"), 0)
     }
 }
+
+/// 移除一个已存在的 devnode（DIF_REMOVE，需管理员；幂等：设备不在时按成功处理）。
+///
+/// 用途（2026-12-13 真机实测）：只改注册表 + disable/enable 重载**不会**创建
+/// HID 子 PDO（Windows 不认鼠标、客户端拿不到可用接口）；必须 remove 后由
+/// 安装器重建 devnode 才会完整生成 HID 子设备 + Mouse 类子设备。
+/// vmouse install 前先调它，保证「干净起点」。
+///
+/// 传实例 ID，如 "ROOT\\ZAKOVIRTUALMOUSE\\0000"。
+#[cfg(windows)]
+pub fn remove_device(instance_id: &str) -> InstallOutcome {
+    use windows::core::PCWSTR;
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+
+    let wide: Vec<u16> = instance_id
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let Ok(set) = (unsafe { SetupDiCreateDeviceInfoList(None, None) }) else {
+        return InstallOutcome::fail("创建 DeviceInfoList 失败".into(), 1);
+    };
+    let mut info = SP_DEVINFO_DATA {
+        cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+        ..Default::default()
+    };
+    let open_ok = unsafe {
+        SetupDiOpenDeviceInfoW(set, PCWSTR(wide.as_ptr()), None, 0, Some(&mut info))
+    };
+    if open_ok.is_err() {
+        let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
+        // 设备不在：调用方要的就是「干净起点」，按幂等成功处理。
+        return InstallOutcome::ok(format!("设备不在（无需移除）：{instance_id}"));
+    }
+    let params = SP_REMOVEDEVICE_PARAMS {
+        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+            cbSize: std::mem::size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+            InstallFunction: DIF_REMOVE,
+        },
+        Scope: DI_REMOVEDEVICE_GLOBAL,
+        ..Default::default()
+    };
+    let params_ok = unsafe {
+        SetupDiSetClassInstallParamsW(
+            set,
+            Some(&mut info as *mut SP_DEVINFO_DATA),
+            Some(&params.ClassInstallHeader as *const SP_CLASSINSTALL_HEADER),
+            std::mem::size_of::<SP_REMOVEDEVICE_PARAMS>() as u32,
+        )
+    };
+    let removed = if params_ok.is_ok() {
+        unsafe { SetupDiCallClassInstaller(DIF_REMOVE, set, Some(&mut info)) }.is_ok()
+    } else {
+        false
+    };
+    let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
+    if removed {
+        InstallOutcome::ok(format!("已移除旧设备节点：{instance_id}"))
+    } else {
+        InstallOutcome::fail(format!("移除设备节点失败：{instance_id}"), 1)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn remove_device(instance_id: &str) -> InstallOutcome {
+    let _ = instance_id;
+    InstallOutcome::ok("非 Windows 平台：无设备可移除".into())
+}

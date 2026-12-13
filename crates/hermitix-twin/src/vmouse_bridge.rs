@@ -424,6 +424,16 @@ pub fn install() -> (String, bool) {
                 false,
             );
         }
+        // v0.16.21 实测补充（2026-12-13 目标轮）：**旧栈必须先移除再装**。
+        //
+        // 现象：只改注册表 + disable/enable 重载，设备能 Started、HID 接口能注册，
+        // 但 **HID 子 PDO 不出现**（Get-PnpDevice 只有 ROOT 父设备，没有
+        // HID-compliant mouse 子设备）→ Windows 不认鼠标、客户端拿不到可用接口。
+        // 实测：remove-device 后重装（UpdateDriverForPlugAndPlayDevices）才会
+        // 完整创建 PDO = HID 子设备 + Mouse 类子设备（Status OK）✓。
+        // 因此安装前先移除旧 devnode（设备不在时 remove 失败属正常，不阻断）。
+        let _ = crate::vdd_control::remove_device("ROOT\\ZAKOVIRTUALMOUSE\\0000");
+
         // v0.16.20 修复 CM_PROB_FAILED_START（0xC000009C）：安装后修正设备栈配置。
         //
         // # 根因（2026-12-13 真机实证）
