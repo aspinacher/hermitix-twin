@@ -2,14 +2,14 @@
   "schema": 1,
   "latest": "0.16.22",
   "min_supported": "0.16.21",
-  "published_at": "2026-12-13T20:58:06+08:00",
+  "published_at": "2026-12-13T22:04:55+08:00",
   "channel": "stable",
   "notes": "# v0.16.22 发布说明（2026-12-13）\n\n## 虚拟鼠标端到端打通（真机实测全绿）\n\n- 客户端 CreateFileW 改用 **dwDesiredAccess=0**（对齐 Sunshine 官方实现）：UMDF 设备对象 DACL 拒绝对 GENERIC_READ|WRITE 的打开，而 HID IOCTL 走共享模式检查，access=0 下 GetAttributes / GetPreparsedData / HidP_GetCaps / HidD_SetFeature 全部可用。\n- vmouse 安装前先移除旧 devnode（幂等）：只改注册表 + disable/enable 不会创建 HID 子 PDO，remove 后重建才完整生成 HID 子设备 + Mouse 类子设备。\n- 真机实测：probe 报「虚拟鼠标设备在线」；selftest 打开成功、移动/滚轮全部通过；GetCursorPos 前后对比确认**光标真实移动**。\n- 根因文档：docs/交付成果/专题-驱动修复-第五轮-鼠标端到端打通-2026-12-13.md\n\n## 质量门禁\n\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0",
   "assets": [
     {
       "name": "hermitix-twin-v0.16.22-win64-portable.zip",
       "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.22/hermitix-twin-v0.16.22-win64-portable.zip",
-      "sha256": "b53fbb0e61b956c44f07643436074890226fd17b57281d8cd488d45abc454137",
+      "sha256": "602670334cdaed4c4e3e8d2da3c2ddbc61555416d06349a03a3c6275c67ab292",
       "size_bytes": 27379409
     }
   ]
