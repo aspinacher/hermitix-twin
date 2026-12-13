@@ -1,7 +1,7 @@
 //! runtime 的host_cpu段（按规则 22 从 runtime.rs 拆出）。
 
 use super::*;
-use crate::{tr, trf}; // R-200 ✓
+use crate::trf; // R-200 ✓
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn host_cpu_loop(

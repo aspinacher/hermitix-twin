@@ -21,7 +21,7 @@
 //! - S2：会话线程改为消费**自己的队列** ✓（不再直接读 socket ✓）；
 //! - S3：握手与推流解耦 ✓ → 放开 `tests_control_e2e` ✓。
 
-use crate::{tr, trf}; // R-200 ✓
+use crate::trf; // R-200 ✓
 use hermitix_core::Result;
 use hermitix_session::PacketSource;
 use std::collections::{HashMap, VecDeque};

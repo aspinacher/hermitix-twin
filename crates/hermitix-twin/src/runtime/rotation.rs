@@ -8,7 +8,7 @@
 //!
 //! 与「主机侧单控制者」仲裁（`control_arbitration` ✓）同一层级：主机进程唯一 ✓。
 
-use crate::{tr, trf}; // R-200 ✓
+use crate::trf; // R-200 ✓
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 

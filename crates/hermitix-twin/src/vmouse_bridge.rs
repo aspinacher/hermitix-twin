@@ -565,10 +565,7 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
             "提权请求失败"
         };
         return (
-            trf!(
-                "vm.op_fail_code",
-                &[("w", &why.to_string()), ("c", &code.to_string())]
-            ),
+            trf!("vm.op_fail_code", &[("w", why), ("c", &code.to_string())]),
             false,
         );
     }
