@@ -105,7 +105,8 @@
 ## 本轮制品记录（v0.16.18，2026-12-13 · runtime 层文案 i18n）
 
 - 版本要点：R-200 ✓ 14 词条双表 ✓ 门禁 427/0/0（含 e2e）✓
-- 制品（待构建）：`dist/hermitix-twin-v0.16.18-win64-portable.zip`（sha 实测回填 ✓）
+- 制品（本地已构建 ✓）：`dist/hermitix-twin-v0.16.18-win64-portable.zip`（27,366,293 B，sha256 `3fae4d3a25de27b2283cf73eac1d9a062d27e5cc27aeb373ea64631f340c0926` ✓）
+- 发布记录（Release id）：**1444421 ✓ 已发布**（tag 已推送 ✓ 附件已上传 ✓ 匿名复核 sha 一致 ✓）
 - ProductCode `{D2C63C3F-9C73-4B84-BED1-63B80CC19FB9}` ✓
 ## 本轮制品记录（v0.16.17，2026-12-13 · io 层消息 i18n）
 
