@@ -1,18 +1,14 @@
 //! 设置页分节：驱动管理（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
 //!
-//! 分节只做两件事：搭建本节控件、登记本节的**采集闭包**（控件 → 配置值）。
-//! 保存由 `settings_save.rs` 统一执行各节闭包（先全部校验、再落盘）。
+//! # v0.16.23 两个驱动**各自一张独立卡**（用户原话「先给我把鼠标驱动和显示器驱动的
+//! 界面分开」，且此前多轮反馈「已经强调了很多遍还是不给我改」✓）
 //!
-//! # v0.16.20 列表式重构（用户原话「驱动的界面上应该是完全分开的」✓）
-//!
-//! 旧实现：三块竖排分栏（显示器 / 鼠标 / 混装栏）+ 顶部总判定行 + 5 秒轮询线程 ✗。
-//! 用户口径三条 ✓：
-//! ① **两个驱动彻底分开** ✓ → 混装入口从驱动卡**移除** ✓（一次动两个驱动的组合键
-//!    本身就是混 ✓；全新机器场景保留在协助页横幅 —— 那里有独立语境 ✓ 不进驱动卡 ✓）。
-//! ② **列表形式 + 状态 + 一键安装/一键卸载/一键修复** ✓ → 一个驱动一行 ✓
-//!    行内自带 状态 + 一键操作 ✓ 结果本行独占 ✓。
-//! ③ **界面注释太多要清爽 + 屏幕空间大量浪费** ✓ → 说明收进 tooltip ✓
-//!    总判定行与轮询线程移除 ✓（组合状态就是「混」✓ 每行状态由各自探针维护 ✓）。
+//! 演进（每轮都是用户实测口径 ✓）：
+//! - v0.16.19：三块竖排分栏 + 顶部总判定 + 5 秒轮询线程 ✗ 屏幕空间浪费 ✗
+//! - v0.16.20：一卡两行（ListBox）—— 用户仍反馈「没有分开」✗
+//! - v0.16.23：**虚拟显示器驱动一张卡、虚拟鼠标驱动一张卡** ✓
+//!   各自 section_card 标题 ✓ 各自状态行 ✓ 各自按钮组 ✓ 各自结果行 ✓
+//!   互不共卡、互不共行、互不混述 ✓ 彻底分开 ✓。
 
 use super::*;
 use gtk4::prelude::*;
@@ -66,46 +62,29 @@ fn display_status() -> String {
     }
 }
 
-/// 驱动列表行：**一个驱动一行** ✓（用户要求两个驱动彻底分开 ✓）。
+/// 单个驱动卡的**内容体**（卡标题 = 驱动名 ✓ 由 `sec_driver` 用 section_card 提供 ✓）。
 ///
-/// 行内结构：名称（tooltip 挂说明）│ 状态（本行独占 ✓）│ 一键操作组；
-/// 结果行在按钮行下方，点操作后填充（本行独占 ✓ 不与另一行混述 ✓）。
+/// 结构：状态行（tooltip 挂说明）→ 一键操作组 → 结果行；三者都在本卡内 ✓
+/// 与另一个驱动的卡**零共享控件** ✓（用户要求：界面上完全分开 ✓）。
 ///
 /// 操作在**子线程**跑（装驱动数秒、含等拓扑切换），结果经 async_channel 回主线程；
 /// 提权包装由 `run_driver_op_elevated` / `run_elevated_op` 负责（未提权自动弹 UAC）。
 /// 探针也在**子线程**算 ✓（2026-12-13 修 ✓ 探针再慢也不卡界面 ✓）。
-fn driver_row(
+fn driver_card_body(
     app: &AppRef,
-    title_key: &'static str,
+    // 本卡说明（tooltip 挂在状态行上 ✓ 不占屏幕 ✓）。
     note_key: &'static str,
-    // 本行操作集（(按钮文案, op) ✓ —— 显示器/鼠标各是各的 op 集 ✓ 不得混 ✓）。
+    // 本卡操作集（(按钮文案, op) ✓ —— 显示器/鼠标各是各的 op 集 ✓ 不得混 ✓）。
     ops: &[(&'static str, &'static str)],
-    // 本行状态探针 ✓（初值与点后复检**同一个** ✓ 两行各送各的 ✓）。
+    // 本卡状态探针 ✓（初值与点后复检**同一个** ✓ 两卡各送各的 ✓）。
     probe: fn() -> String,
-    // 本行自愈入口（v0.16.20 用户要求 ✓：检测本地能否正常工作 ✓ 缺失自行补全 ✓
-    // 正常工作时不提示安装 ✓ —— 开页即跑、点「重新检测」也跑 ✓ 幂等 ✓）。
+    // 本卡自愈入口（用户要求 ✓：检测本地能否正常工作 ✓ 缺失自行补全 ✓
+    // 正常工作时不提示安装 ✓ —— 开卡即跑、点「重新检测」也跑 ✓ 幂等 ✓）。
     heal: fn() -> String,
-) -> ListBoxRow {
-    let row_box = Box::new(Orientation::Horizontal, 12);
-    row_box.set_margin_start(12);
-    row_box.set_margin_end(12);
-    row_box.set_margin_top(10);
-    row_box.set_margin_bottom(10);
+) -> gtk4::Box {
+    let body = Box::new(Orientation::Vertical, 8);
 
-    // 名称 + 说明收进 tooltip ✓（用户口径「界面注释太多要清爽」✓ 不占屏幕 ✓）。
-    let name = Label::new(None);
-    name.set_xalign(0.0);
-    name.set_css_classes(&["heading"]);
-    app.tr_text({
-        let name = name.clone();
-        move || {
-            name.set_text(&tr!(title_key));
-            name.set_tooltip_text(Some(&tr!(note_key)));
-        }
-    });
-    row_box.append(&name);
-
-    // 状态（本行独占 ✓）。开页即**自动检测 + 自愈** ✓（v0.16.20 用户要求 ✓）：
+    // 状态行（tooltip 挂说明 ✓）。开卡即**自动检测 + 自愈** ✓：
     // 子线程先跑 heal（缺包/节点/接口/DLL/设备栈 自动补全 ✓ 已就绪则直接返回就绪文案 ✓
     // 不再提示安装 ✓），再跑同一探针拿修复后状态 ✓ 主线程只 set_text ✓ 不卡界面 ✓ ——
     // 探针会枚举注册表/开控制接口 ✓ 主线程直接探 = 开页时卡一下 ✗（项目铁律 ✓）✓.
@@ -132,7 +111,12 @@ fn driver_row(
             }
         });
     }
-    row_box.append(&status);
+    // 说明挂 tooltip（随语言切换同步 ✓）。
+    {
+        let s = status.clone();
+        app.tr_text(move || s.set_tooltip_text(Some(&tr!(note_key))));
+    }
+    body.append(&status);
 
     // 一键操作组（本驱动自己的操作 ✓）。
     let buttons = Box::new(Orientation::Horizontal, 6);
@@ -149,8 +133,6 @@ fn driver_row(
             }
             btn.set_sensitive(false);
             result_ref.set_text(&trf!("driver.running", &[("label", label)]));
-            // **载荷 3 元组** ✓（v0.16.20 起 ✓）：（结果文本, 是否成功, 本行状态文本）。
-            // 总判定行已移除 ✓ 不再回传组合判定 ✓（组合状态就是「混」✗）。
             let (tx, rx) = async_channel::unbounded::<(String, bool, String)>();
             std::thread::spawn(move || {
                 let outcome = if let Some(sub) = kind.strip_prefix("vmouse:") {
@@ -158,7 +140,6 @@ fn driver_row(
                 } else {
                     crate::vdd_control::run_driver_op_elevated(kind)
                 };
-                // 探针在**子线程**算 ✓（主线程只 set_text ✓ 不现场探 ✓）。
                 let pane_status = probe();
                 let _ = tx.send_blocking((outcome.0, outcome.1, pane_status));
             });
@@ -167,9 +148,6 @@ fn driver_row(
             let status_in = status_ref.clone();
             glib::spawn_future_local(async move {
                 if let Ok((text, ok, pane_status)) = rx.recv().await {
-                    // **三态** ✓（2026-12-13 修 ✓）：部分完成不得压成「完成」✗。
-                    // 口径：detail 以「部分完成」开头 ⇒ 中间态 ✓（run_driver_op 已按此前缀写 ✓）；
-                    // 否则二值 ✓（完成 / 失败 ✓ —— 失败时 detail 里带「到哪一步成的」✓）。
                     let mark = result_mark(&text, ok);
                     result_in.set_text(&trf!(
                         "driver.result",
@@ -179,18 +157,15 @@ fn driver_row(
                             ("text", &text.to_string())
                         ]
                     ));
-                    // 本行状态行：点完**真复检** ✓（探针文本来自子线程 ✓ 空串不覆盖 ✓）。
                     if !pane_status.is_empty() {
                         status_in.set_text(&pane_status);
                     }
                 }
-                // **无论成功失败都要恢复按钮** ✓（2026-12-13 修 ✗）：恢复点在 if 块**外** ✓
-                // channel 一断（提权子进程被 kill ✓）也恢复 ✓ 异常路径不许静默卡死 ✓。
                 btn_ref.set_sensitive(true);
             });
         });
     }
-    // 重新检测（手动重跑同一条自愈链 ✓ 子线程 ✓ 结果回主线程刷新本行状态 ✓）。
+    // 重新检测（手动重跑同一条自愈链 ✓ 子线程 ✓ 结果回主线程刷新本卡状态 ✓）。
     let recheck = Button::with_label(&tr!("driver.recheck"));
     buttons.append(&recheck);
     {
@@ -217,46 +192,31 @@ fn driver_row(
             });
         });
     }
-    row_box.append(&buttons);
+    body.append(&buttons);
 
-    // 结果行（点操作后显示 ✓ 本行独占 ✓）。
+    // 结果行（点操作后显示 ✓ 本卡独占 ✓）。
     let result = Label::new(None);
     result.set_xalign(0.0);
     result.set_wrap(true);
     result.set_css_classes(&["muted"]);
-    let inner = Box::new(Orientation::Vertical, 2);
-    inner.append(&row_box);
-    inner.append(&result);
-
-    let row = ListBoxRow::new();
-    row.set_child(Some(&inner));
-    row.set_selectable(false);
-    row
+    body.append(&result);
+    body
 }
 
 pub(crate) fn sec_driver(app: &AppRef, form: gtk4::Box) {
-    // ---- 驱动管理：**独立卡片 + 列表式两行** ✓（v0.16.20 按用户口径重构 ✓）----
+    // ---- v0.16.23：**两个驱动各自一张独立卡** ✓（用户反复强调「界面上分开」✓）----
     //
-    // 旧结构（v0.16.19）：三块竖排分栏 + 顶部总判定 + 轮询线程 ✗
-    // → 纵向占约 20 行视觉块 ✗（用户：屏幕空间大量浪费 ✗）
-    // → 混装入口仍是「两个驱动混在一起」✗（用户：驱动的界面上应该完全分开 ✗）。
+    // 演进：v0.16.20 的「一卡两行」用户仍反馈没分开 ✗
+    // → 现在：卡 1 = 虚拟显示器驱动、卡 2 = 虚拟鼠标驱动 ✓
+    //   各自 section_card 标题 ✓ 零共享控件 ✓ 视觉上就是两块 ✓。
     //
-    // 新结构：一个驱动一行 ✓ 行内自带 状态 + 一键安装/修复/卸载 ✓
-    // → 显示器行 3 键 ✓ 鼠标行 2 键 ✓ 互不沾边 ✓ 完全分开 ✓
-    // → 说明进 tooltip ✓ 总判定与轮询移除 ✓ 卡片瘦身为约 4 行视觉块 ✓。
-    let (_card, _head, content) = section_card(app, "sec.driver_mgmt");
-    form.append(&_card);
-
-    let list = ListBox::new();
-    list.set_selection_mode(SelectionMode::None);
-
-    // ---- 行 1：虚拟显示器驱动（ZakoVDD）—— 只放**显示器**操作 ✓ ----
+    // ---- 卡 1：虚拟显示器驱动（ZakoVDD）—— 只放**显示器**操作 ✓ ----
     // 一键安装 = 装设备 → 等控制接口 → 建虚拟屏（收口即用 ✓ **不顺手装鼠标** ✓）；
     // 一键修复 = 先卸后装 + 建屏（换包/装坏时用 ✓）；
     // 一键卸载 = 零残留（卸全部 INF 副本 + 删已装 DLL ✓ 与 CLI 同一实现 ✓）。
-    let row_display = driver_row(
+    let (card_display, _head_display, body_display) = section_card(app, "sec.driver_display");
+    body_display.append(&driver_card_body(
         app,
-        "pane.display",
         "pane.display_note",
         &[
             ("一键安装", "install_display"),
@@ -265,26 +225,22 @@ pub(crate) fn sec_driver(app: &AppRef, form: gtk4::Box) {
         ],
         display_status,
         crate::vdd_control::self_heal_display,
-    );
-    // ---- 行 2：虚拟鼠标驱动 —— 只放**鼠标**操作 ✓ ----
-    // 一键安装（幂等：重装即修复 ✓）/ 一键卸载。上游缺口（HID 设备接口未注册）
-    // 重装/重启均无效 ✓ —— 不放「一键修复」假按钮 ✓（诚实终止 ✓）。
-    let row_mouse = driver_row(
+    ));
+    form.append(&card_display);
+
+    // ---- 卡 2：虚拟鼠标驱动 —— 只放**鼠标**操作 ✓ ----
+    // 一键安装（幂等：重装即修复 ✓）/ 一键卸载（零残留 ✓）。
+    let (card_mouse, _head_mouse, body_mouse) = section_card(app, "sec.driver_mouse");
+    body_mouse.append(&driver_card_body(
         app,
-        "pane.mouse",
         "pane.mouse_note",
         &[
             ("一键安装", "vmouse:install"),
             ("一键卸载", "vmouse:uninstall"),
         ],
-        // 复用 vmouse 侧现成的一句话状态 ✓（同一事实源 ✓ 不重复实现 ✓
-        // —— 两处各写一份文案必然漂移 ✗）✓.
+        // 复用 vmouse 侧现成的一句话状态 ✓（同一事实源 ✓ 不重复实现 ✓）。
         crate::vmouse_bridge::probe_summary,
         crate::vmouse_bridge::self_heal_mouse,
-    );
-
-    // **每行只挂一次** ✓（重复挂 = UI 上出现重复行 ✗ 用户以为有两个功能 ✗）。
-    list.append(&row_display);
-    list.append(&row_mouse);
-    content.append(&list);
+    ));
+    form.append(&card_mouse);
 }

@@ -29,7 +29,7 @@ fn driver_card_auto_detects_and_self_heals() {
     let ui = include_str!("settings_driver.rs");
     assert!(
         has_code(ui, "heal: fn() -> String"),
-        "driver_row 应接受 heal 自愈入口 ✓"
+        "driver_card_body 应接受 heal 自愈入口 ✓"
     );
     assert!(
         has_code(ui, "let heal_for_init = heal;"),
@@ -45,7 +45,7 @@ fn driver_card_auto_detects_and_self_heals() {
     );
     assert!(
         has_code(ui, "重新检测"),
-        "每行应有『重新检测』按钮 ✓（手动重跑同一条自愈链 ✓）"
+        "每张卡应有『重新检测』按钮 ✓（手动重跑同一条自愈链 ✓）"
     );
     // 文案红线：不得再叫用户「去设置页安装」——设置页开页即自动修复 ✓
     let vm = include_str!("../vmouse_bridge.rs");
@@ -83,16 +83,18 @@ fn partial_mark_requires_the_prefix() {
     assert_eq!(result_mark("全部完成", true), "完成");
 }
 
-/// **两个驱动彻底分开**的源码级守护（v0.16.20 按用户口径改写 ✓）。
+/// **两个驱动彻底分开**的源码级守护（v0.16.23 按用户最终口径改写 ✓）。
 ///
-/// 用户原话 ✓：「驱动的界面上应该是完全分开的」✓。本守卫锁死四件事 ✓：
+/// 用户原话演进 ✓：「驱动的界面上应该是完全分开的」→「先给我把鼠标驱动和显示器驱动的
+/// 界面分开」→「已经强调了很多遍还是不给我改」✓。v0.16.20 的「一卡两行」用户实测
+/// 仍不够分开 ✗ → v0.16.23 起**一个驱动一张独立卡** ✓。本守卫锁死四件事 ✓：
 /// ① 驱动卡源码**零混装** ✓：组合安装 op（一次动两个驱动的）不得出现在本文件
 ///    —— 全新机器场景只保留在协助页横幅 ✓（那里有独立语境 ✓）；
-/// ② 恰好 **2 次** driver_row 调用 ✓（一个驱动一行 ✓ 多一行就是混 ✗）；
-/// ③ 显示器行**只有**显示器操作 ✓（一键安装/一键修复/一键卸载 ✓ 不含 vmouse ✓）；
-/// ④ 鼠标行**只有**鼠标操作 ✓（vmouse: 前缀 ✓ 不含显示器 op ✓）。
+/// ② 恰好 **2 次** section_card 调用 ✓（一个驱动一张独立卡 ✓ 一卡两行也是混 ✗）；
+/// ③ 显示器卡**只有**显示器操作 ✓（一键安装/一键修复/一键卸载 ✓ 不含 vmouse ✓）；
+/// ④ 鼠标卡**只有**鼠标操作 ✓（vmouse: 前缀 ✓ 不含显示器 op ✓）。
 #[test]
-fn driver_rows_are_fully_separated() {
+fn driver_cards_are_fully_separated() {
     let ui = include_str!("settings_driver.rs");
     let q = char::from(34);
     // ① 零混装：组合 op 与「一次装两个」字样都不得出现 ✓
@@ -106,26 +108,27 @@ fn driver_rows_are_fully_separated() {
         !ui.contains("一次装两个"),
         "驱动卡源码不得再出现「一次装两个」✓ —— 那是旧混装栏的文案 ✗"
     );
-    // ② 恰好 2 次 driver_row 调用 ✓（数「调用次数」比数中文锚点可靠 ✓）。
+    // ② 恰好 2 次 section_card 调用 ✓（数「调用次数」比数中文锚点可靠 ✓）。
+    //    v0.16.23：一个驱动一张卡 ✓ —— 若退回「一卡两行」会只有 1 次 ✓ 立刻红 ✓。
     let calls: Vec<usize> = {
         let mut v = Vec::new();
         let mut from = 0usize;
-        while let Some(p) = ui[from..].find("= driver_row(") {
+        while let Some(p) = ui[from..].find("section_card(app, ") {
             v.push(from + p);
-            from += p + "= driver_row(".len();
+            from += p + "section_card(app, ".len();
         }
         v
     };
     assert_eq!(
         calls.len(),
         2,
-        "应恰好 2 次 driver_row 调用（显示器/鼠标 ✓）✓ 实为 {n} 次 ✓ —— 增删行要同步改本断言 ✓",
+        "应恰好 2 次 section_card 调用（显示器一张卡 / 鼠标一张卡 ✓）✓ 实为 {n} 次 ✓ —— 改回一卡两行会变 1 次 ✓ 立刻红 ✓",
         n = calls.len()
     );
     let (a, b) = (calls[0], calls[1]);
     let block = |s: usize, e: usize| &ui[s..e];
     let quoted = |s: &str| format!("{q}{s}{q}");
-    // ③ 显示器行：只有显示器 op ✓（一键安装/一键修复/一键卸载 ✓ 不含 vmouse ✓）。
+    // ③ 显示器卡：只有显示器 op ✓（一键安装/一键修复/一键卸载 ✓ 不含 vmouse ✓）。
     for op in ["install_display", "reinstall_display", "uninstall"] {
         assert!(
             block(a, b).contains(&quoted(op)),
@@ -134,9 +137,9 @@ fn driver_rows_are_fully_separated() {
     }
     assert!(
         !block(a, b).contains("vmouse:"),
-        "显示器行不得含任何鼠标操作 ✓ —— 混行就是没分开 ✗"
+        "显示器卡不得含任何鼠标操作 ✓ —— 混卡就是没分开 ✗"
     );
-    // ④ 鼠标行：只有 vmouse: 前缀 op ✓。
+    // ④ 鼠标卡：只有 vmouse: 前缀 op ✓。
     for op in ["vmouse:install", "vmouse:uninstall"] {
         assert!(
             block(b, ui.len()).contains(&quoted(op)),
@@ -155,16 +158,16 @@ fn driver_rows_are_fully_separated() {
 ///
 /// 治什么 ✓：旧实现把状态标签 clone 出来就 `_` 掉 ✗ → 结果行说「完成」✓
 /// 状态行还写着装之前的「未安装」✗ 自相矛盾 ✓。本守卫锁死：探针必须是**形参** ✓
-/// 载荷必须**带本行状态文本** ✓ 主线程**只 set_text 不现场算** ✓（卡 UI 缺陷 ✗）✓。
+/// 载荷必须**带本卡状态文本** ✓ 主线程**只 set_text 不现场算** ✓（卡 UI 缺陷 ✗）✓。
 #[test]
-fn driver_row_status_refreshes_after_op() {
+fn driver_card_status_refreshes_after_op() {
     let ui = include_str!("settings_driver.rs");
     // ① 不得再有「clone 了就扔」的占位 ✓（那正是旧缺陷的形态 ✗）✓。
     assert!(
         !ui.contains("let _status_in"),
         "不得再出现 `let _status_in = …` ✓ —— clone 了状态标签却不用 ✗ 点完不刷新 ✓"
     );
-    // ② 载荷 3 元组 ✓：（结果, ok, 本行状态）—— 组合判定行已移除 ✓ 不再回传 ✓。
+    // ② 载荷 3 元组 ✓：（结果, ok, 本卡状态）—— 组合判定行已移除 ✓ 不再回传 ✓。
     assert!(
         has_code(ui, "async_channel::unbounded::<(String, bool, String)>()"),
         "操作结果通道必须是 3 元组 ✓ —— 否则载荷契约漂移 ✗"
@@ -172,7 +175,7 @@ fn driver_row_status_refreshes_after_op() {
     // ③ probe 必须是**形参** ✓（两行各送各的探针 ✓ 不共用 ✓）。
     assert!(
         has_code(ui, "probe: fn() -> String"),
-        "driver_row 应接受 `probe: fn() -> String` 形参 ✓（vdd/vmouse 各送各的 ✓）✓"
+        "driver_card_body 应接受 `probe: fn() -> String` 形参 ✓（vdd/vmouse 各送各的 ✓）✓"
     );
     // ④ 初值也走**同一探针** ✓ 且**在子线程**算 ✓（初值与复检两处口径一致 ✓
     //    不漂移 ✓；主线程直接探 = 开页时卡一下 ✗ 项目铁律 ✓）。
@@ -205,7 +208,7 @@ fn driver_row_status_refreshes_after_op() {
 #[test]
 fn acceptance_checklist_matches_source() {
     let ui = include_str!("settings_driver.rs");
-    let checklist = include_str!("../../../../docs/交付成果/v0.16.20-真机验收操作清单.md");
+    let checklist = include_str!("../../../../docs/交付成果/v0.16.23-真机验收操作清单.md");
     let q = char::from(34);
     let buttons = ["一键安装", "一键修复", "一键卸载"];
     for b in buttons {
@@ -221,10 +224,11 @@ fn acceptance_checklist_matches_source() {
             "清单未引用按钮文案 {b} ✓ —— 用户照单点会找不到 ✗"
         );
     }
-    // 行名：源码查词条键 ✓ 清单查中文原文 ✓（键改值要同步改这里 ✓）。
+    // 卡名：源码查词条键 ✓ 清单查中文原文 ✓（键改值要同步改这里 ✓）。
+    // v0.16.23：卡标题用 sec.driver_display / sec.driver_mouse（两卡彻底分开 ✓）。
     for (key, zh) in [
-        ("pane.display", "虚拟显示器驱动"),
-        ("pane.mouse", "虚拟鼠标驱动"),
+        ("sec.driver_display", "虚拟显示器驱动"),
+        ("sec.driver_mouse", "虚拟鼠标驱动"),
     ] {
         assert!(has_code(ui, key), "源码缺行名词条 {key}");
         assert!(
@@ -234,24 +238,25 @@ fn acceptance_checklist_matches_source() {
     }
 }
 
-/// **每行只挂一次**（2026-12-13 增设 ✓ v0.16.20 改列表挂载 ✓）。
+/// **每张卡只挂一次**（2026-12-13 增设 ✓ v0.16.23 改独立卡挂载 ✓）。
 ///
 /// 治什么 ✓：旧实现把分栏 append 写了两次 ✗ → UI 上出现重复栏 ✗
-/// 用户以为有两个功能 ✗。口径 ✓：每行变量 append 恰好一次 ✓ 且真的出现过 ✓。
+/// 用户以为有两个功能 ✗。口径 ✓：每张卡 append 到 form 恰好一次 ✓。
+/// v0.16.23 用户反复强调「界面上分开」✓ → 判据从 list.append 改为 form.append ✓。
 #[test]
-fn each_driver_row_mounted_exactly_once() {
+fn each_driver_card_mounted_exactly_once() {
     let ui = include_str!("settings_driver.rs");
-    for name in ["row_display", "row_mouse"] {
-        let needle = format!("list.append(&{name})");
+    for name in ["card_display", "card_mouse"] {
+        let needle = format!("form.append(&{name})");
         let n = ui.matches(&needle).count();
         assert_eq!(
             n, 1,
-            "{name} 被 list.append 了 {n} 次 ✓ —— 每行只能挂**一次** ✓\n\
-             挂两次 = UI 上出现重复行 ✗（用户会以为有两个功能 ✗）✓。"
+            "{name} 被 form.append 了 {n} 次 ✓ —— 每张卡只能挂**一次** ✓\n\
+             挂两次 = UI 上出现重复卡 ✗（用户会以为有两个功能 ✗）✓。"
         );
         assert!(
             has_code(ui, &needle),
-            "{name} 未被 list.append ✓ —— 行根本不在 UI 上 ✗（比重复更糟 ✗）✓"
+            "{name} 未被 form.append ✓ —— 卡根本不在 UI 上 ✗（比重复更糟 ✗）✓"
         );
     }
 }
@@ -263,10 +268,10 @@ fn each_driver_row_mounted_exactly_once() {
 #[test]
 fn op_result_channel_carries_row_status() {
     let ui = include_str!("settings_driver.rs");
-    // ① 发送端：第 3 位必须是本行状态 ✓（探针在子线程先算的那个 ✓）。
+    // ① 发送端：第 3 位必须是本卡状态 ✓（探针在子线程先算的那个 ✓）。
     assert!(
         has_code(ui, "tx.send_blocking((outcome.0, outcome.1, pane_status))"),
-        "发送端顺序必须是 (结果, ok, 本行状态) ✓ —— 顺序错了 UI 就显示反 ✗"
+        "发送端顺序必须是 (结果, ok, 本卡状态) ✓ —— 顺序错了 UI 就显示反 ✗"
     );
     // ② 接收端：解构顺序必须与发送端一致 ✓。
     assert!(
@@ -277,12 +282,12 @@ fn op_result_channel_carries_row_status() {
     let seg = &ui[ui.find("rx.recv().await").unwrap()..];
     assert!(
         has_code(seg, "status_in.set_text(&pane_status)"),
-        "本行状态必须写进 status_in ✓"
+        "本卡状态必须写进 status_in ✓"
     );
     // ④ 不允许空跑 ✓：空串时不要覆盖已有文本 ✓（子线程探测失败时 ✗）。
     assert!(
         has_code(ui, "!pane_status.is_empty()"),
-        "本行状态要判非空再 set ✓ —— 空串覆盖会把好状态擦成空白 ✗"
+        "本卡状态要判非空再 set ✓ —— 空串覆盖会把好状态擦成空白 ✗"
     );
 }
 
@@ -290,7 +295,7 @@ fn op_result_channel_carries_row_status() {
 ///
 /// 治什么 ✓：旧实现有 5 秒轮询线程 ✗ —— 停止位/destroy 钩子一大堆 ✓
 /// 漏一处就是**泄漏到进程结束** ✗（真踩过 ✓）。v0.16.20 直接移除轮询 ✓
-///（每行状态 = 初值 + 点后复检 ✓ 够用 ✓）→ 本守卫反过来锁死**零轮询** ✓：
+///（每卡状态 = 初值 + 点后复检 ✓ 够用 ✓）→ 本守卫反过来锁死**零轮询** ✓：
 /// 再有人往驱动卡加定时探测/停止位机件 → 立刻红 ✓。
 #[test]
 fn driver_card_has_no_background_polling() {
@@ -298,7 +303,7 @@ fn driver_card_has_no_background_polling() {
     assert!(
         !ui.contains("timeout_add_seconds"),
         "驱动卡不得有定时轮询 ✓ —— 常驻线程 + 停止位机件是泄漏源 ✗
-         （每行状态 = 初值 + 点后复检 ✓ 够用 ✓）"
+         （每卡状态 = 初值 + 点后复检 ✓ 够用 ✓）"
     );
     assert!(
         !ui.contains("AtomicBool"),
@@ -309,7 +314,7 @@ fn driver_card_has_no_background_polling() {
     // 类型名会出现在文档注释里 ✓（那是说明 ✗ 不是调用 ✗）✓。
     assert!(
         !has_code(ui, "StartupCheck::probe()"),
-        "驱动卡不得再探组合判定 ✓ —— 组合状态就是「混」✗ 每行状态各自探 ✓"
+        "驱动卡不得再探组合判定 ✓ —— 组合状态就是「混」✗ 每卡状态各自探 ✓"
     );
 }
 

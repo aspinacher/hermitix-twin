@@ -99,6 +99,9 @@
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
 - 待真人验收：GUI 冒烟（解包 zip 启动、窗口标题/30s 超时/远程端残留）、MSI 安装路径可写与卸载链、双机联查（见本清单待验收项）
 ## 历史制品记录（v0.16.17 ~ v0.16.19）已迁出专题件 ✓ —— 详见 `UI验收-历史制品记录-v0.16.13-v0.16.16.md`（文件名沿用 ✓）
+## 本轮制品记录（v0.16.23，2026-12-13 · 驱动界面彻底分开）
+- 版本要点：R-207 ✓ 两个驱动**各自一张独立卡**（v0.16.20 一卡两行用户仍反馈没分开 ✓）✓ 卡标题 sec.driver_display / sec.driver_mouse ✓ 零共享控件 ✓
+- 验收点：设置 → 驱动 ✓ 应看到**两张各自独立的卡**（不是同一张卡里两行 ✗）✓ 卡 1 三键 ✓ 卡 2 两键 ✓ 点一张卡的「重新检测」另一张纹丝不动 ✓ 详见 docs/交付成果/v0.16.23-真机验收操作清单.md
 ## 本轮制品记录（v0.16.22，2026-12-13 · 虚拟鼠标端到端打通）
 - 版本要点：R-206 ✓ 客户端 CreateFileW 改 dwDesiredAccess=0（对齐 Sunshine 官方实现 ✓）✓ vmouse install 前先 remove_device 保证 HID 子 PDO 完整创建 ✓ 根因文档：docs/交付成果/专题-驱动修复-第五轮-鼠标端到端打通-2026-12-13.md
 - 验收点：hermitix-twin.exe vmouse probe 应报「虚拟鼠标设备在线」✓ vmouse selftest 应报「selftest OK」✓ 设置页打开自动检测后鼠标行显示就绪 ✓ 游戏内鼠标可用 ✓

@@ -637,5 +637,7 @@
   "vm.op_fail_code": "{w}（错误码 {c}，可截图反馈）",
   "vi.reg_cert_fail": "驱动包注册失败（错误码 {c}），且导入随包证书失败：{e}",
   "vi.reg_fail": "{c}驱动包注册失败（错误码 {code}）{hint}",
-  "sec.driver_mgmt": "驱动管理"
+  "sec.driver_mgmt": "驱动管理",
+  "sec.driver_display": "虚拟显示器驱动（ZakoVDD）",
+  "sec.driver_mouse": "虚拟鼠标驱动（ZakoVirtualMouse）"
 }

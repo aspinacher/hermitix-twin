@@ -185,9 +185,8 @@ pub fn remove_device(instance_id: &str) -> InstallOutcome {
         cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
         ..Default::default()
     };
-    let open_ok = unsafe {
-        SetupDiOpenDeviceInfoW(set, PCWSTR(wide.as_ptr()), None, 0, Some(&mut info))
-    };
+    let open_ok =
+        unsafe { SetupDiOpenDeviceInfoW(set, PCWSTR(wide.as_ptr()), None, 0, Some(&mut info)) };
     if open_ok.is_err() {
         let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
         // 设备不在：调用方要的就是「干净起点」，按幂等成功处理。
@@ -210,7 +209,7 @@ pub fn remove_device(instance_id: &str) -> InstallOutcome {
         )
     };
     let removed = if params_ok.is_ok() {
-        unsafe { SetupDiCallClassInstaller(DIF_REMOVE, set, Some(&mut info)) }.is_ok()
+        unsafe { SetupDiCallClassInstaller(DIF_REMOVE, set, Some(&info)) }.is_ok()
     } else {
         false
     };

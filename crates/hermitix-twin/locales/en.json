@@ -636,5 +636,7 @@
   "vm.op_fail_code": "{w} (error code {c}; screenshot this for support).",
   "vi.reg_cert_fail": "Driver package registration failed (error code {c}), and importing the bundled certificate also failed: {e}",
   "vi.reg_fail": "{c}Driver package registration failed (error code {code}){hint}",
-  "sec.driver_mgmt": "Driver management"
+  "sec.driver_mgmt": "Driver management",
+  "sec.driver_display": "Virtual display driver (ZakoVDD)",
+  "sec.driver_mouse": "Virtual mouse driver (ZakoVirtualMouse)"
 }
