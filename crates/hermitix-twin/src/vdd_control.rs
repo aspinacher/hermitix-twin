@@ -556,13 +556,29 @@ fn elevate_self(args: &[String]) -> i32 {
         use windows::Win32::System::Threading::WaitForSingleObject;
         let wait = unsafe { WaitForSingleObject(info.hProcess, 180_000) };
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(info.hProcess) };
-        if wait == WAIT_OBJECT_0 {
-            println!("已请求管理员权限并完成（结果见 --result 文件）");
-            0
-        } else {
+        if wait != WAIT_OBJECT_0 {
             eprintln!("等待提权操作超时");
-            1
+            return 1;
         }
+        // v0.16.26 修 ✗（2026-12-14 真机实证 ✓）：**进程退出 ≠ 操作完成** ✓。
+        // 本机 ShellExecuteExW(runas) 会返回成功、子进程句柄也会 signaled，
+        // 但**目标程序从未运行**（Control 实验：连 powershell 都没起来 ✓）→
+        // 旧实现只等到进程结束就打印「已请求管理员权限并完成」✗ 假成功 ✗
+        // 父进程/UI 以为装好了 ✓ 实际什么都没做 ✗ —— 用户说的
+        // 「每次说解决了但测试仍失败」的机制层根因之一 ✓。
+        // 现在：**必须看到 --result 文件真的落盘**才算完成 ✓ 否则如实报错 ✓。
+        let result_done = args
+            .windows(2)
+            .find(|w| w[0] == "--result")
+            .map(|w| std::path::Path::new(&w[1]).exists())
+            .unwrap_or(false);
+        if result_done {
+            println!("已请求管理员权限并完成（结果见 --result 文件）");
+            return 0;
+        }
+        eprintln!("提权通道未真正执行（ShellExecute runas 返回成功但目标程序未运行；");
+        eprintln!("本机 UAC/组策略可能禁用了该提权路径）。请用管理员身份打开终端再执行。");
+        1
     } else {
         let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
         let why = if code == 1223 {
@@ -575,15 +591,14 @@ fn elevate_self(args: &[String]) -> i32 {
     }
 }
 
-// ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
-use crate::{tr, trf};
-
 #[cfg(not(windows))]
 fn elevate_self(_args: &[String]) -> i32 {
     eprintln!("非 Windows 平台");
     1
 }
 
+// R-192 ✓：模块内 i18n 宏（elevated.rs / install_fix 等同族都靠它 ✓）。
+use crate::{tr, trf};
 #[cfg(test)]
 mod tests {
 
