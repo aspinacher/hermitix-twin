@@ -20,3 +20,4 @@ cabi_probe.exe
 # ��������ʱ���ɵ����/���μоߣ�ÿ�����ж����ؽ� ? �� ������� ?��
 crates/hermitix-twin/target/runtime-ui-test-home/
 %SystemDrive%/
+.workbuddy/
