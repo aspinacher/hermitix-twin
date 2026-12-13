@@ -2,15 +2,15 @@
   "schema": 1,
   "latest": "0.16.20",
   "min_supported": "0.16.19",
-  "published_at": "2026-12-13T17:14:38+08:00",
+  "published_at": "2026-12-13T19:02:25+08:00",
   "channel": "stable",
   "notes": "# v0.16.20 发布说明（2026-12-13）\n\n## 驱动管理列表式重构（用户反馈：两个驱动要完全分开 / 屏幕空间浪费 / 界面注释太多）\n\n- 设置页「驱动管理」改为**一个驱动一行**的列表：行内自带实时状态 + 一键操作，结果在该行独占显示\n  - 虚拟显示器驱动：**一键安装**（装设备 → 等控制接口 → 建虚拟屏）/ **一键修复**（先卸后装 + 建屏）/ **一键卸载**（零残留：卸全部 INF 副本 + 删已装 UMDF DLL）\n  - 虚拟鼠标驱动：**一键安装** / **一键卸载**\n- 「一次装两个」入口从驱动卡移除（保留在协助页横幅，全新机器一把装完）\n- 各驱动说明收进悬停提示；总判定行与 5 秒后台轮询移除；行状态点后真复检、初值子线程探测\n- 后端新增 `install_display` / `reinstall_display` / `uninstall` op，与 `install_all` 共用同一条显示器安装链；CLI 与 UI 同一实现（`hermitix-twin.exe vdd <op>`）\n- 驱动操作结果保持三态（完成 / 部分完成 / 失败），按钮在异常路径也恢复\n\n## 质量门禁\n\n- `cargo test -p hermitix-twin --bin hermitix-twin -- --test-threads=1`：427 passed / 0 failed / 2 ignored\n- `cargo clippy` 0 warning；`cargo fmt --all -- --check` exit 0\n- 源码级守卫：零混装、恰好两行、载荷契约、无常驻轮询、按钮异常路径恢复（settings_driver_tests / cli_tests）\n\n## 真机验收\n\n见 `docs/交付成果/v0.16.20-真机验收操作清单.md`（8 步）。",
   "assets": [
     {
       "name": "hermitix-twin-v0.16.20-win64-portable.zip",
       "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.20/hermitix-twin-v0.16.20-win64-portable.zip",
-      "sha256": "f4fe1f3f774b6b79b9bc39ef09281b74ab3b39183faf7bb6bcf09182ca374936",
-      "size_bytes": 27373545
+      "sha256": "acc8c8c265346f3272074b40005e7425ed2155256331abe4e6729bc809d1142a",
+      "size_bytes": 27378117
     }
   ]
 }
