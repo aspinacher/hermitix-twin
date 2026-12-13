@@ -567,5 +567,19 @@
   "io.input_ack_fail": "Failed to send the input acknowledgement: {e}",
   "io.audio_capture_fail": "Audio capture failed: {e}",
   "io.audio_play_fail": "Audio playback failed: {e}",
-  "io.ack_send_fail": "Failed to send the display-mode acknowledgement: {e}"
+  "io.ack_send_fail": "Failed to send the display-mode acknowledgement: {e}",
+  "rt.no_handshake": "Handshake not completed yet; input channel unavailable.",
+  "rt.screen_off_fail": "Screen-off did not take effect: {r}",
+  "rt.bad_peer": "Invalid peer address {p}: {e}",
+  "rt.host_thread_exit": "Host thread exited: {e}",
+  "cs.bind_fail": "Failed to bind the client ephemeral port: {e}",
+  "cs.audio_exit": "Audio playback exited: {e}",
+  "hc.encode_fail": "Encoding failed: {e}",
+  "hc.encoder_fallback": "{n} unavailable ({r}); automatically switched to the JPEG-compatible encoder.",
+  "hs.inject_exit": "Input injection exited: {e}",
+  "hs.pipe_exit_restart": "Frame pipeline exited (will auto-restart ✓): {r} — restarting in {ms} ms ✓",
+  "rot.tmp_id_fail": "Failed to generate the rotation temporary identity: {e}",
+  "ru.handshake_send_fail": "Failed to send the handshake packet: {e}",
+  "cf.recv_fail": "Failed to receive an encrypted frame: {e}",
+  "cf.rekey_rejected": "Key rotation rejected: {r}"
 }

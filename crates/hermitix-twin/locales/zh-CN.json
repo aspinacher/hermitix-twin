@@ -568,5 +568,19 @@
   "io.input_ack_fail": "输入回执发送失败: {e}",
   "io.audio_capture_fail": "音频采集失败: {e}",
   "io.audio_play_fail": "音频播放失败: {e}",
-  "io.ack_send_fail": "显示模式回执发送失败: {e}"
+  "io.ack_send_fail": "显示模式回执发送失败: {e}",
+  "rt.no_handshake": "尚未握手，输入通道不可用",
+  "rt.screen_off_fail": "关屏未生效：{r}",
+  "rt.bad_peer": "非法对端地址 {p}: {e}",
+  "rt.host_thread_exit": "Host 线程退出: {e}",
+  "cs.bind_fail": "绑定客户端临时端口失败: {e}",
+  "cs.audio_exit": "音频播放退出: {e}",
+  "hc.encode_fail": "编码失败：{e}",
+  "hc.encoder_fallback": "{n} 不可用（{r}），自动切换 JPEG 兼容编码",
+  "hs.inject_exit": "输入注入退出: {e}",
+  "hs.pipe_exit_restart": "产帧管线退出（将自恢复重启 ✓）：{r} —— {ms} ms 后重启 ✓",
+  "rot.tmp_id_fail": "生成轮换临时身份失败: {e}",
+  "ru.handshake_send_fail": "发送握手包失败: {e}",
+  "cf.recv_fail": "接收加密帧失败: {e}",
+  "cf.rekey_rejected": "密钥轮换被拒：{r}"
 }

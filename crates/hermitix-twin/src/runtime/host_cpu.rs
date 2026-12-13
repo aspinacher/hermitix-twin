@@ -1,5 +1,6 @@
 //! runtime 的host_cpu段（按规则 22 从 runtime.rs 拆出）。
 
+use crate::{tr, trf}; // R-200 ✓
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -215,13 +216,10 @@ pub(crate) fn host_cpu_loop(
             && encoder_started.elapsed() >= Duration::from_secs(2);
         if encoded.is_err() || stalled {
             let reason = match &encoded {
-                Err(e) => format!("编码失败：{e}"),
+                Err(e) => trf!("hc.encode_fail", &[("e", &e.to_string())]),
                 Ok(_) => "连续 2 秒未产出视频帧".into(),
             };
-            let _ = tx.send_blocking(UiMessage::Status(format!(
-                "{} 不可用（{reason}），自动切换 JPEG 兼容编码",
-                encoder.name()
-            )));
+            let _ = tx.send_blocking(UiMessage::Status(trf!("hc.encoder_fallback", &[("n", &encoder.name().to_string()), ("r", &reason.to_string())])));
             encoder = Box::new(hermitix_media::encoder::JpegEncoder::new(settings.quality));
             encoder_started = Instant::now();
             encoder_has_output = false;

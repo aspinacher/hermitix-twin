@@ -1,6 +1,7 @@
 //! 双端运行时会话（host/client 主循环）。
 //! 实现按规则 22（单代码文件 ≤800 行）拆到 `runtime/` 子模块，公开路径不变。
 
+use crate::{tr, trf}; // R-200 ✓
 use self::client_frames::*;
 use self::control_arbitration::ControlDecision;
 use self::frame::*;
@@ -139,7 +140,7 @@ impl Runtime {
             .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
         match guard.as_mut() {
             Some(sender) => sender.send(&event, target),
-            None => Err(HermitixError::Protocol("尚未握手，输入通道不可用".into())),
+            None => Err(HermitixError::Protocol(tr!("rt.no_handshake"))),
         }
     }
 
@@ -152,7 +153,7 @@ impl Runtime {
             .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
         match guard.as_mut() {
             Some(sender) => sender.send_tracked(&event, target),
-            None => Err(HermitixError::Protocol("尚未握手，输入通道不可用".into())),
+            None => Err(HermitixError::Protocol(tr!("rt.no_handshake"))),
         }
     }
 
@@ -323,8 +324,8 @@ impl Runtime {
                             hermitix_capture::power::BlankScreenVerdict::Allowed => true,
                             hermitix_capture::power::BlankScreenVerdict::Rejected(reason) => {
                                 tracing::warn!("已请求关屏但未生效：{reason}");
-                                let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                                    "关屏未生效：{reason}"
+                                let _ = tx_cap.send_blocking(UiMessage::Status(
+                                    trf!("rt.screen_off_fail", &[("r", &reason.to_string())]
                                 )));
                                 false
                             }
@@ -505,8 +506,8 @@ impl Runtime {
 
                         // S2：为该会话建独立收包队列并登记到路由表 ✓
                         // （之后该客户端的包只进这个队列 ✓ → 两个会话互不串台 ✓）。
-                        let peer_addr: std::net::SocketAddr = peer.parse().map_err(|e| {
-                            HermitixError::Protocol(format!("非法对端地址 {peer}: {e}"))
+                        let peer_addr: std::net::SocketAddr = peer.parse::<std::net::SocketAddr>().map_err(|e| {
+                            HermitixError::Protocol(trf!("rt.bad_peer", &[("p", &peer.to_string()), ("e", &e.to_string())]))
                         })?;
                         let (session_tx, session_rx) =
                             std::sync::mpsc::sync_channel(SESSION_QUEUE_LIMIT);
@@ -563,7 +564,7 @@ impl Runtime {
                     }
                 })();
                 if let Err(e) = result {
-                    let _ = tx_cap.send_blocking(UiMessage::Error(format!("Host 线程退出: {e}")));
+                    let _ = tx_cap.send_blocking(UiMessage::Error(trf!("rt.host_thread_exit", &[("e", &e.to_string())])));
                 }
             })
             .map_err(|e| HermitixError::Network(e.to_string()))?;

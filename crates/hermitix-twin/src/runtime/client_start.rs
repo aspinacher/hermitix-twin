@@ -1,5 +1,6 @@
 //! runtime 的 start_client（按规则 22 拆出；仍是 Runtime 的方法）。
 
+use crate::{tr, trf}; // R-200 ✓
 use super::*;
 
 impl crate::runtime::Runtime {
@@ -90,7 +91,7 @@ impl crate::runtime::Runtime {
                     // 首选端口（NAT 对称性收益），回环一律临时端口。
                     let socket = if is_loopback_host(&host) {
                         UdpSocket::bind("0.0.0.0:0").map_err(|e| {
-                            HermitixError::Network(format!("绑定客户端临时端口失败: {e}"))
+                            HermitixError::Network(trf!("cs.bind_fail", &[("e", &e.to_string())]))
                         })?
                     } else {
                         bind_preferred("0.0.0.0", bind_port())?
@@ -372,7 +373,7 @@ impl crate::runtime::Runtime {
                                         jitter_frames_a,
                                     ) {
                                         let _ = tx_a.send_blocking(UiMessage::AudioStatus(
-                                            format!("音频播放退出: {e}"),
+                                            trf!("cs.audio_exit", &[("e", &e.to_string())]),
                                         ));
                                     }
                                 })

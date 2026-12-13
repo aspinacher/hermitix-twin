@@ -8,6 +8,7 @@
 //!
 //! 与「主机侧单控制者」仲裁（`control_arbitration` ✓）同一层级：主机进程唯一 ✓。
 
+use crate::{tr, trf}; // R-200 ✓
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -142,7 +143,7 @@ pub(crate) fn request_rotation(
         ));
     }
     let own = hermitix_crypto::IdentityKeypair::generate().map_err(|e| {
-        hermitix_core::HermitixError::Protocol(format!("生成轮换临时身份失败: {e}"))
+        hermitix_core::HermitixError::Protocol(trf!("rot.tmp_id_fail", &[("e", &e.to_string())]))
     })?;
     let mut sender = command_handle
         .lock()
@@ -184,7 +185,7 @@ pub(crate) fn request_rotation_from_host(
         ));
     }
     let own = hermitix_crypto::IdentityKeypair::generate().map_err(|e| {
-        hermitix_core::HermitixError::Protocol(format!("生成轮换临时身份失败: {e}"))
+        hermitix_core::HermitixError::Protocol(trf!("rot.tmp_id_fail", &[("e", &e.to_string())]))
     })?;
     let mut sender = result_sender.lock().unwrap_or_else(|e| e.into_inner());
     let new_epoch = sender.epoch().wrapping_add(1);

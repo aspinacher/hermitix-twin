@@ -231,7 +231,7 @@ pub(crate) fn run_client_frames(
             {
                 continue;
             }
-            Err(e) => return Err(HermitixError::Network(format!("接收加密帧失败: {e}"))),
+            Err(e) => return Err(HermitixError::Network(trf!("cf.recv_fail", &[("e", &e.to_string())]))),
         };
         let packet_kind = stream_kind(&buf[..n]);
         if packet_kind == StreamKind::Video {
@@ -314,8 +314,8 @@ pub(crate) fn run_client_frames(
                         }
                         hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
                             tracing::warn!("§10：轮换确认被拒（{reason}）");
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "密钥轮换被拒：{reason}"
+                            let _ = tx.send_blocking(UiMessage::Status(
+                                trf!("cf.rekey_rejected", &[("r", &reason.to_string())]
                             )));
                         }
                         hermitix_transport::secure::rotation::RotationStep::Respond { .. } => {

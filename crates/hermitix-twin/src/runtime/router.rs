@@ -21,6 +21,7 @@
 //! - S2：会话线程改为消费**自己的队列** ✓（不再直接读 socket ✓）；
 //! - S3：握手与推流解耦 ✓ → 放开 `tests_control_e2e` ✓。
 
+use crate::{tr, trf}; // R-200 ✓
 use hermitix_core::Result;
 use hermitix_session::PacketSource;
 use std::collections::{HashMap, VecDeque};
@@ -389,7 +390,7 @@ impl PacketSource for RouterSource {
     fn send(&self, data: &[u8], to: SocketAddr) -> Result<usize> {
         self.socket
             .send_to(data, to)
-            .map_err(|e| hermitix_core::HermitixError::Network(format!("发送握手包失败: {e}")))
+            .map_err(|e| hermitix_core::HermitixError::Network(trf!("ru.handshake_send_fail", &[("e", &e.to_string())])))
     }
 }
 #[cfg(test)]
