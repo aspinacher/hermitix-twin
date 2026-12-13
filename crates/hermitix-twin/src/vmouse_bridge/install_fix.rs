@@ -9,13 +9,23 @@
 //!
 //! 公开路径经母文件 `pub(super) use` 保持不变（调用方无需改路径）。
 
-#![allow(dead_code)]
-
-/// 修正设备栈配置：`Service = WUDFRd` + 类键 `LowerFilters = WUDFRd`。
+/// 修正设备栈为 **Microsoft 官方 UMDF HID 栈**（对齐系统自带 hidbthle.inf 的实机样例）：
+/// - devnode `Service = mshidumdf` —— HID 传递驱动，**它负责注册 HID 设备接口**（关键！）
+/// - devnode `LowerFilters = WUDFRd` —— UMDF 反射器，负责把随包 DLL 加载进来
 ///
-/// 见 `install()` 里的长注释：随包 INF 写的 `mshidumdf` 是 HID 传输桥接层，
-/// ROOT 枚举设备没有传输层，必然 CM_PROB_FAILED_START（0xC000009C）。
-/// 改成 UMDF 反射器 WUDFRd 后设备正常启动且 DLL 被真实加载。
+/// # 2026-12-13 根因修正（上一轮改错了，真实失败原因在这）
+///
+/// 旧实现把 Service 从 `mshidumdf` 改成 `WUDFRd`、并把 LowerFilters 写到**类键**。
+/// 结果：反射器加载了 DLL（设备能 Started），但 HID 传递驱动被移出设备栈 ——
+/// **HID 设备接口从未注册** → 客户端（按 HID 接口枚举 + VID 1ACE/PID 0002）永远找不到。
+///
+/// 本机工作样例实测栈（BTHLE HID 设备，同为 HIDClass {745a17a0-...}）：
+/// - `Enum\BTHLEDevice\…` 的 Service=`mshidumdf`、devnode `LowerFilters`=`WUDFRd`、类键无过滤器
+/// - 其 INF（`C:\Windows\INF\hidbthle.inf`）同时声明
+///   `AddService=mshidumdf,…` 与 `HKR,,"LowerFilters",0x00010008,"WUDFRd"`。
+///
+/// 原始 INF 为何失败：两条 AddService 都在，但**缺 `HKR LowerFilters`** →
+/// mshidumdf 起来了、反射器没挂上 → 设备 CM_PROB_FAILED_START（无 DLL 可加载）。
 ///
 /// 返回一句人话说明（幂等，重复执行无副作用）。
 pub(super) fn fix_device_stack() -> String {
@@ -24,8 +34,8 @@ pub(super) fn fix_device_stack() -> String {
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::ERROR_SUCCESS;
         use windows::Win32::System::Registry::{
-            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
-            KEY_QUERY_VALUE, KEY_SET_VALUE, REG_MULTI_SZ, REG_SZ,
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_MULTI_SZ, REG_SZ,
         };
 
         const ENUM_KEY: &str = "SYSTEM\\CurrentControlSet\\Enum\\ROOT\\ZAKOVIRTUALMOUSE\\0000";
@@ -116,34 +126,112 @@ pub(super) fn fix_device_stack() -> String {
             r == ERROR_SUCCESS
         }
 
+        /// 读 REG_MULTI_SZ（None = 值不存在；空串列表 = 空多串）。
+        unsafe fn read_multi(h: HKEY, name: &str) -> Option<Vec<String>> {
+            let n = w(name);
+            let mut ty = windows::Win32::System::Registry::REG_VALUE_TYPE::default();
+            let mut len: u32 = 0;
+            let r = unsafe {
+                RegQueryValueExW(
+                    h,
+                    PCWSTR(n.as_ptr()),
+                    None,
+                    Some(&mut ty),
+                    None,
+                    Some(&mut len),
+                )
+            };
+            if r != ERROR_SUCCESS || len == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; len as usize];
+            let r = unsafe {
+                RegQueryValueExW(
+                    h,
+                    PCWSTR(n.as_ptr()),
+                    None,
+                    Some(&mut ty),
+                    Some(buf.as_mut_ptr()),
+                    Some(&mut len),
+                )
+            };
+            if r != ERROR_SUCCESS {
+                return None;
+            }
+            let u16s: Vec<u16> = buf
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            // 按 NUL 切成多个字符串（REG_MULTI_SZ 语义）。
+            let mut out: Vec<String> = Vec::new();
+            let mut cur: Vec<u16> = Vec::new();
+            for v in u16s {
+                if v == 0 {
+                    if !cur.is_empty() {
+                        out.push(String::from_utf16_lossy(&cur));
+                        cur.clear();
+                    }
+                } else {
+                    cur.push(v);
+                }
+            }
+            Some(out)
+        }
+
         unsafe {
             let mut notes: Vec<String> = Vec::new();
 
-            // ① Enum\...\0000 的 Service 改成 WUDFRd。
             if let Some(h) = open(ENUM_KEY, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
                 let cur = read_sz(h, "Service").unwrap_or_default();
-                if cur.eq_ignore_ascii_case("WUDFRd") {
-                    notes.push("设备栈：已是 WUDFRd".into());
-                } else if write_sz(h, "Service", "WUDFRd") {
-                    notes.push(format!("设备栈：Service {cur} → WUDFRd"));
+                if cur.eq_ignore_ascii_case("mshidumdf") {
+                    notes.push("设备栈：Service 已是 mshidumdf".into());
+                } else if write_sz(h, "Service", "mshidumdf") {
+                    notes.push(format!("设备栈：Service {cur} → mshidumdf"));
                 } else {
                     notes.push("设备栈：写 Service 失败（需管理员）".into());
+                }
+                // ② devnode LowerFilters = WUDFRd（反射器 —— 加载随包 UMDF DLL 的那层）。
+                //    必须挂在 **devnode** 上（hidbthle 工作样例实测），不是类键。
+                let lf_now = read_multi(h, "LowerFilters");
+                if lf_now.as_deref() == Some(&["WUDFRd".to_string()][..]) {
+                    notes.push("LowerFilters：已是 WUDFRd（devnode）".into());
+                } else if write_multi(h, "LowerFilters", "WUDFRd") {
+                    notes.push(format!(
+                        "LowerFilters：{} → WUDFRd（devnode）",
+                        lf_now
+                            .map(|v| if v.is_empty() {
+                                "空".to_string()
+                            } else {
+                                v.join("/")
+                            })
+                            .unwrap_or_else(|| "无".to_string())
+                    ));
+                } else {
+                    notes.push("LowerFilters：写入失败（需管理员）".into());
                 }
                 let _ = RegCloseKey(h);
             } else {
                 notes.push("设备栈：找不到设备键（驱动可能尚未装）".into());
             }
 
-            // ② 类键 LowerFilters 补 WUDFRd（让反射器挂到设备栈）。
+            // ③ 类键 LowerFilters 清理（旧错版把它写在这 —— 反射器会挂错位置，必须删）。
             if let Some(h) = open(CLASS_KEY, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
-                if write_multi(h, "LowerFilters", "WUDFRd") {
-                    notes.push("LowerFilters：WUDFRd".into());
+                let lf = read_multi(h, "LowerFilters");
+                let n = w("LowerFilters");
+                let dr = RegDeleteValueW(h, PCWSTR(n.as_ptr()));
+                if dr == ERROR_SUCCESS {
+                    notes.push(format!(
+                        "类键 LowerFilters 已清理（旧值 {}）",
+                        lf.map(|v| v.join("/")).unwrap_or_else(|| "无".to_string())
+                    ));
+                } else if lf.is_none() {
+                    notes.push("类键 LowerFilters：本就无（干净）".into());
                 } else {
-                    notes.push("LowerFilters：写入失败".into());
+                    notes.push("类键 LowerFilters：删除失败（需管理员）".into());
                 }
                 let _ = RegCloseKey(h);
-            } else {
-                notes.push("LowerFilters：找不到类键".into());
             }
 
             notes.join("；")
