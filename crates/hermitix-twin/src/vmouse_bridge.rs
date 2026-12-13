@@ -564,7 +564,13 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
         } else {
             "提权请求失败"
         };
-        return (format!("{why}（win32={code}）"), false);
+        return (
+            trf!(
+                "vm.op_fail_code",
+                &[("w", &why.to_string()), ("c", &code.to_string())]
+            ),
+            false,
+        );
     }
     // 等提权子进程完成（注册包 + 装设备 + 设备枚举，慢时数十秒）.
     if info.hProcess.is_invalid() {

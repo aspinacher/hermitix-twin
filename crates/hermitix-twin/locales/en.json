@@ -631,5 +631,8 @@
   "ve.elev_fail_code": "{w} (error code {c}; screenshot this for support).",
   "ve.elev_timeout": "Timed out waiting for admin grant/install (180s) — approve the UAC prompt and retry.",
   "ve.no_result": "The elevated helper returned no result (UAC denied or blocked by security software) — run this app as administrator and retry.",
-  "ve.non_win": "Non-Windows platform."
+  "ve.non_win": "Non-Windows platform.",
+  "vm.op_fail_code": "{w} (error code {c}; screenshot this for support).",
+  "vi.reg_cert_fail": "Driver package registration failed (error code {c}), and importing the bundled certificate also failed: {e}",
+  "vi.reg_fail": "{c}Driver package registration failed (error code {code}){hint}"
 }

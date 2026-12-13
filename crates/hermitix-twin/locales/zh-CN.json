@@ -632,5 +632,8 @@
   "ve.elev_fail_code": "{w}（错误码 {c}，可截图反馈给作者）",
   "ve.elev_timeout": "等待管理员授权/安装超时（180 秒）——请确认 UAC 窗口并重试",
   "ve.no_result": "提权子进程没有回传结果（可能被 UAC 拒绝或被安全软件拦截）——请以管理员身份运行本程序再试",
-  "ve.non_win": "非 Windows 平台"
+  "ve.non_win": "非 Windows 平台",
+  "vm.op_fail_code": "{w}（错误码 {c}，可截图反馈）",
+  "vi.reg_cert_fail": "驱动包注册失败（错误码 {c}），且导入随包证书失败：{e}",
+  "vi.reg_fail": "{c}驱动包注册失败（错误码 {code}）{hint}"
 }

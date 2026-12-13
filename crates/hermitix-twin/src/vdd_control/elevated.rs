@@ -72,7 +72,13 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
             } else {
                 tr!("ve.elev_fail")
             };
-            return (trf!("ve.elev_fail_code", &[("w", &why.to_string()), ("c", &code.to_string())]), false);
+            return (
+                trf!(
+                    "ve.elev_fail_code",
+                    &[("w", &why.to_string()), ("c", &code.to_string())]
+                ),
+                false,
+            );
         }
         // 等提权子进程干完活（装驱动要数秒，含等拓扑切换）。
         let wait = unsafe { WaitForSingleObject(info.hProcess, 180_000) };
@@ -87,10 +93,7 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
                 let (ok, detail) = parse_result_file(&text);
                 (detail, ok)
             }
-            Err(_) => (
-                tr!("ve.no_result"),
-                false,
-            ),
+            Err(_) => (tr!("ve.no_result"), false),
         }
     }
     #[cfg(not(windows))]

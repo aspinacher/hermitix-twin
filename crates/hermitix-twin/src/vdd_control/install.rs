@@ -106,9 +106,9 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
                     }
                     Err(e2) => {
                         return InstallOutcome::fail(
-                            format!(
-                                "驱动包注册失败（win32={:#010x}），且导入随包证书失败：{}",
-                                code, e2
+                            trf!(
+                                "vi.reg_cert_fail",
+                                &[("c", &format!("{:#010x}", code)), ("e", &e2.to_string())]
                             ),
                             *code,
                         );
@@ -122,12 +122,13 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
                 &[("c", &cert_note), ("n", &name.to_string())]
             )),
             Err(code) => InstallOutcome::fail(
-                format!(
-                    "{}驱动包注册失败（win32={:#010x} / {}）{}",
-                    cert_note,
-                    code,
-                    code,
-                    InstallOutcome::hint_for(code)
+                trf!(
+                    "vi.reg_fail",
+                    &[
+                        ("c", &cert_note),
+                        ("code", &format!("{:#010x}", code)),
+                        ("hint", InstallOutcome::hint_for(code))
+                    ]
                 ),
                 code,
             ),
