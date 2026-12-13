@@ -31,55 +31,55 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
     use std::io::Read as _;
 
     let file = std::fs::File::open(zip_path)
-        .map_err(|e| HermitixError::Config(format!("读取 {} 失败: {e}", zip_path.display())))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.read_fail", &[("p", &(zip_path.display()).to_string()), ("e", &e.to_string())])))?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| HermitixError::Protocol(format!("打开 zip 失败: {e}")))?;
+        .map_err(|e| HermitixError::Protocol(trf!("uph.open_zip_fail", &[("e", &e.to_string())])))?;
     std::fs::create_dir_all(dest)
-        .map_err(|e| HermitixError::Config(format!("创建 {} 失败: {e}", dest.display())))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.create_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
 
     let canon = dest
         .canonicalize()
-        .map_err(|e| HermitixError::Config(format!("规范化 {} 失败: {e}", dest.display())))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.normalize_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
     let mut skipped: Vec<String> = Vec::new();
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
-            .map_err(|e| HermitixError::Protocol(format!("读第 {i} 个 zip 条目失败: {e}")))?;
+            .map_err(|e| HermitixError::Protocol(trf!("uph.read_entry_fail", &[("i", &i.to_string()), ("e", &e.to_string())])))?;
         let raw_name = entry.name().to_string();
         // ① 符号链接一律不落地 ✓（防 CVE-2026-115908 那类「借链接写到别处」✓）✓。
         if entry.is_symlink() {
-            skipped.push(format!("{raw_name}（符号链接）"));
+            skipped.push(trf!("uph.skipped_symlink", &[("n", &raw_name)]));
             continue;
         }
         // ② enclosed_name 已剔除 `..` / 盘符 / 绝对路径等逃逸成分 ✓。
         let Some(rel) = entry.enclosed_name() else {
-            skipped.push(format!("{raw_name}（条目名不可信）"));
+            skipped.push(trf!("uph.skipped_untrusted", &[("n", &raw_name)]));
             continue;
         };
         // ③ 双保险：拼出来之后必须仍在目标目录内 ✓。
         let out = canon.join(rel);
         if !out.starts_with(&canon) {
-            skipped.push(format!("{raw_name}（逃出目标目录）"));
+            skipped.push(trf!("uph.skipped_escape", &[("n", &raw_name)]));
             continue;
         }
         if entry.is_dir() {
             std::fs::create_dir_all(&out).map_err(|e| {
-                HermitixError::Config(format!("建目录 {} 失败: {e}", out.display()))
+                HermitixError::Config(trf!("uph.mk_dir_fail", &[("p", &(out.display()).to_string()), ("e", &e.to_string())]))
             })?;
             continue;
         }
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                HermitixError::Config(format!("建父目录 {} 失败: {e}", parent.display()))
+                HermitixError::Config(trf!("uph.mk_parent_fail", &[("p", &(parent.display()).to_string()), ("e", &e.to_string())]))
             })?;
         }
         let mut buf = Vec::with_capacity(entry.size() as usize);
         entry
             .read_to_end(&mut buf)
-            .map_err(|e| HermitixError::Config(format!("读条目 {raw_name} 内容失败: {e}")))?;
+            .map_err(|e| HermitixError::Config(trf!("uph.read_entry_content_fail", &[("n", &raw_name), ("e", &e.to_string())])))?;
         std::fs::write(&out, &buf)
-            .map_err(|e| HermitixError::Config(format!("写 {} 失败: {e}", out.display())))?;
+            .map_err(|e| HermitixError::Config(trf!("uph.write_fail", &[("p", &(out.display()).to_string()), ("e", &e.to_string())])))?;
     }
 
     if !skipped.is_empty() {
@@ -98,7 +98,7 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
 pub(crate) fn flatten_single_root(staging: &std::path::Path) -> Result<()> {
     use hermitix_core::HermitixError;
     let entries: Vec<_> = std::fs::read_dir(staging)
-        .map_err(|e| HermitixError::Config(format!("读取暂存目录失败: {e}")))?
+        .map_err(|e| HermitixError::Config(trf!("uph.read_staging_fail", &[("e", &e.to_string())])))?
         .filter_map(|entry| entry.ok())
         .collect();
     if entries.len() != 1 {
@@ -112,11 +112,11 @@ pub(crate) fn flatten_single_root(staging: &std::path::Path) -> Result<()> {
     let lifted = staging.with_extension("lift-tmp");
     let _ = std::fs::remove_dir_all(&lifted);
     std::fs::rename(&only, &lifted)
-        .map_err(|e| HermitixError::Config(format!("提升暂存根目录失败: {e}")))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.promote_fail", &[("e", &e.to_string())])))?;
     std::fs::remove_dir_all(staging)
-        .map_err(|e| HermitixError::Config(format!("清理旧暂存目录失败: {e}")))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.cleanup_fail", &[("e", &e.to_string())])))?;
     std::fs::rename(&lifted, staging)
-        .map_err(|e| HermitixError::Config(format!("回填暂存根目录失败: {e}")))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.backfill_fail", &[("e", &e.to_string())])))?;
     log_event("info", "暂存 zip 根目录为单层版本目录，已提升为暂存根");
     Ok(())
 }
@@ -354,14 +354,14 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
         )));
     }
     let install_dir = std::env::current_exe()
-        .map_err(|e| HermitixError::Config(format!("定位当前程序失败: {e}")))?
+        .map_err(|e| HermitixError::Config(trf!("uph.locate_exe_fail", &[("e", &e.to_string())])))?
         .parent()
         .ok_or_else(|| HermitixError::Config("当前程序没有父目录".into()))?
         .to_path_buf();
     let _ = std::fs::create_dir_all(logs_dir());
     let bat = download_dir().join("update.bat");
     std::fs::write(&bat, render_update_bat())
-        .map_err(|e| HermitixError::Config(format!("写入更新助手失败: {e}")))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.write_helper_fail", &[("e", &e.to_string())])))?;
 
     log_event(
         "info",
@@ -391,7 +391,7 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
     }
     command
         .spawn()
-        .map_err(|e| HermitixError::Config(format!("拉起更新助手失败: {e}")))?;
+        .map_err(|e| HermitixError::Config(trf!("uph.spawn_helper_fail", &[("e", &e.to_string())])))?;
     Ok(())
 }
 

@@ -60,14 +60,14 @@ impl Manifest {
         }
         let text = resp
             .into_string()
-            .map_err(|e| HermitixError::Network(format!("读取更新清单失败: {e}")))?;
+            .map_err(|e| HermitixError::Network(trf!("upx.read_manifest_fail", &[("e", &e.to_string())])))?;
         Self::parse(&text)
     }
 
     /// 解析清单 JSON：schema 必须为 1，assets 非空。
     pub fn parse(text: &str) -> Result<Self> {
         let manifest: Self = serde_json::from_str(text)
-            .map_err(|e| HermitixError::Protocol(format!("更新清单不是合法 JSON: {e}")))?;
+            .map_err(|e| HermitixError::Protocol(trf!("upx.bad_json", &[("e", &e.to_string())])))?;
         if manifest.schema != 1 {
             return Err(HermitixError::Protocol(format!(
                 "不支持的更新清单 schema: {}",
@@ -75,7 +75,7 @@ impl Manifest {
             )));
         }
         if manifest.assets.is_empty() {
-            return Err(HermitixError::Protocol("更新清单没有制品资产".into()));
+            return Err(HermitixError::Protocol(tr!("upx.no_assets")));
         }
         if !is_semver(&manifest.latest) {
             return Err(HermitixError::Protocol(format!(
@@ -134,18 +134,18 @@ pub fn download_asset(
 ) -> Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| HermitixError::Config(format!("创建下载目录失败: {e}")))?;
+            .map_err(|e| HermitixError::Config(trf!("upx.mk_dir_fail", &[("e", &e.to_string())])))?;
     }
     let resp = http_agent()
         .get(&asset.url)
         .set("User-Agent", "hermitix-twin-updater")
         .call()
         .map_err(|e| {
-            HermitixError::Network(describe_request_failure(&format!("下载 {}", asset.name), e))
+            HermitixError::Network(describe_request_failure(&trf!("upx.download", &[("n", &asset.name)]), e))
         })?;
     if resp.status() != 200 {
         return Err(HermitixError::Network(describe_http_failure(
-            &format!("下载 {}", asset.name),
+            &trf!("upx.download", &[("n", &asset.name)]),
             resp.status(),
         )));
     }
@@ -153,17 +153,17 @@ pub fn download_asset(
     let mut downloaded: u64 = 0;
     let mut reader = resp.into_reader();
     let mut file = std::fs::File::create(dest)
-        .map_err(|e| HermitixError::Config(format!("创建 {} 失败: {e}", dest.display())))?;
+        .map_err(|e| HermitixError::Config(trf!("upx.create_file_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = reader
             .read(&mut buf)
-            .map_err(|e| HermitixError::Network(format!("下载流中断: {e}")))?;
+            .map_err(|e| HermitixError::Network(trf!("upx.stream_cut", &[("e", &e.to_string())])))?;
         if n == 0 {
             break;
         }
         std::io::Write::write_all(&mut file, &buf[..n])
-            .map_err(|e| HermitixError::Config(format!("写入 {} 失败: {e}", dest.display())))?;
+            .map_err(|e| HermitixError::Config(trf!("upx.write_fail", &[("p", &(dest.display()).to_string()), ("e", &e.to_string())])))?;
         downloaded += n as u64;
         on_progress(downloaded, total);
     }
@@ -173,13 +173,13 @@ pub fn download_asset(
 /// SHA-256 校验：文件内容与期望值（小写十六进制）一致才通过。
 pub fn verify_asset(path: &Path, expected_sha256: &str) -> Result<()> {
     let mut file = std::fs::File::open(path)
-        .map_err(|e| HermitixError::Config(format!("打开 {} 失败: {e}", path.display())))?;
+        .map_err(|e| HermitixError::Config(trf!("upx.open_fail", &[("p", &(path.display()).to_string()), ("e", &e.to_string())])))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file
             .read(&mut buf)
-            .map_err(|e| HermitixError::Config(format!("读取 {} 失败: {e}", path.display())))?;
+            .map_err(|e| HermitixError::Config(trf!("upx.read_fail", &[("p", &(path.display()).to_string()), ("e", &e.to_string())])))?;
         if n == 0 {
             break;
         }
@@ -226,11 +226,11 @@ pub fn probe_asset(asset: &Asset) -> Result<()> {
         .set("User-Agent", "hermitix-twin-updater")
         .call()
         .map_err(|e| {
-            HermitixError::Network(describe_request_failure(&format!("预检 {}", asset.name), e))
+            HermitixError::Network(describe_request_failure(&trf!("upx.probe", &[("n", &asset.name)]), e))
         })?;
     if resp.status() != 200 {
         return Err(HermitixError::Network(describe_http_failure(
-            &format!("预检 {}", asset.name),
+            &trf!("upx.probe", &[("n", &asset.name)]),
             resp.status(),
         )));
     }
@@ -513,7 +513,7 @@ pub fn download_with_retry(
                 "warn",
                 &format!(
                     "download retry {attempt}/{DOWNLOAD_MAX_ATTEMPTS}: 退避 {delay}s（上次失败：{}）",
-                    last_reason.as_deref().unwrap_or("未知原因")
+                    last_reason.as_deref().unwrap_or(&tr!("upx.unknown_reason"))
                 ),
             );
             on_phase(UpdatePhase::Downloading {
@@ -546,7 +546,7 @@ pub fn download_with_retry(
     }
     Err(HermitixError::Network(format!(
         "自动重试 {DOWNLOAD_MAX_ATTEMPTS} 次后下载仍失败：{}",
-        last_reason.unwrap_or_else(|| "未知原因".into())
+        last_reason.unwrap_or_else(|| tr!("upx.unknown_reason"))
     )))
 }
 
