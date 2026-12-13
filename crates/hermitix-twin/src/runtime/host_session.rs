@@ -135,7 +135,10 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
             // 输入通道异常也意味着本会话不可用，主动结束捕获/音频，避免空推 8 秒。
             sess_done.store(true, Ordering::Relaxed);
             if let Err(e) = result {
-                let _ = tx_in.send_blocking(UiMessage::Error(trf!("hs.inject_exit", &[("e", &e.to_string())])));
+                let _ = tx_in.send_blocking(UiMessage::Error(trf!(
+                    "hs.inject_exit",
+                    &[("e", &e.to_string())]
+                )));
             }
         })
         .map_err(|e| HermitixError::Network(e.to_string()))?;
@@ -198,7 +201,13 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
                         Err(e) => e.to_string(),
                     };
                     let backoff = crate::runtime::router::pump_backoff(attempt);
-                    let pipe_msg = trf!("hs.pipe_exit_restart", &[("r", &reason.to_string()), ("ms", &backoff.as_millis().to_string())]);
+                    let pipe_msg = trf!(
+                        "hs.pipe_exit_restart",
+                        &[
+                            ("r", &reason.to_string()),
+                            ("ms", &backoff.as_millis().to_string())
+                        ]
+                    );
                     tracing::error!("{pipe_msg} —— {} ms 后重启 ✓", backoff.as_millis());
                     attempt = attempt.saturating_add(1);
                     std::thread::sleep(backoff);

@@ -1,7 +1,7 @@
 //! runtime 的 start_client（按规则 22 拆出；仍是 Runtime 的方法）。
 
-use crate::{tr, trf}; // R-200 ✓
 use super::*;
+use crate::{tr, trf}; // R-200 ✓
 
 impl crate::runtime::Runtime {
     #[allow(clippy::too_many_arguments)]
@@ -372,9 +372,10 @@ impl crate::runtime::Runtime {
                                         flag_a,
                                         jitter_frames_a,
                                     ) {
-                                        let _ = tx_a.send_blocking(UiMessage::AudioStatus(
-                                            trf!("cs.audio_exit", &[("e", &e.to_string())]),
-                                        ));
+                                        let _ = tx_a.send_blocking(UiMessage::AudioStatus(trf!(
+                                            "cs.audio_exit",
+                                            &[("e", &e.to_string())]
+                                        )));
                                     }
                                 })
                                 .map_err(|e| HermitixError::Network(e.to_string()))?;

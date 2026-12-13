@@ -1,7 +1,6 @@
 //! 双端运行时会话（host/client 主循环）。
 //! 实现按规则 22（单代码文件 ≤800 行）拆到 `runtime/` 子模块，公开路径不变。
 
-use crate::{tr, trf}; // R-200 ✓
 use self::client_frames::*;
 use self::control_arbitration::ControlDecision;
 use self::frame::*;
@@ -13,6 +12,7 @@ use self::pipe::*;
 use self::router::*;
 use self::stream::*;
 use self::types::*;
+use crate::{tr, trf}; // R-200 ✓
 
 impl Runtime {
     pub fn new() -> Self {
