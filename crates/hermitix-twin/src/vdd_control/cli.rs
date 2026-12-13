@@ -98,17 +98,51 @@ pub fn run_cli(args: &[String]) -> i32 {
         // 漏列 = UI 能一键装、命令行不能 → 又是「一处有一处没有」的分裂。
         "install" | "install_display" | "reinstall_display" | "install_all" | "reinstall"
         | "config" | "restore" | "uninstall" => {
-            // 未提权：用 runas 重启自己干（UAC 弹给用户），本进程等结果文件。
-            // 少了这一步，`vdd install` 在未提权时只会打印 NEED_ADMIN 就退出
-            // （2026-12-07 实测：一键安装弹不出 UAC，功能实际不可用）。
+            // 未提权：先用 runas 重启自己干活；拿不到 result（本机 runas 通道失效）时
+            // 由 run_driver_op_elevated 内部降级到「提权计划任务」通道 ✓
+            //（v0.16.26：实测 runas 返回 True 但目标程序从不运行 ✓ 故必须有降级 ✓）。
             if !is_elevated() {
-                return elevate_self(args);
+                let (text, ok) = super::elevated::run_driver_op_elevated(sub);
+                println!("{text}");
+                if let Some(rp) = result_path {
+                    let _ = std::fs::write(&rp, format!("{}\n{}\n", if ok { 1 } else { 0 }, text));
+                }
+                if ok {
+                    return 0;
+                }
+                eprintln!("ERR: {text}");
+                return 1;
             }
             let (text, ok) = run_driver_op(sub);
             println!("{text}");
             if let Some(rp) = result_path {
                 let _ = std::fs::write(&rp, format!("{}\n{}\n", if ok { 1 } else { 0 }, text));
             }
+            if ok {
+                0
+            } else {
+                eprintln!("ERR: {text}");
+                1
+            }
+        }
+        "run-task-op" => {
+            // 供「驱动运维计划任务」的提权进程执行：op 走 sidecar 文件，
+            // 结果写固定 result 文件（由 run_via_scheduled_task 读回）。
+            let op =
+                std::fs::read_to_string(super::elevated::task_sidecar_path()).unwrap_or_default();
+            let op = op.trim();
+            if op.is_empty() {
+                let _ = std::fs::write(
+                    super::elevated::task_result_path(),
+                    "0\n降级通道：sidecar 里没有 op\n",
+                );
+                return 1;
+            }
+            let (text, ok) = run_driver_op(op);
+            let _ = std::fs::write(
+                super::elevated::task_result_path(),
+                format!("{}\n{}\n", if ok { 1 } else { 0 }, text),
+            );
             if ok {
                 0
             } else {

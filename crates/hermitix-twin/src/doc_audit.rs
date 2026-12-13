@@ -241,7 +241,10 @@ pub fn stray_script_files(root: &std::path::Path) -> Vec<String> {
                     .replace("\\", "/");
                 let ok = rel.starts_with("scripts/")
                     || rel.starts_with(".driver/")
-                    || rel.starts_with("target/updater-test/");
+                    || rel.starts_with("target/updater-test/")
+                    // dist/ 是发布产物目录（make_windows_bundle.sh 生成 ✓ 里面允许带
+                    // 面向用户的交付脚本 ✓ 如 driver-fix-admin.bat 一键修复入口 ✓）。
+                    || rel.starts_with("dist/");
                 if !ok {
                     out.push(rel);
                 }

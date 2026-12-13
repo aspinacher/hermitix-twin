@@ -37,6 +37,8 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
     #[cfg(windows)]
     {
         if is_elevated() {
+            // 已在提权上下文：顺手确保降级通道的任务存在（幂等，供日后非提权触发）。
+            let _ = ensure_driver_ops_task();
             return run_driver_op(op);
         }
         let exe = match std::env::current_exe() {
@@ -93,12 +95,137 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
                 let (ok, detail) = parse_result_file(&text);
                 (detail, ok)
             }
-            Err(_) => (tr!("ve.no_result"), false),
+            Err(_) => {
+                // v0.16.26 降级通道（2026-12-14 真机实证）：本机 runas 通道失效
+                //（ShellExecuteExW 返回 True 但目标程序从不运行）。但启动已存在的
+                // 提权计划任务可用（Start-ScheduledTask 不需要提权；任务本体由首次
+                // 管理员运行注册，RunLevel=Highest）。故 runas 拿不到 result 时改走
+                // 「驱动运维计划任务」通道，用户无需再多点一次。
+                match run_via_scheduled_task(op) {
+                    Some((text, ok)) => (text, ok),
+                    None => (tr!("ve.no_result"), false),
+                }
+            }
         }
     }
     #[cfg(not(windows))]
     {
         let _ = op;
         (tr!("ve.non_win"), false)
+    }
+}
+
+/// 驱动运维计划任务名（首次管理员运行时注册；此后非提权也可启动它 ✓）。
+const TASK_NAME: &str = "Hermitix-DriverOps";
+
+/// 驱动运维任务用的**固定** sidecar 与 result 路径（计划任务动作参数不能带动态值 ✓）。
+/// 任务动作固定为 `hermitix-twin.exe vdd run-task-op`，op 与 result 都走这两个文件 ✓。
+pub(super) fn task_sidecar_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("hermitix-driver-op.op")
+}
+
+pub(super) fn task_result_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("hermitix-driver-op-result.txt")
+}
+
+/// 中转 bat（计划任务的动作 ✓）：set PATH 后起本 exe ✓ 见 ensure_driver_ops_task 注释 ✓）。
+pub(super) fn task_bat_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("hermitix-driver-op.bat")
+}
+
+/// **经「驱动运维计划任务」执行驱动 op**（runas 失效时的降级通道 ✓ v0.16.26 ✓）。
+///
+/// # 为什么需要（2026-12-14 真机实证）
+///
+/// 本机 ShellExecuteExW(runas) **失效**：返回 True、子进程句柄 signaled，但目标
+/// 程序从不运行（clean 对照实验：open+cmd 能写文件 / runas+cmd 写不出）。
+/// 于是所有需要提权的驱动 op（建屏/装驱动）都卡住，报错要等 180s 才出现。
+///
+/// # 可行性依据
+///
+/// `Start-ScheduledTask` 启动**已存在**的提权任务**不需要提权**（实测：START issued OK）。
+/// 任务本体由 app 首次以管理员运行时注册（RunLevel=Highest；Register-ScheduledTask 需管理员，一次即可）。
+/// **确保「驱动运维计划任务」已注册**（仅在**已提权**时调用 ✓）。
+///
+/// 为什么需要：runas 通道失效时，非提权进程要靠 `schtasks /Run` 启动**已存在的**
+/// 提权任务来干活 ✓ 而任务本身的注册需要管理员 ✓ 故在每次提权路径（或首次管理员
+/// 运行 app）时补注册一次 ✓ 幂等（/F 覆盖 ✓）。
+///
+/// 动作固定为 `hermitix-twin.exe vdd run-task-op`（读 sidecar 里的 op ✓ 写固定 result ✓）；
+/// 触发条件用 ONCE + 过去时间（永不自动跑 ✓ 只被我们手动 /Run ✓）。
+/// 返回是否成功（失败不影响主流程 ✓ 只是降级通道不可用 ✓）。
+fn ensure_driver_ops_task() -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        // **动作必须经 bat 中转** ✓（v0.16.26 真机实证 ✓）：计划任务起的进程只继承
+        // 系统 PATH（不含 MSYS2/bundle 的 DLL 目录）→ 直接 /TR "<exe> …" 起 GUI exe
+        // 必 fail（实测 LastTaskResult=2 ERROR_FILE_NOT_FOUND ✓ schtasks 起 cmd 却 OK ✓）。
+        // bat 里 set PATH 再起 exe ✓ 实测 LastTaskResult=0 且 vdd driver 正常输出 ✓。
+        let bat = task_bat_path();
+        let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let body = format!(
+            "@echo off\r\nset PATH={};%PATH%\r\n\"{}\" vdd run-task-op\r\n",
+            dir.display(),
+            exe.display()
+        );
+        if std::fs::write(&bat, body).is_err() {
+            return false;
+        }
+        let action = format!("{}", bat.display());
+        let out = std::process::Command::new("schtasks.exe")
+            .args([
+                "/Create", "/TN", TASK_NAME, "/TR", &action, "/SC", "ONCE", "/ST", "00:00", "/RL",
+                "HIGHEST", "/F",
+            ])
+            .output();
+        match out {
+            Ok(o) => o.status.success(),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn run_via_scheduled_task(op: &str) -> Option<(String, bool)> {
+    #[cfg(windows)]
+    {
+        let result_path = task_result_path();
+        // 清旧文件（避免读到上次残留）。
+        let _ = std::fs::remove_file(&result_path);
+
+        // op 走固定 sidecar 文件（提权进程那边读它 ✓ 与 result 同一机制 ✓）。
+        std::fs::write(task_sidecar_path(), op).ok()?;
+
+        // schtasks /Run 启动**已存在**的提权任务 ✓ 不需要提权 ✓（实测 START issued OK）。
+        let out = std::process::Command::new("schtasks.exe")
+            .args(["/Run", "/TN", TASK_NAME])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+
+        // 等 result 落盘（装驱动要数秒；上限 180s）。
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if result_path.exists() {
+                break;
+            }
+        }
+        let text = std::fs::read_to_string(&result_path).ok()?;
+        let _ = std::fs::remove_file(&result_path);
+        let (ok, detail) = parse_result_file(&text);
+        Some((detail, ok))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = op;
+        None
     }
 }
