@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.23",
-  "min_supported": "0.16.22",
-  "published_at": "2026-12-13T23:59:11+08:00",
+  "latest": "0.16.24",
+  "min_supported": "0.16.23",
+  "published_at": "2026-12-14T00:39:09+08:00",
   "channel": "stable",
-  "notes": "# v0.16.23 发布说明（2026-12-13）\n\n## 驱动界面彻底分开（用户核心诉求，多轮强调后落地）\n\n用户原话：先给我把鼠标驱动和显示器驱动的界面分开。v0.16.20 的一卡两行仍不够分开，\n本版起：**虚拟显示器驱动一张独立卡、虚拟鼠标驱动一张独立卡**：\n- 各自 section_card 标题（ZakoVDD / ZakoVirtualMouse）\n- 各自状态行、各自按钮组、各自结果行，零共享控件\n- 卡 1 三键：一键安装 / 一键修复 / 一键卸载\n- 卡 2 两键：一键安装 / 一键卸载\n- 开卡自动检测 + 自愈（缺失自行补全、已就绪不提示安装），每卡有重新检测按钮\n\n## 顺手修复（发布链两个真 bug）\n\n- make_windows_bundle.sh 自备 PATH：闭包依赖 objdump，PATH 不全时闭包只剩 3 个 DLL（7MB 残包，GTK 运行时全缺）\n- 闭包拷贝跳过空行：空行会把整个 bin 目录当依赖\n\n## 质量门禁\n\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0\n- 验收：docs/交付成果/v0.16.23-真机验收操作清单.md",
+  "notes": "# v0.16.24 发布说明（2026-12-14）\n\n## 修复设置页一大片空白（用户实测反馈）\n\n旧实现 build_settings_page 与 sec_header **各建了一份**脚手架（error_label + ScrolledWindow + form），\n页面上挂着两个 vexpand=true 的滚动区，第二个是空的却把页面高度对半吃掉 ——\n设置项全部挤在上半屏，下半屏大片空白，页首标题跑到页面底部。\n\n本版起脚手架只由 sec_header 创建一份，build_settings_page 直接取用（save / form / error_label / scroll 四个句柄）。\n\n## 随版修复（发布链）\n\n- UI验收清单.md 母件超 15,360 B → 按规则 22 拆出 v0.16.14~v0.16.18 段到专题件\n\n## 质量门禁\n\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.23-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.23/hermitix-twin-v0.16.23-win64-portable.zip",
-      "sha256": "5f25fa55569be4bd0a908c435253738eab0f43582db36d0fe2619b988c898f03",
-      "size_bytes": 27379472
+      "name": "hermitix-twin-v0.16.24-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.24/hermitix-twin-v0.16.24-win64-portable.zip",
+      "sha256": "c3e744c1de83cbdb56fa35f45fd3d860bd7f2869651e177a00b58bf0a1d3ba61",
+      "size_bytes": 27379920
     }
   ]
 }
