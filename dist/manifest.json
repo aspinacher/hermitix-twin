@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.17",
-  "min_supported": "0.16.16",
-  "published_at": "2026-12-13T07:49:24+08:00",
+  "latest": "0.16.18",
+  "min_supported": "0.16.17",
+  "published_at": "2026-12-13T08:16:45+08:00",
   "channel": "stable",
-  "notes": "# v0.16.17 发布说明（2026-12-13）\r\n\r\nio 层状态/错误消息 i18n 收口（R-199：io.* 11 词条双表 ✓）。\r\n全量门禁：427/0/0（含 e2e），clippy 0，fmt 0 ✓。",
+  "notes": "# v0.16.18 发布说明（2026-12-13）\r\n\r\nruntime 层状态/错误文案 i18n 收口（R-200：14 词条双表 ✓）。\r\n全量门禁：427/0/0（含 e2e），clippy 0，fmt 0，GATES_EXIT=0 ✓。",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.17-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.17/hermitix-twin-v0.16.17-win64-portable.zip",
-      "sha256": "77f08abceb1c1e6003d6c5c355d178b56b9bfa919a090d6136b7f43ba6e0713c",
-      "size_bytes": 27364658
+      "name": "hermitix-twin-v0.16.18-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.18/hermitix-twin-v0.16.18-win64-portable.zip",
+      "sha256": "3fae4d3a25de27b2283cf73eac1d9a062d27e5cc27aeb373ea64631f340c0926",
+      "size_bytes": 27366293
     }
   ]
 }
