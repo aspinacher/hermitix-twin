@@ -6,7 +6,11 @@
 use super::*;
 use gtk4::prelude::*;
 
-pub(crate) fn sec_header(app: &AppRef, outer: gtk4::Box) -> gtk4::Button {
+/// 搭建设置页脚手架（**全页唯一一份** ✓）并返回 (保存按钮, 内容 form, 错误标签)。
+pub(crate) fn sec_header(
+    app: &AppRef,
+    outer: gtk4::Box,
+) -> (gtk4::Button, gtk4::Box, gtk4::Label, gtk4::ScrolledWindow) {
     // ---- 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）----
     let head = Box::new(Orientation::Horizontal, 10);
     let head_col = Box::new(Orientation::Vertical, 2);
@@ -53,5 +57,5 @@ pub(crate) fn sec_header(app: &AppRef, outer: gtk4::Box) -> gtk4::Button {
     scroll.set_child(Some(&form));
     outer.append(&scroll);
 
-    save
+    (save, form, error_label, scroll)
 }

@@ -648,31 +648,21 @@ fn settings_group_header(form: &gtk4::Box, title: &str) {
 }
 
 fn build_settings_page(app: &AppRef) -> Box {
+    // v0.16.24 修 ✗（用户实测「一大篇页面空间空白 / 布局奇怪」✓）：
+    // 旧实现这里**又建了一份** error_label + ScrolledWindow + form ✓ 而 sec_header
+    // 内部也建一份 ✓ → 页面上两个 vexpand 滚动区 ✓ 第二个空的还对半吃高度 ✓
+    // → 设置项挤上半屏、下半屏空白 ✗。现在脚手架**只由 sec_header 建一份** ✓。
     let outer = Box::new(Orientation::Vertical, 16);
     outer.set_margin_start(24);
     outer.set_margin_end(24);
     outer.set_margin_top(20);
     outer.set_margin_bottom(20);
 
-    let error_label = Label::new(None);
-    error_label.set_wrap(true);
-    error_label.set_xalign(0.0);
-    error_label.set_css_classes(&["error-text"]);
-    outer.append(&error_label);
-    // 进入设置页时由 switch_nav_page 清空（弱引用持有）。
-    *app.set_error_label.borrow_mut() = Some(error_label.downgrade());
-
-    let scroll = ScrolledWindow::new();
-    scroll.set_vexpand(true);
-    let form = Box::new(Orientation::Vertical, 16);
-    scroll.set_child(Some(&form));
-    outer.append(&scroll);
-
     // R-22：各设置节把「本节控件 → 配置值」登记为采集闭包，保存时统一执行。
     let mut collectors: Vec<SettingCollector> = Vec::new();
 
-    // 各节顺序与拆分前一致（决定页面上的分节顺序）。
-    let save = sec_header(app, outer.clone());
+    // 脚手架（标题/错误行/滚动区/内容 form）由 sec_header **唯一一份**提供 ✓。
+    let (save, form, error_label, scroll) = sec_header(app, outer.clone());
     settings_group_header(&form, "① 通用 · 更新与主机");
     sec_update(app, form.clone(), scroll.clone(), &mut collectors);
     let host_pointer = sec_share(app);

@@ -142,6 +142,7 @@ cargo run -p hermitix-twin --release   # 启动桌面应用（可执行文件 he
 
 ## 当前状态
 
+**v0.16.24（本地开发中 ✓ 未发布 ✓）**：**修复设置页一大片空白** —— 旧实现 build_settings_page 与 sec_header **各建了一份**脚手架（error_label + ScrolledWindow + form）✓ 页面上挂两个 vexpand 滚动区 ✓ 第二个空的还对半吃高度 ✓ → 设置项挤上半屏、下半屏大片空白 ✗（用户实测 ✓）。本版脚手架只由 sec_header 建一份 ✓。
 **v0.16.23（本地开发中 ✓ 未发布 ✓）**：**驱动界面彻底分开** —— 用户反复强调「先给我把鼠标驱动和显示器驱动的界面分开」（此前多轮一卡两行仍不够分开 ✓）。本版：**虚拟显示器驱动一张独立卡、虚拟鼠标驱动一张独立卡** ✓ 各自 section_card 标题 ✓ 各自状态行 ✓ 各自按钮组 ✓ 各自结果行 ✓ 零共享控件 ✓。
 **v0.16.22（本地开发中 ✓ 未发布 ✓）**：**虚拟鼠标端到端打通** —— 客户端打开权限对齐 Sunshine 官方实现（`CreateFileW` 用 `dwDesiredAccess=0`）：UMDF 设备对象 DACL 拒绝对 GENERIC_READ|WRITE 的打开，而 HID IOCTL 走共享模式检查、access=0 下 GetAttributes/GetPreparsedData/SetFeature 全部可用；旧客户端因此报「未找到设备」。另：vmouse 安装前先移除旧 devnode，保证 HID 子 PDO 完整创建。真机实测：设备在线、移动/滚轮全部通过、光标真实移动。
 **v0.16.21（本地开发中 ✓ 未发布 ✓）**：**虚拟鼠标设备栈根因修复** —— 上一轮把 devnode Service 从 `mshidumdf` 换成 `WUDFRd`，把**注册 HID 设备接口的传递驱动移出了设备栈**（设备能启动但接口从未注册 → 客户端枚举不到）；本版改为微软官方 UMDF HID 栈（`Service=mshidumdf` + devnode `LowerFilters=WUDFRd`，本机 `hidbthle` 工作栈实测），并清理误写到类键的 LowerFilters。自愈链开页自动检测并修正。
