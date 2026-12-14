@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.24",
-  "min_supported": "0.16.23",
-  "published_at": "2026-12-14T00:39:09+08:00",
+  "latest": "0.16.26",
+  "min_supported": "0.16.24",
+  "published_at": "2026-12-14T15:00:05+08:00",
   "channel": "stable",
-  "notes": "# v0.16.24 发布说明（2026-12-14）\n\n## 修复设置页一大片空白（用户实测反馈）\n\n旧实现 build_settings_page 与 sec_header **各建了一份**脚手架（error_label + ScrolledWindow + form），\n页面上挂着两个 vexpand=true 的滚动区，第二个是空的却把页面高度对半吃掉 ——\n设置项全部挤在上半屏，下半屏大片空白，页首标题跑到页面底部。\n\n本版起脚手架只由 sec_header 创建一份，build_settings_page 直接取用（save / form / error_label / scroll 四个句柄）。\n\n## 随版修复（发布链）\n\n- UI验收清单.md 母件超 15,360 B → 按规则 22 拆出 v0.16.14~v0.16.18 段到专题件\n\n## 质量门禁\n\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0",
+  "notes": "# v0.16.26 发布说明（2026-12-14）\n\n## 虚拟鼠标端到端恢复（真机实测全绿）\n\n**关键修复：设备栈回归正统 HID minidriver 形态。**\n\n- devnode `Service = mshidumdf` —— HID 传递驱动，负责注册 HID 设备接口\n- devnode `LowerFilters = WUDFRd` —— UMDF 反射器，加载随包驱动 DLL\n- 架构依据：微软《Creating WDF HID Minidrivers》—— HID minidriver 是 MsHidUmdf.sys 之下的 lower filter\n\n此前一版曾照虚拟显示器（IddCx）的形态改设备栈，导致「设备状态 OK 但驱动 DLL 从不被加载」→\nHID 子设备 Unknown → 用户被报「未找到虚拟鼠标设备」。本版已完整回退该错误改动。\n\n**真机实测**：\n\n```\nvmouse probe      → 虚拟鼠标设备在线\nvmouse selftest   → 打开成功，移动 + 滚轮 + 五键全部通过\nPnP               → 新出现 Mouse 类子设备（Status OK），Windows 已识别为鼠标\n```\n\n## 虚拟显示器：装好屏不再被报「生效后端: 无」\n\n后端探测原先只认帧通道命名对象，而帧通道要在「开启共享、系统投递第一帧」后才创建\n（安装阶段必然离线，属设计正常态）→ 装好屏的用户被误报不可用。\n本版增加 PnP devnode 兜底判定。实测：\n\n```\nvdd list → 生效: zako   zako available=true displays=1\nvdd info → 生效后端: ZakoVDD（自研）→ 可用（1 块虚拟屏）\n```\n\n## 提权链路：不再「说解决了但什么都没做」\n\n1. **假成功根治**：驱动操作等到子进程结束不算完成——必须看到结果文件真的落盘，\n   否则退出码 1 并明说「提权通道未真正执行（ShellExecute runas 返回成功但目标程序未运行）」。\n2. **自举提权降级链**：当本机 runas 通道失效时，非提权进程也能完成驱动运维——\n   经「已注册的计划任务 → 干净进程树 → runas」全链实测可用（安装十步全部成功回传）。\n3. **随包 driver-fix-admin.bat**：右键以管理员身份运行，一键完成\n   「建虚拟屏 → 装虚拟鼠标 → 复检」，幂等可反复运行。\n\n## 远程玩游戏相关验证\n\n- 锁屏画面采集：进程内直抓安全桌面成功（1600x900 JPEG，内容为锁屏画面）——\n   这正是 RDP / 锁屏远程场景必须具备的能力。\n- 键鼠回传：HID 五键 + 移动 + 滚轮全部实测通过。\n\n## 质量门禁\n\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0\n- 证据文档：docs/交付成果/专题-驱动与远程游戏-验证报告-2026-12-14.md",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.24-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.24/hermitix-twin-v0.16.24-win64-portable.zip",
-      "sha256": "c3e744c1de83cbdb56fa35f45fd3d860bd7f2869651e177a00b58bf0a1d3ba61",
-      "size_bytes": 27379920
+      "name": "hermitix-twin-v0.16.26-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.26/hermitix-twin-v0.16.26-win64-portable.zip",
+      "sha256": "848763a8ad60916953971076f6ec06e3c697dd8ef601c9351f878635c206e0fc",
+      "size_bytes": 27396627
     }
   ]
 }
