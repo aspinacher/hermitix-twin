@@ -36,7 +36,7 @@ pub(super) fn fix_device_stack() -> String {
         use windows::Win32::Foundation::ERROR_SUCCESS;
         use windows::Win32::System::Registry::{
             RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_MULTI_SZ, REG_SZ,
         };
 
         // v0.16.25 修 ✗：ENUM_KEY 也按**真实实例 ID**拼 ✓——
@@ -122,6 +122,17 @@ pub(super) fn fix_device_stack() -> String {
             r == ERROR_SUCCESS
         }
 
+        unsafe fn write_multi(h: HKEY, name: &str, val: &str) -> bool {
+            let n = w(name);
+            // REG_MULTI_SZ：字符串 + 结尾双 NUL。
+            let mut data: Vec<u16> = val.encode_utf16().collect();
+            data.push(0);
+            data.push(0);
+            let bytes: Vec<u8> = data.iter().flat_map(|u| u.to_le_bytes()).collect();
+            let r = unsafe { RegSetValueExW(h, PCWSTR(n.as_ptr()), 0, REG_MULTI_SZ, Some(&bytes)) };
+            r == ERROR_SUCCESS
+        }
+
         /// 读 REG_MULTI_SZ（None = 值不存在；空串列表 = 空多串）。
         unsafe fn read_multi(h: HKEY, name: &str) -> Option<Vec<String>> {
             let n = w(name);
@@ -180,30 +191,42 @@ pub(super) fn fix_device_stack() -> String {
             let mut notes: Vec<String> = Vec::new();
 
             if let Some(h) = open(&enum_key, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
-                // ① Service = WUDFRd（ROOT UMDF 工作形态 ✓ 同 ZakoVDD ✓）。
+                // ① Service = mshidumdf（HID 传递驱动 ✓ v0.16.26 回归修正）。
+                //
+                // 回归记录：v0.16.25 照 ZakoVDD（IddCx 显示驱动）形态改成
+                // WUDFRd 服务 + 无 LowerFilters → 设备 OK 但 WUDFHost 不加载 DLL →
+                // HID 子设备 Unknown。而 v0.16.22 用本形态时端到端打通过
+                // （probe 在线/selftest OK/光标真实移动）。
+                // 架构依据（MS Creating WDF HID Minidrivers）：HID minidriver 是
+                // mshidumdf 之下的 lower filter——mshidumdf 当功能驱动（注册 HID 接口），
+                // 反射器挂 LowerFilters。ZakoVDD 那种 WUDFRd 当功能驱动是 IddCx 专用。
                 let cur = read_sz(h, "Service").unwrap_or_default();
-                if cur.eq_ignore_ascii_case("WUDFRd") {
-                    notes.push("设备栈：Service 已是 WUDFRd".into());
-                } else if write_sz(h, "Service", "WUDFRd") {
-                    notes.push(format!("设备栈：Service {cur} → WUDFRd"));
+                if cur.eq_ignore_ascii_case("mshidumdf") {
+                    notes.push("设备栈：Service 已是 mshidumdf".into());
+                } else if write_sz(h, "Service", "mshidumdf") {
+                    notes.push(format!("设备栈：Service {cur} → mshidumdf（HID 传递驱动）"));
                 } else {
                     notes.push("设备栈：写 Service 失败（需管理员）".into());
                 }
-                // ② LowerFilters：ROOT UMDF 形态**不应有** ✓（同 ZakoVDD ✓）——
-                //    旧方案写的 WUDFRd 会让反射器挂错层 ✓ 见到就删 ✓。
+                // ② devnode LowerFilters = WUDFRd（反射器 ✓ 加载随包 UMDF DLL 的那层 ✓）。
+                //    必须挂 devnode（hidbthle 工作样例实测），不是类键。
                 let lf_now = read_multi(h, "LowerFilters");
-                if lf_now.as_deref() == Some(&[][..]) || lf_now.is_none() {
-                    notes.push("LowerFilters：本就无（干净）".into());
+                if lf_now.as_deref() == Some(&["WUDFRd".to_string()][..]) {
+                    notes.push("LowerFilters：已是 WUDFRd（devnode）".into());
                 } else {
-                    let n = w("LowerFilters");
-                    let dr = RegDeleteValueW(h, PCWSTR(n.as_ptr()));
-                    if dr == ERROR_SUCCESS {
-                        notes.push(format!(
-                            "LowerFilters：{} → 无（ROOT UMDF 工作形态 ✓）",
-                            lf_now.map(|v| v.join("/")).unwrap_or_default()
-                        ));
+                    let old = lf_now
+                        .map(|v| {
+                            if v.is_empty() {
+                                "空".to_string()
+                            } else {
+                                v.join("/")
+                            }
+                        })
+                        .unwrap_or_else(|| "无".to_string());
+                    if write_multi(h, "LowerFilters", "WUDFRd") {
+                        notes.push(format!("LowerFilters：{old} → WUDFRd（devnode）"));
                     } else {
-                        notes.push("LowerFilters：删除失败（需管理员）".into());
+                        notes.push("LowerFilters：写入失败（需管理员）".into());
                     }
                 }
 
