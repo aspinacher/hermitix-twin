@@ -141,7 +141,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             page.append(&driver_prompt_banner(
                 app,
                 "虚拟鼠标驱动未就绪",
-                "虚拟鼠标设备不在（客户端键鼠操作无法送达主机）。装它不影响显示器驱动，两者互相独立。",
+                "游戏内键鼠操作无法送达主机",
                 "一键安装",
                 "vmouse:install",
             ));

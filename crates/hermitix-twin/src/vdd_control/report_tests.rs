@@ -201,7 +201,8 @@ fn fresh_machine_prompts_install_plus_config() {
     assert!(c.needs_prompt());
     assert_eq!(c.ops(), vec!["vdd:install", "vdd:config", "vmouse:install"]);
     assert_eq!(c.cta_label(), "一键安装并配置");
-    assert!(c.prompt_body().contains("UAC"));
+    // v0.16.27 去啰嗦后只留 8 字权限提示 ✓（旧文案整段 UAC 解释已删 ✓）。
+    assert!(c.prompt_body().contains("需管理员授权"));
 }
 
 #[test]
@@ -217,7 +218,10 @@ fn installed_but_channel_offline_prompts_config() {
     assert!(c.needs_prompt());
     assert!(c.display_monitor_missing());
     assert_eq!(c.ops(), vec!["vdd:config", "vmouse:install"]);
-    assert!(c.prompt_body().contains("锁屏"));
+    // 后果句移到标题（prompt_title 已含「锁屏画面暂不可用」✓）——正文不再重复 ✗
+    // （v0.16.27 去啰嗦 ✓）：正文只留「缺什么」+ 8 字权限提示 ✓。
+    assert!(c.prompt_title().contains("锁屏"));
+    assert!(c.prompt_body().contains("虚拟屏"));
 }
 
 #[test]
@@ -244,7 +248,9 @@ fn mouse_only_cta_is_install_mouse() {
     };
     assert_eq!(c.ops(), vec!["vmouse:install"]);
     assert_eq!(c.cta_label(), "安装鼠标驱动");
-    assert!(c.prompt_body().contains("HID"));
+    // v0.16.27 去啰嗦 ✓：旧文案解释「装好后游戏内鼠标走 HID（raw input 可见…）」
+    // 整句删掉 ✓ 正文只留「虚拟鼠标驱动未安装」一句 ✓（技术细节不该占首屏 ✓）。
+    assert!(c.prompt_body().contains("虚拟鼠标驱动未安装"));
 }
 
 /// 2026-12-07 真机状态：包已注册、控制接口不在（驱动没跑）→ 必须先 install 再 config。

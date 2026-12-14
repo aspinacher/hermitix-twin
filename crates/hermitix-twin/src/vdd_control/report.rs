@@ -393,10 +393,7 @@ impl StartupCheck {
     pub fn prompt_body(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.display_needs_activate() {
-            parts.push(
-                "虚拟屏驱动已注册但未激活（设备节点不在，控制接口不可达）——需先重装一次把它拉起来"
-                    .to_string(),
-            );
+            parts.push("虚拟屏驱动未激活".to_string());
         }
         if self.display_missing() && self.display_can_install {
             parts.push("虚拟显示驱动未安装".to_string());
@@ -416,18 +413,16 @@ impl StartupCheck {
             }
         }
         if self.mouse_missing() {
-            parts.push(
-                "虚拟鼠标驱动未安装：装好后游戏内鼠标走 HID（raw input 可见，不被合成输入过滤）"
-                    .to_string(),
-            );
+            parts.push("虚拟鼠标驱动未安装".to_string());
         }
         if parts.is_empty() {
             return String::new();
         }
-        format!(
-            "{}。上述操作需要管理员权限：点击后会弹 UAC 授权窗口，请点「是」；不装则继续用当前能力（看不到锁屏画面）。",
-            parts.join("；")
-        )
+        // v0.16.27 去啰嗦 ✓：旧实现追加「上述操作需要管理员权限：点击后会弹 UAC
+        // 授权窗口，请点「是」；不装则继续用当前能力（看不到锁屏画面）。」整段
+        // 六七十字 ✗ → 只留 8 个字「（需管理员授权）」✓ 后果由标题说（锁屏画面暂不可
+        // 用 ✓）✓ UAC 弹窗本身也会解释 ✓ 界面不重复 ✓。
+        format!("{}（需管理员授权）", parts.join("；"))
     }
 }
 /// 安装结论（三态 ✓）。

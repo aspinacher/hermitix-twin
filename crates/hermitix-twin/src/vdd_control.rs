@@ -194,10 +194,10 @@ pub fn frame_channel_hint(
         return "驱动未安装".into();
     }
     if !control_ready {
-        return "驱动已注册但未激活（需先安装/重装一次拉起设备）".into();
+        return "虚拟屏驱动未激活".into();
     }
     // 包在、接口在、通道不在 = 屏建了但系统没挂载（arrival 被拒）
-    "虚拟屏已创建但系统未挂载（实测 IddCx arrival 被拒）；若反复建屏无效，请重启机器后再试".into()
+    "虚拟屏未挂载，可重启后重试".into()
 }
 /// 驱动管理操作（UI 子线程与 CLI 共用的唯一入口）。
 ///
