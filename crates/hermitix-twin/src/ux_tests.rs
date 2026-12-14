@@ -694,3 +694,23 @@ fn copy_feedback_must_last_four_secs() {
         "ra 页缺「已复制」反馈 ✓"
     );
 }
+
+/// **联调关键控件必须有可定位名**（v0.16.26 增设 ✓）：
+///
+/// 治什么 ✓：远程玩游戏的联调（开共享 → 读配对码 → 客户端连接）此前只能靠
+/// **坐标盲点**截图识字 ✗ —— 多轮卡在这上面 ✗（本会话实测：按坐标点开关多次点空 ✗）✓。
+/// GTK4 控件设了 widget_name 后，UI Automation 可按名定位 ✓ 联调脚本才能可靠 ✓。
+/// 本守卫锁死两个名字 ✓：`ra_host_switch`（共享开关 ✓）、`ra_host_pin`（配对码 ✓）。
+#[test]
+fn e2e_controls_have_stable_widget_names() {
+    let rp = include_str!("ui/ra_panel.rs");
+    for needle in [
+        "set_widget_name(\"ra_host_switch\")",
+        "set_widget_name(\"ra_host_pin\")",
+    ] {
+        assert!(
+            rp.contains(needle),
+            "ra_panel.rs 缺 {needle} ✓ —— 联调脚本将无法按名定位该控件 ✓ 加上它 ✓"
+        );
+    }
+}

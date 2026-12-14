@@ -153,6 +153,9 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     my_head.append(&sw_cap);
     my_head.append(&app.ra_host_switch);
     app.ra_host_switch.set_valign(Align::Center);
+    // 可定位名（v0.16.26 补 ✓）：供自动化联调脚本经 UI Automation 按名找到开关 ✓
+    // —— 没有它只能靠坐标盲点，那正是此前多轮联调卡住的直接原因 ✓。
+    app.ra_host_switch.set_widget_name("ra_host_switch");
     app.ra_host_switch
         .set_tooltip_text(Some(&tr!("tip.host_switch")));
     {
@@ -183,6 +186,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_pin.set_justify(gtk4::Justification::Center);
     app.ra_host_pin.set_halign(Align::Center);
     app.ra_host_pin.set_selectable(true);
+    // 可定位名（v0.16.26 补 ✓）：联调脚本按名读配对码 ✓（此前只能截图识字 ✗）。
+    app.ra_host_pin.set_widget_name("ra_host_pin");
     code_box.append(&app.ra_host_pin);
     let pin_secs = app
         .config
