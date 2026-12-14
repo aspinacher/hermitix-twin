@@ -72,13 +72,17 @@ if [ ! -d "dist/hermitix-twin-$VER-win64" ] || [ ! -f "dist/$TAG-x64.msi" ]; the
 else
   say "[build] bundle 与 MSI 已存在，跳过（zip 由 release.sh 打包）"
 fi
-# ④ ProductCode 回读存证（幂等：已记录则跳过）
-if ! grep -q "v$VER (0.16.$VER" packaging/windows/product_code.txt 2>/dev/null; then
+# ④ ProductCode 回读存证（幂等：本版行已存在则跳过）
+if ! grep -q "^- v$TAG (0.16.${VER%.*}."  packaging/windows/product_code.txt 2>/dev/null; then
   say "[pc] decompile 回读 ProductCode..."
-  W="$ROOT/.workbuddy/pc-$VER.wxs"; wix msi decompile "dist/$TAG-x64.msi" -o "$W" >/dev/null 2>&1
-  PC=$(grep -o 'ProductCode="{[A-F0-9-]*}"' "$W" | head -1 | grep -o '{.*}')
-  [ -n "$PC" ] || die "取不到 ProductCode"
-  echo "- $TAG (0.16.$VER): $PC（wix msi decompile 回读存证）" >> packaging/windows/product_code.txt
+  W="$ROOT/.workbuddy/pc-$VER.wxs"; rm -f "$W"
+  wix msi decompile "dist/$TAG-x64.msi" -o "$W" >/dev/null 2>&1 || say "[pc] decompile 退出码非 0（继续）"
+  [ -f "$W" ] || die "decompile 未产出 $W"
+  HITS=$(grep -c "ProductCode=" "$W" 2>/dev/null || echo 0)
+  say "[pc] wxs 行数=$(wc -l < "$W")，ProductCode 命中 $HITS 次"
+  PC=$(tr -d "\r" < "$W" | grep -oE 'ProductCode="\{[A-Fa-f0-9-]+\}"' | head -1 | grep -oE '\{[A-Fa-f0-9-]+\}')
+  [ -n "$PC" ] || die "取不到 ProductCode（看上一行诊断）"
+  echo "- $TAG (0.16.${VER%.*}.0): $PC（wix msi decompile 回读存证）" >> packaging/windows/product_code.txt
   say "[pc] $PC"
 else say "[pc] 已存证，跳过"; fi
 
