@@ -51,12 +51,15 @@ else
   say "[gate] 完成"
 fi
 
-# ③ 构建（幂等：制品在且比源码新则跳过）
 cargo build -p hermitix-twin --release >>"$LOG" 2>&1 || die "release 构建失败"
-if [ ! -f "dist/$TAG-x64.msi" ] || [ ! -f "dist/$TAG-win64-portable.zip" ]; then
+# ③ 构建（幂等）。制品由三处产出，各自的「新鲜度」判据不同：
+#   - bundle 目录      → make_windows_bundle.sh（不含 bat、不含 zip）
+#   - driver-fix-admin.bat → 本脚本 cp（必须在 gen_installer_wxs 之前 ✓）
+#   - MSI             → build_msi.sh（内含 wix build）
+#   - zip             → release.sh 内部打包（不在 bundle 阶段 ✗ 旧版判断错 ✗）
+if [ ! -d "dist/hermitix-twin-$VER-win64" ] || [ ! -f "dist/$TAG-x64.msi" ]; then
   say "[build] bundle + msi..."
   bash scripts/make_windows_bundle.sh >>"$LOG" 2>&1 || die "bundle 失败"
-  # bat 必须先于 wxs 生成前落进 bundle（否则 wxs 与最终 bundle 内容不一致 ✗）
   if [ -f .workbuddy/driver-fix-admin.bat ]; then
     cp .workbuddy/driver-fix-admin.bat "dist/hermitix-twin-$VER-win64/" || die "bat 复制失败"
     [ -f "dist/hermitix-twin-$VER-win64/driver-fix-admin.bat" ] || die "bat 未落进 bundle"
@@ -67,9 +70,8 @@ if [ ! -f "dist/$TAG-x64.msi" ] || [ ! -f "dist/$TAG-win64-portable.zip" ]; then
   bash scripts/build_msi.sh >>"$LOG" 2>&1 || die "msi 失败"
   rm -f dist/hermitix-twin-$VER-x64.wixpdb
 else
-  say "[build] 制品已存在，跳过"
+  say "[build] bundle 与 MSI 已存在，跳过（zip 由 release.sh 打包）"
 fi
-
 # ④ ProductCode 回读存证（幂等：已记录则跳过）
 if ! grep -q "v$VER (0.16.$VER" packaging/windows/product_code.txt 2>/dev/null; then
   say "[pc] decompile 回读 ProductCode..."
