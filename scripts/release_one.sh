@@ -76,7 +76,9 @@ fi
 if ! grep -q "^- v$TAG (0.16.${VER%.*}."  packaging/windows/product_code.txt 2>/dev/null; then
   say "[pc] decompile 回读 ProductCode..."
   W="$ROOT/.workbuddy/pc-$VER.wxs"; rm -f "$W"
-  wix msi decompile "dist/$TAG-x64.msi" -o "$W" >/dev/null 2>&1 || say "[pc] decompile 退出码非 0（继续）"
+  say "[pc] pwd=$PWD"
+  say "[pc] msi=dist/$TAG-x64.msi exists=$([ -f \"dist/$TAG-x64.msi\" ] && echo y || echo n)"
+  wix msi decompile "dist/$TAG-x64.msi" -o "$W" >>"$LOG" 2>&1 || say "[pc] decompile 退出码非 0"
   [ -f "$W" ] || die "decompile 未产出 $W"
   HITS=$(grep -c "ProductCode=" "$W" 2>/dev/null || echo 0)
   say "[pc] wxs 行数=$(wc -l < "$W")，ProductCode 命中 $HITS 次"
