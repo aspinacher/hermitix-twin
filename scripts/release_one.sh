@@ -6,22 +6,21 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # 硬约束：本脚本的所有重定向/日志一律落工作区内（.workbuddy/ 或 .localdata/）✓
 # 绝不再用 /tmp（MSYS 下 = D:/tmp = 工作区外 ✗）——那条是手工命令时代的坏习惯 ✗。
-case "$(pwd)" in
-  "$ROOT"*) ;;
-  *) echo "[FATAL] 必须在工作区内运行"; exit 1 ;;
-esac
-cd "$ROOT"
+cd "$ROOT" || exit 1
+# 落盘位置硬约束：此后所有重定向必须落工作区内（.workbuddy/ 或 .localdata/）。
+# 注意用 $PWD 与 $ROOT 比——cd 之后 PWD 已是绝对路径，不会出现 scripts/.. 形式。
+[ "$PWD" = "$ROOT" ] || { echo "[FATAL] pwd($PWD) != ROOT($ROOT)"; exit 1; }
 # GTK 依赖链（glib-sys/gtk4-sys 等的 build script）需要 pkg-config ✓
 # 本机 pkg-config 在 MSYS2 的 **ucrt64/bin**（不是 usr/bin ✗ 那里没有 ✗）。
 # 2026-12-14 踩坑：PATH 只写 usr/bin → 全部 sys crate 构建失败 → 发版中断 ✗。
 export PATH=/d/SoftWare/Rust/cargo/bin:/c/Users/aspinacher/.dotnet/tools:/d/SoftWare/MSYS2/msys64/ucrt64/bin:/d/SoftWare/MSYS2/msys64/usr/bin:/d/SoftWare/Git/cmd:$PATH
 # 自检：pkg-config 必须可达（否则后面必炸，早失败比晚失败好）
-command -v pkg-config >/dev/null 2>&1 || die "pkg-config 不可达——检查 MSYS2 ucrt64/bin 是否在 PATH"
-say "[env] pkg-config = $(command -v pkg-config)"
 LOG="$ROOT/.workbuddy/release-one.log"
 mkdir -p "$(dirname "$LOG")"; : > "$LOG"
 say() { echo "$*" | tee -a "$LOG"; }
 die() { say "[FATAL] $*"; exit 1; }
+command -v pkg-config >/dev/null 2>&1 || die "pkg-config 不可达——检查 MSYS2 ucrt64/bin 是否在 PATH（GTK sys crate 构建需要）"
+say "[env] pkg-config = $(command -v pkg-config)"
 
 VER="${1:-}"
 [ -n "$VER" ] || die "缺版本号参数"
