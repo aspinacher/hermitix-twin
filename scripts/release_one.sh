@@ -48,7 +48,14 @@ cargo build -p hermitix-twin --release >>"$LOG" 2>&1 || die "release 构建失�
 if [ ! -f "dist/$TAG-x64.msi" ] || [ ! -f "dist/$TAG-win64-portable.zip" ]; then
   say "[build] bundle + msi..."
   bash scripts/make_windows_bundle.sh >>"$LOG" 2>&1 || die "bundle 失败"
-  [ -f .workbuddy/driver-fix-admin.bat ] && cp .workbuddy/driver-fix-admin.bat "dist/hermitix-twin-$VER-win64/"
+  # bat 必须先于 wxs 生成前落进 bundle（否则 wxs 与最终 bundle 内容不一致 ✗）
+  if [ -f .workbuddy/driver-fix-admin.bat ]; then
+    cp .workbuddy/driver-fix-admin.bat "dist/hermitix-twin-$VER-win64/" || die "bat 复制失败"
+    [ -f "dist/hermitix-twin-$VER-win64/driver-fix-admin.bat" ] || die "bat 未落进 bundle"
+    say "[build] driver-fix-admin.bat 已落进 bundle"
+  else
+    say "[build] 警告：.workbuddy/driver-fix-admin.bat 不存在，本版 MSI 将不含一键修复入口"
+  fi
   bash scripts/build_msi.sh >>"$LOG" 2>&1 || die "msi 失败"
   rm -f dist/hermitix-twin-$VER-x64.wixpdb
 else
