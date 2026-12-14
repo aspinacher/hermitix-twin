@@ -25,7 +25,10 @@ say "[start] 发布 $TAG"
 # ① 升版（幂等；已是该版本则跳过）
 CUR=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 if [ "$CUR" != "$VER" ]; then
-  git diff --quiet && git diff --cached --quiet || die "工作区有未提交改动，先提交"
+  # 闸门只拦源码/文档类未提交改动；发布脚本自己产生的三类中间态放行
+  # （Cargo.lock 升版产生 / hermitix.wxs MSI 重建产生 / .localdata 落盘留档）。
+  DIRTY=$(git status --porcelain | grep -vE '(^ M Cargo.lock|packaging/windows/hermitix.wxs|^\?\? \.localdata/)' || true)
+  [ -z "$DIRTY" ] || die "工作区有未提交的源码/文档改动，先提交:\n$DIRTY"
   sed -i "s/^version = \"$CUR\"/version = \"$VER\"/" Cargo.toml
   say "[ver] $CUR → $VER"
 else
