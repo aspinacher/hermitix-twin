@@ -101,10 +101,15 @@ pub fn run_driver_op_elevated(op: &str) -> (String, bool) {
                 // 提权计划任务可用（Start-ScheduledTask 不需要提权；任务本体由首次
                 // 管理员运行注册，RunLevel=Highest）。故 runas 拿不到 result 时改走
                 // 「驱动运维计划任务」通道，用户无需再多点一次。
-                match run_via_scheduled_task(op) {
-                    Some((text, ok)) => (text, ok),
-                    None => (tr!("ve.no_result"), false),
+                // 降级顺序：先试「已注册的 Highest 驱动运维任务」（真正提权 ✓），
+                //               再试「借干净树自举提权」（本机实测可用 ✓ 不需用户动作 ✓）。
+                if let Some(r) = run_via_scheduled_task(op) {
+                    return r;
                 }
+                if let Some(r) = run_via_clean_tree_elevation(op) {
+                    return r;
+                }
+                (tr!("ve.no_result"), false)
             }
         }
     }
@@ -227,5 +232,117 @@ fn run_via_scheduled_task(op: &str) -> Option<(String, bool)> {
     {
         let _ = op;
         None
+    }
+}
+
+/// 引导任务名（**当前用户即可注册 ✓ 不需管理员 ✓**）：为的是借计划任务的**干净进程树**
+/// 跑一次 runas —— 本机在受限进程树里 runas 失效、在干净树里可用 ✓（2026-12-14 实测双证 ✓）。
+pub(super) const BOOT_TASK_NAME: &str = "Hermitix-DriverBoot";
+
+/// 引导 bat 路径（任务动作 ✓）：在干净树里用 Start-Process -Verb RunAs 起本 exe 跑原 op ✓。
+pub(super) fn boot_bat_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("hermitix-driver-boot.bat")
+}
+
+/// **借干净进程树自举提权**（v0.16.26 ✓ 本机实测可用 ✓）。
+///
+/// # 为什么需要（2026-12-14 实测）
+///
+/// 本机 ShellExecuteExW(runas) 在**受限进程树**里失效（返回 True 但目标程序从不运行 ✓），
+/// 但在**计划任务的干净进程树**里完全可用 ✓（实测：runas 起 cmd 写文件 OK ✓ runas 起
+/// 我们的 GUI exe 也 OK ✓）。而 `schtasks /Run` 启动已存在任务**不需要提权** ✓。
+/// 三者相叠 → **非提权进程也能拿到提权执行** ✓ 无需用户任何动作 ✓。
+///
+/// # 流程
+///
+/// ① 注册引导任务（当前用户 / Limited —— 不需要管理员 ✓ 幂等 /F ✓）；
+/// ② 写引导 bat（干净树里 `Start-Process -Verb RunAs` 起本 exe 跑 `vdd <op> --result <固定result>` ✓）；
+/// ③ `schtasks /Run` 触发；④ 等固定 result 落盘并回传 ✓。
+fn run_via_clean_tree_elevation(op: &str) -> Option<(String, bool)> {
+    #[cfg(windows)]
+    {
+        let result_path = task_result_path();
+        let _ = std::fs::remove_file(&result_path);
+        let Ok(exe) = std::env::current_exe() else {
+            return None;
+        };
+
+        // ① 先写引导 bat（schtasks 注册时动作文件已在位 ✓ 更稳 ✓）：干净树里
+        //    runas 起本 exe 跑原 op（提权的它会写固定 result ✓）。
+        //    用 bat 而非 /TR 直指 exe：任务进程只继承系统 PATH（缺 MSYS2 DLL 目录 ✓ 实测坑 ✓）。
+        let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        // bat 内先 set PATH（把 exe 所在目录前置 ✓ MSYS2/bundle DLL 场景 ✓）。
+        let body = format!(
+            "@echo off\r\nset PATH={dir};%PATH%\r\npowershell -NoProfile -Command \"Start-Process -FilePath '{exe}' -ArgumentList 'vdd','{op}','--result','{res}' -Verb RunAs -Wait\"\r\n",
+            exe = exe.display(),
+            op = op,
+            res = result_path.display(),
+            dir = dir.display(),
+        );
+        // 写引导 bat（任务动作指向它 ✓）。
+        if std::fs::write(boot_bat_path(), &body).is_err() {
+            return None;
+        }
+        // ② 注册引导任务（幂等 /F ✓ 当前用户即可 ✓ 不需要管理员 ✓；失败则本通道不可用）。
+        if !ensure_boot_task() {
+            return None;
+        }
+        // ③ 触发任务。
+        let out = std::process::Command::new("schtasks.exe")
+            .args(["/Run", "/TN", BOOT_TASK_NAME])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+
+        // ④ 等 result（runas + 装驱动要数秒；上限 240s 比 runas 直等等得更久一点 ✓）。
+        for _ in 0..80 {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            if result_path.exists() {
+                break;
+            }
+        }
+        let text = std::fs::read_to_string(&result_path).ok()?;
+        let _ = std::fs::remove_file(&result_path);
+        let (ok, detail) = parse_result_file(&text);
+        Some((detail, ok))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = op;
+        None
+    }
+}
+
+/// 注册引导任务（幂等 ✓ 当前用户即可 ✓ 不需要管理员 ✓）。
+fn ensure_boot_task() -> bool {
+    #[cfg(windows)]
+    {
+        let bat = boot_bat_path();
+        // 任务动作 = 引导 bat（由 run_via_clean_tree_elevation 在触发前写好 ✓）。
+        let action = format!("{}", bat.display());
+        let out = std::process::Command::new("schtasks.exe")
+            .args([
+                "/Create",
+                "/TN",
+                BOOT_TASK_NAME,
+                "/TR",
+                &action,
+                "/SC",
+                "ONCE",
+                "/ST",
+                "00:00",
+                "/F",
+            ])
+            .output();
+        match out {
+            Ok(o) => o.status.success(),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }

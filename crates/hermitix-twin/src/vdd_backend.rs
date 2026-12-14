@@ -110,6 +110,57 @@ pub struct BackendProbe {
 /// 不建 D3D 设备（那要几百毫秒），只开元数据映射读 4 字节魔数——
 /// 这个调用足够便宜，可以在设置页每次刷新时调。
 pub fn probe_zako() -> BackendProbe {
+    /// **枚举系统里 ZakoVDD 虚拟显示器的数量**（SetupAPI Display 类 devnode 口径）。
+    ///
+    /// 为什么不用 enumerate_displays：它取 GDI szDevice（\\.\DISPLAY1）不含 ZAK，
+    /// 且 EnumDisplayMonitors 是会话相关 API（RDP 会话里枚举不到 console 的 ZAK 屏）。
+    /// SetupAPI 枚举不受会话限制：PnP 里有 Root\ZakoVdd 实例就数得到。
+    #[cfg(windows)]
+    fn zako_devnode_count() -> u32 {
+        use windows::Win32::Devices::DeviceAndDriverInstallation::{
+            SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+            SetupDiGetDeviceInstanceIdW, DIGCF_PRESENT, SP_DEVINFO_DATA,
+        };
+        // 显示适配器类 GUID {4d36e968-e325-11ce-bfc1-08002be10318}。
+        let class = windows::core::GUID::from_values(
+            0x4d36e968,
+            0xe325,
+            0x11ce,
+            [0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18],
+        );
+        unsafe {
+            let Ok(set) = SetupDiGetClassDevsW(Some(&class), None, None, DIGCF_PRESENT) else {
+                return 0;
+            };
+            let mut n = 0u32;
+            let mut i = 0u32;
+            loop {
+                let mut dev = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ..Default::default()
+                };
+                if SetupDiEnumDeviceInfo(set, i, &mut dev).is_err() {
+                    break;
+                }
+                let mut buf = [0u16; 256];
+                if SetupDiGetDeviceInstanceIdW(set, &dev, Some(&mut buf), None).is_ok() {
+                    let id = String::from_utf16_lossy(&buf);
+                    if id.to_ascii_uppercase().contains("ROOT\\ZAKOVDD") {
+                        n += 1;
+                    }
+                }
+                i += 1;
+            }
+            let _ = SetupDiDestroyDeviceInfoList(set);
+            n
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn zako_devnode_count() -> u32 {
+        0
+    }
+
     const MAGIC: u32 = 0x5A56_4446; // "ZVDF"
     let mut found = 0u32;
     for monitor in 0..16u32 {
@@ -148,12 +199,35 @@ pub fn probe_zako() -> BackendProbe {
             driver_version: zako_driver_version(),
         }
     } else {
-        BackendProbe {
-            kind: VddBackendKind::Zako,
-            available: false,
-            detail: tr!("vb.not_detected"),
-            display_count: 0,
-            driver_version: String::new(),
+        // v0.16.26 修（2026-12-14 真机实证）：帧通道不在不等于驱动不可用。
+        // 帧通道（Global\ZakoVDD_Meta_*）是驱动在 swapchain assign 后才创建的
+        //（见 vdd_control.rs ③b 注释），即用户开启共享、Windows 投递第一帧之后
+        // 才存在；安装阶段必然离线（设计正常态）。旧判据只认 meta 对象，
+        // 导致装好屏的用户被报「未检测到虚拟显示器」→「生效后端: 无」。
+        // 现补 GDI 兜底：枚举到 ZAK 虚拟显示器即判可用。
+        // 判据 = SetupAPI 枚举 Display 类 devnode 里有没有 Root\ZakoVDD ✓
+        // 不用 enumerate_displays：它取 GDI szDevice（\\.\DISPLAY1）不含 ZAK ✗，
+        // 且 EnumDisplayMonitors 会话相关（RDP 里枚举不到 console 的 ZAK 屏 ✗）✓。
+        let zako_gdi = zako_devnode_count();
+        if zako_gdi > 0 {
+            BackendProbe {
+                kind: VddBackendKind::Zako,
+                available: true,
+                detail: format!(
+                    "已检测到 {} 个 ZakoVDD 虚拟显示器（帧通道待开启共享后建立）",
+                    zako_gdi
+                ),
+                display_count: zako_gdi,
+                driver_version: zako_driver_version(),
+            }
+        } else {
+            BackendProbe {
+                kind: VddBackendKind::Zako,
+                available: false,
+                detail: tr!("vb.not_detected"),
+                display_count: 0,
+                driver_version: String::new(),
+            }
         }
     }
 }
