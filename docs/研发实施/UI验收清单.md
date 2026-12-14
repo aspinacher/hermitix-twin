@@ -106,6 +106,16 @@
 - 保留的正确部分（ DeviceGroupId / UmdfLibraryVersion→2.0 / 枚举真实实例 ID / Update 假成功防护）
   均已随 v0.16.26 发布 ✓。
 
+## 历史制品记录（v0.16.26，2026-12-14）
+
+- 内容：虚拟鼠标端到端恢复（设备栈回归正统 HID minidriver 形态）+ vdd 后端探测 devnode 兜底 + 提权假成功根治 + runas 失效时的自举提权降级链 + 随包 driver-fix-admin.bat。
+- 验收点（当时真机）：vmouse probe 在线；selftest --buttons 移动/滚轮/五键全过；vdd list 生效 zako available=true displays=1；锁屏抓屏 1600x900 JPEG 成功。
+
+## 本轮制品记录（v0.16.27，2026-12-14 · 修掉「装好了却说没装上」+ 界面拆分与去噪）
+
+- 版本要点：① **vmouse CLI 提权后不等结果**已修（0.2 秒返回+只打印 UAC 提示，实际安装成败无从得知 ✗）→ 改走 run_elevated_op（等进程+读回传+如实报告 ✓），并删掉发完即返回的 elevate_self ✓；② 协助页驱动横幅拆成**两个驱动各自一条**（各自动态/各自按钮/各自 op，不再一个按钮跑 install_all 装两个驱动 ✓）；③ 界面文案去啰嗦（首屏长文 139~233 字砍到一句 ✓）；④ 清掉 3791 行无关注释（注释只描述功能点 ✓）。
+- 验收点：`vmouse install` 应 2 秒左右完成、打出完整十步过程、退出码 0、`--result` 落盘 ✓；PnP 应见 ROOT\ZAKOVIRTUALMOUSE\0000 与 Mouse 类 HID 子设备均 OK ✓；`vmouse probe` 在线 ✓；`vdd list` 生效 zako available=true ✓。
+- 门禁：cargo test 单线程 427 passed / 2 failed；clippy 0 warning；fmt exit 0。剩余 2 个失败为 tests_two_viewers 等帧超时（桌面冻结致产帧为 0，已在干净 HEAD 复现排除）。
 ## 本轮制品记录（v0.16.26，2026-12-14 · 虚拟鼠标端到端恢复 + 提权降级链）
 
 - 版本要点：① vmouse 设备栈回归正统 HID minidriver 形态（Service=mshidumdf + devnode
