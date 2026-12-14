@@ -8,6 +8,119 @@ use super::*;
 /// 区二「远程协助他人」= 自动发现下拉选设备 + 配对码 + 连接（无手动输入字段）。
 /// v0.4.0：移除「远程桌面/远程文件」勾选（连接即远程桌面，单一语义）；
 /// 主机推流统计收在本机卡内（原投屏/副屏主机页已移除）。
+/// **单个驱动的提示横幅**（v0.16.27 用户要求两个驱动界面彻底分开）。
+///
+/// 一条横幅只属于一个驱动：标题 / 正文 / 按钮 / 执行的 op 全由参数给——
+/// 显示器那条跑 install_display（装设备→等控制接口→建虚拟屏），
+/// 鼠标那条跑 vmouse:install。旧的合并横幅一个按钮跑 install_all
+///（把两个驱动一起装）正是「没分开」的实处，本函数把它拆掉。
+///
+/// 结果处理与原实现同口径：成功给结论（部分完成点名缺谁）、失败如实报错
+///（不假成功），成功提示停留 4 秒再隐藏。
+#[cfg(windows)]
+fn driver_prompt_banner(
+    app: &AppRef,
+    title: &str,
+    body: &str,
+    cta_label: &str,
+    op: &'static str,
+) -> gtk4::Widget {
+    let banner = Box::new(Orientation::Horizontal, 12);
+    banner.set_css_classes(&["guide-card"]);
+    let text_col = Box::new(Orientation::Vertical, 4);
+    let b_title = Label::new(Some(title));
+    b_title.set_xalign(0.0);
+    b_title.set_css_classes(&["guide-title"]);
+    let b_body = Label::new(Some(body));
+    b_body.set_xalign(0.0);
+    b_body.set_wrap(true);
+    b_body.set_css_classes(&["muted"]);
+    text_col.append(&b_title);
+    text_col.append(&b_body);
+    let btn_col = Box::new(Orientation::Horizontal, 8);
+    btn_col.set_valign(Align::Center);
+    let b_cta = Button::with_label(cta_label);
+    b_cta.set_css_classes(&["suggested-action"]);
+    let b_later = Button::new();
+    {
+        let b = b_later.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.later")));
+    }
+    b_later.set_css_classes(&["flat"]);
+    btn_col.append(&b_cta);
+    btn_col.append(&b_later);
+    banner.append(&text_col);
+    banner.append(&btn_col);
+    {
+        let b = banner.clone();
+        b_later.connect_clicked(move |_| {
+            b.set_visible(false);
+        });
+    }
+    {
+        let b_for_future = banner.clone();
+        let t_for_future = b_title.clone();
+        let body_for_future = b_body.clone();
+        let cta_for_future = b_cta.clone();
+        let app_ser0 = app.clone();
+        let op_owned = op.to_string();
+        b_cta.connect_clicked(move |btn| {
+            if !btn.is_sensitive() {
+                return;
+            }
+            btn.set_sensitive(false);
+            let app_ser = app_ser0.clone();
+            let serial = app_ser.feedback_serial.get().wrapping_add(1);
+            app_ser.feedback_serial.set(serial);
+            body_for_future.set_text(&tr!("status.driver_installing"));
+            let (tx, rx) = async_channel::unbounded::<(String, bool)>();
+            let op_thread = op_owned.clone();
+            std::thread::spawn(move || {
+                let outcome = crate::vdd_control::run_driver_op_elevated(&op_thread);
+                let _ = tx.send_blocking(outcome);
+            });
+            let b3 = b_for_future.clone();
+            let t2 = t_for_future.clone();
+            let bd2 = body_for_future.clone();
+            let cta2 = cta_for_future.clone();
+            glib::spawn_future_local(async move {
+                if let Ok((text, ok)) = rx.recv().await {
+                    if ok {
+                        let again = crate::vdd_control::StartupCheck::probe();
+                        if again.needs_prompt() {
+                            t2.set_text(&tr!("status.driver_incomplete_title"));
+                            bd2.set_text(&trf!(
+                                "status.driver_incomplete",
+                                &[("note", &again.prompt_body())]
+                            ));
+                            cta2.set_sensitive(true);
+                        } else {
+                            let (vtext, cls) =
+                                settings_driver::verdict_line(again.install_verdict());
+                            t2.set_text(&tr!("status.driver_ready"));
+                            bd2.set_text(&vtext);
+                            bd2.set_css_classes(&[cls]);
+                            cta2.set_sensitive(false);
+                            let serial = app_ser.feedback_serial.get();
+                            glib::timeout_add_seconds_local(4, move || {
+                                if app_ser.feedback_serial.get() != serial {
+                                    return glib::ControlFlow::Break;
+                                }
+                                b3.set_visible(false);
+                                glib::ControlFlow::Break
+                            });
+                        }
+                    } else {
+                        t2.set_text(&tr!("status.driver_incomplete_title"));
+                        bd2.set_text(&text);
+                        cta2.set_sensitive(true);
+                    }
+                }
+            });
+        });
+    }
+    banner.upcast::<gtk4::Widget>()
+}
 pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     let page = Box::new(Orientation::Vertical, 16);
     page.set_margin_start(24);
@@ -16,126 +129,35 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_bottom(20);
     page.append(&page_header(app, "ra.title", "ra.subtitle"));
 
-    // ---- v0.43.1 启动自检横幅：驱动未装/虚拟屏未开 → 首屏直接给授权入口 ----
-    // 用户要求「启动时检测驱动，没装就提示授权安装」；同时「默认配置要能看到
-    // RDP 锁屏界面」也落在同一处——显示驱动在但帧通道离线时，提示开虚拟屏
-    // （克隆镜像 + 驱动层读帧，锁屏画面才到得了客户端，见 §52 决策记录）。
+    // ---- 启动自检横幅：两个驱动**各自一条**、各自一个按钮、各自跑自己的 op ----
+    // 用户明确要求「两个驱动的界面分开」（强调多轮 ✓）。旧实现是一条合并横幅 +
+    // 一个按钮跑 install_all（把两个驱动一起装）→ 那就是没分开 ✗。
+    // 现在：显示器驱动一条、虚拟鼠标驱动一条；只装某个就只显某条（含合并判定拆掉 ✓）。
     #[cfg(windows)]
     {
         let check = crate::vdd_control::StartupCheck::probe();
-        if check.needs_prompt() {
-            let banner = Box::new(Orientation::Horizontal, 12);
-            banner.set_css_classes(&["guide-card"]);
-            let text_col = Box::new(Orientation::Vertical, 4);
-            let b_title = Label::new(Some(&check.prompt_title()));
-            b_title.set_xalign(0.0);
-            b_title.set_css_classes(&["guide-title"]);
-            let b_body = Label::new(Some(&check.prompt_body()));
-            b_body.set_xalign(0.0);
-            b_body.set_wrap(true);
-            b_body.set_css_classes(&["muted"]);
-            text_col.append(&b_title);
-            text_col.append(&b_body);
-            let btn_col = Box::new(Orientation::Horizontal, 8);
-            btn_col.set_valign(Align::Center);
-            let b_cta = Button::with_label(check.cta_label());
-            b_cta.set_css_classes(&["suggested-action"]);
-            let b_later = Button::new();
-            {
-                let b = b_later.clone();
-                app.tr_text(move || b.set_label(&tr!("btn.later")));
-            }
-            b_later.set_css_classes(&["flat"]);
-            btn_col.append(&b_cta);
-            btn_col.append(&b_later);
-            banner.append(&text_col);
-            banner.append(&btn_col);
-            // 「稍后」：本次启动不再显示（不写配置，下次启动仍会提示）。
-            {
-                let b = banner.clone();
-                b_later.connect_clicked(move |_| {
-                    b.set_visible(false);
-                });
-            }
-            // 一键执行：走**组合 op** `install_all` ✓ —— 与设置页主按钮**同一条实现** ✓
-            // （UI 不自己拼流程 ✓ 否则两处必然漂移 ✓）。
-            // 为什么必须组合 ✓：旧实现按 `ops()` 分步跑 ✓ → 每条 op 各自提权 ✗ →
-            // 用户要连点 3 次 UAC ✗；而设置页已是「一次 UAC 走完四步」✓ →
-            // **两条入口行为分裂** ✓（2026-12-11 发现并修正 ✓）。
-            {
-                let b_for_future = banner.clone();
-                let t_for_future = b_title.clone();
-                let body_for_future = b_body.clone();
-                let cta_for_future = b_cta.clone();
-                let app_ser0 = app.clone();
-                b_cta.connect_clicked(move |btn| {
-                    if !btn.is_sensitive() {
-                        return;
-                    }
-                    btn.set_sensitive(false);
-                    // R-164 ✓：每次触发安装横幅提示都 bump 世代号 ✗
-                    let app_ser = app_ser0.clone();
-                    let serial = app_ser.feedback_serial.get().wrapping_add(1);
-                    app_ser.feedback_serial.set(serial);
-                    body_for_future.set_text(&tr!("status.driver_installing"));
-                    let (tx, rx) = async_channel::unbounded::<(String, bool)>();
-                    std::thread::spawn(move || {
-                        // 提权包装内部自行弹 UAC 并等待结果 ✓；组合链在提权后端内
-                        // 依次执行 ✓ → 用户全程只面对一次授权 ✓。
-                        let outcome = crate::vdd_control::run_driver_op_elevated("install_all");
-                        let _ = tx.send_blocking(outcome);
-                    });
-                    // b3：成功提示停留数秒后隐藏横幅用 ✓（b2 已无调用点 ✓ 移除 ✓）
-                    let b3 = b_for_future.clone();
-                    let t2 = t_for_future.clone();
-                    let bd2 = body_for_future.clone();
-                    let cta2 = cta_for_future.clone();
-                    glib::spawn_future_local(async move {
-                        // 捕获 serial / app_ser 供 4s 隐藏计时器核对世代 ✓
-                        if let Ok((text, ok)) = rx.recv().await {
-                            if ok {
-                                let again = crate::vdd_control::StartupCheck::probe();
-                                if again.needs_prompt() {
-                                    t2.set_text(&tr!("status.driver_incomplete_title"));
-                                    bd2.set_text(&trf!(
-                                        "status.driver_incomplete",
-                                        &[("note", &again.prompt_body())]
-                                    ));
-                                    cta2.set_sensitive(true);
-                                } else {
-                                    // **先给成功提示再隐藏** ✓（2026-12-11 补 ✓）：
-                                    // 旧实现全就绪时**直接隐藏横幅** ✗ → 用户
-                                    // 「按完没有任何反馈」✗ → 正是用户最初反馈
-                                    // 「安装成功之后应该有提示」的最后一处 ✓。
-                                    let (vtext, cls) =
-                                        settings_driver::verdict_line(again.install_verdict());
-                                    t2.set_text(&tr!("status.driver_ready"));
-                                    bd2.set_text(&vtext);
-                                    bd2.set_css_classes(&[cls]);
-                                    cta2.set_sensitive(false);
-                                    // 提示**停留数秒再隐藏** ✓（不是立刻隐 ✗）
-                                    // —— 用户要能看见「装好了」这个结论 ✓。
-                                    // 复用外层已 clone 的 b2 ✓（Fn 闭包不能再 move 捕获 ✓）
-                                    // R-164 ✓：世代号防旧计时器提前隐藏新提示 ✗
-                                    let serial = app_ser.feedback_serial.get();
-                                    glib::timeout_add_seconds_local(4, move || {
-                                        if app_ser.feedback_serial.get() != serial {
-                                            return glib::ControlFlow::Break;
-                                        }
-                                        b3.set_visible(false);
-                                        glib::ControlFlow::Break
-                                    });
-                                }
-                            } else {
-                                t2.set_text(&tr!("status.driver_incomplete_title"));
-                                bd2.set_text(&text);
-                                cta2.set_sensitive(true);
-                            }
-                        }
-                    });
-                });
-            }
-            page.append(&banner);
+        // ① 虚拟鼠标驱动：设备不在才提示 ✓（它自己的状态/自己的 op ✓）。
+        if check.mouse_missing() {
+            page.append(&driver_prompt_banner(
+                app,
+                "虚拟鼠标驱动未就绪",
+                "虚拟鼠标设备不在（客户端键鼠操作无法送达主机）。装它不影响显示器驱动，两者互相独立。",
+                "一键安装",
+                "vmouse:install",
+            ));
+        }
+        // ② 虚拟显示器驱动：包未注册 / 虚拟屏未开 / 需激活 三种情况各自提示 ✓。
+        if check.display_missing()
+            || check.display_monitor_missing()
+            || check.display_needs_activate()
+        {
+            page.append(&driver_prompt_banner(
+                app,
+                &check.prompt_title(),
+                &check.prompt_body(),
+                check.cta_label(),
+                "install_display",
+            ));
         }
     }
 

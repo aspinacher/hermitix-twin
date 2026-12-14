@@ -391,24 +391,35 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
     }
     // ---- install_all 的归属（v0.16.20 改口径 ✓）----
     //
-    // 旧口径：install_all 在 **UI 驱动卡 / CLI / 分派** 三处齐备 ✓
-    // → 用户实测「驱动的界面上应该完全分开」✗ → 组合入口**从驱动卡移除** ✓
-    // → 组合安装只保留在**协助页横幅**（全新机器一把装 ✓ 那里有独立语境 ✓）。
+    // v0.16.27 再改口径 ✓（用户再次明确「两个驱动的界面分开」✓ 连协助页那一个
+    // 合并按钮也算没分开 ✗）：组合入口从**驱动卡与协助页横幅两处都移除** ✓。
+    // install_all 只作为 CLI / run_driver_op 分派的**底层组合能力**保留 ✓
+    // （命令行一把装完仍可用 ✓ 功能不删 ✓），界面上一律是两个驱动各自一个按钮 ✓。
     let q_all = format!("{Q}install_all{Q}");
     assert!(
         cli.contains(&q_all) && dispatch.contains(&q_all),
-        "install_all 必须仍在 CLI 与分派处 ✓（组合入口只从驱动卡移走 ✓ 不是删除功能 ✓）"
+        "install_all 必须仍在 CLI 与分派处 ✓（界面两处都移除 ✓ 但底层能力不删 ✓）"
     );
     assert!(
         !ui.contains(&q_all),
-        "**驱动卡**不得再出现 install_all ✓ —— 用户要求两个驱动完全分开 ✓
-         （组合入口在协助页横幅 ra_panel.rs ✓）✓"
+        "**驱动卡**不得再出现 install_all ✓ —— 用户要求两个驱动完全分开 ✓"
     );
     let ra = include_str!("../ui/ra_panel.rs");
+    // 协助页横幅同样不许出现组合 op ✓（v0.16.27 ✓）：它必须是两条各自独立的
+    // 横幅 ✓ 各自按钮跑各自的 op ✓ —— 一个按钮装两个驱动就是没分开 ✗。
     assert!(
-        ra.contains(&q_all),
-        "协助页横幅必须保留 install_all ✓ —— 全新机器一把装完的场景在这 ✓"
+        !ra.contains(&q_all),
+        "**协助页横幅**也不得出现 install_all ✓ —— 一个按钮装两个驱动就是没分开 ✓
+         （CLI 仍可 install_all 一把装 ✓ 界面不给合并入口 ✓）✓"
     );
+    // 正向守卫：协助页必须给两个驱动各自一个按钮 ✓（跑各自的 op ✓）。
+    for op in ["install_display", "vmouse:install"] {
+        let quoted = format!("{Q}{op}{Q}");
+        assert!(
+            ra.contains(&quoted),
+            "协助页横幅缺 {op} —— 该驱动没有自己的按钮 ✓ 分开就成了空话 ✓"
+        );
+    }
     // ---- 发布脚本的唯一性守护 ✓ ----
     // manifest 的 min_supported 口径只在 release.sh 一处生成 ✓：
     // 别处若也写 manifest → 门槛口径就会漂移 ✓（2026-12-11 踩过 ✓）✓。
