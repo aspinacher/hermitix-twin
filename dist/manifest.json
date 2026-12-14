@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.26",
-  "min_supported": "0.16.24",
-  "published_at": "2026-12-14T15:00:05+08:00",
+  "latest": "0.16.27",
+  "min_supported": "0.16.26",
+  "published_at": "2026-12-14T21:47:55+08:00",
   "channel": "stable",
-  "notes": "# v0.16.26 发布说明（2026-12-14）\n\n## 虚拟鼠标端到端恢复（真机实测全绿）\n\n**关键修复：设备栈回归正统 HID minidriver 形态。**\n\n- devnode `Service = mshidumdf` —— HID 传递驱动，负责注册 HID 设备接口\n- devnode `LowerFilters = WUDFRd` —— UMDF 反射器，加载随包驱动 DLL\n- 架构依据：微软《Creating WDF HID Minidrivers》—— HID minidriver 是 MsHidUmdf.sys 之下的 lower filter\n\n此前一版曾照虚拟显示器（IddCx）的形态改设备栈，导致「设备状态 OK 但驱动 DLL 从不被加载」→\nHID 子设备 Unknown → 用户被报「未找到虚拟鼠标设备」。本版已完整回退该错误改动。\n\n**真机实测**：\n\n```\nvmouse probe      → 虚拟鼠标设备在线\nvmouse selftest   → 打开成功，移动 + 滚轮 + 五键全部通过\nPnP               → 新出现 Mouse 类子设备（Status OK），Windows 已识别为鼠标\n```\n\n## 虚拟显示器：装好屏不再被报「生效后端: 无」\n\n后端探测原先只认帧通道命名对象，而帧通道要在「开启共享、系统投递第一帧」后才创建\n（安装阶段必然离线，属设计正常态）→ 装好屏的用户被误报不可用。\n本版增加 PnP devnode 兜底判定。实测：\n\n```\nvdd list → 生效: zako   zako available=true displays=1\nvdd info → 生效后端: ZakoVDD（自研）→ 可用（1 块虚拟屏）\n```\n\n## 提权链路：不再「说解决了但什么都没做」\n\n1. **假成功根治**：驱动操作等到子进程结束不算完成——必须看到结果文件真的落盘，\n   否则退出码 1 并明说「提权通道未真正执行（ShellExecute runas 返回成功但目标程序未运行）」。\n2. **自举提权降级链**：当本机 runas 通道失效时，非提权进程也能完成驱动运维——\n   经「已注册的计划任务 → 干净进程树 → runas」全链实测可用（安装十步全部成功回传）。\n3. **随包 driver-fix-admin.bat**：右键以管理员身份运行，一键完成\n   「建虚拟屏 → 装虚拟鼠标 → 复检」，幂等可反复运行。\n\n## 远程玩游戏相关验证\n\n- 锁屏画面采集：进程内直抓安全桌面成功（1600x900 JPEG，内容为锁屏画面）——\n   这正是 RDP / 锁屏远程场景必须具备的能力。\n- 键鼠回传：HID 五键 + 移动 + 滚轮全部实测通过。\n\n## 质量门禁\n\n- cargo test 单线程 428 passed / 0 failed / 2 ignored；clippy 0 warning；fmt exit 0\n- 证据文档：docs/交付成果/专题-驱动与远程游戏-验证报告-2026-12-14.md",
+  "notes": "# v0.16.27 发布说明（2026-12-14）\n\n## 修掉「装好了却说没装上」（最重要）\n\n真机复现的现象：执行 `hermitix-twin.exe vmouse install` 会在 **0.2 秒**内返回，\n并打印「已请求管理员权限，请在 UAC 弹窗点『是』」，之后什么都没有——但同一时刻\nPnP 里设备是 OK 的、`vmouse probe` 也报「虚拟鼠标设备在线」。驱动装好了，\nCLI 却永远不知道。\n\n根因：安装命令的提权分支调用的是一个「发完即返回」的实现——它没有向系统申请\n进程句柄，runas 发出去立刻返回，父进程既不等子进程干完、也不读子进程写回的\n结果文件；而项目里正确的实现（申请句柄 → 等待退出 → 读回结果）一直存在，\n只是从来没被这条命令用上。\n\n本版修改：\n\n- 安装/卸载改为走「等待并读回结果」的正确路径，提权完成后如实报告全过程；\n- 结果同时写回调用方指定的 `--result` 文件（退出码 0/1 与 stdout 一致）；\n- **删除那个发完即返回的函数**，防止以后再被误调（已确认无其他调用方）。\n\n**真机验收**（本机 UAC 已设为提权不弹窗）：\n\n```\ninstall：约 2 秒完成，打印完整十步过程（注册驱动包 → 创建根设备节点 → 装驱动\n         → UMDF DLL 就位 → 框架版本 2.15→2.0 → 清理残留设备节点 →\n         设备栈 Service/LowerFilters → DeviceGroupId → 重载设备），\n         --result 正确落盘，退出码 0。\nPnP：   ROOT\\ZAKOVIRTUALMOUSE\\0000 (OK) + Mouse 类 HID 子设备 (OK)\nprobe： 虚拟鼠标设备在线\nselftest：移动 + 滚轮 + 五键全部通过\n```\n\n## 两个驱动的界面彻底分开\n\n「远程协助」首屏原先只有**一条**驱动横幅 + **一个**按钮，那个按钮会把虚拟显示器\n驱动和虚拟鼠标驱动**一起装**（组合 op）。现在按驱动各出一条：各自己的状态、\n各自己的按钮、各自己的安装动作；只缺哪个就只显哪条。\n\n## 界面文案不再啰嗦\n\n首屏驱动横幅旧文案动辄一两百字，并追加一整段「上述操作需要管理员权限：点击后\n会弹 UAC 授权窗口……」（六七十字）。现在正文只留「缺什么」一句 + 8 个字\n「（需管理员授权）」；操作步骤类文案（原 139~233 字）改为 3~4 行短句。\n\n## 注释只描述功能点\n\n清理 3,791 行与功能无关的注释（版本号 / 日期 / 勾叉标记 / 内部编号 / 踩坑叙事 /\n旧实现对照），保留的是「这行代码做什么、参数含义、返回值」。\n\n## 质量门禁\n\n- cargo test 单线程 427 passed / 2 failed；clippy 0 warning；fmt exit 0\n- 剩余 2 个失败是多观看者收帧用例的等帧超时（桌面被冻结时采集管线产帧为 0），\n  已在未含本版改动的干净代码上复现同样失败，与本版无关。\n- 证据文档：docs/交付成果/专题-驱动与远程游戏-验证报告-2026-12-14.md",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.26-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.26/hermitix-twin-v0.16.26-win64-portable.zip",
-      "sha256": "848763a8ad60916953971076f6ec06e3c697dd8ef601c9351f878635c206e0fc",
-      "size_bytes": 27396627
+      "name": "hermitix-twin-v0.16.27-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.27/hermitix-twin-v0.16.27-win64-portable.zip",
+      "sha256": "8fe95ebb8ef41c8740cc353962a3cc1f5125edc9edda587bc5a900258cdce103",
+      "size_bytes": 27398758
     }
   ]
 }
