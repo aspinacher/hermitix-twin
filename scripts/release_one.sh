@@ -11,7 +11,13 @@ case "$(pwd)" in
   *) echo "[FATAL] 必须在工作区内运行"; exit 1 ;;
 esac
 cd "$ROOT"
-export PATH=/d/SoftWare/Rust/cargo/bin:/c/Users/aspinacher/.dotnet/tools:/d/SoftWare/MSYS2/msys64/usr/bin:/d/SoftWare/Git/cmd:$PATH
+# GTK 依赖链（glib-sys/gtk4-sys 等的 build script）需要 pkg-config ✓
+# 本机 pkg-config 在 MSYS2 的 **ucrt64/bin**（不是 usr/bin ✗ 那里没有 ✗）。
+# 2026-12-14 踩坑：PATH 只写 usr/bin → 全部 sys crate 构建失败 → 发版中断 ✗。
+export PATH=/d/SoftWare/Rust/cargo/bin:/c/Users/aspinacher/.dotnet/tools:/d/SoftWare/MSYS2/msys64/ucrt64/bin:/d/SoftWare/MSYS2/msys64/usr/bin:/d/SoftWare/Git/cmd:$PATH
+# 自检：pkg-config 必须可达（否则后面必炸，早失败比晚失败好）
+command -v pkg-config >/dev/null 2>&1 || die "pkg-config 不可达——检查 MSYS2 ucrt64/bin 是否在 PATH"
+say "[env] pkg-config = $(command -v pkg-config)"
 LOG="$ROOT/.workbuddy/release-one.log"
 mkdir -p "$(dirname "$LOG")"; : > "$LOG"
 say() { echo "$*" | tee -a "$LOG"; }
