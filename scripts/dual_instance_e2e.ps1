@@ -22,7 +22,7 @@
 [CmdletBinding()]
 param(
     [string]$ReleaseExe = "D:\workspace\hermitix-twin\target\debug\hermitix-twin.exe",
-    [string]$WorkDir = "D:\ht_dual_test",
+    [string]$WorkDir = (Join-Path $PSScriptRoot '..\.localdata\ht_dual_test'),
     [int]$BootWaitSec = 12,
     [int]$HandshakeWaitSec = 20,
     [int]$ReconnectWaitSec = 25,
