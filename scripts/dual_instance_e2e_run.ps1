@@ -101,6 +101,11 @@ Get-Process hermitix-twin -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 500
 $alive = Get-Process hermitix-twin -ErrorAction SilentlyContinue
 Check "进程环境干净" ($alive -eq $null) ""
+# **先删旧 pin.txt**（必须在起实例**之前** ✓）：app 自 v0.5.0 起启动即自动开共享，
+# 启动后 1~2 秒就把配对码写进 pin.txt —— 起完再删就等于把到手的码扔掉 ✗
+# （v0.16.27 烟测三次 FAIL 的真凶就是这个顺序 ✗）。
+$pinFile = Join-Path $hostData "pin.txt"
+Remove-Item $pinFile -ErrorAction SilentlyContinue
 
 Log "=== 阶段 1 双实例启动 ===" "INFO"
 $hostProc = Start-Role "host" $hostData
@@ -120,32 +125,34 @@ $clientWin = $clientProc.MainWindowHandle
 Check "双主窗口句柄就绪" ([IntPtr]::Zero -ne $hostWin -and [IntPtr]::Zero -ne $clientWin) "host=$hostWin client=$clientWin"
 
 Log "=== 阶段 2 Host 开共享（依 pin.txt 判成败）===" "INFO"
-$pinFile = Join-Path $hostData "pin.txt"
-Remove-Item $pinFile -ErrorAction SilentlyContinue
-[void][DW]::SetForegroundWindow($hostWin)
-Start-Sleep -Milliseconds 500
-# **坐标搜索**：不赌单一坐标 ✓ —— 主题/缩放/窗口尺寸变化都会让 GTK 控件位置飘 ✓
-#   以「点下去 3 秒内 pin.txt 出现」为命中判据 ✓ 命中即停 ✓（客观判据 ✓）✓。
-#   候选按经验位置居中展开（1082,596 是 1180x760 窗口、侧栏 208px 下的经验值 ✓）。
-# 候选网格（扁平数组 + 嵌套 foreach ✓ 数组的数组在 PS 里会被拍平语义绕乱 ✗ 踩过 ✗）。
-$swX = @(1082, 1040, 1124)
-$swY = @(596, 560, 640)
+# app 自 v0.5.0 起「远程协助本机默认打开」——**启动即自动开共享**（见
+# ui/app_build.rs 末尾的 idle_add_local → ra_host_switch.set_active(true) ✓），
+# 1~2 秒内配对码即落盘 ✓ 故**不需要点任何控件** ✓（点开关反而可能把它关掉 ✗）。
+# 这里只等客观副作用：pin.txt 出现。
 $sharedOn = $false
-$tried = 0
-$swTotal = $swX.Count * $swY.Count
-foreach ($sx in $swX) {
-    if ($sharedOn) { break }
-    foreach ($sy in $swY) {
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 500
+    if (Test-Path $pinFile) { $sharedOn = $true; break }
+}
+if (-not $sharedOn) {
+    Log "15 秒内未见 pin.txt——兜底点一次共享开关（应对将来默认行为变化）" "WARN"
+    [void][DW]::SetForegroundWindow($hostWin)
+    Start-Sleep -Milliseconds 500
+    $swX = @(1082, 1040, 1124)
+    $swY = @(596, 560, 640)
+    foreach ($sx in $swX) {
         if ($sharedOn) { break }
-        $tried = $tried + 1
-        Click-Rel $hostWin $sx $sy "共享开关(候选 $tried/$swTotal)"
-        for ($i = 0; $i -lt 6; $i++) {
-            Start-Sleep -Milliseconds 500
-            if (Test-Path $pinFile) { $sharedOn = $true; break }
+        foreach ($sy in $swY) {
+            if ($sharedOn) { break }
+            Click-Rel $hostWin $sx $sy "共享开关兜底($sx,$sy)"
+            for ($i = 0; $i -lt 6; $i++) {
+                Start-Sleep -Milliseconds 500
+                if (Test-Path $pinFile) { $sharedOn = $true; break }
+            }
         }
     }
 }
-if (-not $sharedOn) { Log "$tried 个候选坐标都没点上开关——需真机校准（见脚本头注释）" "WARN" }
+Log "=== 阶段 2b 读取配对码 ===" "INFO"
 $pin = ""
 if ($sharedOn) {
     $pin = [System.IO.File]::ReadAllText($pinFile).Trim()
