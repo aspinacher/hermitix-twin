@@ -2,14 +2,14 @@
   "schema": 1,
   "latest": "0.16.28",
   "min_supported": "0.16.27",
-  "published_at": "2026-12-15T02:19:01+08:00",
+  "published_at": "2026-12-15T02:33:23+08:00",
   "channel": "stable",
   "notes": "# v0.16.28 发布说明（2026-12-14）\n\n## 本版是基建版（无功能变化，用户可只更新不重装）\n\n上一版 0.16.27 修掉了「装好了却说没装上」的提权假失败。本版把上一轮遗留的\n**运维基建**补齐并发布，让后续发版更快、磁盘不再失控、产物不再落到工作区外。\n\n### ① 修掉「装好了却说没装上」（0.16.27 已修，这里留档说明）\n\n`vmouse install` 曾在 0.2 秒内返回并只打印「请在 UAC 点『是』」，安装实际成败\n无从得知。根因是安装命令的提权分支调用了一个「发完即返回」的实现（没有申请进程\n句柄，父进程既不等子进程、也不读回传）。已改为走「等待并读回结果」的正确路径，\n并删除那个危险函数防止再被误调。\n\n真机验收：install 约 2 秒完成十步全过程、`--result` 正确落盘、退出码 0；\nPnP 见 Mouse 类子设备 OK；`vmouse probe` 在线；`selftest` 移动/滚轮/五键全部通过。\n\n### ② 磁盘占用治理（发版流程内置）\n\n工作区一度被 **90.46 GiB** 的 debug 构建缓存占满（`target/debug` 占 98%，而本\n项目发版只用 release）。固化为可复跑脚本后一次释放 **87.98 GiB**，并挂进发版流程\n末尾（幂等，防再涨回来）。\n\n### ③ 产物落位整改\n\n调试目录与构建日志曾落到工作区外（`D:\\ht_*`、`D:/tmp/b2.log` 等）。现已：\n\n- 两个 E2E 脚本的默认工作目录改到工作区内 `.localdata\\ht_dual_test`；\n- 存量越界目录全部归位到 `.localdata/out-of-workspace-archive/`\n（含 identity.key 的 4 个目录先复制留档、自检通过后才删原件 —— 那是设备身份密钥，\n删了会导致设备换配对码）；\n- 发版脚本加落盘位置硬约束：不在工作区内运行直接中止。\n\n### ④ 发布流程一键化\n\n`scripts/release_one.sh <版本号>`：升版 → 门禁 → 构建 → ProductCode 回读 → 发布 →\n记录 → 推送 → 自动清理，全程幂等可重跑。\n\n## 质量门禁\n\n- cargo test 单线程 427 passed / 2 failed；clippy 0 warning；fmt exit 0\n- 剩余 2 个失败是多观看者收帧用例的等帧超时（桌面被冻结时采集管线产帧为 0），\n已在未含本版改动的干净代码上复现同样失败，与本版无关。\n- 证据文档：docs/交付成果/专题-驱动与远程游戏-验证报告-2026-12-14.md\n  · docs/交付成果/专题-产物落位整改-2026-12-14.md",
   "assets": [
     {
       "name": "hermitix-twin-v0.16.28-win64-portable.zip",
       "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.28/hermitix-twin-v0.16.28-win64-portable.zip",
-      "sha256": "a30d1e5ae6834ba43c8a55b12943a4b4d24d797c71cbfcc817c052780a8a7c2d",
+      "sha256": "4d6f42c0ec3ea1f25968af18171b6e26d4c28374d6a7cac7edd17ea791ccdc79",
       "size_bytes": 27398463
     }
   ]
