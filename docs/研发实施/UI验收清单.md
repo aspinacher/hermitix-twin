@@ -99,6 +99,25 @@
 - 门禁：cargo test --workspace --all-targets exit 0（0 failed）；clippy 0 warning；fmt exit 0
 - 待真人验收：GUI 冒烟（解包 zip 启动、窗口标题/30s 超时/远程端残留）、MSI 安装路径可写与卸载链、双机联查（见本清单待验收项）
 ## 历史制品记录（v0.16.17 ~ v0.16.19）已迁出专题件 ✓ —— 详见 `UI验收-历史制品记录-v0.16.13-v0.16.16.md`（文件名沿用 ✓）
+## 历史制品记录（v0.16.25，2026-12-14）未发布 —— 内部迭代
+
+- 说明：该版号仅在开发过程中使用，**未构建未发布** ✓。其中「照 ZakoVDD 形态改设备栈」是
+  错误改动（IddCx 显示驱动架构不适用于 HID minidriver ✗），已在 v0.16.26 完整 revert ✓。
+- 保留的正确部分（ DeviceGroupId / UmdfLibraryVersion→2.0 / 枚举真实实例 ID / Update 假成功防护）
+  均已随 v0.16.26 发布 ✓。
+
+## 本轮制品记录（v0.16.26，2026-12-14 · 虚拟鼠标端到端恢复 + 提权降级链）
+
+- 版本要点：① vmouse 设备栈回归正统 HID minidriver 形态（Service=mshidumdf + devnode
+  LowerFilters=WUDFRd）→ 真机 probe 在线、selftest 移动/滚轮/五键全过、新 Mouse 类子设备 OK ✓；
+  ② vdd 后端探测增加 devnode 兜底 → 实测「生效后端: zako available=true displays=1」✓；
+  ③ 提权假成功根治（必须看到 --result 落盘才算完成 ✓ 否则 exit=1 如实报错 ✓）；
+  ④ runas 失效时的自举提权降级链（schtasks /Run 已存在任务 → 干净树 runas ✓ 全链实测 ✓）；
+  ⑤ 随包 driver-fix-admin.bat 一键修复入口（右键管理员运行 ✓ 幂等 ✓）。
+- 验收点：hermitix-twin.exe vmouse probe 应报「虚拟鼠标设备在线」✓；vmouse selftest --buttons
+  应报五键+移动+滚轮全部通过 ✓；vdd list 的 zako 应 available=true ✓；
+  锁屏场景抓屏：--secure-capture-probe 应产出 1600x900 JPEG（实测成功 ✓）。
+- 根因文档：docs/交付成果/专题-驱动与远程游戏-验证报告-2026-12-14.md
 ## 本轮制品记录（v0.16.24，2026-12-14 · 修复设置页一大片空白）
 - 版本要点：R-208 ✓ build_settings_page 不再自建脚手架 ✓（旧实现与 sec_header 各建一份 error_label+ScrolledWindow+form ✗ 两个 vexpand 滚动区 ✗ 第二个空的吃半屏高度 ✗）✓ 页面恢复单滚动区 ✓ 设置项不再挤在上半屏 ✓
 - 验收点：设置页顶部应有「系统设置」标题 + 「保存并应用」✓ **不再出现第二个同款标题在页面底部** ✓ 页面无大片空白 ✓ 滚动到底能看到保存区而非空屏 ✓
