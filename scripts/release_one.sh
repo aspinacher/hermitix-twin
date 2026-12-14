@@ -87,4 +87,6 @@ git push gitee main >>"$LOG" 2>&1 || say "[push] 失败（看日志）"
 # ⑦ 自检 + 收尾
 SZ=$(du -sh dist 2>/dev/null | awk '{print $1}')
 say "[selfcheck] manifest latest=$(grep -o '\"latest\": \"[^\"]*\"' dist/manifest.json | head -1 | cut -d'"' -f4)  dist 体积=$SZ"
+# ⑧ 收尾清理：debug 缓存与旧制品（幂等；防工作区再涨回 90 GB）
+bash scripts/workspace_cleanup.sh "$ROOT" >>"$LOG" 2>&1 || say "[clean] 清理失败（看日志）"
 say "[done] $TAG 发布流程结束。完整日志：$LOG"
