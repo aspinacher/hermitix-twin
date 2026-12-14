@@ -549,3 +549,102 @@ pub(super) fn fix_umdf_service_version() -> String {
         "UMDF 版本修正仅 Windows 可用".into()
     }
 }
+
+/// **枚举当前所有 vmouse 的 HID 子设备实例 ID**（v0.16.26 新增 ✓）。
+///
+/// 为什么需要 ✓：真机实测（2026-12-14 ✓）每次重装都会**留下 2~3 个 Unknown
+/// 孤儿子设备**（`&0&0000` / `&1&0000` … ✗）—— 移除父 devnode 时 Windows 并不
+/// 级联删子 ✗ → 设备管理器里越堆越多 ✗ 且「零残留」名不副实 ✗。
+/// 口径：扫注册表 Enum\HID\ZAKOVIRTUALMOUSE 下的子键名（那正是实例后缀 ✓）。
+///
+/// 返回实例 ID 列表（如 `HID\ZAKOVIRTUALMOUSE\1&1a2a12ee&0&0000` ✓）；
+/// 系统里没有该设备时返回空 ✓。
+#[cfg(windows)]
+pub(crate) fn enumerate_child_instances() -> Vec<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+    // NUL 结尾必须写**单反斜杠** `\0` ✓（写成 `\\0` 就是反斜杠+字符0 ✗ 开的是一个
+    // 叫 0 的子键 ✗ 必然打开失败 ✗ —— v0.16.26 真机踩中 ✗ 与本文件 402 行同口径 ✓）。
+    let parent: Vec<u16> = "SYSTEM\\CurrentControlSet\\Enum\\HID\\ZAKOVIRTUALMOUSE\0"
+        .encode_utf16()
+        .collect();
+    let mut hk = HKEY::default();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(parent.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hk,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    // 子键名最长 255 字符；扫 32 个足够（本设备不可能更多）。
+    for i in 0..32u32 {
+        let mut name = [0u16; 256];
+        let r = unsafe { RegEnumKeyW(hk, i, Some(&mut name)) };
+        if r != ERROR_SUCCESS {
+            break;
+        }
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        let sub = String::from_utf16_lossy(&name[..end]);
+        if !sub.is_empty() {
+            out.push(format!("HID\\ZAKOVIRTUALMOUSE\\{sub}"));
+        }
+    }
+    let _ = unsafe { RegCloseKey(hk) };
+    out
+}
+
+#[cfg(not(windows))]
+pub(crate) fn enumerate_child_instances() -> Vec<String> {
+    Vec::new()
+}
+
+/// **清掉 vmouse 的全部设备节点**（父 devnode + 所有 HID 子设备 ✓ 幂等 ✓）。
+///
+/// 用途 ✓：① `uninstall` 的零残留第三段（此前只删 INF 包 + DLL ✗ devnode 与
+/// 子设备都留在系统里 ✗）；② `install` 前先清一遍 ✓ 避免孤儿累积 ✓。
+/// 返回一句人话（删了几个 ✓）。
+pub(crate) fn remove_all_vmouse_devices() -> String {
+    #[cfg(windows)]
+    {
+        let mut removed = 0usize;
+        let mut notes: Vec<String> = Vec::new();
+        // 先子后父 ✓（父在时子删不干净 ✗ 顺序要紧 ✓）。
+        // **失败也要记账** ✓（v0.16.26 补 ✗）：否则「已移除 1 个」分不清是
+        // 「只枚举到 1 个」还是「枚举到 6 个、5 个删失败」✗ —— 2026-12-14 真机
+        // 就栽在这：孤儿子设备没删掉，但文案看起来像成功的 ✓ 必须能看出来 ✗。
+        for child in enumerate_child_instances() {
+            let r = crate::vdd_control::remove_device(&child);
+            if r.ok {
+                removed += 1;
+                notes.push(child);
+            } else {
+                notes.push(format!("{child}（删除失败：{}）", r.detail));
+            }
+        }
+        if let Some(parent) = enumerate_devnode_instance() {
+            let r = crate::vdd_control::remove_device(&parent);
+            if r.ok {
+                removed += 1;
+                notes.push(parent);
+            }
+        }
+        if removed == 0 {
+            "设备节点清理：无残留（系统里已无 vmouse 设备）".to_string()
+        } else {
+            format!("设备节点清理：已移除 {removed} 个（{}）", notes.join(", "))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        "设备节点清理仅 Windows 可用".into()
+    }
+}

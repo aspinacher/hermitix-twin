@@ -6,6 +6,8 @@
 
 use super::*;
 
+use super::install_fix::remove_all_vmouse_devices;
+
 /// 安装虚拟鼠标驱动（纯 Win32：SetupCopyOEMInf + UpdateDriverForPlugAndPlayDevices）。
 ///
 /// **不调用任何外部安装器**——与 ZakoVDD 显示器驱动共用 vdd_control 里那套
@@ -58,10 +60,10 @@ pub fn install() -> (String, bool) {
         //   ⑤ **重试式**restart ✓（同上 ✓）
         let dll_note = install_umdf_dll(&inf);
 
-        // ② remove 旧 devnode（枚举真实实例 ✓ 0000/0001 不硬编码 ✓ remove 幂等 ✓）。
-        if let Some(old_id) = enumerate_devnode_instance() {
-            let _ = crate::vdd_control::remove_device(&old_id);
-        }
+        // ② 清干净旧节点 ✓（v0.16.26 补 ✗）：父 devnode + **所有 HID 子设备**一起清 ✓。
+        //    旧实现只 remove 父 ✗ → 子设备变 Unknown 孤儿留在系统里 ✗ 每次重装多几个 ✗
+        //    （2026-12-14 真机：一轮安装后 &0/&1/&2 三个孤儿 ✗）✓ 先子后父 ✓ 幂等 ✓。
+        let clean_note = remove_all_vmouse_devices();
 
         // ③ 安装（register 已在上面做过 ✓ 这里 create devnode + 绑驱动 ✓）。
         let r2 = crate::vdd_control::install_device_with(
@@ -115,8 +117,8 @@ pub fn install() -> (String, bool) {
 
         (
             format!(
-                "{}；{}；{}；{}；{}；{}",
-                r1.detail, r2.detail, dll_note, umdf_ver_note, stack_note, restart_note
+                "{}；{}；{}；{}；{}；{}；{}",
+                r1.detail, r2.detail, dll_note, umdf_ver_note, clean_note, stack_note, restart_note
             ),
             true,
         )

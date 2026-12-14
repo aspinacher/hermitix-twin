@@ -392,6 +392,7 @@ mod install_flow;
 // 公开路径不变（调用方无需改路径）。
 pub use install_flow::install;
 mod install_fix;
+use install_fix::remove_all_vmouse_devices;
 use install_fix::{diagnose_device, fix_device_stack, fix_umdf_service_version, install_umdf_dll};
 
 use install_fix::enumerate_devnode_instance;
@@ -412,6 +413,11 @@ pub fn uninstall() -> (String, bool) {
             let d = crate::vdd_control::remove_installed_dll("ZakoVirtualMouse.dll");
             lines.push(d.detail);
         }
+        // ③ 设备节点零残留 ✓（v0.16.26 补 ✗ 此前只删 INF 包 + DLL ✗）：
+        //    父 devnode 与所有 HID 子设备都留在系统里 ✗（设备管理器可见一堆
+        //    Unknown 孤儿 ✗ 且每次重装都多几个 ✗ 2026-12-14 真机实证 ✓）。
+        //    先子后父 ✓ 幂等 ✓（真删到了才报 ✓）。
+        lines.push(remove_all_vmouse_devices());
         (lines.join("\n"), r.ok)
     }
     #[cfg(not(windows))]
