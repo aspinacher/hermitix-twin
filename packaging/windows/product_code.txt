@@ -15,3 +15,4 @@ v0.16.10 (0.16.10.0) per-user x64閿涘牊娓剁紒鍫濆絺鐢啯鐎?�
 - v0.16.23 (0.16.23.0): {67B91712-511B-4030-AB48-D891527B8E29}（wix msi decompile 回读存证）
 - v0.16.24 (0.16.24.0): {07AFF50C-A89F-40CA-82D7-79315B34A49E}（wix msi decompile 回读存证）
 - v0.16.26 (0.16.26.0): {D5E4FD54-DE9B-481B-BE5B-D1B0CE8581A6}（wix msi decompile 回读存证）
+- v0.16.27 (0.16.27.0): （wix msi decompile 回读存证）
