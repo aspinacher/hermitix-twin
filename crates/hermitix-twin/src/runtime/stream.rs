@@ -87,8 +87,6 @@ impl Default for VideoSettings {
             hdr_mode: HdrMode::Auto,
             gpu_adapter: 0,
             monitor_index: 0,
-            // v0.4.0.1：默认流宽 1280 → 0（原生分辨率）。1080p/2K/4K 显示器
-            // 不再被统一降采样——糊画面的最大单一根因。
             stream_width: 0,
             stream_height: 0,
             fps: consts::DEFAULT_FPS,

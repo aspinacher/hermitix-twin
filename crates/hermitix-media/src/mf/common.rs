@@ -18,7 +18,6 @@
 //! （FFmpeg/GStreamer 接入），当前自动回退 JPEG 软编路径。
 //!
 //! 已知简化：标量 RGB↔NV12（性能债，后续 SSE/AVX——GPU 纹理路径不经此路）；
-//! GOP 默认约 1 秒关键帧（v0.4.2：0 秒=每帧 IDR 是旧默认，见
 //! DEFAULT_KEYFRAME_INTERL；`set_keyframe_interval` 可调）。
 
 pub(crate) use hermitix_core::{HermitixError, MediaKind, Result};
@@ -49,13 +48,11 @@ pub(crate) use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
 };
 
-/// 默认帧率（与 consts::DEFAULT_FPS 对齐；v0.4.0.1 起 30）。
 pub(crate) const DEFAULT_FPS: u32 = 30;
 /// 默认码率：0 = 沿用分辨率与质量的自动估算。
 pub(crate) const DEFAULT_BITRATE_KBPS: u32 = 0;
 /// 解码器默认 100ns 时间戳步进。
 pub(crate) const DEFAULT_FRAME_DURATION_100NS: i64 = 10_000_000 / DEFAULT_FPS as i64;
-/// GOP 关键帧间隔默认 30 帧 = 30fps 下约 1 秒（v0.4.2：v0.4.1 及以前为
 /// 1 = 每帧 IDR，原生高分辨率下码率浪费大；用 set_keyframe_interval 调回 1）。
 pub(crate) const DEFAULT_KEYFRAME_INTERVAL: u64 = 30;
 

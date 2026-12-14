@@ -1,9 +1,6 @@
-//! secure 的输入接收端（按规则 22 从 secure.rs 拆出 ✓ —— 母件超 800 行 ✓）。
-
 use super::*;
 
 impl SecureInputReceiver {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -11,16 +8,11 @@ impl SecureInputReceiver {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        // 接收端：旧纪元在窗口内仍被接受 ✓（乱序包不丢 ✓）。
         let _previous = self.epoch();
         self.epoch_window.open(_previous, grace);
     }
@@ -30,7 +22,6 @@ impl SecureInputReceiver {
         self.epoch_window.accepts(epoch, self.epoch())
     }
 
-    /// 检测到的纪元跳变次数（协议 §10 的触发条件 ✓；主机侧触发判定用 ✓）。
     pub fn epoch_jump_count(&self) -> u64 {
         self.epoch_window.jump_count()
     }
@@ -99,7 +90,6 @@ impl SecureInputReceiver {
         let seq = be_u64(&pkt[9..17])?;
         let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
-            // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
             if let EpochAnomaly::Jump { from, to } = anomaly {
                 tracing::warn!("§10：检测到 epoch 跳变（{from} → {to}）");

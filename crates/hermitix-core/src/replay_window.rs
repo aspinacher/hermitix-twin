@@ -102,7 +102,6 @@ impl ReplayWindow {
     ///
     /// 与 [`Self::commit`] 配对使用：**先 check、认证通过后再 commit**。
     ///
-    /// **为什么必须两段式**：若在解密前就推进窗口，一条**认证失败**的包
     /// （攻击者伪造的高序号）会把 highest 顶上去 → 其后真实流量因「不大于
     /// highest」被全部拒（严格递增策略下等于**打瘫会话**）。
     /// 本仓库的集成用例 `it13_stale_session_keepalive_rejected` 曾因此变红。
@@ -207,7 +206,6 @@ impl ReplayWindow {
         let word_shift = (delta / 128) as usize;
         let bit_shift = (delta % 128) as u32;
         if word_shift >= REPLAY_WINDOW_WORDS {
-            // 跳过了整个窗口：窗口内的历史全部作废。
             self.bitmap = [0u128; REPLAY_WINDOW_WORDS];
             return;
         }
@@ -230,7 +228,6 @@ impl ReplayWindow {
 mod tests {
     use super::*;
 
-    /// 正例：严格递增接受更大的序号，拒绝不大于已见最大值的序号。
     #[test]
     fn strict_policy_accepts_only_greater_seq() {
         let mut w = ReplayWindow::strictly_increasing();
@@ -241,7 +238,6 @@ mod tests {
         assert_eq!(w.highest(), Some(1));
     }
 
-    /// 反例：严格递增策略下，**窗口内未见过的乱序包也拒绝**
     /// （最新意图类流必须保持顺序语义，见模块文档）。
     #[test]
     fn strict_policy_rejects_out_of_order_even_if_unseen() {
@@ -250,7 +246,6 @@ mod tests {
         assert!(!w.accept(9), "乱序包在严格策略下必须拒绝");
     }
 
-    /// 正例：滑动窗口接受窗口内**未见过**的乱序序号（设计承诺的乱序容忍）。
     #[test]
     fn sliding_window_accepts_unseen_out_of_order_seq() {
         let mut w = ReplayWindow::sliding();
@@ -259,7 +254,6 @@ mod tests {
         assert_eq!(w.highest(), Some(10), "最高序号不得被乱序包拉低");
     }
 
-    /// 反例：滑动窗口仍拒绝**重放**（见过的序号）——窗口不是放宽安全性的借口。
     #[test]
     fn sliding_window_rejects_replayed_seq() {
         let mut w = ReplayWindow::sliding();
@@ -269,7 +263,6 @@ mod tests {
         assert!(!w.accept(9), "乱序接受过的序号再次出现仍是重放");
     }
 
-    /// 反例：窗口外（age ≥ 1024）的旧序号直接丢弃（设计 §8 原文口径）。
     #[test]
     fn sliding_window_rejects_seq_older_than_window() {
         let mut w = ReplayWindow::sliding();
@@ -280,7 +273,6 @@ mod tests {
         assert!(!w.accept(5000 - 1024));
     }
 
-    /// 正例：窗口边界精确——age=1023 接受、age=1024 拒绝。
     #[test]
     fn sliding_window_boundary_is_exact() {
         let mut w = ReplayWindow::sliding();
@@ -290,7 +282,6 @@ mod tests {
         assert!(!w.accept(base - REPLAY_WINDOW_BITS as u64));
     }
 
-    /// 反例：highest 大幅前跳后，**窗口外**的旧序号一律丢弃（设计 §8 原文口径：
     /// `seq ≤ highest - 1024` 直接丢，与位图记不记得无关）。
     #[test]
     fn large_jump_makes_old_seqs_out_of_window() {
@@ -299,11 +290,9 @@ mod tests {
         assert!(w.accept(1_000_000));
         // 旧序号 1 距 highest 远超 1024 → 出窗口 → 丢弃。
         assert!(!w.accept(1));
-        // 大跳后窗口内的**未见**序号照收（位图历史已随大跳作废）。
         assert!(w.accept(1_000_000 - 500));
     }
 
-    /// 反例：被拒的高序号不得推进窗口（否则攻击者可用伪造高序号把窗口顶走）。
     #[test]
     fn rejected_seq_does_not_advance_window() {
         let mut w = ReplayWindow::sliding();
@@ -315,7 +304,6 @@ mod tests {
         assert!(w.accept(5001));
     }
 
-    /// 正例：位图左移正确——highest 前进一位后，刚见过的包仍在窗口内被记得。
     #[test]
     fn bitmap_shift_keeps_recent_history() {
         let mut w = ReplayWindow::sliding();
@@ -328,7 +316,6 @@ mod tests {
         assert!(!w.accept(102));
     }
 
-    /// 正例：跨字边界的左移正确（age 跨过 128 位边界时不得丢标记）。
     #[test]
     fn bitmap_shift_across_word_boundary_keeps_history() {
         let mut w = ReplayWindow::sliding();
@@ -350,7 +337,6 @@ mod tests {
         assert!(w.accept(1000 - 129));
     }
 
-    /// 正例：`check` 只判定不改状态，`commit` 才推进窗口（两段式）。
     ///
     /// 这是协议接收器的正确用法：先 check（挡住重放/过旧），认证通过后才 commit。
     /// 若在认证前就 commit，一条伪造的高序号包会把窗口顶走 → 真实流量全被误杀。
@@ -368,7 +354,6 @@ mod tests {
         assert!(!w.check(9), "严格递增下更小的序号同样被拒");
     }
 
-    /// 正例：默认窗口位宽与设计一致（1024 位 = 8 × u128）。
     #[test]
     fn window_geometry_matches_design() {
         assert_eq!(REPLAY_WINDOW_BITS, 1024);

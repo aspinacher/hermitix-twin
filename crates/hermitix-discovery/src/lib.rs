@@ -54,7 +54,6 @@ impl Advertiser {
 
     /// 端口退避后重新宣告（R6 免重配对的关键）。
     ///
-    /// ## 为什么必须有这个方法
     ///
     /// `start()` 用宣告端口注册 mDNS，之后端口就固定在记录里。而监听端口
     /// 在自动模式下**可能退避**（`portpick::bind_udp_port` 返回的
@@ -183,14 +182,11 @@ impl Discoverer {
             .retain(|_, d| now.saturating_sub(d.last_seen) < timeout);
     }
 
-    /// 重发浏览查询（v0.5.3 修复：断开重连时对端列表空白）。
     ///
-    /// 背景（mdns-sd 0.22 标准语义，用户实机实证）：监听流只在
     /// 「实例出现/记录变化」时推 `ServiceResolved`——对端主机的
     /// PTR/SRV/TXT 记录恒定不变，首次解析后监听流即静默（A 记录的
     /// 80%-TTL 缓存刷新不通知监听器）。而本机 30s 摘除超时远短于
     /// PTR 记录 75min 的缓存寿命——活主机在首次解析 30 秒后被判死，
-    /// 列表空白（v0.5.2 实机：主机在线、有应答，但列表暂空）。
     ///
     /// 做法（全部走 mdns-sd 公开 API，零自造报文）：`stop_browse` 会
     /// 连带清空该服务类型的本地缓存，再 `browse()` 即是一次**全新的
@@ -236,14 +232,11 @@ pub fn local_ip() -> Option<std::net::Ipv4Addr> {
 }
 
 /// 过滤「本机自发现」条目：Host 开启共享后 mDNS 会把本机的广播也解析进
-/// 对端列表（用户反馈：开机共享后「局域网内 1 台主机」列表里是自己）。
 /// 双判据，命中任一即剔除：
 /// ① id 与本机当前广播 id 相同（Advertiser 注册的 DeviceInfo.id，对端（含
 ///    本机）解析时经 TXT "id" 原样带回）；
 /// ② 条目 addr 落在本机地址集合内——物理层判据，与 id 无关。本机广播 id
 ///    含进程 pid（每次启动都变），应用重启后 discoverer 缓存/局域网里的
-///    旧 pid 残留条目用 ① 匹配不到（v0.5.1 实机回归：重启后本机又出现在
-///    列表）；按地址剔除对历史条目恒定成立。
 /// `self_id` 为 None（未开启广播）时仅按地址过滤。
 pub fn filter_self(
     devices: Vec<DeviceInfo>,
@@ -401,9 +394,7 @@ mod tests {
         assert_eq!(filter_self(devices, None, &self_addrs).len(), 0);
     }
 
-    /// v0.5.2 回归修复：本机广播 id 含 pid（每次启动都变），应用重启后
     /// discoverer 缓存/局域网里旧 pid 的本机残留条目按当前 id 匹配不到，
-    /// 曾漏进列表（用户实机反馈「过滤掉本机又出现了」）。地址判据对历史
     /// 条目恒定成立：旧 id + 本机地址 → 剔除；对端 id + 对端地址 → 保留。
     #[test]
     fn filter_self_drops_stale_self_entries_by_addr() {

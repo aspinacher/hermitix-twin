@@ -11,12 +11,10 @@ pub(crate) fn sec_watch(
     scroll: gtk4::ScrolledWindow,
     collectors: &mut Vec<SettingCollector>,
 ) -> (gtk4::Box, gtk4::Box) {
-    // ---- 观看（客户端）分区（v0.3.7 重组：客户端专属项独立成节；v0.4.4 入卡）----
     // 本节需要配置快照（借条只在本节内有效，避免与后续 borrow_mut 重叠）。
     let cfg = app.config.borrow();
     let (watch_card, _watch_head, watch_box) = section_card(app, "sec.watch");
 
-    // v0.44.0 重构：「连接后自动进入的窗口形态」旧下拉已删除——同一概念现在只有
     // 一处控制（客户端分区「客户端窗口模式」，写 client_display.window_mode，
     // 设计 §4.3 的位置）。此处不再放第二个入口，避免两处 UI 写两个存储。
 
@@ -49,7 +47,6 @@ pub(crate) fn sec_watch(
     keymap_hint.set_css_classes(&["muted"]);
     watch_box.append(&keymap_hint);
 
-    // R-22：本节采集闭包（音频抖动缓冲）。
     collectors.push(std::boxed::Box::new({
         let jitter_scale = jitter_scale.clone();
         let jitter_val = jitter_val.clone();

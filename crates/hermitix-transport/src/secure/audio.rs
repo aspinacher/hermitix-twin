@@ -10,13 +10,11 @@ pub struct SecureAudioSender {
     socket: Arc<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
     frame_id: u64,
 }
 
 impl SecureAudioSender {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -24,11 +22,7 @@ impl SecureAudioSender {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
@@ -106,16 +100,13 @@ pub struct SecureAudioReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
-    /// 协议 §10：轮换窗口（窗口内仍接受上一纪元的包 ✓）。
     epoch_window: EpochWindow,
     assembling: HashMap<u64, Assembler>,
     newest_frame: u64,
 }
 
 impl SecureAudioReceiver {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -123,16 +114,11 @@ impl SecureAudioReceiver {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        // 接收端：旧纪元在窗口内仍被接受 ✓（乱序包不丢 ✓）。
         self.epoch_window.open(_previous, grace);
     }
 
@@ -204,7 +190,6 @@ impl SecureAudioReceiver {
         let epoch = be_u32(&pkt[17..21])?;
         let len = be_u16(&pkt[21..23])? as usize;
         if total == 0 || idx >= total || SECURE_AUDIO_HEADER_LEN + len > pkt.len() || {
-            // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
             if let EpochAnomaly::Jump { from, to } = anomaly {
                 tracing::warn!("§10：检测到 epoch 跳变（{from} → {to}）");

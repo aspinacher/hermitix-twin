@@ -67,9 +67,6 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
         }
         let hosts = app.config.borrow().static_hosts.clone();
         if hosts.is_empty() {
-            // 空态须带**下一步动作** ✓（2026-12-13 修 ✗ UX 守卫抓到 ✓）✓：
-            // 旧文案「暂无静态主机。」六个字 ✓ 用户不知道**怎么加** ✗
-            // → 只能乱点/退出重进 ✗（用户「没提示」同型 ✗ ✓）✓。
             let empty = Label::new(None);
             {
                 let l = empty.clone();

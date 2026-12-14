@@ -3,12 +3,10 @@
 //! 页头/分区卡/导航行/日志高度/CSS/图标主题等跨页共用件集中在此。
 use super::*;
 
-/// M4-E：下拉选中标签 → 显示模式（纯函数，单测覆盖四种模式往返）。
 pub(crate) fn display_mode_by_label(label: &str) -> Option<DisplayMode> {
     DisplayMode::ALL.into_iter().find(|m| m.label() == label)
 }
 
-/// M4-E：显示模式回执 → 状态行文案（区分成功切换/拒绝/回退；纯函数，单测覆盖）。
 pub(crate) fn display_status_text(report: &DisplayReport) -> String {
     let prefix = if report.applied {
         trf!("display.switched", &[("mode", report.mode.label())])
@@ -23,7 +21,6 @@ pub(crate) fn display_status_text(report: &DisplayReport) -> String {
 }
 
 /// 日志区域切换按钮文案（R2 P1 起经词条表：语言切换后新状态文案随语言；
-/// 纯函数保留——状态→键的映射仍可单测，两个键都进词条表）。
 pub(crate) fn log_toggle_label(visible: bool) -> String {
     if visible {
         tr!("btn.log_hide")
@@ -32,24 +29,17 @@ pub(crate) fn log_toggle_label(visible: bool) -> String {
     }
 }
 
-/// 日志面板高度钳制（像素）：界于 [LOG_HEIGHT_MIN, LOG_HEIGHT_MAX]（纯函数，单测覆盖）。
 pub(crate) fn clamp_log_height(px: i32) -> u32 {
     px.clamp(LOG_HEIGHT_MIN, LOG_HEIGHT_MAX) as u32
 }
 
-/// v0.4.9 CSD → v0.5.0 迁正：从 GdkToplevel 层关闭原生窗口边框（标题栏与
 /// 系统 □—×），现为**保险路径**（主路径 = GtkWindow::set_decorated(false)，
 /// 见 build() 的 shell 组装处）。
 ///
 /// 架构变迁（用户实机反馈「按钮多了一份」驱动）：
-/// - v0.4.9 假设「GdkToplevel 层单独 set_decorated(false) 可清 Win32 样式位」，
 ///   实机未生效（原生 □—× 与自绘按钮并存）；
-/// - v0.4.9 第一阶段曾用 `GtkWindow::set_decorated(false)`，实证**可**清
 ///   Win32 样式位，但它同时把 set_titlebar 注册的自定义 titlebar 整体置为
 ///   不可见（源码 gtkwindow.c update_csd_visibility：
-///   `visible = !priv->fullscreen && priv->decorated;`——v0.4.9 第一阶段
-///   用户反馈「按钮没了、窗口不能移动」即此因）；
-/// - v0.5.0 定案：`GtkWindow::set_decorated(false)` + header 改为内容区子件
 ///   （set_titlebar 已移除）+ 本函数从 GdkToplevel 层双保险。
 ///
 /// 幂等：窗口未 realize（surface 不存在）时静默跳过，由 realize 回调补上。
@@ -67,7 +57,6 @@ pub(crate) fn rgba_of(hex: &str) -> gtk4::gdk::RGBA {
 }
 
 /// 构建主窗口与全部页面。`config` 由 main() 在单实例检查前加载并传入。
-/// 注册 bundle 自带的 Adwaita 图标主题（v0.4.9 修复「侧栏图标全部变成
 /// 警告三角」：用户实机双击 exe 启动时 GTK 找不到 icon theme——GTK4
 /// Windows 便携运行时不读系统 GTK 包的 share/icons，bundle 内缺少该目录）。
 /// 在 build() 最早期（任何 from_icon_name 之前）把 exe 同级 share/icons
@@ -125,7 +114,6 @@ pub(crate) fn check_once(
 
 /// 下载 + 校验 + 暂存（线程入口）：进度/失败经 UiMessage 回主线程；
 /// 出口统一释放 busy（本函数不自行占用，进入前调用方已占用）。
-/// v0.5.0：下载走 `download_with_retry`（4 次尝试 + 30/90/240s 退避），
 /// 每次失败写更新日志；彻底失败保留当前稳定版本不变（替换未开始）。
 pub(crate) fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &AtomicBool) {
     let send = |phase: &UpdatePhase| {
@@ -170,7 +158,6 @@ pub(crate) fn copy_to_clipboard(text: &str) {
 }
 
 /// 侧边栏导航行：图标 + 文案。
-/// 页头（v0.4.4 布局重设计统一）：页面大标题 + 副标题说明，供各内容页
 /// 顶部贯穿排放（远程协助/设备/设置共用同一层级语言）。
 /// 页头：标题 + 副标题。文案经 i18n 登记（R2 P1：语言切换即时重设）。
 pub(crate) fn page_header(
@@ -200,7 +187,6 @@ pub(crate) fn page_header(
     col
 }
 
-/// 分区卡（v0.4.4 布局重设计统一）：表面色 + 描边 + 圆角容器，取代旧的
 /// `Frame::new(Some(title))` 分区样式。返回 `(card, head, content)`：
 /// head 已含分区标题（左）且右侧留白可挂 trailing 控件（开关/按钮），
 /// content 接分区内容；卡片间距由外层页面 Box spacing 统一控制。
@@ -247,17 +233,13 @@ pub(crate) fn nav_row(app: &AppRef, icon: &str, label_key: &'static str) -> List
     row
 }
 
-/// 侧边栏（v0.4.4 布局重设计）：品牌头（图标 + 应用名 + 版本）+ 导航列表。
 /// 行序即索引：0=远程协助 1=设备管理 2=系统设置（独立页面，不再是弹窗）。
-/// v0.5.0：导航项统一四字中文（远程协助/设备管理/系统设置）。
 pub(crate) fn build_sidebar(app: &AppRef) -> Box {
     let root = Box::new(Orientation::Vertical, 0);
-    // v0.5.2：品牌头（图标+应用名+版本）整体移除——应用名标题按用户裁决
     // 「标题应该在标题栏」移入 HeaderBar（pack_start），侧栏不再重复展示。
     let nav = app.nav_list.clone();
     nav.set_css_classes(&["nav-sidebar"]);
     nav.set_selection_mode(SelectionMode::Single);
-    // v0.5.0：导航项统一四字中文（用户反馈「菜单取名最好都是四字中文」）——
     // 远程协助/设备管理/系统设置，整齐不别扭。
     nav.append(&nav_row(
         app,
@@ -298,7 +280,6 @@ pub(crate) fn build_sidebar(app: &AppRef) -> Box {
     // ① 启动期 GtkPaned 对 start_child 以 0 尺寸测量时，Plain ListBox 会把
     //    导航列表的完整最小高度上报给外层水平容器，触发 GTK "Trying to
     //    measure GtkBox for height of 0, but it needs at least N" 启动告警
-    //    （v0.4.2 前既有；propagate_natural_height(false)
     //    使本容器最小高度为 0，噪声消失）；
     // ② 顺带获得矮窗口韧性：空间不足时导航自身滚动，而不是把内容区挤变形。
     let nav_scroll = ScrolledWindow::builder()
@@ -332,7 +313,6 @@ pub(crate) fn loopback_entry_visible() -> bool {
     *SHOW.get_or_init(|| std::env::var_os("HT_SHOW_LOOPBACK").is_some())
 }
 
-/// 拦截滚轮对设置项值的误改（v0.5.4 用户报障：「设置页，在翻滚的时候
 /// 不要翻滚配置项的值」）：ComboBoxText/Scale 会捕获滚轮并改选中项/值
 /// ——用户在设置页滚动页面时，指针恰好停在某个下拉框或滑杆上就把配置
 /// 悄悄改了。给这类控件挂 capture 阶段竖直滚轮控制器：
@@ -360,10 +340,7 @@ pub(crate) fn block_scroll_warp<W: IsA<gtk4::Widget>>(widget: &W, scroll: &Scrol
 
 /// 把 watch_picture 控件坐标（像素）映射为画面归一化坐标 [0,1]×[0,1]。
 ///
-/// 背景：GtkPicture 默认 content_fit = GTK_CONTENT_FIT_CONTAIN（gtkpicture.c
 /// `gtk_picture_init` 实证）——画面等比缩放、在控件内居中留边，渲染矩形≠控件
-/// 分配矩形。旧实现直接以解码帧尺寸为分母缩放控件坐标，窗口尺寸≠帧尺寸时
-/// 产生系统性偏移（用户现场报障「鼠标漂移、操作困难」的直接根因）。
 ///
 /// CONTAIN 语义：scale = min(cw/fw, ch/fh)，渲染矩形 rw×rh 在控件内居中；
 /// 控件坐标先减居中偏移再除以渲染尺寸，越界 clamp 到 [0,1]（黑边区域落角点）。

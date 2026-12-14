@@ -18,26 +18,20 @@ use hermitix_core::{HostCommand, HostCommandOutcome, HostCommandReport};
 /// 重启一旦发出，进程随之退出，再不会有发送机会。
 pub fn execute(cmd: HostCommand) -> HostCommandReport {
     match cmd {
-        // v0.14.0（R1）：切采集屏不是系统动作，而是改会话采集配置——
         // 由 runtime 的指令循环直接处理（会话内重配）。走到这里说明
         // 调用方把非系统类指令误投入本模块，返回 Unsupported 而非崩掉。
         HostCommand::SetCaptureMonitor { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
             "切换采集显示器由会话层处理，不经过系统指令通道",
         ),
-        // 协议 §10：REKEY 由控制通道处理（不在系统动作集合里 ✓）。
         HostCommand::Rekey { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
             "密钥轮换请求需由会话控制流程处理，尚未在本动作通道执行",
         ),
-        // 协议 §10：轮换**确认**（客户端 → 主机 ✓）同样由控制通道处理 ✓，
-        // 不属于系统动作 ✓ → 走到这里说明调用方误投 ✓（如实回报 ✓）。
         HostCommand::RekeyAck { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
             "密钥轮换确认需由会话控制流程处理，尚未在本动作通道执行",
         ),
-        // 会话关闭通知 ✓（客户端 → 主机 ✓）由会话控制流程处理 ✓，
-        // 不属于系统动作 ✓ → 走到这里说明调用方误投 ✓（如实回报 ✓）。
         HostCommand::SessionClose { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
             "会话关闭通知需由会话控制流程处理，尚未在本动作通道执行",

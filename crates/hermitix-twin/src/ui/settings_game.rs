@@ -13,7 +13,6 @@ pub(crate) fn sec_game(
     watch_box: gtk4::Box,
     collectors: &mut Vec<SettingCollector>,
 ) {
-    // ---- 游戏模式（v0.14.0）：串流期间的按键隔离 ----
     // 玩 FPS/主机游戏时，客户端的 Win 键、Alt+Tab 等若泄漏到主机会把
     // 桌面搞乱（切窗口/开开始菜单）。开启后由 game_mode 模块装全局
     // 键盘钩子吞掉这些组合；退出组合键（可自定义）用来解除控制模式。
@@ -59,7 +58,6 @@ pub(crate) fn sec_game(
         let app_gm = app.clone();
         gm_check.connect_toggled(move |c| app_gm.game_mode_on.set(c.is_active()));
     }
-    // v0.22.0：退出组合键轮询（第 16 轮接线的实质遗漏）。
     //
     // `game_mode::install` 把我方配置的退出组合键装进全局键盘钩子，
     // 按下后钩子只置一个标志位——**必须有人轮询它才会有效果**。
@@ -98,7 +96,6 @@ pub(crate) fn sec_game(
 
     form.append(&watch_card);
 
-    // R-22：本节采集闭包（游戏模式开关 + 退出组合键：Label 文本是退出组合键的可视源）。
     collectors.push(std::boxed::Box::new({
         let app = app.clone();
         let gm_exit_slot = gm_exit_slot.clone();

@@ -4,7 +4,7 @@
 use self::host_clients::*;
 use self::input::*;
 use self::keys::*;
-use crate::{tr, trf}; // R-186 ✓
+use crate::{tr, trf};
 
 pub(crate) struct App {
     config: RefCell<Config>,
@@ -17,14 +17,11 @@ pub(crate) struct App {
     selected_host: RefCell<Option<DeviceInfo>>,
     input_handle: RefCell<Option<crate::runtime::InputHandle>>,
     input_target: RefCell<String>,
-    /// v0.14.0（R1）：待发送的「切采集屏」意图。
     ///
-    /// **为什么需要暂存**：`start_client()` 返回时加密握手可能尚未完成，
     /// 此时 `send_host_command` 必然返回「会话未建立」。把意图存下来，
     /// 等 `UiMessage::Secured`（握手完成）再发，首连即可生效，
     /// 不必让用户重连。
     pending_monitor: RefCell<Option<u32>>,
-    /// 游戏模式（v0.14.0）：会话期间屏蔽 Win 键等组合键，防止客户端
     /// 的按键泄漏到主机桌面。设置页开关；实际安装由 runtime 在会话
     /// 建立时调用 `game_mode::install`。
     game_mode_on: Cell<bool>,
@@ -33,13 +30,11 @@ pub(crate) struct App {
     game_exit_combo: RefCell<String>,
     /// 当前页（供发现定时器与键鼠回传门控）。
     page: Cell<&'static str>,
-    /// 本次连接从哪个页发起（R-152 ✓）——失败时**留在来源页**就地报错 ✓ 不强拽回 RA ✗。
     connect_origin_page: Cell<&'static str>,
     /// 主机模式（共享本机屏幕）是否开启：远程协助页「远程协助本机」区开关的唯一事实源
     /// （设置页只放导航提示，不再放第二个开关）。会话级、不持久化——重启后默认仍是观看端。
     host_mode: Cell<bool>,
 
-    // ---- M4-B 登录引导卡片（v0.3.6：主机回报会话不可用时在观看页弹出）----
     /// 卡片容器（Overlay 顶层，默认隐藏）。
     guide_card: Box,
     /// 卡片标题（「主机桌面当前不可用」等）。
@@ -48,19 +43,16 @@ pub(crate) struct App {
     guide_reason: Label,
     /// 恢复步骤（guide_content 纯函数产物）。
     guide_steps: Label,
-    /// v0.12.0：引导卡内的主机画面（安全桌面截图；向日葵/Sunshine 式「先看到
     /// 锁屏/登录画面」）。无截图时不显示。
     guide_screen: gtk4::Picture,
     /// 「返回主机列表」：结束本次连接回主机库，恢复后重连。
     guide_retry: Button,
     /// 「知道了」：仅当前会话收起卡片（主机状态未变，画面仍会持续告警）。
     guide_dismiss: Button,
-    /// v0.13.0：引导卡「立即抓取主机画面」——单机自测入口（锁屏时点它即见效果）。
     guide_capture: Button,
     /// 设置页「配对码轮换周期」提示行弱引用（档位切换即刷新文案；
     /// 页面未构建 = None）。
     host_pointer_hint: RefCell<Option<Label>>,
-    /// 远程协助页「配对码下次轮换倒计时」标签（v0.10.1：轮换可预期化）。
     pin_rotation_hint: Label,
     /// R6 P2（v0.11）复制模式：客户端画面铺满开关（主机 FrameMeta.mirror
     /// 驱动；true = 铺满拉伸 + 输入映射同步切铺满算法）。
@@ -72,10 +64,8 @@ pub(crate) struct App {
 
     // ---- 顶栏实时状态（充分利用标题栏：App 名 + 角色状态 chip）----
     header_status: Label,
-    /// v0.13.0：会话角色提示（本机控制台/RDP 会话——决定能否抓到主机锁屏）。
     session_role_status: Label,
 
-    // ---- 远程协助本机区控件（v0.4.0：原「投屏/副屏」主机页已移除，主机模式收敛于此）----
     /// 主机推流统计行（mono；原主机页控件，现挂远程协助页「本机」卡底部）。
     host_stats: Label,
     /// 设置页「当前生效编码器」实况行（R4：推流中随每秒统计由运行时上报刷新）。
@@ -84,27 +74,21 @@ pub(crate) struct App {
     hdr_state: Label,
 
     // ---- 客户端页控件 ----
-    /// mDNS 发现 + 互信设备合并的下拉（远程协助他人：下拉选设备，v0.4.0）。
     ra_device_combo: ComboBoxText,
     /// 局域网在线主机列表（设备页次级区：mDNS 发现，选中预填——不跳页，
-    /// 由用户自行前往「远程协助」页输入配对码连接，v0.5.4）。
     device_list: ListBox,
     /// 互信设备列表（设备页主区：TOFU 信任库 + 授权记录，点击选中不跳页）。
     trusted_list: ListBox,
-    /// 设备页选中反馈行（v0.5.4）：点击记录就地显示「已选主机/离线」与
     /// 下一步指引，替代旧「点击即跳远程协助页」行为。
     dev_select_hint: Label,
     /// 互信设备行数据快照（与 trusted_list 行一一对应；row_activated 按 index 取）。
     /// 列表每 3s 随发现刷新重建，行内存 DeviceInfo 会失效，故镜像一份纯数据。
     trusted_snapshots: RefCell<Vec<TrustedEntry>>,
-    /// R-14：主机侧**已连接客户端**快照（指纹 + 名称 + 地址）。
     /// 设备页据此标注「正在看本机画面」的行，并把删除按钮升级为「撤销并断开」。
     host_clients: RefCell<Vec<crate::runtime::HostClientInfo>>,
     client_error: Label,
     /// 远程协助他人：6 位配对码。
     ra_pin_entry: Entry,
-    /// 设备页内嵌连接表单（阶段 1 ✓ R-147 ✓）：配对码输入 + 连接按钮。
-    /// **App 字段**（2026-12-13 R-151 ✓）：三处清选中点要能禁用它 ✓ 局部变量做不到 ✗。
     dev_pin_entry: Entry,
     dev_connect_btn: Button,
     connect_btn: Button,
@@ -128,7 +112,6 @@ pub(crate) struct App {
     ra_host_copy_pin: Button,
     /// 复制识别码/地址（远程协助页）。
     ra_host_copy_ip: Button,
-    /// 「刷新配对码」（v0.4.0）：立即生成新 6 位码并经 runtime 写入，
     /// 对下一个客户端生效；自动轮换（周期见 config.pin_refresh_secs）也走同一入口。
     ra_host_refresh_pin: Button,
     /// 停止共享（远程协助页）。
@@ -191,9 +174,6 @@ pub(crate) struct App {
     /// 对回具体按钮，驱动设计 4.7 要求的「3 秒非模态 toast」——用户点
     /// Win+Tab 打到不支持的主机时，明确知道是哪一个组合被拒。
     combo_sent: RefCell<Vec<(u32, String, std::time::Instant)>>,
-    /// R-164 ✓：一次性反馈还原计时器的统一世代号（「已复制」/「已保存」/撤销确认窗/沉浸提示）✗
-    /// 旧实现各自裸 timer ✗ 连点时旧计时器会把新反馈提前还原 ✗（R-130 combo toast 同族 ✗）✓。
-    /// 每次触发反馈时 +1 ✗ 只有世代匹配的计时器才允许还原 ✓
     feedback_serial: Cell<u64>,
 
     /// toast 定时器世代号：连续多次提示时只有最新一个的计时器生效，
@@ -221,11 +201,8 @@ pub(crate) struct App {
     latest_known: RefCell<Option<String>>,
     /// 已暂存就绪的更新目录（设置页「应用并重启」按钮的数据源）。
     staged_dir: RefCell<Option<std::path::PathBuf>>,
-    /// v0.5.0 auto_apply 排队项：下载校验就绪时若会话进行中，推迟到会话结束后
     /// 自动应用（不打断正在进行的共享/观看）。stop_session 出口消费。
     pending_auto_apply: RefCell<bool>,
-    /// v0.5.4：真实「会话进行中」判据（auto_apply 推迟条件）。
-    /// 旧判据 `runtime.is_some()` 把 v0.5.1 起「冷启动默认开主机」的后台广播
     /// 也误判为会话中——自动更新下载就绪后永远推迟、装不上（实证：updater.log
     ///  stuck at "auto-apply deferred: session active"）。本标志仅在有真实
     /// 对端流量时为真：主机 StreamingHost / 客户端 Connecting·Watching·
@@ -238,7 +215,6 @@ pub(crate) struct App {
     /// 设置页按键映射区状态行弱引用（自检结果汇总；None = 设置页未构建）。
     probe_status: RefCell<Option<Label>>,
 
-    // ---- 底部状态栏 + 日志面板（v0.4.9：状态栏恒可见，日志面板可折叠/拖高）----
     /// 状态栏摘要：logsink 最近一行（无日志时占位「状态：就绪」）。
     log_status: Label,
     /// 折叠/展开日志区域按钮（状态栏内常驻；设置页「显示日志区域」亦可开关，双入口同一动作）。
@@ -262,7 +238,6 @@ pub(crate) struct App {
     log_sash_guard: Cell<bool>,
     /// 持久化代际：拖动停顿 800ms 后才写配置（防每像素一次磁盘写）。
     log_save_gen: Cell<u32>,
-    /// 配对码自动刷新锚点（v0.4.0）：host_mode 开启后每次生成/刷新码都重置；
     /// 1s ticker 距锚点 ≥ 配置周期（pin_refresh_secs；0=关闭）即自动换新码。None = 共享未开启。
     pin_refresh_anchor: Cell<Option<std::time::Instant>>,
     /// 观看页「收到的画面持续纯色」识别起始时刻（None = 当前画面非纯色）。
@@ -270,7 +245,6 @@ pub(crate) struct App {
     /// 纯色画面提示是否已发出（恢复后复位，允许下次再提示）。
     watch_uniform_hint: Cell<bool>,
 
-    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
     /// 当前模式；切换时收束/还原界面 chrome 并重建菜单文案。
     immersive: Cell<ImmersiveMode>,
     /// HeaderBar 引用：沉浸态隐藏（画面铺满），退出时恢复。
@@ -437,7 +411,6 @@ impl App {
             Some(row)
         });
         let Some(row0) = hit.flatten() else {
-            // R-29：未命中在途探针的普通注入失败也带上稳定码（便于反馈与排查）。
             let suffix = error_code_suffix(code)
                 .map(|s| format!("（{s}）"))
                 .unwrap_or_default();
@@ -487,11 +460,9 @@ const LOG_HEIGHT_MAX: i32 = 640;
 /// sash 位置 = 分隔面板总高 - 面板高度 - 本值；面板可见高度 = 总高 - sash - 本值。
 const LOG_AREA_EXTRA_PX: i32 = 48;
 
-/// v0.5.3：mDNS 发现保活节拍——每 `REQUERY_EVERY_POLLS` 个轮询周期
 /// 重发一次浏览查询（轮询 3s × 5 = 15s）。依据 mdns-sd 0.22 标准语义：
 /// 监听流在首次解析后静默（对端主机记录恒定不变），不重查则活主机
 /// 在 DEVICE_TIMEOUT_MS（30s）后被判死——用户实机「断开连接后看不到
-/// 设备、无法重新连接」的根因。见 Discoverer::requery。
 const REQUERY_EVERY_POLLS: u32 = 5;
 
 mod app_build;
@@ -501,19 +472,13 @@ mod widgets;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::widgets::*;
 mod app_connect;
-mod app_panel; // 按规则 22 拆出（连接流程一家 ✓ R-154 ✓）
+mod app_panel;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::app_connect::*;
 mod app_runtime;
 mod app_session;
 
 // ---------------------------------------------------------------- 自动更新（线程侧）
-
-// ---------------------------------------------------------------- 左侧导航（v0.4.0：远程协助/设备/设置）
-
-// ---------------------------------------------------------------- P1 远程协助页（v0.4.0）
-
-// ---------------------------------------------------------------- P1b 设备页（v0.4.0）
 
 // 设备页与设备列表层（按规则 22 拆出；公开路径经 re-export 不变）。
 mod watch_panel;
@@ -532,7 +497,7 @@ pub(crate) use self::diagnostics::*;
 mod settings_helpers;
 pub(crate) use self::settings_helpers::*;
 mod devices_panel;
-mod devices_panel_helpers; // 按规则 22 拆出（母件超 800 行 ✓）
+mod devices_panel_helpers;
 mod permission_switch;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::devices_panel::*;
@@ -543,10 +508,8 @@ pub(crate) use self::permission_switch::*;
 
 // ---------------------------------------------------------------- 辅助
 
-/// M4-B 引导卡片文案（纯函数，单测覆盖）：主机会话状态 → (标题, 原因, 恢复步骤)。
 /// 步骤对齐《远程连接与桌面会话设计》§8 引导层与 §12 M4-B：恢复主机桌面显示 /
 /// 回到控制台会话 / 勿锁屏。Available 不需要引导（步骤留空，UI 不弹卡）。
-/// v0.3.6 M4-C：RDP/锁屏两态追加凭证登录一句话（引导卡内含账号口令表单）。
 pub fn guide_content(state: HostSessionState) -> (String, String, String) {
     match state {
         HostSessionState::Available => (
@@ -579,12 +542,9 @@ pub fn guide_content(state: HostSessionState) -> (String, String, String) {
 /// 走 debug 构建（见 scripts/dual_instance_e2e.ps1）。失败仅记日志，不阻断
 /// 开共享流程（e2e 缺此文件时报错可读）。
 #[cfg(debug_assertions)]
-
-/// 配对码落盘纯逻辑（拆分以便单测：trim + 覆盖写；失败仅告警不阻断）。
 #[cfg(debug_assertions)]
 
 /// 「本机回环」条目只用于同机双实例测试（**仅调试构建**）：显式设置
-/// HT_SHOW_LOOPBACK 环境变量时显示（v0.5.2 收紧：debug 构建默认不再显示——
 /// 用户实机反馈正式列表里出现「本机回环（同机测试）」即本机条目，被当作
 /// 本机过滤失效）。正式发布构建恒 false，release 二进制无此入口。
 #[cfg(debug_assertions)]
@@ -610,23 +570,18 @@ pub(crate) struct AdapterChoice {
     /// 是否主显示器所属适配器（默认选择它最稳）。
     primary: bool,
     /// 是否疑似虚拟显示驱动（向日葵/ToDesk 等远控安装的 IDD 虚拟显示器——
-    /// DXGI 会经它回传纯色画面，v0.3.3 起选项与默认值都规避它）。
     virtual_suspect: bool,
 }
 
-/// 设置页（v0.4.0：原「设置弹窗」重构为 Stack 内独立页；☰ 菜单移除后，
 /// 更新/诊断/关于/日志区/沉浸切换/退出全部整合进本页）：
 /// 所有新字段均有旧配置默认值，保存后视频管线热重建。
 /// 设置项采集闭包：本节控件 → 配置值（含校验）。
 ///
-/// R-22：各节自持采集闭包 → 节之间不再共享控件（保存节不再直接读约 50 个控件），
 /// 也顺带消除保存路径上的 RefCell 双重可变借用 panic（外层 borrow_mut 存活时再借）。
 type SettingCollector = std::boxed::Box<dyn Fn(&mut Config) -> Result<(), String>>;
 
-/// 把各节采集闭包应用到**暂存副本**（R-22）。
 ///
 /// 任一节返回 Err → 调用方丢弃暂存副本，**真实配置不受影响**（保持「先全部校验、
-/// 再落盘」语义）；这也是修掉旧实现「外层 borrow_mut 存活时又 borrow_mut」的
 /// RefCell 双重借用 panic 的关键——旧路径每点一次「保存并应用」就 panic 一次。
 fn collect_into_staged(collectors: &[SettingCollector], staged: &mut Config) -> Result<(), String> {
     for collect in collectors {
@@ -635,10 +590,6 @@ fn collect_into_staged(collectors: &[SettingCollector], staged: &mut Config) -> 
     Ok(())
 }
 
-/// 设置页**分组标题**（2026-12-13 阶段 2 ✓ R-146 方案 ✓）：
-/// 15 个分节按依赖序归入 4 组 ✓（组序必须保住依赖链 ✓：
-/// video→display→vdd→driver ✓ / watch→keymap→game ✓ / general→port→cipher ✓）✓。
-/// 纯中文直排 ✓（与空态文案同惯例 ✓ 不新增 tr 键 ✓）✓。
 fn settings_group_header(form: &gtk4::Box, title: &str) {
     let g = Label::new(Some(title));
     g.set_xalign(0.0);
@@ -648,26 +599,18 @@ fn settings_group_header(form: &gtk4::Box, title: &str) {
 }
 
 fn build_settings_page(app: &AppRef) -> Box {
-    // v0.16.24 修 ✗（用户实测「一大篇页面空间空白 / 布局奇怪」✓）：
-    // 旧实现这里**又建了一份** error_label + ScrolledWindow + form ✓ 而 sec_header
-    // 内部也建一份 ✓ → 页面上两个 vexpand 滚动区 ✓ 第二个空的还对半吃高度 ✓
-    // → 设置项挤上半屏、下半屏空白 ✗。现在脚手架**只由 sec_header 建一份** ✓。
     let outer = Box::new(Orientation::Vertical, 16);
     outer.set_margin_start(24);
     outer.set_margin_end(24);
     outer.set_margin_top(20);
     outer.set_margin_bottom(20);
 
-    // R-22：各设置节把「本节控件 → 配置值」登记为采集闭包，保存时统一执行。
     let mut collectors: Vec<SettingCollector> = Vec::new();
 
-    // 脚手架（标题/错误行/滚动区/内容 form）由 sec_header **唯一一份**提供 ✓。
     let (save, form, error_label, scroll) = sec_header(app, outer.clone());
     settings_group_header(&form, "① 通用 · 更新与主机");
     sec_update(app, form.clone(), scroll.clone(), &mut collectors);
     let host_pointer = sec_share(app);
-    // R-158 ✓：静态主机并入第①组「主机」语义 ✓ —— 孤儿位（第④组后 ✗ 无组标题 ✗）移除 ✓。
-    // 参数只含 (app, form) ✓ 不返回被依赖值 ✓ 前移安全 ✓（仅改视觉顺序 ✓）✓。
     sec_static(app, form.clone());
     settings_group_header(&form, "② 视频与显示（采集 / 虚拟显示器 / 驱动）");
     sec_video(
@@ -678,11 +621,7 @@ fn build_settings_page(app: &AppRef) -> Box {
         &mut collectors,
     );
     let (_dual_card, dual_box) = sec_display(app, scroll.clone(), &mut collectors);
-    // 虚拟显示后端选择属于「视频与显示」卡 ✓（它选的是采集后端，不是驱动安装）✓
     sec_vdd(app, scroll.clone(), dual_box.clone(), &mut collectors);
-    // **驱动管理独立成卡 + 列表式两行** ✓（v0.16.20 用户要求「驱动的界面上应该
-    // 完全分开」✓）：一个驱动一行 ✓ 行内自带 状态 + 一键安装/修复/卸载 ✓
-    // 混装入口已从驱动卡移除 ✓（详见 settings_driver.rs 头注 ✓）。
     sec_driver(app, form.clone());
     settings_group_header(&form, "③ 观看 · 按键与游戏模式");
     let (watch_card, watch_box) = sec_watch(app, scroll.clone(), &mut collectors);
@@ -710,12 +649,10 @@ fn build_settings_page(app: &AppRef) -> Box {
     outer
 }
 
-/// GDK 按钮号 → 协议按钮号（v0.43.2 侧键修复）。
 ///
 /// GDK 号：1=左 2=中 3=右 **8=后退(侧键) 9=前进(侧键)**，4/5 是滚轮不算按钮。
 /// 协议号：0=左 1=右 2=中 3=侧(Back) 4=侧(Forward)。
 ///
-/// 旧实现把未知号全折叠成 0（左键）——按侧键会被当成左键发给主机，
 /// 且 HID 路径永远收不到 SIDE/EXTRA。现在不认识的按钮直接不映射。
 // ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================
 mod settings_header;

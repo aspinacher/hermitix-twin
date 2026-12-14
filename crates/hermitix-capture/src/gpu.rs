@@ -36,9 +36,7 @@ use windows::{
 };
 
 /// VP 源矩形：必须覆盖整个输入纹理。
-/// 防回归（v0.3.4 现场根因）：`RECT{0,0,0,0}` 在 D3D11 VideoProcessor
 /// 语义里是**空矩形**（right<=left / bottom<=top），Blt 对该流一像素都不
-/// 渲染，输出整帧被填充为 VP 背景色（整数常量）——表现为「Tier2 编码链 +
 /// 本机预览全纯色，而原始桌面帧正常、纯色质检（读原始 BGRA）不失明」。
 pub fn full_source_rect(in_w: u32, in_h: u32) -> RECT {
     RECT {
@@ -88,9 +86,7 @@ pub struct GpuConverter {
     hdr: bool,
     /// 输入尺寸（桌面纹理）：源矩形必须显式给全图——D3D11 语义里
     /// RECT{0,0,0,0} 是**空矩形**（left==right），VideoProcessorBlt 对该流
-    /// 一个像素都不渲染，输出被 VP 背景色填充（整数常量，v0.3.4 现场实证：
     /// Tier2 链全纯色均值恒 216.5，而原始桌面帧正常——客户端/预览全纯色
-    /// 而纯色质检（读原始 BGRA）不失明的根因）。
     in_w: u32,
     in_h: u32,
     out_w: u32,
@@ -259,7 +255,6 @@ impl GpuConverter {
             }];
             // 源矩形：全输入（0,0,in_w,in_h）。注意不能用 RECT{0,0,0,0}——
             // D3D11 语义里零宽高是空矩形，Blt 对该流不渲染，输出整帧是
-            // VP 背景色（v0.3.4 修复：曾导致 Tier2/预览全链纯色）。
             let src_rect = full_source_rect(self.in_w, self.in_h);
             self.context.VideoProcessorSetStreamSourceRect(
                 &self.processor,
@@ -423,9 +418,7 @@ unsafe fn make_output_staging(
 
 /// 防回归：源矩形必须是非空全图矩形。
 ///
-/// v0.3.4 现场根因——`VideoProcessorSetStreamSourceRect` 收到
 /// `RECT{0,0,0,0}` 时 D3D11 语义为**空矩形**（right<=left / bottom<=top），
-/// VideoProcessorBlt 对该流一像素不渲染，输出整帧被 VP 背景色填充（整数常量，
 /// 实测 BGRA 均值恒 216.5）——客户端纯色 + 本机预览纯色，而原始桌面帧正常、
 /// 只读原始 BGRA 的纯色质检完全失明。本测试锁死该形状。
 #[cfg(test)]
@@ -442,8 +435,6 @@ mod tests {
     }
 
     #[test]
-    /// 反例：源矩形永不为空（right<=left / bottom<=top 时 Blt 不渲染 → 黑屏）。
-    /// 反例：源矩形永不为空（right<=left / bottom<=top 时 Blt 不渲染 → 黑屏）。
     fn full_source_rect_is_never_empty() {
         // D3D11 语义：right<=left 或 bottom<=top 即空矩形，Blt 不渲染。
         for (w, h) in [(1u32, 1u32), (640, 360), (1920, 1080), (3840, 2160)] {
@@ -467,7 +458,6 @@ mod tests {
 
     #[test]
     fn zero_sized_rect_is_what_caused_the_incident() {
-        // 事故形状存档：确认历史裸字面量确实是空矩形（供未来读者对照）。
         let bad = RECT {
             left: 0,
             top: 0,

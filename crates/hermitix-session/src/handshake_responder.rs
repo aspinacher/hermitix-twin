@@ -11,28 +11,22 @@ use super::*;
 pub struct HandshakeResponder {
     identity: DeviceIdentity,
     pin: String,
-    /// M4-A 会话状态探针（v0.3.5）：accept 时取一次附进 ACK 尾部。
     /// None = 未配置探针（bench/e2e 等宿主）：按 Available 回报，
-    /// 客户端不弹引导卡片，与旧版行为一致。
     state_probe: Option<fn() -> HostSessionState>,
-    /// v0.4.3 信任门：HELLO 带 TRUST_FAST_REQ 时调用，fp(client_pub) 命中
     /// Mutual 才走免 PIN 快速通道。None = 不启用快速通道（一律 PIN 路径，
     /// 旧主机语义）。用 `fn` 指针：responder 跨线程共享，无需生命周期参数。
     trust_gate: Option<fn(&[u8; 32]) -> bool>,
-    /// 接入门（R-27 / 协议 §12）：返回 Some((错误码, 原因)) = 拒绝该客户端。
     ///
     /// 例：只读观看者已满 4 路（共享同一编码帧，超限即拒）。
     ///
     /// 用 `Arc<dyn Fn>` 而非裸 fn 指针：门要读**运行期状态**（已连接客户端表）。
     admission_gate: Option<AdmissionGate>,
-    /// 撤销门（R-26 / 协议 §9）：命中 = 该客户端已被主机**撤销**，
     /// 握手在密钥派生之前即被拒绝，并回 REJECT + 0x9002。
     revocation_gate: Option<fn(&[u8; 32]) -> bool>,
     /// v0.8 输入能力探针（按键映射 P4 收尾）：accept 时取一次附进 ACK
     /// 尾部（bit0 = [`ACK_INPUT_CAP_FLAG_NO_WIN`]）。None = 未配置
     /// （bench/e2e）：按 0 回报（无预置不支持，全部可发）。
     input_caps_probe: Option<fn() -> u8>,
-    /// v0.14.0（R5）本端加密算法策略。与对端能力位协商；协商失败 =
     /// 拒绝连接，绝不降级明文。默认 Auto。
     cipher_choice: hermitix_core::CipherChoice,
     /// PIN 尝试限速登记（按对端 IP 计数，F-DIS-004：5 次/60s）。
@@ -43,10 +37,6 @@ pub struct HandshakeResponder {
         Option<std::sync::Arc<std::sync::Mutex<hermitix_core::PinGuardRegistry<std::net::IpAddr>>>>,
 }
 
-/// 收包等待是否超时 ✓（统一判定口径 ✓）。
-///
-/// 来源实现的超时错误文案统一带「超时」✓（`UdpSource` ✓ / 调度器队列源 ✓），
-/// 这里同时认系统错误码 ✓（10060 = WSAETIMEDOUT ✓）。
 fn is_wait_timeout(e: &HermitixError) -> bool {
     let m = e.to_string();
     m.contains("超时") || m.contains("timed out") || m.contains("10060")
@@ -56,7 +46,6 @@ impl HandshakeResponder {
         Self::with_pin("")
     }
 
-    /// 带 PIN 模式：**临时身份**（bench/e2e/单测用，不落盘）。
     /// 生产主机用 [`Self::with_identity`] 传长期 `DeviceIdentity`。
     pub fn with_pin(pin: &str) -> Result<Self> {
         Self::with_identity(DeviceIdentity::ephemeral(), pin)
@@ -83,7 +72,6 @@ impl HandshakeResponder {
         })
     }
 
-    /// 配置会话状态探针（M4-A，v0.3.5）：每次 accept 时调用一次，
     /// 结果随 ACK 尾部 1 字节回传客户端（驱动 M4-B 登录引导）。
     /// 用 `fn` 指针而非闭包：responder 跨线程共享，无需生命周期参数。
     pub fn with_state_probe(mut self, probe: fn() -> HostSessionState) -> Self {
@@ -91,13 +79,10 @@ impl HandshakeResponder {
         self
     }
 
-    /// 配置信任门（v0.4.3）：只有门返回 true 的对端公钥可走免 PIN 快速通道。
     /// 生产实现=「信任库 fp 命中 Mutual 且 level==Mutual」。
-    /// 注入**撤销门**（R-26 / 协议 §9）：命中即拒绝握手并回 REJECT + 0x9002。
     ///
     /// 为什么撤销是**黏性**的：设备可能已丢失，PIN 可能被旁人看到——
     /// 被撤销的设备不得靠「知道当前 PIN」重新配对回来；只有主机侧显式解除撤销才恢复。
-    /// 注入**接入门**（R-27 / 协议 §12）：命中即在密钥派生前拒绝并回 REJECT + 码。
     pub fn with_admission_gate(mut self, gate: AdmissionGate) -> Self {
         self.admission_gate = Some(gate);
         self
@@ -122,7 +107,6 @@ impl HandshakeResponder {
         self
     }
 
-    /// 设置本端加密算法策略（v0.14.0 R5）。
     ///
     /// 与 HELLO 里的对端能力位协商出实际算法；无交集则**拒绝连接**
     /// （`accept` 返回 Protocol 错误），绝不降级明文。
@@ -154,15 +138,9 @@ impl HandshakeResponder {
         self.accept_from(&mut src)
     }
 
-    /// 接受握手（**收包来源可插拔** ✓）。
     ///
     /// S1.2（缺陷 D-01 修复）：主机要同时给多台客户端握手（协议 §12：只读观看者
-    /// 最多 4 路 ✓），而一个 UDP socket 只能有**一个**读者 ✓ → 握手若自己
-    /// `recv_from` ✓，就会与已建立会话的线程**抢读** ✓（谁先读到谁处理 ✓），
-    /// 新客户端的 HELLO 会被吞掉 ✓ → 表现为「配对失败」✓。
     ///
-    /// 因此握手改为从 [`PacketSource`] 取包 ✓：单客户端路径用 [`UdpSource`] ✓
-    ///（语义与旧实现完全一致 ✓），多客户端路径用调度器队列 ✓。
     pub fn accept_from(
         &self,
         src: &mut dyn PacketSource,
@@ -192,7 +170,6 @@ impl HandshakeResponder {
         if client_name.is_empty() {
             client_name = "未知设备".to_string();
         }
-        // v0.4.3：设备名之后可选 1 字节 flags（恰好多 1 字节时才解析，
         // 旧客户端帧长不变 → 无 flags → 走 PIN 路径，后向兼容）。
         let name_end = HELLO_NAMED_MIN + declared_len;
         let hello_flags = if n > name_end { buf[name_end] } else { 0 };
@@ -202,7 +179,6 @@ impl HandshakeResponder {
         // v0.7：version 之后可选**媒体能力**字节（R1 HDR 发送门的客户端侧依据；
         // 缺失 = 旧客户端 = 0 = 按 8bit SDR 推流）。
         let client_media_caps = parse_hello_caps(buf, n, name_end);
-        // v0.14.0：再之后可选**加密套件能力**字节。缺失 = 旧客户端（只支持 AES）；
         // 与媒体能力分字节，禁止复用同一 u8 的不同语义位。
         let client_cipher_caps = parse_hello_cipher_offer(buf, n, name_end);
 
@@ -211,7 +187,6 @@ impl HandshakeResponder {
         let fast_path = hello_flags & HELLO_FLAG_TRUST_REQ != 0
             && self.trust_gate.is_some_and(|g| g(&client_pub));
 
-        // 协议 §9 / R-26：撤销墓碑 = **黏性拒绝**（在密钥派生与 PIN 限速之前）——
         // 被撤销的设备不得靠 PIN 重新配对回来；主机如实回 REJECT + 0x9002，
         // 客户端据此显示「已被撤销」而不是只看到一个超时。
         if self.revocation_gate.is_some_and(|g| g(&client_pub)) {
@@ -224,7 +199,6 @@ impl HandshakeResponder {
             ));
         }
 
-        // R-27 / 协议 §12：接入门（如只读观看者已满 4 路）→ 在密钥派生前拒绝，
         // 并如实回 REJECT + 稳定错误码（客户端看到原因，而不是一个超时）。
         if let Some(gate) = &self.admission_gate {
             if let Some((code, reason)) = gate(&client_pub) {
@@ -273,14 +247,12 @@ impl HandshakeResponder {
             .state_probe
             .map_or(HostSessionState::Available, |p| p());
         ack.push(state.to_byte());
-        // v0.4.3：再附 flags（确认位）。同样被旧客户端安全忽略。
         ack.push(if fast_path { ACK_FLAG_TRUST_ACK } else { 0 });
         // v0.6：再附协议版本字节（新客户端按位次协商；旧客户端安全忽略）。
         ack.push(PROTOCOL_VERSION);
         // v0.8：再附主机输入能力位（组合工具条预提示；旧客户端安全忽略）。
         let input_caps = self.input_caps_probe.map_or(0, |p| p());
         ack.push(input_caps);
-        // v0.14.0（R5）：按客户端**加密套件能力**协商，并把选定值回传。
         // 协商失败 = 明确拒绝，绝不降级明文，也绝不静默换成别的算法。
         let cipher = negotiate_cipher_from_offer(self.cipher_choice, client_cipher_caps)
             .ok_or_else(|| {
@@ -402,7 +374,6 @@ impl HandshakeResponder {
                         let _ = src.send(&[FRAME_MAGIC.as_ref(), &[AUTH_FAIL_TAG]].concat(), from);
                         return VerifyOutcome::Rejected;
                     }
-                    // 其他包（含迟到 VERIFY）：继续等 ✓
                 }
                 Err(ref e) if is_wait_timeout(e) => { /* 继续等 */ }
                 Err(_) => return VerifyOutcome::Timeout,
@@ -467,7 +438,6 @@ impl HandshakeResponder {
                         }
                         return VerifyOutcome::Rejected;
                     }
-                    // 其他包：继续等 ✓
                 }
                 Err(ref e) if is_wait_timeout(e) => { /* 继续等 */ }
                 Err(_) => return VerifyOutcome::Timeout,

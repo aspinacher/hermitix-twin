@@ -7,13 +7,10 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 母文件 model.rs 的顶层 use 不会经 `super::*` 透传 → 在这里补一次 ✓
-    // （这是「tests 拆成子模块」的标准代价 ✓ —— 子模块只看到 pub 项 ✓）✓。
     use crate::consts::{
         negotiate_version, FRAME_META_MAGIC, PROTOCOL_VERSION, PROTOCOL_VERSION_LEGACY,
     };
 
-    /// 正例（协议 §10）：REKEY 控制消息的 JSON 往返（控制通道是 JSON 通道 ✓）。
     #[test]
     fn rekey_control_messages_roundtrip_json() {
         let cmd = HostCommand::Rekey {
@@ -32,11 +29,9 @@ mod tests {
         assert_eq!(back, ack, "REKEY 确认必须原样往返");
     }
 
-    /// 反例：载荷字段缺失/类型不对 → 反序列化失败（**不得**默认接受 ✓）。
     #[test]
     fn rekey_control_messages_reject_bad_payload() {
         assert!(serde_json::from_str::<HostCommand>(r#"{"rekey":{}}"#).is_err());
-        // 未知变体 → 拒绝（**不得**默认接受未知控制消息 ✓）。
         assert!(serde_json::from_str::<HostCommand>(r#"{"unknown_cmd":1}"#).is_err());
         assert!(serde_json::from_str::<RekeyAck>(r#"{"new_pub":[1,2,3]}"#).is_err());
     }
@@ -115,7 +110,6 @@ mod tests {
         }
     }
 
-    /// 正例 + 反例：Nack 的**错误码字段向后兼容**（R-18）。
     #[test]
     fn nack_code_field_is_backward_compatible() {
         let ev = InputEvent::Nack {
@@ -138,7 +132,6 @@ mod tests {
         );
     }
 
-    /// 正例：主机指令回执携带稳定错误码（R-18）。
     #[test]
     fn host_command_report_carries_code() {
         let report =

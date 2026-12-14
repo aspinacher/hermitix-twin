@@ -1,6 +1,5 @@
 //! 虚拟显示驱动后端抽象：同一套采集逻辑兼容多种 IDD 驱动。
 //!
-//! 背景（v0.14.0 定位：局域网 FPS/主机游戏串流）：
 //! 远程串流要求主机侧存在一个**可被 Windows 投递画面**的显示设备，且该设备的
 //! 画面能被本进程读到。社区里有两条技术路线，本模块把差异收敛到一个 trait：
 //!
@@ -13,12 +12,10 @@
 //! 1. **能力探测而非硬编码**：后端是否可用由运行时探测决定，配置只是偏好。
 //!    用户可能装了任意一种、两种都装、或都没装。
 //! 2. **失败必须可解释**：不可用时给出人话原因（未安装/版本不符/通道未建立），
-//!    而不是静默降级成黑屏——这是 v0.13.0 现场问题的根源。
 //! 3. **一键切换 = 改配置 + 重探测**，不做驱动热替换（那需要 PnP 操作与管理员）。
 //!
 //! 命名对齐：用户可见的「驱动」= 本模块的 backend；内部实现细节不外泄。
 
-//! ## 状态：已接线（v0.18.0 起）
 //!
 //! 由 `runtime::host_cpu_loop` 按 `Config::vdd_backend` 调 `resolve()` 选出实际
 //! 后端，并只对 `supports_lock_screen()` 为真的后端建 VDD 帧通道；
@@ -26,11 +23,10 @@
 //!
 //! `#[allow(dead_code)]` 保留：`probe_zako`/`probe_mtt` 外的少数条目（如
 //! `zako_driver_version`、`wide`）目前只有测试在用。
-//! 接线记录见 `docs/研发实施/交接-双端显示与端口加密可配置-v0.14.0.md`。
 #![allow(dead_code)]
 #![cfg(windows)]
 
-use crate::{tr, trf}; // R-202 ✓ VDD 后端说明走词条 ✓
+use crate::{tr, trf};
 use serde::{Deserialize, Serialize};
 
 /// 虚拟显示驱动后端种类。
@@ -199,15 +195,11 @@ pub fn probe_zako() -> BackendProbe {
             driver_version: zako_driver_version(),
         }
     } else {
-        // v0.16.26 修（2026-12-14 真机实证）：帧通道不在不等于驱动不可用。
         // 帧通道（Global\ZakoVDD_Meta_*）是驱动在 swapchain assign 后才创建的
         //（见 vdd_control.rs ③b 注释），即用户开启共享、Windows 投递第一帧之后
         // 才存在；安装阶段必然离线（设计正常态）。旧判据只认 meta 对象，
         // 导致装好屏的用户被报「未检测到虚拟显示器」→「生效后端: 无」。
         // 现补 GDI 兜底：枚举到 ZAK 虚拟显示器即判可用。
-        // 判据 = SetupAPI 枚举 Display 类 devnode 里有没有 Root\ZakoVDD ✓
-        // 不用 enumerate_displays：它取 GDI szDevice（\\.\DISPLAY1）不含 ZAK ✗，
-        // 且 EnumDisplayMonitors 会话相关（RDP 里枚举不到 console 的 ZAK 屏 ✗）✓。
         let zako_gdi = zako_devnode_count();
         if zako_gdi > 0 {
             BackendProbe {
@@ -268,7 +260,6 @@ pub fn probe_mtt() -> BackendProbe {
     }
 }
 
-/// 锁屏捕获就绪判定（纯函数，单测覆盖）。
 ///
 /// # 依据（实测，见交接文档 §27.5）
 ///

@@ -168,7 +168,6 @@ pub(crate) fn sec_keymap(
         probe_btn.connect_clicked(move |_| app_probe.start_probe_from_ui());
     }
 
-    // R-22：本节采集闭包（按键映射表：行内校验沿用 core validate_binding_table 口径）。
     collectors.push(std::boxed::Box::new({
         let keymap_view = keymap_view.clone();
         move |cfg: &mut Config| {

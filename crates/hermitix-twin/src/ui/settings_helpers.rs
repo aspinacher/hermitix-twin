@@ -134,7 +134,6 @@ pub(crate) fn monitor_choices() -> Vec<(u32, String)> {
 }
 
 /// 设置页「输出分辨率」下拉档位 → 宽高（custom 读输入框；native = 0×0）。
-/// 与保存链同一映射（纯函数，单测覆盖各档与非法输入降级）。
 pub(crate) fn resolution_for_combo(
     active_id: Option<&str>,
     width_entry: &str,
@@ -155,10 +154,6 @@ pub(crate) fn resolution_for_combo(
     }
 }
 
-/// v0.7.1 远程画面模糊指引：输出分辨率低于本机最大显示器面积时给出可操作
-/// 提示（降采样是「远程画面模糊」的最大单一根因；v0.4.0.1 已把默认改为
-/// 原生分辨率，历史配置/手动低分档仍会踩坑）。native（0×0）或等比缩放
-/// 档宽高未知时按原生比例换算后再比较；不低于原生时无提示。纯函数单测锁定。
 pub(crate) fn resolution_advisory(
     stream_w: u32,
     stream_h: u32,

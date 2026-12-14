@@ -1,5 +1,3 @@
-//! R-11：互信**撤销**语义（设计 §9「撤销后立即删除会话密钥」）的测试。
-//!
 //! 缺陷（重构前，两处）：
 //!
 //! 1. 设备页的「删除互信记录」按钮是**死按钮**：回调里 `let removed = false;`
@@ -9,9 +7,7 @@
 //!    客户端还会按退避**自动重连/重配**（撤销被自动重连抵消 = 没撤销）。
 //!
 //! 本文件锁死：
-//! - 正例：撤销记录 → 记录**保留**但置墓碑（下次连接按 New 重新配对）；撤销 → 在途会话
 //!   **立即**断开且**不自动重连**；
-//! - 反例：撤销不存在的记录 → 不报错、不假装成功；撤销**别的**指纹 → 当前会话不受影响。
 
 use crate::runtime::*;
 use crate::trust_actions::revoke_trust_entry;
@@ -28,7 +24,6 @@ fn revoked_fingerprints(rt: &Runtime) -> Vec<String> {
     set.iter().cloned().collect()
 }
 
-/// 正例：撤销互信记录 → 记录**保留**并置墓碑（协议 §9）；快速通道随之失效。
 #[test]
 fn revoke_trust_entry_marks_tombstone_and_keeps_record() {
     let _home = TestHome::new();
@@ -73,7 +68,6 @@ fn revoke_trust_entry_marks_tombstone_and_keeps_record() {
     );
 }
 
-/// 反例：撤销不存在的记录 → NotFound（不假装成功），且不登记撤销。
 #[test]
 fn revoke_trust_entry_reports_missing_record_without_revoking() {
     let _home = TestHome::new();
@@ -90,7 +84,6 @@ fn revoke_trust_entry_reports_missing_record_without_revoking() {
     );
 }
 
-/// 正例 + 反例：撤销只影响**被撤销的那台设备**（不误伤其他互信设备）。
 #[test]
 fn revoking_one_peer_does_not_touch_others() {
     let _home = TestHome::new();
@@ -114,7 +107,6 @@ fn revoking_one_peer_does_not_touch_others() {
     assert!(!watch_b.is_revoked(), "B 的监视器不应报告撤销");
 }
 
-/// 端到端（R-11 的核心证据）：撤销对端 → **在途会话立即断开**且**不自动重连**。
 ///
 /// 修复前：会话继续跑（客户端继续收帧），且按退避自动重连——撤销形同虚设。
 #[cfg(windows)]

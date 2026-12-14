@@ -2,8 +2,6 @@
 
 use crate::runtime::*;
 
-/// R-25 / Q23：失败文案必须带**稳定错误码**（用户只看得到这一行提示，
-/// 没有码就无法把「这次失败」准确反馈给维护方；R-12 起错误码已是稳定契约）。
 #[test]
 fn failure_message_carries_stable_error_code() {
     let (kind, msg) = classify_failure(&HermitixError::PinMismatch);
@@ -42,9 +40,6 @@ fn settings_snapshot_changes_are_detected_atomically() {
 
 /// 将测试期的数据根（TOFU 信任库 / 配置 / 日志）整体隔离到
 /// `target/runtime-ui-test-home/<pid-ms>`，避免测试改写真实用户数据。
-/// 双保险：`HERMITIX_DATA_DIR` 指到隔离目录（v0.3.2 起 trust/config/日志
-/// 全部走 paths 总闸改道），`USERPROFILE/HOME` 同指（旧版迁移路径旁路）。
-/// 2026-11-30 事故修复：此前只改了 USERPROFILE/HOME，而信任库路径实为
 /// `current_exe()` 父目录（= 测试二进制的 build/<pkg>/<hash>/out 目录），
 /// runtime 闭环测试的真实握手 trust() 会向该处写 trust.json——曾被人手
 /// 复制传播成用户设备页「预置数据」。本守卫从根上截断这条路径。
@@ -53,13 +48,10 @@ fn settings_snapshot_changes_are_detected_atomically() {
 /// `HERMITIX_DATA_DIR` 等是进程级环境变量——A 测试 set 后 B 测试的
 /// `TestHome::new` 立即覆盖，随后谁先 Drop 就整栈恢复成快照值，另一
 /// 测试的隔离当场失效（客户端线程的 trust() 落到真实 out 目录，正是
-/// 2026-11-30 并行污染事故的根因）。必须先于 PORT_HOOK_LOCK 获取：
 /// 两个用例都是 TestHome::new 先于 use_free_test_port 调用，顺序一致，
-/// 不成环。单测验证：单跑自动重连环测不写 out/trust.json，全量并行必写。
 // 隔离夹具（TestHome + 全进程唯一的 TEST_HOME_LOCK）统一在 tests_iso ——
 // tests_b 与 tests_c 必须共用**同一把锁**：环境变量是进程级全局资源，
 // 两把锁互不感知会让一个测试的 Drop 把另一个测试的隔离当场拔掉
-// （2026-12-08 R-6 验收实测：读取 identity.key 失败 NotFound）。
 #[cfg(windows)]
 use super::tests_iso::TestHome;
 
@@ -83,8 +75,6 @@ pub(super) fn use_free_test_port() -> (std::sync::MutexGuard<'static, ()>, u16) 
     (guard, port)
 }
 
-// ---- v0.4.3 互信机制测试辅助：单进程内的「两台机器」 ----
-
 /// 生成一把随机长期身份私钥（32 字节原始 X25519 私钥，可写 identity.key）。
 pub(super) fn generate_identity_bytes() -> [u8; 32] {
     hermitix_crypto::IdentityKeypair::generate()
@@ -104,7 +94,6 @@ pub(super) fn read_identity_bytes() -> [u8; 32] {
 
 /// 把指定私钥写进隔离数据根的 identity.key。
 ///
-/// **为什么需要**：集成测试的客户端与主机在同一进程同一数据根——
 /// 二者天然共享一份 identity.key（同安装=同身份，这是生产正确语义），
 /// 但单进程里会让两侧信任条目键相同、互相覆盖名字，`has_mutual_named`
 /// 判据失效。生产环境两台机器天然持有不同身份；测试里显式分染：
@@ -221,7 +210,6 @@ pub(super) fn next_ui_frame(
 }
 
 /// 等主机侧 `UiMessage::Pin`：Pin 由捕获线程在 48010 绑定成功后发出，
-/// 因此可作为「主机端口就绪」的信号（v0.3.7 起主机不再推送本机预览帧）。
 /// 若端口被其他实例占用导致运行失败，同样快速失败。
 pub(super) fn next_ui_pin(
     rx: &async_channel::Receiver<UiMessage>,
@@ -253,7 +241,6 @@ pub(super) fn next_ui_pin(
     }
 }
 
-/// 真实 Runtime 闭环：客户端首帧必须形成可渲染 UI 帧（v0.3.7：主机页不再本机预览）。
 #[cfg(windows)]
 #[test]
 fn runtime_ui_messages_deliver_client_first_frame() {
@@ -281,9 +268,7 @@ fn runtime_ui_messages_deliver_client_first_frame() {
     };
     host.start_host(host_tx, device, settings, "246810", false)
         .unwrap();
-    // 主机页只应产出 PIN / 状态等 UI 消息（v0.3.7 起不再推送本机预览帧）；
     // 等 Pin 同时证明 48010 已绑定——否则客户端 bind_preferred 可能抢走端口。
-    // 时限放宽到 15s：全量门禁与本机常驻捕获进程并发时，主机端口就绪会抖。
     let _host_pin = next_ui_pin(
         &host_rx,
         "主机 Pin（等待 48010 就绪）",
@@ -379,7 +364,6 @@ fn runtime_client_auto_reconnects_after_watching_session_breaks() {
     .unwrap();
     // 等主机侧 Pin：Pin 在 48010 绑定成功后由捕获线程发出，证明端口就绪
     //（否则客户端 bind_preferred 会抢走端口，客户端 HELLO 发回自己，
-    // 被判「非法握手响应」）。v0.3.7 起主机不再推送本机预览帧。
     let _ = next_ui_pin(
         &host_rx,
         "主机 Pin（等待 48010 就绪）",
@@ -421,7 +405,6 @@ fn runtime_client_auto_reconnects_after_watching_session_breaks() {
     host.stop();
 
     // 新主机上线，且**配对码故意换成另一个**（246802）——客户端重连请求的
-    // 仍是旧码 135790。v0.4.3 互信机制：主机身份按 identity.key 跨重启稳定
     // （与下线主机同一份私钥），首段会话双方已互落 Mutual，重连走免 PIN
     // 快速通道——配对码不同也应重连成功。
     write_identity_bytes(&host_identity); // 主机重启：换回主机身份再启动
@@ -485,7 +468,6 @@ fn runtime_client_auto_reconnects_after_watching_session_breaks() {
     host2.stop();
 }
 
-/// v0.4.3 互信机制回归：主机侧撤销对客户端的互信后，客户端重连：
 /// ① 快速通道请求被主机的信任门拒绝（记录已不在库）；
 /// ② 自动回落 PIN 路径，但主机已轮换配对码 → PinMismatch；
 /// ③ 因客户端原本申请了快速通道，错误升级为「重新配对」文案
@@ -637,7 +619,6 @@ fn host_input_caps_bits_mirror_probe_win_bit() {
     );
 }
 
-/// 并给出可执行动作 ✓——否则用户只会认为「我输对了却失败」✓。
 #[test]
 fn pin_mismatch_message_explains_rotation_and_next_action() {
     let (kind, msg) = crate::runtime::types::classify_failure_public(&HermitixError::PinMismatch);
@@ -648,11 +629,9 @@ fn pin_mismatch_message_explains_rotation_and_next_action() {
         msg.contains(&hermitix_core::config::PIN_REFRESH_DEFAULT_SECS.to_string()),
         "文案应带轮换周期: {msg}"
     );
-    // 稳定码仍在（R-25 契约 ✓）。
     assert!(msg.contains("0x1003"), "文案须保留稳定错误码: {msg}");
 }
 
-/// 协议 §12：客户端**主动结束**会话 ✓ → 主机**立即**感知 ✓（不等 8 s 存活超时 ✓）。
 #[cfg(windows)]
 #[test]
 fn client_close_notifies_host_immediately() {
@@ -694,7 +673,6 @@ fn client_close_notifies_host_immediately() {
             8,
         )
         .unwrap();
-    // 先确认会话真的建立 ✓（否则测的是「没连上」✓ 而非「关闭通知」✓）。
     let _ = next_ui_frame(
         &client_rx,
         "客户端首帧（确认已连接）",
@@ -703,10 +681,8 @@ fn client_close_notifies_host_immediately() {
         &mut Vec::new(),
     );
 
-    // 客户端主动结束 ✓。
     client.stop();
 
-    // 主机应**立即**收到关闭通知 ✓（而不是等 8 s 存活超时 ✓）。
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     let mut seen = false;
     while Instant::now() < deadline && !seen {

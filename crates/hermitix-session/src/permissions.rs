@@ -1,5 +1,3 @@
-//! 权限位（协议 §12「家庭多人场景授权」，R-13）。
-//!
 //! ## 口径（与《配对与加密·信任与部署》§12 表格逐条一致）
 //!
 //! | 权限位 | 值 | 含义 |
@@ -191,7 +189,6 @@ pub fn default_permissions() -> u8 {
 mod tests {
     use super::*;
 
-    /// 正例：位名与数字两种写法解析到同一掩码。
     #[test]
     fn parse_accepts_names_and_numbers() {
         assert_eq!(
@@ -211,7 +208,6 @@ mod tests {
         );
     }
 
-    /// 反例：未知位名必须报错（不静默当成 0 = 全撤销）。
     #[test]
     fn parse_rejects_unknown_bit() {
         let err = PermissionBits::parse("view,bogus").unwrap_err();
@@ -220,7 +216,6 @@ mod tests {
         assert!(PermissionBits::parse("256").is_err());
     }
 
-    /// 正例：展示与解析往返。
     #[test]
     fn describe_roundtrips() {
         let bits = PermissionBits::parse("view,audio,admin").unwrap();
@@ -230,7 +225,6 @@ mod tests {
         assert_eq!(PermissionBits::new(0).describe(), "无");
     }
 
-    /// 正例：权限判定按位。
     #[test]
     fn allows_checks_single_bit() {
         let read_only = PermissionBits::parse("view").unwrap();

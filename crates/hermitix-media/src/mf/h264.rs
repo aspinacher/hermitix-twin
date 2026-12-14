@@ -431,7 +431,6 @@ impl H264Decoder {
         dec.set_input_type()?;
         // 低延迟属性：MS H.264 解码器默认带重排序/深度缓冲（实测首帧输出要
         // ~27 个输入帧才吐第一帧）。MF_LOW_LATENCY=TRUE 关掉该缓冲行为——
-        // 编码器侧早已设置，解码器侧历史上漏设（M3 债项，见性能基线 §3）。
         if let Ok(attrs) = unsafe { dec.transform.GetAttributes() } {
             let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
         }

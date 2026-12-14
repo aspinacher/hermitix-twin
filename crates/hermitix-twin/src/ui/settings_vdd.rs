@@ -12,7 +12,6 @@ pub(crate) fn sec_vdd(
     dual_box: gtk4::Box,
     collectors: &mut Vec<SettingCollector>,
 ) {
-    // ---- 虚拟显示后端（v0.18.0 双驱动一键切换）----
     // 两种后端的能力边界不同，UI 必须如实说明，不能只给三个选项让用户猜：
     //   ZakoVDD（自研演化线）：命名共享纹理读帧 → **锁屏画面可用**
     //   MttVDD（社区 Virtual-Display-Driver）：DXGI 桌面复制 → **锁屏不可用**
@@ -28,7 +27,6 @@ pub(crate) fn sec_vdd(
     ));
     setting_row(&dual_box, "虚拟显示后端", &vdd_combo);
     block_scroll_warp(&vdd_combo, &scroll);
-    // 锁屏捕获就绪度标签（v0.21.0，见下面 #[cfg(windows)] 块填充）。
     let lock_label = Label::new(None);
     lock_label.set_xalign(0.0);
     lock_label.set_wrap(true);
@@ -60,7 +58,6 @@ pub(crate) fn sec_vdd(
         vdd_probe_label.set_text(&lines.join("\n"));
     }
     dual_box.append(&vdd_probe_label);
-    // v0.21.0 锁屏捕获就绪度（与 CLI `vdd info` 同源）：
     // 光看「后端可用」会漏掉拓扑前提——VDD 必须在克隆拓扑下镜像物理屏，
     // 锁屏画面才到得了它（实测依据见交接文档 §27.5 / §28.3）。
     #[cfg(windows)]
@@ -88,7 +85,6 @@ pub(crate) fn sec_vdd(
     );
     dual_box.append(&vdd_warn);
 
-    // R-22：本节采集闭包（虚拟显示后端：只写配置字符串，下次启动共享时生效）。
     collectors.push(std::boxed::Box::new({
         let vdd_combo = vdd_combo.clone();
         move |cfg: &mut Config| {

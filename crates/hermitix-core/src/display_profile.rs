@@ -1,6 +1,3 @@
-//! 双端独立显示配置（v0.14.0）：服务端与客户端各持一套，互不干扰。
-//!
-//! ## 为什么必须按方向分区
 //!
 //! 本软件的 `RoleMode::Dual` 是**默认值**——同一进程可以同时推流（服务端）
 //! 与观看（客户端）。若两方向共用一套视频参数，会出现参数互相覆盖：
@@ -245,7 +242,6 @@ pub struct ClientDisplay {
 
 /// 客户端窗口模式（设计 §4.3：全屏/无边框/窗口）。
 ///
-/// v0.44.0 补齐：设计文档的 `ClientDisplayConfig.window_mode` 在实现里缺失（全库零命中），
 /// 属「设计有、实现无」的缺口，按重构目标直接实现（不打补丁绕过）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -361,7 +357,6 @@ impl SyncReport {
 }
 /// 把客户端的屏幕选择解析成「主机应采集哪块屏」。
 ///
-/// # 为什么需要这个函数
 ///
 /// 客户端选「看主机哪块屏」是个**请求**，主机才是真正拥有那些屏的一方。
 /// 因此需要一次裁决：客户端的意图 + 主机实际有几块屏 → 一个确定的索引。
@@ -639,8 +634,6 @@ mod window_mode_tests {
     use super::{ClientDisplay, WindowMode};
     use serde_json::json;
 
-    // ===== 正例 =====
-
     #[test]
     fn default_is_window_and_labels_are_human() {
         assert_eq!(WindowMode::default(), WindowMode::Window);
@@ -685,8 +678,6 @@ mod window_mode_tests {
         assert!(!WindowMode::Window.is_exclusive());
     }
 
-    // ===== 反例 =====
-
     /// 配置缺 window_mode 字段（旧配置文件）→ 必须回落默认，不能解析失败。
     #[test]
     fn missing_field_falls_back_to_default() {
@@ -701,7 +692,6 @@ mod window_mode_tests {
         assert!(e.is_err(), "未知枚举值必须拒绝， got: {e:?}");
     }
 
-    /// 反例：把数字当模式也必须是错误（类型没错过）。
     #[test]
     fn number_instead_of_string_is_an_error() {
         assert!(serde_json::from_value::<WindowMode>(json!(3)).is_err());

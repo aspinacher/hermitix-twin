@@ -1,15 +1,12 @@
 //! vdd_control 的report段（按规则 22 从 vdd_control.rs 拆出）。
 
 use super::*;
-use crate::trf; // R-193 ✓
+use crate::trf;
 
 // ---- CLI（驱动调试入口）------------------------------------------------
 
-// ---- 驱动安装态检测（v0.38.0：自动识别 / 一键重装 / 自动配置的地基）------
-
 /// 驱动安装态的一页快照（纯查询，无需提权）。
 ///
-/// # 为什么检测是其余能力的地基
 ///
 /// 「一键重装」「自动配置」都要先回答「现在装没装、装的是哪版、设备节点在不在」。
 /// 这些查询全是只读的（文件检查 + 注册表 + SetupAPI），不需要管理员权限，
@@ -30,14 +27,6 @@ pub struct DriverReport {
     pub bundled_inf_path: String,
     /// 帧通道是否在线（有活动虚拟屏）。
     pub frame_channel_online: bool,
-    /// 显示驱动控制接口是否就绪（驱动**真在跑** ✓）。
-    ///
-    /// 为什么必须单独一列 ✓：2026-12-11 独立复核（driver-audit 中等项 ✓）指出 ——
-    /// 「包已注册 ✓ + 设备节点在 ✓ + **接口不在** ✗」时旧 `summary()` 只有二分 ✓ →
-    /// 落进「尚无活动虚拟屏，可在设置页一键创建」✗ → 而那条路（config/建屏 ✓）
-    /// 在该状态下**必然失败** ✗（控制接口是驱动用户态通道 ✓ 不在=没在跑 ✓）✓ →
-    /// **误导用户反复点一个注定失败的动作** ✗。（`StartupCheck` 早有
-    /// `display_control_ready` ✓ → 这是「一处有一处没有」的同型补齐 ✓）
     pub control_ready: bool,
 }
 
@@ -58,8 +47,6 @@ impl DriverReport {
         if self.frame_channel_online {
             trf!("vr.online", &[("v", &ver.to_string())])
         } else if !self.control_ready {
-            // 第三档 ✓：包在、节点在，但驱动没在跑 —— 建屏必败 ✓ →
-            // 指向**重装/重启** ✓ 而不是「一键创建」✗（那条路此刻打不开控制接口 ✗）。
             "驱动包已注册，但控制接口未就绪（驱动未在跑）——请点「一键重装」把它拉起来；仍无效则重启机器".into()
         } else {
             trf!("vr.no_screen", &[("v", &ver.to_string())])
@@ -126,7 +113,6 @@ pub const DRIVER_STORE: &str = r"C:\Windows\System32\DriverStore\FileRepository"
 /// 字段标签随语言本地化——中文系统解析必然失败）。也不依赖注册表：实测
 /// `HKLM\INF` 与 `HKLM\SYSTEM` 全库搜 `zakovdd` 均零命中，注册信息在别处。
 ///
-/// 本机实测（v0.38.0）：`zakovdd.inf_amd64_17836d4d997dba8c`，
 /// 内含 ZakoVDD.cat / ZakoVDD.dll / zakovdd.inf。
 fn query_driver_store(report: &mut DriverReport) {
     let Ok(entries) = std::fs::read_dir(DRIVER_STORE) else {
@@ -163,7 +149,6 @@ pub struct StoreCopy {
 /// 枚举 DriverStore 里某个 INF 的全部拷贝（目录名按 `<inf>_amd64_*` 匹配）。
 ///
 /// `store_dir` 作为参数传入（而非直接用 `DRIVER_STORE`）是为了可测——
-/// 单测用临时目录造假拷贝即可，不必碰真实 DriverStore。
 pub fn store_copies_in(store_dir: &std::path::Path, inf_basename: &str) -> Vec<StoreCopy> {
     let prefix = format!("{}.inf_", inf_basename.to_ascii_lowercase());
     let mut out = Vec::new();
@@ -193,14 +178,7 @@ pub fn store_copies_in(store_dir: &std::path::Path, inf_basename: &str) -> Vec<S
 ///
 /// 用途：安装前判断要不要先卸旧副本。同内容 = 重复安装（幂等，不卸）；
 /// 不同内容 = 包换过（如 Win11 风格 INF 换成 Win10 风格、或换了签名），
-/// 旧副本留着会出两份同 DriverVer 的包（2026-12-07 真机实测踩到）。
 ///
-/// **v0.16.20 起运行路径不再调它** ✓ —— install 的「幂等短路」口径落地后 ✓
-/// 不再「装之前先卸旧副本」（真机实测：卸掉当前设备正在用的 published name ✗
-/// → 设备节点失联 ✗ → 用户看到「驱动还是装不上」✗）✓。
-/// 清理旧副本改由**显式卸载/一键修复**负责 ✓（那里才该卸 ✓）。
-/// 本函数**保留** ✓：升级判定语义仍有价值 ✓ 且有单测守着 ✓（install_tests.rs ✓）
-/// → 显式 allow ✓ 不让「仅测试使用」变成死代码告警 ✓。
 #[allow(dead_code)]
 pub fn install_is_upgrade(
     store_dir: &std::path::Path,
@@ -245,15 +223,12 @@ pub fn parse_inf_driver_ver(inf: &str) -> Option<String> {
     }
     None
 }
-/// 启动自检（v0.43.1）：首屏要不要提示用户授权装驱动/开虚拟屏，以及提示什么。
 ///
 /// 两条需求的汇合点：
 /// - 「启动时检测驱动，没装就提示授权安装」→ 显示/鼠标驱动未装；
 /// - 「默认配置客户端要能看到 RDP 锁屏界面」→ 显示驱动已注册但**帧通道离线**
 ///   （没有活动虚拟屏 = 没有克隆镜像 = 锁屏画面到不了客户端）。
 ///
-/// 判定与文案都是纯函数（不碰系统），真机探测单独走 `probe()`，
-/// 因此不提权也能完整单测。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StartupCheck {
     /// ZakoVDD 驱动包已注册（DriverStore 里有包）。
@@ -269,7 +244,6 @@ pub struct StartupCheck {
 }
 
 impl StartupCheck {
-    /// 真机探测（Windows only；非 Windows 下驱动能力本就不存在，全 false）。
     #[cfg(windows)]
     pub fn probe() -> Self {
         let d = probe_driver();
@@ -297,23 +271,7 @@ impl StartupCheck {
         !self.mouse_installed
     }
 
-    /// **安装是否成功**（给 UI 的成功提示用 ✓；三态而非布尔 ✓）。
-    ///
-    /// 为什么不能只回一个 ok 位 ✓：用户实测提过「驱动装完没提示」✓ ——
-    /// 根因之一是把「包注册成功 ✓」当成「安装成功 ✓」✓，而设备装不上 ✓ / 虚拟屏没建 ✓
-    /// 时界面同样显示「完成」✓ → 用户以为成功了 ✓ → 实际不可用 ✓。
-    ///
-    /// 现在按**两个驱动各自的最终态**判 ✓：
-    /// - `Succeeded` ✓：两个驱动都装好且显示驱动帧通道在线 ✓（真正能用 ✓）✓；
-    /// - `PartlyDone` ✓：至少一个驱动到位 ✓（还剩的如实列出 ✓）✓；
-    /// - `Failed` ✓：两个都没到位 ✓。
     pub fn install_verdict(&self) -> InstallVerdict {
-        // **display_ok 必须含 display_control_ready** ✓（2026-12-11 独立复核
-        // 抓到的高危缺口 ✓）：只用 installed+channel 会把「包在 ✓、节点在 ✓、
-        // **接口不在** ✗」也判成显示器侧就绪 ✗ → 界面说「部分完成：还差虚拟
-        // 显示器驱动」✓ 而 banner body 同时说「已注册但未激活——需先重装一次」✗
-        // → **两条结论自相矛盾** ✓ → 用户被误导去点「安装虚拟鼠标驱动」✗。
-        // 加 control_ready 后该状态归入「未到位」✓ 与 prompt_body 口径一致 ✓。
         let display_ok =
             self.display_installed && self.display_control_ready && self.display_channel_online;
         let mouse_ok = self.mouse_installed;
@@ -340,7 +298,6 @@ impl StartupCheck {
     }
 
     /// 包已注册但驱动没在跑（控制接口不在）——需要 install 把它激活。
-    /// 2026-12-07 真机实测：包注册≠在跑；这种状态只给 config 必然失败。
     pub fn display_needs_activate(&self) -> bool {
         self.display_installed && !self.display_control_ready
     }
@@ -353,7 +310,6 @@ impl StartupCheck {
     pub fn ops(&self) -> Vec<&'static str> {
         let mut v: Vec<&'static str> = Vec::new();
         // 未激活（控制接口不在）= 包在库里但驱动没跑：先 install 建/启设备节点，
-        // 再 config 建屏。跳过 install 直接 config 会在第一步就失败（真机实测）。
         if (self.display_missing() || self.display_needs_activate()) && self.display_can_install {
             v.push("vdd:install");
             v.push("vdd:config");
@@ -399,7 +355,6 @@ impl StartupCheck {
             parts.push("虚拟显示驱动未安装".to_string());
         }
         if self.display_monitor_missing() {
-            // v0.43.8：用归因句替代笼统的「帧通道离线」（ETW 实证过三种状态的差别，
             // 其中「包在+接口在+通道不在」反复点配置也没用，必须让人看到真相）。
             let hint = frame_channel_hint(
                 self.display_installed,
@@ -418,44 +373,22 @@ impl StartupCheck {
         if parts.is_empty() {
             return String::new();
         }
-        // v0.16.27 去啰嗦 ✓：旧实现追加「上述操作需要管理员权限：点击后会弹 UAC
         // 授权窗口，请点「是」；不装则继续用当前能力（看不到锁屏画面）。」整段
-        // 六七十字 ✗ → 只留 8 个字「（需管理员授权）」✓ 后果由标题说（锁屏画面暂不可
-        // 用 ✓）✓ UAC 弹窗本身也会解释 ✓ 界面不重复 ✓。
         format!("{}（需管理员授权）", parts.join("；"))
     }
 }
-/// 安装结论（三态 ✓）。
-///
-/// 布尔位在这里不够用 ✓：「部分完成」必须说清**缺哪一个驱动** ✓
-/// （用户要求两驱动分开看 ✓）——含糊的「已安装」会被当成两个都装好了 ✓。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallVerdict {
-    /// 两驱动都到位 ✓ 且显示驱动帧通道在线 ✓（真的能用 ✓）✓。
     Succeeded,
-    /// 一个到位 ✓，另一个没有 ✓；附带**未到位**的那个 ✓。
     PartlyDone(String),
-    /// 两个都没到位 ✓。
     Failed,
 }
 
-/// **按 INF 名探测其在 DriverStore 的发布名**（真实身份 = FileRepository 目录名 ✓）。
-///
-/// 为什么必须泛化 ✓：`probe_driver` 只匹配 `zakovdd.inf*` ✓ —— 驱动**鼠标**包的
-/// 发布名要用它去推 ✓ 会得到**显示器**包的发布名 ✗ → 卸错包 ✗（语义错配 ✓）。
-/// 2026-12-11 修 vmouse 侧同型缺陷时发现 ✓：不同驱动包必须各自探测 ✓。
-/// 按 INF 名取发布名（**便捷包装** ✓，现仅供测试/诊断 ✓）。
-///
-/// 2026-12-11 起生产路径已统一走 `unregister_all_copies` ✓（按目录名枚举 ✓ 不
-/// 需要「单个发布名」这个中间量 ✗）→ 本函数保留仅为测试与诊断 ✓（删掉会让
-/// `published_name_for_in` 失去可测入口 ✗）。
 #[cfg(test)]
 pub fn published_name_for(inf_basename: &str) -> String {
     published_name_for_in(std::path::Path::new(DRIVER_STORE), inf_basename)
 }
 
-/// 可测变体：按 INF 名在某目录里取发布名（目录名 `<inf>_amd64_*` 才是真实身份 ✓）。
-/// 可测变体 ✓（`published_name_for` 的实体 ✓）。`#[cfg(test)]` 的理由同上 ✓。
 #[cfg(test)]
 pub fn published_name_for_in(store_dir: &std::path::Path, inf_basename: &str) -> String {
     let prefix = format!("{}.inf_", inf_basename.to_ascii_lowercase());
@@ -472,8 +405,6 @@ pub fn published_name_for_in(store_dir: &std::path::Path, inf_basename: &str) ->
     String::new()
 }
 
-/// 供 UI 分栏状态行复用的一句话状态 ✓（2026-12-12 增设 ✓）。
-/// 探针必须**便宜** ✓（操作后要调 ✓ 5 秒轮询也调 ✓）✓。
 pub fn probe_driver_summary() -> String {
     probe_driver().summary()
 }
@@ -498,8 +429,6 @@ pub fn probe_driver() -> DriverReport {
         query_driver_store(&mut report);
         report.installed_dll_hash = installed_dll_hash();
         report.frame_channel_online = crate::vdd_channel::VddChannel::probe().is_some();
-        // 控制接口就绪态 ✓（real probe ✓ 不是猜 ✓）—— 与 `StartupCheck::probe()`
-        // 的 `display_control_ready` **同一事实源** ✓（`control_interface_present()` ✓）。
         report.control_ready = control_interface_present();
     }
 

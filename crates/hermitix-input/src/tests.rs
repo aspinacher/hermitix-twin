@@ -48,7 +48,6 @@ fn mods_bit_order_matches_protocol_cap_byte() {
     assert_eq!(M::WIN.bits(), 0b1000);
 }
 
-/// v0.7.1 鼠标漂移修复：归一化坐标 → 虚拟桌面绝对归一化坐标（SendInput
 /// ABS|VIRTUALDESK）。副屏采集、负原点、退化度量三种场景语义锁定。
 #[test]
 fn virtual_desktop_coords_maps_secondary_and_negative_origins() {

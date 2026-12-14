@@ -1,6 +1,3 @@
-//! 主机侧**权限闸门**（R-13，协议 §12「家庭多人场景授权」）。
-//!
-//! ## 为什么需要它
 //!
 //! 重构前：任何**已配对**设备都能向主机注入键鼠——信任库里没有「权限」这个概念，
 //! 「只读观看」无法表达（台账 §12 记为「目标态未立项」）。
@@ -112,7 +109,6 @@ pub(crate) fn requires_input_permission(event: &InputEvent) -> bool {
     !matches!(event, InputEvent::Keepalive | InputEvent::Nack { .. })
 }
 
-/// 是否应当**采集并发送**音频（R-15 / §12 AUDIO 位）。
 ///
 /// 两个条件都要满足：
 /// - `user_audio_on`：本机用户的音频开关（本地设置）；
@@ -128,7 +124,6 @@ mod tests {
     use super::*;
     use hermitix_core::InputEvent;
 
-    /// 正例：保活与回执不受 INPUT 权限约束（否则只读设备会被踢下线）。
     #[test]
     fn keepalive_and_nack_are_not_input() {
         assert!(!requires_input_permission(&InputEvent::Keepalive));
@@ -147,7 +142,6 @@ mod tests {
         }));
     }
 
-    /// 正例 + 反例：音频放行 = 本机开关 ∧ 对端 AUDIO 位。
     #[test]
     fn audio_admission_requires_both_switch_and_permission() {
         let with_audio = PermissionBits::parse("view,audio").unwrap();

@@ -1,7 +1,7 @@
 //! vdd_control 的install段（按规则 22 从 vdd_control.rs 拆出）。
 
 use super::*;
-use crate::{tr, trf}; // R-192 ✓
+use crate::{tr, trf};
 
 /// 安装结果（人话说明 + Win32 原始错误码）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,10 +33,6 @@ impl InstallOutcome {
             2 => "（文件不存在）",
             50 => "（此请求在当前系统上不受支持）",
             87 => "（参数错误）",
-            // 调研差距 ① 保守方案 + ④ 排障路径（2026-12-11 ✓）：单列驱动域错误码 ✓
-            // —— 用户看到这四个码要知道**下一步动作** ✓ 不是一个十六进制数 ✗。
-            // 注：0xE000023D 是卸载路径的真实错误码 ✓（SetupUninstallOEMInf 遇
-            // 「包仍被设备占用」即返回它 ✓）→ 本提示让用户去停止共享而非反复点卸 ✗。
             0xE000_0247 => "（驱动包加入驱动存储失败：多为签名/目录校验不过；请查看 %WINDIR%\\INF\\setupapi.dev.log）",
             0xE000_023D => "（该驱动包仍被设备占用：请先停止共享或断开会话；仍无效请重启后再卸）",
             0x800B_0109 => "（根证书不受信任：需确认证书已导入本机 localMachine 的 Root 库）",
@@ -69,7 +65,6 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
                     media,
                     OEM_SOURCE_MEDIA_TYPE(SPOST_PATH.0),
                     // 0 = 普通复制。**绝不能用 1**：SP_COPY_DELETESOURCE 会在复制
-                    // 成功后删掉随包 INF（2026-12-07 实测：每跑一次安装源文件就
                     // 消失，后续安装全报「找不到随包 INF」，包已在库里也补不回来）。
                     SP_COPY_STYLE(0),
                     Some(&mut dest),
@@ -143,7 +138,6 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
 /// 启用本进程的 SeLoadDriverPrivilege（安装设备必需）。
 ///
 /// 管理员 token 里该特权默认存在但未启用。不启用时创建设备节点
-/// 报 setupapi HRESULT 0xE0000205（真机实测）；devcon 能装是因为它在
 /// 启动时自己启用了这个特权。这是「为什么 devcon 行我们不行」的答案。
 #[cfg(windows)]
 pub fn enable_load_driver_privilege() -> Result<(), String> {
@@ -176,10 +170,6 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
             };
             let ok = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
             if ok.is_err() {
-                // **人话错误** ✓（2026-12-13 修 ✗ UX 守卫抓到 ✓）✓：旧写法 `{:?}` 打
-                // Win32 Error 的 Debug 结构 ✓（`Error { code, message }` 之类 ✗）→
-                // 设置页上用户读不懂 ✗ → 改用 Display ✓（`windows::core::Error` 有 message ✓）✓
-                // —— 与本文件下方 `InstallOutcome::hint_for(code)` 给人话的同一原则 ✓ ✓。
                 let why = ok.err().map(|e| e.to_string()).unwrap_or_default();
                 return Err(trf!("vi.priv_fail", &[("w", &why.to_string())]));
             }
@@ -195,7 +185,6 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
 }
 /// 创建根枚举设备节点并触发驱动安装（devcon install 的纯 Win32 等价）。
 ///
-/// # 为什么需要它
 ///
 /// `UpdateDriverForPlugAndPlayDevices` 只更新**已存在**的设备；而
 /// `Root\*` 这类根枚举设备节点不会自己出现——devcon install 的本质动作
@@ -209,8 +198,6 @@ pub fn enable_load_driver_privilege() -> Result<(), String> {
 /// DeviceName 写法候选（纯函数，可测）。
 ///
 /// setupapi 文档（SetupDiCreateDeviceInfoW / DICD_GENERATE_ID）：DeviceName 是
-/// 「不带枚举器前缀的根枚举设备 ID」。真机一直用带 `Root\` 前缀的全硬件 ID、
-/// 固定失败 0xE0000205——两种写法都进候选，交给真机裁决。
 pub(crate) fn device_name_variants(hw_id: &str) -> Vec<&str> {
     match hw_id.strip_prefix("Root\\") {
         Some(stripped) => vec![hw_id, stripped],
@@ -304,7 +291,6 @@ fn try_create_root_devnode(
             }
             // 步骤 4/5：DIF_REGISTERDEVICE——把设备元素**注册成真的 devnode**。
             // 少了这一步，元素只活在 device info set 里，set 一销毁就消失，
-            // 后续 DIF_INSTALLDEVICE 无从下手（2026-12-07 真机：只做 1-3+5
             // 报 0xE0000219；顺序依据 = devcon install / DDK 样例的标准五步）。
             if let Err(e) = SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, Some(&dev)) {
                 return Err((trf!("vi.regnode_fail", &[("e", &e.to_string())]), false));
@@ -336,7 +322,6 @@ fn try_create_root_devnode(
             // **设备绑定阶段**也会出现——随包驱动是测试签名（WDKTestCert），
             // 新机器上只在 SetupCopyOEMInf（register）阶段导证书**不够**：
             // 类安装器与 UpdateDriver 同样要过签名校验。这里按错误码补导一次
-            // 证书再重试（有界：只补一次 ✓，且只在命中签名码时才做 ✓）。
             let upd_code = upd.as_ref().err().map(|e| e.code().0 as u32).unwrap_or(0);
             if matches!(upd_code, 0xE000_0247 | 0x800B_0109) {
                 let cer = std::path::Path::new(inf).with_extension("cer");
@@ -377,17 +362,6 @@ fn try_create_root_devnode(
 }
 // cert.rs: 随包测试签名证书导入（+ 边界说明）。公开路径经 re-export 不变。
 
-///
-/// **等待控制接口就绪**（驱动真在跑的必要条件 ✓）。
-///
-/// 为什么必须等 ✓：2026-12-10 本机实测 —— 驱动包**已注册**（100.0.18.2 ✓）、
-/// 设备节点也在 ✓ → 但 `vdd info` 显示「控制接口：**不在**」✓、帧通道离线 ✓。
-/// 这种状态直接跑 `config`（建屏）**必然失败** ✓：控制接口是驱动用户态通道 ✓，
-/// 它不在 = 驱动没在跑 ✓ → 发什么命令都无人应答 ✓。
-///
-/// `install_device` 成功只代表**节点+绑定**完成 ✓，**不代表接口已就绪** ✓ ——
-/// 中间有驱动启动/枚举时延 ✓ → 组合链必须在这里**有界等待** ✓，
-/// 并如实回报等到了没有 ✓（等不到要明说 ✓ 不能让用户以为装好了 ✓）。
 pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, String) {
     #[cfg(windows)]
     {
@@ -412,7 +386,6 @@ pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, Stri
         }
 
         // 第二轮：**自动恢复**。等不到接口的常见真因不是「装错了」，而是
-        // UMDF 宿主没加载驱动 DLL（2026-12-13 实证：设备 Status=OK、
         // 注册表接口项在，但 WUDFHost 里没有任何进程加载 ZakoVDD.dll）。
         // 禁用→启用一次就能让它重新加载（实测 ping 立刻恢复）。
         // 这样用户不必自己去设备管理器折腾或重启。
@@ -445,7 +418,6 @@ pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, Stri
 
 /// 重载指定硬件 ID 的设备（禁用 → 启用），强制 UMDF 宿主重新加载驱动 DLL。
 ///
-/// # 为什么必须有它（2026-12-13 真机实证）
 ///
 /// 症状：设备节点 Status=OK、控制接口注册表项也在，但 `vdd ping` 打不开、
 /// 帧通道离线、监视器停在 Unknown —— UMDF 宿主（WUDFHost）里**没有任何进程
@@ -461,9 +433,7 @@ pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, Stri
 pub fn restart_device(hardware_id: &str) -> InstallOutcome {
     // 用 CfgMgr 的 CM_* API 而不是 SetupDi 的 DIF_PROPERTYCHANGE。
     //
-    // # 为什么换（2026-12-13 真机实证）
     //
-    // 旧实现走 `SetupDiSetClassInstallParamsW` + `DIF_PROPERTYCHANGE`，
     // 在本机稳定返回 0x800706F8（ERROR_INVALID_USER_BUFFER），无论
     // 手写 repr(C) 还是用 crate 自带 SP_PROPCHANGE_PARAMS 都一样 ——
     // 那条路要么参数布局苛刻，要么依赖 class installer 在场。
@@ -523,9 +493,7 @@ pub fn restart_device(_hardware_id: &str) -> InstallOutcome {
     InstallOutcome::fail("设备重载仅 Windows 可用".into(), 2)
 }
 
-/// **查 devnode 是否存在**（v0.16.25 增设；install_device_with 的 Update 假成功防护用）。
 ///
-/// 2026-12-14 真机实证：设备被 remove 后 UpdateDriver 会**静默返回 Ok 但不做任何事**
 /// （setupapi.dev.log 里 Delete 之后无 Create/Update 记录，文案却报「设备驱动安装完成」
 /// ——假成功）。故 Update 的 Ok 只在 devnode 真在时才算成功，否则必须走 create 兜底。
 #[cfg(windows)]
@@ -578,7 +546,6 @@ fn devnode_exists(_hardware_id: &str) -> bool {
 
 /// 用随包 INF，不用系统里的——安装哪一版由我们说了算。
 pub fn install_device(hardware_id: &str) -> InstallOutcome {
-    // 便捷包装：显示驱动路径（历史调用方）。INF 与类 GUID 都由本函数内定，
     // 只是在告诉后来者——真正别把别人的 INF 传给别人的设备。
     #[cfg(windows)]
     {
@@ -592,9 +559,7 @@ pub fn install_device(hardware_id: &str) -> InstallOutcome {
 
 /// 为硬件 ID 安装驱动：INF 与设备类 GUID 由调用方显式给出。
 ///
-/// # 为什么必须显式传 INF（2026-12-07 真机教训）
 ///
-/// 旧实现内部写死 `bundled_inf_path()`（**显示驱动**的 INF）：虚拟鼠标安装时
 /// UpdateDriverForPlugAndPlayDevicesW 收到 (ZakoVDD.inf, Root\\ZakoVirtualMouse)，
 /// setupapi.dev.log 记 "Unable to find any matching devices"（0xe000020b）——
 /// 语义错配。类 GUID 同理：旧代码按硬件 ID 字符串猜（`Root\\ZakoVDD` → Display，
@@ -613,7 +578,6 @@ pub fn install_device_with(
         use windows::Win32::Foundation::{BOOL, HWND};
 
         // 装/更新设备驱动需要 SeLoadDriverPrivilege——管理员 token 默认存在但
-        // 未启用；不启用时后续创建节点报 0xE0000205（真机实测）。
         if let Err(e) = enable_load_driver_privilege() {
             return InstallOutcome::fail(e, 1);
         }
@@ -636,11 +600,6 @@ pub fn install_device_with(
                 Some(&mut reboot),
             )
         };
-        // v0.16.25 修 ✗（2026-12-14 真机实证 ✓）：UpdateDriver 对**不存在的设备**
-        // 会**静默返回 Ok 但不做任何事** ✓（setupapi.dev.log：Delete 之后无任何
-        // Create/Update 记录 ✓ 文案却报「设备驱动安装完成」✗ 假成功 ✓）。
-        // 故 Ok 只在 devnode **真在**时才算成功 ✓ 否则落 create 兜底 ✓
-        // （与 devcon install 对齐：设备不在就直接建 ✓）。
         match r {
             Ok(()) if devnode_exists(hardware_id) => {
                 let done = if reboot.as_bool() {
@@ -650,7 +609,6 @@ pub fn install_device_with(
                 };
                 InstallOutcome::ok(done.into())
             }
-            // Ok 但设备不在（上面守卫挡下 ✓）或 Err：都走 create 兜底 ✓。
             _ => {
                 // 最常见失败：根枚举设备节点还不存在（UpdateDriver 只更新
                 // 已存在的设备）。创建节点 + DIF_INSTALLDEVICE（devcon install

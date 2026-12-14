@@ -1,7 +1,7 @@
 //! runtime 的 start_client（按规则 22 拆出；仍是 Runtime 的方法）。
 
 use super::*;
-use crate::trf; // R-200 ✓
+use crate::trf;
 
 impl crate::runtime::Runtime {
     #[allow(clippy::too_many_arguments)]
@@ -26,7 +26,6 @@ impl crate::runtime::Runtime {
         let name = host_name.to_string();
         // 配对码规范化与 UI 入口同一把尺（normalize_pin6）：非法码不进握手，
         // 由 UI 提前拦截（这里兜底，防未来别的调用点绕过 UI 校验）。
-        // v0.7.1 设备管理报障修复：互信设备免配对码直连——本机信任库有与该
         // 主机同名 Mutual 记录（want_fast，与线程内同一判据）时空 PIN 放行：
         // fast_path 下 session 层不使用 PIN（权威判定在主机侧按长期公钥查库）。
         // 非互信主机仍强制 6 位，行为不变。
@@ -58,19 +57,16 @@ impl crate::runtime::Runtime {
         // R-8：发现地址缓存句柄（UI 每次 mDNS 轮询后发布）——**在线程外克隆**，
         // 否则闭包会 move 掉 `self`（后续还要用 runtime）。
         let discovered_hosts = self.discovered_hosts.clone();
-        // R-11：撤销集合句柄（同样在线程外克隆）——会话期监视对端是否被撤销。
         let revoked_peers = self.revoked_peers.clone();
         let h = std::thread::Builder::new()
             .name("client-recv".into())
             .spawn(move || {
-                // v0.7.1 画面卡顿修复：客户端收帧/解码线程高于正常优先——
                 // 与 GTK 主线程（帧上传 + 输入发送）竞争时保帧到达节奏。
                 raise_thread_priority(ThreadPriority::Media);
                 // 初始连接自动重试（≤3 次，退避 1.5s×次数）：网络抖动容错。
                 // 确定性错误（配对码不一致/参数非法/指纹变更）不重试——重试不会变好。
                 // 已观看（Phase::Watching）会话断线后自动重连（下方会话循环）：
                 // 客户端退避重新握手，主机侧 8s 存活判定结束旧会话后回到
-                // accept 循环免重启接受新握手（v0.2.4 起闭环，全链已实现）。
                 // 握手目标（含端口）：连接状态展示与重连目标共用一份，避免
                 // connect_once 内部闭包作用域遮挡。host_port=0 → 协议默认端口。
                 let port = session_peer_port(host_port);
@@ -87,7 +83,6 @@ impl crate::runtime::Runtime {
                 )> {
                     // 同机回环目标（同机双实例 / 集成测试 / 本机自连）不能用
                     // bind_preferred 抢主机同端口：抢到后 HELLO 环回给自己，
-                    // 被判「非法握手响应」（v0.4.7 实测复现）。跨机目标保留
                     // 首选端口（NAT 对称性收益），回环一律临时端口。
                     let socket = if is_loopback_host(&host) {
                         UdpSocket::bind("0.0.0.0:0").map_err(|e| {
@@ -97,7 +92,6 @@ impl crate::runtime::Runtime {
                         bind_preferred("0.0.0.0", bind_port())?
                     };
                     tune_udp_buffers(&socket);
-                    // v0.4.3 互信机制：本端长期身份（identity.key 落盘，重启不换密钥）。
                     // 仅当本机信任库里有与该主机同名的 Mutual 记录才申请免 PIN
                     // 快速通道（名称仅 UX 判据；权威判定在主机侧按长期公钥查库）。
                     let want_fast = TrustStore::load().has_mutual_named(&name);
@@ -111,7 +105,6 @@ impl crate::runtime::Runtime {
                             // （P010 输出 + PQ→SDR 呈现链）才上报能力位——主机五条件
                             // 发送门据此开 HDR 链；无解码器不上报，主机维持全 H.264
                             // SDR 链，行为与 v0.6 一致。旧主机忽略该尾字节。
-                            // v0.14.0（R5 加密可切换）：本机配置的算法策略决定上报
                             // 哪几位。主机据此协商；本端强制档只报那一位，主机若
                             // 强制另一种会明确拒绝，而不是静默换算法。
                             .with_cipher_choice(cfg.cipher_choice)
@@ -146,7 +139,6 @@ impl crate::runtime::Runtime {
                     let _ = tx.send_blocking(UiMessage::Phase(Phase::Connecting {
                         target: target.clone(),
                     }));
-                    // M4-A（v0.3.6）：握手同时取主机回报的会话状态。
                     // F-DIS-004：冷却期内**不发起新握手**——直接失败并如实
                     // 告知剩余秒数（主机侧也会独立限速，两边都拦）。
                     if let Some(remaining) = pin_guard
@@ -214,12 +206,10 @@ impl crate::runtime::Runtime {
                     // UI 据此预置组合工具条（Win 系组合置灰 + 入口拒绝）。
                     let _ = tx.send_blocking(UiMessage::HostInputCaps(host_input_caps));
 
-                    // 互信账本（v0.4.3，替代旧 TOFU trust()）：
                     // New 首配 → mark_mutual；Trusted+快速通道 → touch_verified；
                     // Trusted+PIN 复核 → mark_mutual（幂等）。
                     let mut store = TrustStore::load();
                     let fp = TrustStore::fingerprint(&ctx.peer_pubkey);
-                    // R-11：用户**显式**重新连接并配对成功 = 重新授权 → 解除撤销标记。
                     // （撤销标记只压制「自动重连/重配」，不压制用户主动发起的新连接。）
                     revoked_peers
                         .lock()
@@ -228,7 +218,6 @@ impl crate::runtime::Runtime {
                     match store.check(&ctx.peer_pubkey) {
                         TrustCheck::New => {
                             store.mark_mutual(&ctx.peer_pubkey, &name)?;
-                            // v0.32.0 换密钥提示（方案文档场景 6 / 实施阶段 6）：
                             // New 只说明「这把公钥不在库里」，不区分「全新设备」
                             // 与「老设备换了钥匙」。若设备名曾在库内，就把这两种
                             // 可能都告诉用户，让其自行判断——名称可仿冒，
@@ -289,13 +278,9 @@ impl crate::runtime::Runtime {
                      ever_watched: &mut bool|
                      -> Result<()> {
                         let (socket, ctx, host_state, _host_input_caps) = established?;
-                        // 协议 §10：轮换触发统计（加密包数 ✓；由分发循环发布 ✓）。
                         let rotation_packets = std::sync::Arc::new(AtomicU64::new(0));
-                        // 协议 §10：epoch 跳变计数（第四个触发条件 ✓）。
                         let rotation_jumps = std::sync::Arc::new(AtomicU64::new(0));
-                        // R-11：会话期撤销监视用对端公钥（指纹口径与信任库一致）。
                         let peer_pubkey = ctx.peer_pubkey;
-                        // v0.7.1 远程登录卡死修复：主机桌面不可见（RDP 占用/
                         // 锁屏/未知）时，用户需在引导卡内完成凭证登录后画面才恢复
                         // ——首帧宽限放宽（有界），避免登录完成前会话就被拆掉。
                         let host_guidance = host_state.needs_guidance();
@@ -303,7 +288,6 @@ impl crate::runtime::Runtime {
                             "已连接 {host}，会话 {}",
                             hex4(ctx.session_id)
                         )));
-                        // M4-A/v0.3.6：主机会话状态先落一行日志（诊断可查），
                         // 引导卡片本身由 connect_once 发出的 HostState 驱动。
                         if host_state.needs_guidance() {
                             let _ = tx_recv.send_blocking(UiMessage::Status(format!(
@@ -334,7 +318,6 @@ impl crate::runtime::Runtime {
                         // 输入/凭证/指令/回执通道的对端地址 = 本次握手的
                         // 真实端口（静态主机可自定义端口，F-DIS-003）——
                         // 不得回退默认端口：那会让自定义端口主机的输入、keepalive
-                        // 与凭证登录包全部发往无人监听的端口（v0.9.7 报障：
                         // 画面正常但键鼠失效、数秒后断、登录永远等不到回执）。
                         *input_target_for_client
                             .lock()
@@ -391,7 +374,6 @@ impl crate::runtime::Runtime {
                             let done_k = session_done.clone();
                             let ih = input_handle.clone();
                             let target_k = input_target_for_client.clone();
-                            // 协议 §10：自动触发轮换所需的统计（加密包数 + 密钥年龄 ✓）。
                             let rotation_packets = rotation_packets.clone();
                             let rotation_jumps = rotation_jumps.clone();
                             let ch = command_handle.clone();
@@ -413,7 +395,6 @@ impl crate::runtime::Runtime {
                                     }
                                     let target =
                                         target_k.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                    // 协议 §10：自动触发（连续 24h / 单密钥 2²⁴ 包 ✓）。
                                     let triggers =
                                         hermitix_transport::secure::rotation::RotationTriggers {
                                             age: key_started_at.elapsed(),
@@ -465,13 +446,10 @@ impl crate::runtime::Runtime {
                             // R4：解码器档位随会话启动读取一次（会话内改设置下次连接生效）。
                             Config::load().video_decoder,
                             host_guidance,
-                            // R-11：对端被撤销 → 立即断会话且不自动重连。
                             Some(RevocationWatch::new(revoked_peers.clone(), &peer_pubkey)),
                             rotation_packets_loop,
                             rotation_jumps_loop,
-                            // 协议 §10：主机发起轮换时 ✓ 客户端要回确认 ✓ → 传命令发送器 ✓。
                             Some(command_handle.clone()),
-                            // 回确认需要主机地址 ✓（client → host ✓）。
                             Some(format!("{host}:{port}")),
                         );
                         session_done.store(true, Ordering::Relaxed);
@@ -539,12 +517,9 @@ impl crate::runtime::Runtime {
                             continue;
                         }
                     };
-                    // 关闭通知要用会话的 socket/ctx ✓（Runtime 的句柄会被 stop 清空 ✓）。
                     let close_socket = result.0.try_clone().ok();
                     let close_ctx = result.1.clone();
                     let r = run_session(Ok(result), &mut ever_watched);
-                    // 协议 §12：客户端**主动结束**会话 → 通知主机**立即**释放 ✓
-                    // （不等 8 s 存活超时 ✓ → 设备页的「已连接」及时撤销 ✓）。
                     if stop.load(Ordering::Relaxed) {
                         let address = input_target_for_client
                             .lock()

@@ -1,7 +1,6 @@
 //! 协议键名字典与展示层（按键映射 D6/D7：按键表是数据，不是 if-else 链）。
 //!
 //! 本模块是键名合法性的唯一事实源：配置校验（P3 KeyBinding）、客户端采集
-//! `key_name`、主机注入 `key_from_name` 三方共用同一集合。旧实现中该表内嵌于
 //! `hermitix-twin/src/ui.rs`（`valid_key_name`），P3 起上收到 core，UI/配置
 //! 层不再各自维护副本（消除「两份键名表漂移」类回归）。
 //!

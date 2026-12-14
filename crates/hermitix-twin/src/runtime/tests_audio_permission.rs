@@ -1,12 +1,8 @@
-//! R-15：§12 **AUDIO 位**接线的主机侧判定测试。
-//!
 //! 重构前：主机会把系统混音**无条件**推给任何已配对客户端——「只接收画面不接收声音」
 //! 无法表达（§12 的 AUDIO 位只有数据模型、没有执行点）。
 //!
 //! 本文件锁死：
-//! - 正例：只读设备（仅 VIEW）连上 → 主机**不采集也不发送**音频，并明确告知原因；
 //!   客户端在窗口期内收不到任何音频帧；
-//! - 反例：有 AUDIO 位的设备 → 放行判定成立（放行不等于环境里有音频设备，
 //!   故这里断的是**判定**而不是帧流）。
 
 #[cfg(windows)]
@@ -22,7 +18,6 @@ mod windows_only {
     /// 隔离数据根（与 runtime/tests_iso.rs 共用同一把锁 + 同一份实现）。
     use super::super::tests_iso::TestHome;
 
-    /// 正例 + 反例：音频放行判定 = 本机开关 ∧ 对端 AUDIO 位。
     #[test]
     fn audio_admission_is_switch_and_permission() {
         let with_audio = PermissionBits::parse("view,audio").unwrap();
@@ -32,7 +27,6 @@ mod windows_only {
         assert!(!audio_admission(true, view_only), "只读设备不得接收音频");
     }
 
-    /// 正例 + 反例：闸门按信任库判定 AUDIO 位（无 AUDIO 位 → 不放行）。
     #[test]
     fn permission_gate_denies_audio_without_audio_bit() {
         let _home = TestHome::new();
@@ -60,7 +54,6 @@ mod windows_only {
         );
     }
 
-    /// 端到端（R-15 的核心证据）：只读设备连上 → 主机不采集也不发送音频，并说明原因。
     #[test]
     fn read_only_peer_receives_no_audio_and_host_explains() {
         use super::super::tests_b::{next_ui_pin, use_free_test_port};
@@ -69,7 +62,6 @@ mod windows_only {
         let (_port_guard, test_port) = use_free_test_port();
 
         // 客户端身份与**只读授权先落库**（握手前）：
-        // 主机握手后会 mark_mutual，但不得重置已收回的权限位（R-13 保证）——
         // 这样音频线程一启动就看到「无 AUDIO 位」，不存在竞态窗口。
         let client_key = IdentityKeypair::generate().expect("生成客户端身份失败");
         let client_pub = client_key.public_bytes();

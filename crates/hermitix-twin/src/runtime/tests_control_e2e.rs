@@ -1,10 +1,4 @@
-//! R-32：协议 §12「默认单控制者」的**端到端**用例（两台客户端同抢主机键鼠 ✓）。
 //!
-//! 覆盖：客户端 A 先取得控制权 ✓ → 客户端 B 的输入**被拒收**并回 Nack（带稳定码 ✓）；
-//! A 继续可控 ✓（控制权不因 B 的失败而丢失 ✓）。
-//!
-//! 为什么必须端到端：仲裁结果只是纯函数 ✓，真正要紧的是「主机是否真的按它拒收 B 的
-//! 输入」✓ —— 中间接线错一处，用户侧就是「两台设备同时能控制」✓。
 
 #[cfg(windows)]
 mod windows_only {
@@ -17,14 +11,9 @@ mod windows_only {
 
     use super::super::tests_iso::TestHome;
 
-    /// 端到端：A 取得控制权后，B 的输入必须被主机拒收（A 仍可控 ✓）。
-    ///
-    /// D-01 的**可执行证据** ✓：S3（握手与推流解耦 ✓）落地前本用例必然超时 ✓；
-    /// S3 落地后 B 能接入 ✓ → 本用例转为常规回归 ✓（第二台设备的输入必须被拒 ✓）。
     #[test]
     fn second_controller_input_is_rejected() {
         let _home = TestHome::new();
-        // 控制权是进程级全局 ✓ → 用例前复位 ✓（顺序无关 ✓）。
         super::super::control_arbitration::reset_control_state_for_tests();
         let (_port_guard, test_port) = super::super::tests_b::use_free_test_port();
 
@@ -57,8 +46,6 @@ mod windows_only {
         let host_addr = format!("127.0.0.1:{test_port}");
 
         // 客户端 A：握手成功 → 取得控制权。
-        // 两台设备必须**身份不同** ✓：identity.key 是「每应用根一份」✓ → 代表不了两台设备 ✓，
-        // 故用内存临时身份（PIN 路径不依赖长期身份 ✓；主机信任库按对端公钥建键 ✓）。
         let ident_a = DeviceIdentity::ephemeral();
         let sock_a = UdpSocket::bind("127.0.0.1:0").expect("绑定 A socket 失败");
         sock_a
@@ -72,7 +59,6 @@ mod windows_only {
         let sock_a = Arc::new(sock_a);
         let mut sender_a = SecureInputSender::shared(sock_a.clone(), ctx_a.clone());
 
-        // A 发一次输入 → 取得控制权 ✓（零位移滚轮：即使被注入也无真实副作用 ✓）。
         let _ = sender_a.send(
             &hermitix_core::InputEvent::Scroll { dx: 0, dy: 0 },
             &host_addr,
@@ -116,13 +102,11 @@ mod windows_only {
             "回执要说清是控制权仲裁问题：{}",
             nack.reason
         );
-        // SEC 域泛化码 0x900F（R-32 与观看者上限同域 ✓）。
         assert_eq!(
             nack.code, 0x900F,
             "控制权拒收必须带权威码（SEC 域泛化码 0x900F ✓）"
         );
 
-        // A 仍可控（控制权不因 B 的失败而丢失 ✓）。
         let _ = sender_a.send(
             &hermitix_core::InputEvent::Scroll { dx: 0, dy: 0 },
             &host_addr,

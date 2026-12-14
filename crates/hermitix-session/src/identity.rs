@@ -1,5 +1,3 @@
-//! 长期设备身份（v0.4.3 互信机制·身份层）。
-//!
 //! 每安装一份的 X25519 静态密钥对，存于 `identity.key`。
 //! **重启不换密钥**是互信的前提：对端公钥指纹只有跨连接稳定，TrustStore 的
 //! Trusted/快速通道才可达（修 G-1/G-2，设计文档 §4.1）。
@@ -7,14 +5,12 @@
 //! ## 私钥不再明文落盘（R-9）
 //!
 //! 设计承诺「私钥仅存系统密钥环 / 永不落盘明文」（`协议安全/配对与加密.md` §1/§3、
-//! `协议安全/数据模型.md` §L1、`系统架构/模块与接口`）。旧实现把 32 字节原始私钥
 //! **明文**写进 `identity.key`（代码注释自认「已知风险……Phase 2 用 DPAPI 封装」）。
 //! 现由 [`crate::identity_store`] 承担落盘：
 //!
 //! - Windows：DPAPI 用户级保护 → 文件里是**密文**（`HXDPAPI1` 魔数 + DPAPI blob）；
 //! - 其他平台：暂回落明文（**已知偏差**，见交接文档 §遗留）。
 //!
-//! 读到旧版明文文件会**就地迁移**（写回受保护形式）——不能因为换存储而丢身份：
 //! 公钥一变，对端会按「新设备」要求重新 PIN 配对。
 //!
 //! 私钥丢失/损坏 = 换机语义：公钥变 → 对端按新设备重新 PIN 配对。
@@ -34,7 +30,6 @@ impl DeviceIdentity {
     ///
     /// - 文件存在且可还原私钥：加载复用（重启不换密钥）。
     ///   - 受保护形式（Windows DPAPI）：解密还原；
-    ///   - 旧版 32 字节明文：加载后**就地迁移**为受保护形式（不丢身份）。
     /// - 文件损坏（长度不符 / 密文解不开）：按换机语义重建覆盖——不静默复用可疑字节。
     /// - 落盘失败不致命：内存身份本会话可用，重启后降级为换机语义
     ///   （设计 §5.4「磁盘不可写」行的身份层对应）。
@@ -43,7 +38,6 @@ impl DeviceIdentity {
         if let Ok(bytes) = std::fs::read(&path) {
             match crate::identity_store::unprotect(&bytes) {
                 Ok(Some(key)) => {
-                    // 旧版明文文件：就地迁移为受保护形式（保住身份，不留明文）。
                     if !crate::identity_store::is_protected(&bytes)
                         && crate::identity_store::backend_protects()
                     {
@@ -79,7 +73,6 @@ impl DeviceIdentity {
         Ok(Self { inner })
     }
 
-    /// 内存态身份（不落盘）：单测 / bench / e2e 用。
     /// 生产入口一律 `load_or_create()`——临时身份无法跨重启锚定互信。
     pub fn ephemeral() -> Self {
         Self {

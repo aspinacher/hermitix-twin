@@ -2,7 +2,7 @@
 //! 设计见《docs/研发实施/自动更新方案.md》——制品托管于公开 Gitee 仓库
 //! `aspinacher/hermitix-twin`（release 附件直链匿名可拉，应用不携带任何凭据）。
 
-use crate::{tr, trf}; // R-181 ✓ 更新文案走词条 ✓
+use crate::{tr, trf};
 use hermitix_core::{HermitixError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -217,12 +217,9 @@ fn hex_lower(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// HTTP 非 200 的单一中文映射点（纯函数，单测覆盖）。
 ///
-/// v0.3.5 排障实录：清单 URL 200 正常但制品直链 404——原因是 manifest 的
 /// `assets[].url` 指向 Gitee **Release 附件**，而该 Release 从未创建
 /// （附件上传一直缺 `GITEE_TOKEN`），`releases/download/<tag>/<name>` 对
-/// 未创建的 Release 一律返回 404。旧文案只报「HTTP 404」，用户无法判断
 /// 是网络抖动还是制品缺失、更无处手动下载；本函数把 404/403/5xx 各自
 /// 映射为「带下一步动作」的可读原因，并附发布页链接。
 pub fn describe_http_failure(what: &str, status: u16) -> String {
@@ -317,17 +314,9 @@ pub enum UpdatePhase {
         latest: String,
         dir: std::path::PathBuf,
     },
-    /// **低于最低支持版**（清单的 `min_supported` ✓）→ 需**手动**装新版 ✓。
-    ///
-    /// 为什么单独一个变体 ✓：旧实现里 `min_supported` 只在 Manifest 存着 ✓、
-    /// **没有任何消费者** ✓ → 用户会以为它在把关 ✗（误导性契约 ✓）✓。
-    /// 2026-12-11 核 manifest 时发现 ✓：`release.sh` 把 min_supported 硬写为当前版本 ✓ →
-    /// 每次发新版都自动追平 latest ✓ → 若没这个判定 ✓ → 旧版本只会得到一句
-    /// 「已是最新版本」✗（其实低于最低支持版 ✓）→ 用户不会去升级 ✗。
     UnsupportedVersion {
         /// 当前版本。
         current: String,
-        /// 最低支持版本（来自清单 ✓）。
         min_supported: String,
     },
     /// 失败（中文原因，直接展示给用户）。
@@ -395,7 +384,6 @@ pub fn unix_now() -> u64 {
 }
 
 /// 周期到期判定：interval_min = 0 表示仅手动；last = 0 表示从未检查（视为到期）。
-/// **分钟粒度**（v0.5.0 起替代原小时参数——用户规格「检查间隔可配置且最短为
 /// 每分钟一次」）。用秒数差值判定，不受跨天/时区影响（设计 D10）。
 pub fn due_for_check(last: u64, interval_min: u32, now: u64) -> bool {
     if interval_min == 0 {
@@ -405,14 +393,12 @@ pub fn due_for_check(last: u64, interval_min: u32, now: u64) -> bool {
     elapsed >= interval_min as u64 * 60
 }
 
-/// 下载/安装链路的自动重试上限（v0.5.0「若下载或安装失败需自动重试」规格）：
 /// 单轮共 4 次尝试（首次 + 3 次退避重试），最坏约 6 分钟（30+90+240 秒退避，
 /// 600 秒为档位封顶值）后放弃——既不无限占用更新线程，也覆盖绝大多数瞬时
 /// 网络故障；彻底失败时由用户手动重试或回滚到当前稳定版本。
 pub const DOWNLOAD_MAX_ATTEMPTS: u32 = 4;
 
 /// 第 N 次尝试失败后的退避秒数（N 从 1 开始；第 0 次视同首次档）。
-/// 阶梯：30s → 90s → 240s → 600s 封顶（纯函数，单测覆盖）。
 pub fn retry_delay_secs(attempt: u32) -> u64 {
     match attempt {
         1 => 30,
@@ -427,8 +413,6 @@ pub fn retry_delay_secs(attempt: u32) -> u64 {
 pub fn check_update(current: &str) -> UpdatePhase {
     match Manifest::fetch(MANIFEST_URL) {
         Ok(manifest) => {
-            // 低于最低支持版 → 优先告知 ✓（「已是最新」会是**假话** ✗）。
-            // 清单未给 min_supported（旧清单 ✓ / serde(default) ✓）→ 视为无门槛 ✓ 不阻断 ✓。
             if !manifest.min_supported.is_empty() && version_older(current, &manifest.min_supported)
             {
                 return UpdatePhase::UnsupportedVersion {
@@ -450,28 +434,12 @@ pub fn check_update(current: &str) -> UpdatePhase {
     }
 }
 
-/// `a` 是否**旧于** `b`（语义化版本比较 ✓）。
-///
-/// 与 `version_newer` 互为补集但**不共用实现** ✓：那个是「能不能更新」的判据 ✓、
-/// 这个是「是否已被放弃支持」的判据 ✓ —— 语义不同 ✗ 混用会让一边的修正
-/// 悄悄改变另一边 ✗。
 pub fn version_older(a: &str, b: &str) -> bool {
     version_newer(b, a)
 }
 
-/// 某阶段是否给出「**应记住的最新版本号**」，以及记哪个值 ✓。
 ///
-/// 为什么抽成纯函数 ✓：UI（`app_runtime.rs` ✓）与测试必须**同源** ✓ ——
-/// 旧实现把这段判断写在 UI 的 match 里 ✓ → 无人能单测 ✓ → 阶段一变多
-/// 就会漏挂 ✓（2026-12-11 实测漏了 `UnsupportedVersion` ✓ →
-/// 设置页「最新版本」行空着 ✗ → 用户最需要知道「最低要装到哪一版」时反而看不到 ✗）。
-///
-/// 口径 ✓：
-/// - `NewAvailable{latest}` → `Some(latest)`（有新版本 ✓）✓；
-/// - `UpToDate` → `Some(当前版本)`（已最新 ✓）✓；
 /// - `UnsupportedVersion{min_supported}` → `Some(min_supported)`
-///   （**最低也要装到这一版** ✓ —— 这是该阶段最该显示给用户的数字 ✓）✓；
-/// - 其余 → `None`（不更新缓存 ✓ 保留上一次已知值 ✓）。
 pub fn phase_known_latest(phase: &UpdatePhase) -> Option<String> {
     match phase {
         UpdatePhase::NewAvailable { latest } => Some(latest.clone()),
@@ -481,7 +449,6 @@ pub fn phase_known_latest(phase: &UpdatePhase) -> Option<String> {
     }
 }
 
-/// 下载 + 校验全链路：zip 落 `app_data_dir()/tmp`（v0.3.2 起禁写 C 盘与
 /// %TEMP%，见 paths 总闸；早期文档写的 %TEMP%/hermitix-update/ 已作废），
 /// SHA-256 通过后解压到 `tmp/staging/`。
 /// `on_phase` 用于把 Downloading / Verifying / Staged / Failed 送回 UI。
@@ -492,7 +459,6 @@ pub fn download_and_verify(
     let dest = download_dir().join(&asset.name);
     let mut last_emit = std::time::Instant::now();
     // 下载前预检：Release 未创建/附件缺失时 404，提前给出可读原因与发布页出口，
-    // 而不是下到一半才失败（v0.3.5 排障：manifest 200 但 assets 直链 404）。
     probe_asset(asset)?;
     on_phase(UpdatePhase::Downloading {
         recv: 0,
@@ -519,7 +485,6 @@ pub fn download_and_verify(
     Ok(staging)
 }
 
-/// 带自动重试的下载 + 校验（v0.5.0「下载失败自动重试」规格）：单轮共
 /// [`DOWNLOAD_MAX_ATTEMPTS`] 次尝试，退避阶梯见 [`retry_delay_secs`]；每次失败
 /// 都写更新日志（`warn`，末次一并汇总）以便事后排查。重试前通过 `on_phase`
 /// 下发 `Downloading{recv:0}`，UI 据此显示「重试中」而不是假进度。
@@ -572,7 +537,6 @@ pub fn download_with_retry(
     )))
 }
 
-/// 从制品名解出版本号（`hermitix-twin-v0.3.0-win64-portable.zip` → `0.3.0`）。
 fn latest_of(name: &str) -> String {
     name.split('-')
         .find_map(|part| part.strip_prefix('v'))
@@ -586,4 +550,4 @@ pub(crate) use self::history::*; // crate 内路径不变（crate::updater::log_
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_split; // 按规则 22 拆出 ✓
+mod tests_split;

@@ -1,8 +1,4 @@
-//! 显式色板系统与运行时主题切换（v0.4.8 颜色重构）。
-//!
-//! 背景：v0.4.2–v0.4.7 的表面色全部用 `alpha(currentColor, …)` 阶梯推导——
 //! 单一色相、无品牌色、无语义色，用户要求的「配色重新设计」实际未落地
-//! （取证见《交接-显式色板与主题切换-v0.4.8.md》）。本模块把交互稿
 //! `outputs/hermitix-twin-hifi/hifi.css` 的 4 套主题 token 固化为显式色板，
 //! 并在窗口级运行时物化。
 //!
@@ -35,7 +31,7 @@ use std::cell::{Cell, RefCell};
 /// 一套主题在一种系统亮度下的完整色板。
 /// 字段序与推导脚本输出一致；`card_bg`/`chip_bg` 在物化时映射到
 /// surface_2/surface_3（GTK 控件命名对齐用）。
-mod palettes; // 按规则 22 拆出（九套配色常量 ✓）✓
+mod palettes;
 
 pub struct Palette {
     /// true = 暗板（暗系统亮度）。
@@ -88,7 +84,6 @@ pub struct Palette {
 }
 
 thread_local! {
-    /// 当前挂载的 theme provider（切换时先移除旧的，避免叠加残留）。
     static THEME_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
     /// 当前生效的（主题选择, 系统暗?）。
     static CURRENT: Cell<(ThemeChoice, bool)> = const { Cell::new((ThemeChoice::Auto, false)) };
@@ -116,7 +111,6 @@ pub fn current_palette() -> &'static Palette {
 }
 
 /// 窗口前景色亮度探针：>0.5 判暗主题。级联未解析（亮度为 0，窗口未映射）
-/// 时返回 false（亮板兜底）——与 v0.4.7 `apply_error_text_theme` 同策。
 pub fn detect_dark(win: &ApplicationWindow) -> bool {
     let rgba = win.style_context().color();
     let lum = 0.2126 * rgba.red() + 0.7152 * rgba.green() + 0.0722 * rgba.blue();
@@ -145,35 +139,19 @@ fn destructive_fg(p: &Palette) -> &'static str {
 /// 物化色板为 CSS 规则集（与 ui.rs `load_css` 的静态版式规则互补：
 /// 静态规则只含字体/间距/圆角/过渡，不含任何色值）。
 ///
-/// v0.5.0 覆盖扩面（用户实机反馈「界面的颜色一块一块」）：v0.4.9 只收编了
-/// 按钮/开关/滑杆等带背景图层的原生控件，**未加 css 类的普通 ListBox 行**
 /// （设备页/互信页/设置页表单行——GTK Default 选中态是系统蓝块）、
 /// **Frame 描边环**（日志面板/视频画布外框）、**paned sash**、
 /// **combobox 内部 button**（含默认 box-shadow）仍裸露主题默认值，
 /// 在自有色板上呈现「一块一块」的斑秃。本轮补齐（规则按选择器特异地
 /// 收窄：`list > row` 不影响 nav-sidebar 自有更高特异规则）。
 ///
-/// v0.4.9 原生控件收编（用户实机反馈「界面不应该有灰色」的直接修复）：
-/// v0.4.8 的规则只覆盖了自命名的类（section-card/status-chip/…），GTK
-/// Default 主题对原生 chrome 的灰/蓝默认值全部裸露。**背景图层陷阱**：
 /// Default 按钮填充用 `background-image` 渐变（normal/hover/active 全态），
 /// 而非 `background-color`——只覆盖 color 属性会被渐变图层整片盖回系统色
 /// （.suggested-action 显示 #2d80e3 系统蓝即此因，源码见 GTK
 /// `gtk/theme/Default/_drawing.scss` 的 button() mixin：normal 态只有
 /// background-image，没有 background-color）。因此所有按钮/开关/滑杆/
 /// 滚动条覆盖必须显式 `background-image: none` 方能让色板底色显形。
-/// 全色板 CSS 组装（含**布局治理**两条 ✓ 说明放这里 = 不进产物 ✓）。
 ///
-/// 为什么说明必须放 Rust 注释而不是 CSS 注释 ✓：2026-12-13 首版把中文说明写进了
-/// 本 `format!` 串 ✓ → 注释被**原样生成进 CSS** ✓ → ① 撑大产物 ✓
-/// ② 更要命 ✓ 让「扫 CSS 验红线」的守卫**扫到说明文字里的示例数字** ✗ 误报 ✗ ✓。
-/// → 规则 ✓ **CSS 里只留声明** ✓ 说明一律放这里 ✓（守卫 `layout_red_lines_*` 保障 ✓）✓。
-///
-/// 布局治理两条（2026-12-13 用户「界面布局需要重新设计」✓）✓：
-/// - ① 侧栏定宽 `min-width:208px; max-width:240px` ✓ —— 旧实现**零宽度治理** ✗
-///   宽度由图标+文字自然撑开 ✓ → 随字号/语言漂 ✓ → 「主内容 ≥60%」分母不定 ✗ ✓。
-/// - ② 控件最小尺寸 `min-height:32px; min-width:24px` ✓ —— 旧实现全用 GTK 默认 ✗
-///   （全仓仅 combo-btn 一条 26px ✓）→ 用户红线（≥24×24 WCAG 2.2 AA ✓ 桌面 ~32px ✓）未落地 ✗ ✓。
 fn build_css(p: &Palette) -> String {
     let destructive_fg = destructive_fg(p);
     format!(
@@ -323,9 +301,6 @@ fn build_css(p: &Palette) -> String {
 /// 移除旧 theme provider、挂新的（同优先级后加载者胜）。
 /// 可在 build() 期（亮度未解析时）与 present 后重复调用：后者拿到真实
 /// 系统亮度并同步刷新全部控件与日志 TextTag 前景。
-/// 仅供测试取「当前色板生成的 CSS」✓（不走窗口挂载 ✓）✓。
-/// 为什么值得单独开洞 ✓：布局红线（侧栏定宽/按钮尺寸 ✓）是**生成结果**的属性 ✓，
-/// 只有在 `build_css` 出口断言才能防「改别的板时把治理规则改丢」✗ ✓。
 #[cfg(test)]
 pub(crate) fn build_css_for_test() -> String {
     build_css(current_palette())
@@ -358,8 +333,6 @@ pub fn apply_theme(win: &ApplicationWindow, choice: ThemeChoice) {
 mod tests {
     use super::*;
 
-    /// 全色板 CSS 结构有效性门禁（替代无 display 环境下跑不了的 CssProvider
-    /// 解析器校验——GTK 无头 init 会 panic）：v0.5.0 色板扩面新增选择器若
     /// 括号配平错误/残留 format 占位符/声明未闭合，运行时只会静默丢规则。
     /// 与 `css_contains_all_surface_and_semantic_rules` 叠加：后者兜选择器
     /// 笔误（检查键不存在即失败），本测试兜结构性语法错误。
@@ -469,7 +442,6 @@ mod tests {
             let light = palette_for(choice, false);
             let dark = palette_for(choice, true);
             assert!(!light.dark && dark.dark);
-            // 亮/暗是同主题不同板：至少背景不同。
             assert_ne!(light.bg, dark.bg);
         }
     }
@@ -516,9 +488,7 @@ mod tests {
         assert!(css.contains(p.bg) && css.contains(p.brand_50) && css.contains(p.danger_fg));
         // 静态版式规则的颜色值（#d64545 旧错误红）不得回流到主题 CSS。
         assert!(!css.contains("#d64545"));
-        // GTK CSS 不支持 /* */ 注释（v0.4.9 事故教训）：整份 CSS 不得含注释符。
         assert!(!css.contains("/*") && !css.contains("*/"), "GTK CSS 禁注释");
-        // 背景图层陷阱修复：按钮/开关/滑杆/滚动条覆盖必须显式 image:none，
         // 否则被 Default 主题的 background-image 渐变盖回系统色。
         assert!(
             css.matches("background-image: none").count() >= 6,
@@ -566,7 +536,6 @@ mod tests {
         }
     }
 
-    /// 新增色对（btn_hover / danger_hover / 原生控件底）WCAG 门禁：
     /// 按钮前景 AA(4.5) 不变；原生控件与卡片表面文本 AA(4.5)。
     #[test]
     fn new_color_pairs_meet_wcag() {

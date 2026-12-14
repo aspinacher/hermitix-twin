@@ -6,7 +6,6 @@
 use super::*;
 use gtk4::prelude::*;
 
-/// 搭建设置页脚手架（**全页唯一一份** ✓）并返回 (保存按钮, 内容 form, 错误标签)。
 pub(crate) fn sec_header(
     app: &AppRef,
     outer: gtk4::Box,

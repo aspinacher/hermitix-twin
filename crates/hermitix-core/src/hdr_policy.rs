@@ -1,6 +1,5 @@
 //! HDR 策略裁决（R-5）：把「双端显示配置」里的 `HdrMode` 真正接进运行期发送门。
 //!
-//! 背景（设计 §4.4）：「hdr：双方都支持才启用，否则 SDR」。此前 `HdrMode`
 //! 只被保存与展示，运行期裁决（`runtime/pipe.rs`）完全不看它——用户选
 //! 「强制 SDR」仍可能发出 HDR10/HEVC 链，选「强制 HDR」也不会因源不支持
 //! 而回落告知。本模块给出**唯一裁决口径**：
@@ -131,7 +130,6 @@ impl HdrDecision {
     }
 }
 
-/// 裁决 HDR 链路是否启用（纯函数，无 IO，可单测）。
 ///
 /// 参数：
 /// - `host_mode`：主机侧配置（`host_display.profile.hdr`）；
@@ -191,7 +189,6 @@ pub fn resolve_hdr_decision(
 mod tests {
     use super::*;
 
-    /// 正例：双方 Auto、源 HDR、能力齐备 → 启用 HDR 链。
     #[test]
     fn all_conditions_met_enables_hdr() {
         assert_eq!(
@@ -208,7 +205,6 @@ mod tests {
         );
     }
 
-    /// 正例：双方都强制 HDR、源 HDR、能力齐备 → 仍启用（强制不降低能力要求）。
     #[test]
     fn both_sides_force_hdr_enables_hdr_when_source_is_hdr() {
         assert_eq!(
@@ -225,7 +221,6 @@ mod tests {
         );
     }
 
-    /// 反例：主机「强制 SDR」→ 不得启用 HDR（哪怕源与客户端都想要）。
     #[test]
     fn host_forced_sdr_disables_hdr() {
         assert_eq!(
@@ -242,7 +237,6 @@ mod tests {
         );
     }
 
-    /// 反例：客户端请求 SDR → 不得启用 HDR。
     #[test]
     fn client_requested_sdr_disables_hdr() {
         assert_eq!(
@@ -259,7 +253,6 @@ mod tests {
         );
     }
 
-    /// 反例：源不是 HDR → 强制 HDR 也必须回落 SDR 并给出原因（不谎报 HDR）。
     #[test]
     fn forced_hdr_falls_back_when_source_is_not_hdr() {
         assert_eq!(
@@ -276,7 +269,6 @@ mod tests {
         );
     }
 
-    /// 反例：双方都 Auto 但源不是 HDR → 普通 SourceNotHdr（不是强制回落）。
     #[test]
     fn auto_sides_with_non_hdr_source_report_plain_reason() {
         assert_eq!(
@@ -293,7 +285,6 @@ mod tests {
         );
     }
 
-    /// 反例：能力门缺一即回落，各自原因互不串味。
     #[test]
     fn capability_gates_each_report_own_reason() {
         let base = |peer: bool, v2: bool, enc: VideoEncoderChoice, hevc: bool| {
@@ -329,7 +320,6 @@ mod tests {
         );
     }
 
-    /// 反例：客户端请求位是保留值（无法识别）→ 保守不发 HDR，并给出专属原因，
     /// 不得静默折叠成 Auto 而照发 HDR。
     #[test]
     fn unknown_client_request_disables_hdr() {
@@ -355,7 +345,6 @@ mod tests {
         }
     }
 
-    /// 反例：保留值必须解码为 None，不得静默折叠成 Auto。
     #[test]
     fn reserved_wire_value_is_not_silently_defaulted() {
         assert_eq!(HdrMode::from_wire_bits(HdrMode::WIRE_BITS_RESERVED), None);

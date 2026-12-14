@@ -1,6 +1,5 @@
 //! runtime 集成测试的**共享**数据根隔离夹具（按规则 22 从 tests_b / tests_c 拆出）。
 //!
-//! ## 为什么必须共享（2026-12-08 R-6 验收时暴露的真实缺陷）
 //!
 //! `HERMITIX_DATA_DIR` / `USERPROFILE` / `HOME` 是**进程级环境变量**——
 //! 两个测试文件各自声明一份 `static TEST_HOME_LOCK`（**两把不同的锁**），
@@ -15,9 +14,7 @@
 //! 而非「某个文件里的两个用例」。修法 = **一把锁 + 一份实现**（本模块），
 //! tests_b 与 tests_c 都从这里取 `TestHome`。
 //!
-//! 口径与纪律沿用原注释（2026-11-30 事故修复）：信任库/配置/日志全部走
 //! `paths` 总闸改道到隔离目录，且 `USERPROFILE`/`HOME` 同指，
-//! 防旧版迁移路径旁路。
 
 #[cfg(windows)]
 use crate::runtime::now_millis;
@@ -43,7 +40,6 @@ impl TestHome {
     /// 建立隔离数据根并**独占**隔离窗口（与所有其他 TestHome 串行）。
     pub(super) fn new() -> Self {
         // 先锁后设变量：所有 TestHome 严格串行，杜绝并行时
-        // 某个测试的 Drop 把另一个测试的隔离当场拔掉（根因见 TEST_HOME_LOCK）。
         let lock = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::path::PathBuf::from("target/runtime-ui-test-home").join(format!(
             "{}-{}",
@@ -91,7 +87,6 @@ impl Drop for TestHome {
         }
         let _ = std::fs::remove_dir_all(&self.path);
         // 收尾两层空壳：`target/runtime-ui-test-home` 与 `target/`（cargo 把
-        // 测试二进制的 cwd 设在包目录，隔离根因此落在 crates/<pkg>/target/，
         // 与 workspace 的 target/ 无关，也不在 .gitignore 的 /target/ 范围）。
         // remove_dir 仅空目录成功——并行用例的在途目录天然保护，互不干扰。
         let mut shell = self.path.parent().map(std::path::Path::to_path_buf);

@@ -20,7 +20,6 @@ pub enum CipherKind {
 }
 
 impl CipherKind {
-    /// 握手能力位（v0.14.0 R5）：bit0 = AES-256-GCM，bit1 = ChaCha20-Poly1305。
     pub const BIT_AES: u8 = 0b01;
     pub const BIT_CHACHA: u8 = 0b10;
 
@@ -41,7 +40,6 @@ impl CipherKind {
         }
     }
 
-    /// 是否默认算法（协商无交集时的回落口径：只有 AES 是历史默认）。
     pub fn is_legacy_default(self) -> bool {
         matches!(self, CipherKind::Aes256Gcm)
     }
@@ -59,7 +57,6 @@ pub struct AeadContext {
     chacha_key: Option<[u8; 32]>,
     /// 轮换窗口内的**上一把密钥**（协议 §10：旧密钥保留一段时间处理乱序包）。
     previous_key: Option<[u8; 32]>,
-    /// 上一把密钥的失效时刻（过期即丢弃并 zeroize ✓）。
     previous_until: Option<std::time::Instant>,
 }
 
@@ -157,11 +154,8 @@ impl AeadContext {
     }
 
     /// 轮换密钥（协议 §10）：当前密钥降为「上一把」并保留 `grace`（处理乱序包），
-    /// 新密钥立即生效，**计数器重置**（新密钥下的 nonce 空间从头开始 ✓）。
     ///
-    /// 旧密钥在窗口外自动失效（解密失败即丢弃 ✓），并由 Zeroize 抹掉内存痕迹 ✓。
     pub fn rotate_key(&mut self, key: [u8; 32], grace: std::time::Duration) {
-        // 先把当前密钥收进「上一把」（只保留一把：连续轮换时更早的旧密钥直接作废 ✓）。
         let old = match self.kind {
             CipherKind::Aes256Gcm => self.aes_key,
             CipherKind::ChaCha20Poly1305 => self.chacha_key,
@@ -182,7 +176,6 @@ impl AeadContext {
         self.previous_key.is_some()
     }
 
-    /// 用指定 counter 解密；**轮换窗口内**允许用上一把密钥兜底（乱序包 ✓）。
     pub fn decrypt_at(
         &self,
         ciphertext: &[u8],
@@ -193,7 +186,6 @@ impl AeadContext {
             Ok(plain) => Ok(plain),
             Err(primary) => match self.decrypt_with_previous(ciphertext, aad, seq) {
                 Ok(plain) => Ok(plain),
-                // 上一把密钥也解不开 → 报主密钥的错误（更贴近真实原因 ✓）。
                 Err(_) => Err(primary),
             },
         }
@@ -247,7 +239,6 @@ impl AeadContext {
         }
     }
 
-    /// 用**上一把**密钥解密（仅轮换窗口内有效；窗口外直接失败 ✓）。
     fn decrypt_with_previous(
         &self,
         ciphertext: &[u8],
@@ -340,7 +331,6 @@ mod rotation_tests {
         AeadContext::new(CipherKind::Aes256Gcm, key, [1, 2, 3, 4])
     }
 
-    /// 正例：轮换后新密钥的密文可解；**窗口内**旧密钥的密文仍可解（乱序包 ✓）。
     #[test]
     fn rotation_keeps_previous_key_within_grace() {
         let old_key = [7u8; 32];
@@ -352,19 +342,16 @@ mod rotation_tests {
         ctx.rotate_key(new_key, KEY_ROTATION_GRACE);
         assert!(ctx.has_previous_key(), "轮换后应保留上一把密钥");
 
-        // 旧包（乱序到达）仍能解 ✓ —— 媒体流不中断的关键。
         let plain = ctx
             .decrypt_at(&old_ct, &aad, 42)
             .expect("窗口内旧密文应可解");
         assert_eq!(plain, b"old-packet".to_vec());
 
-        // 新包的密文用新密钥加密 ✓。
         let new_ct = ctx.encrypt_at(b"new-packet", &aad, 1).expect("新密钥加密");
         let plain = ctx.decrypt_at(&new_ct, &aad, 1).expect("新密文应可解");
         assert_eq!(plain, b"new-packet".to_vec());
     }
 
-    /// 反例：窗口外旧密钥的密文**不可**解（旧密钥已作废 ✓）。
     #[test]
     fn rotation_expires_previous_key() {
         let old_key = [7u8; 32];
@@ -381,7 +368,6 @@ mod rotation_tests {
         );
     }
 
-    /// 反例：没有轮换时旧密钥**不得**被用来解密（无兜底路径 ✓）。
     #[test]
     fn no_previous_key_without_rotation() {
         let ctx = ctx_with([7u8; 32]);

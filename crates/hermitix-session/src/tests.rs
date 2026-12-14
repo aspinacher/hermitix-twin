@@ -1,10 +1,8 @@
 //! hermitix-session/src/lib.rs 的测试（按规则 22 拆出）。
 //! 父模块私有项经 `use super::*` 可见。
 
-use super::*;
-// 握手辅助在兄弟模块 tests_helpers ✓（规则 22 拆出 ✓）→ 显式引入 ✓
-// （`use super::*` 只覆盖父模块的 pub 项 ✓，拿不到兄弟模块 ✗）✓。
 use super::tests_helpers::*;
+use super::*;
 use std::thread;
 use std::time::Duration;
 
@@ -200,7 +198,6 @@ fn long_name_truncated_on_utf8_boundary() {
 }
 
 #[test]
-/// 反例：非法 PIN（过长/非数字）必须在构造期即被拒。
 fn invalid_pin_rejected() {
     assert!(HandshakeInitiator::with_pin("12345").is_err());
     assert!(HandshakeResponder::with_pin("abcdef").is_err());
@@ -378,9 +375,6 @@ fn host_input_caps_reach_client_via_ack_tail() {
     handle2.join().unwrap().unwrap();
 }
 
-// ---- v0.4.3 互信机制（信任模式快速通道）----
-
-/// 信任门：全部放行（单测替身，等价于「信任库命中 Mutual」）。
 fn gate_all(_pubkey: &[u8; 32]) -> bool {
     true
 }

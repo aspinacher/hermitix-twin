@@ -18,10 +18,8 @@ pub const STATIC_HOSTS_MAX: usize = 16;
 
 /// 配对码自动轮换周期默认值（秒）。防「码被旁人看到/录屏」的默认强度：
 /// 短到不影响正常连接流程，长到不把「等对端输码」变成竞速。可配置化后
-/// （v0.8.0）本常量仅作缺省与非法值回落锚。
 pub const PIN_REFRESH_DEFAULT_SECS: u64 = 60;
 
-/// 配对码轮换周期钳制（纯函数，单测覆盖）：0 = 用户显式关闭自动轮换
 /// （仅手动刷新，合法档位）；10..=3600 秒透传（下限防“每码一换”把
 /// 对端输入变成竞速，上限防“形同不轮换”）；其余值（含 1..9 与越界值）
 /// 回落默认 60——手改配置文件写入的野值不得把轮变换成没锁的门。
@@ -105,7 +103,6 @@ pub enum ScreenMode {
     Mirror,
 }
 
-/// 界面主题（v0.4.8 颜色重构）：设置页主题选择器的持久化值。
 /// 色板数据与运行时物化见 `hermitix-twin/src/theme.rs`（WCAG AA 校准）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -157,8 +154,6 @@ pub struct Config {
     /// 0 = 第一块，通常为主显示器）。主机推流源，越界时运行时回退第一块。
     #[serde(default)]
     pub capture_monitor: u32,
-    /// 输出宽度；v0.4.0.1 起默认 0 = 原生分辨率（清晰度优先，不再把
-    /// 1080p/2K/4K 显示器统一降采样到 1280 宽）；1280 为旧版等比缩窄行为，
     /// 低带宽场景仍可在设置页显式选择。
     #[serde(default = "default_stream_width")]
     pub stream_width: u32,
@@ -168,7 +163,6 @@ pub struct Config {
     /// H.264 码率（kbps）；0 表示按分辨率与画质自动估算。
     #[serde(default)]
     pub bitrate_kbps: u32,
-    /// GOP 关键帧间隔（秒）：0 = 每帧 IDR（v0.4.1 及以前的默认行为，
     /// 无重传链路上最稳但码率偏高），1 = 约 1 秒一个关键帧（默认，
     /// 1080p 下省约三成码率；丢包劣化最多持续 1 秒），2 = 约 2 秒。
     /// 实际帧数 = 秒 × fps（见 runtime::keyframe_interval_frames）。
@@ -188,10 +182,8 @@ pub struct Config {
     pub log_panel_height: u32,
     /// 日志区域可见性：false = 完全隐藏（默认；☰ 菜单「显示日志区域」打开），
     /// true = 显示底部状态栏 + 可拖拽高度的日志面板（☰ 菜单「隐藏日志区域」收起）。
-    /// 与 v0.3.0 及以前「折叠成一条状态栏」的形态不同：关闭态不留任何底部残条。
     #[serde(default = "default_log_area_visible")]
     pub log_area_visible: bool,
-    /// R-169 ✓：主窗口尺寸持久化（0 = 未设置 → 用默认 1180×760）。旧配置缺字段经 serde default 得 0 ✓。
     #[serde(default)]
     pub window_width: u32,
     #[serde(default)]
@@ -202,11 +194,9 @@ pub struct Config {
     /// 存储只存结构化（Q4）；「高级文本」仅导入导出视图。
     #[serde(default)]
     pub keybindings: Vec<KeyBinding>,
-    /// 【已废弃·仅迁移】旧版单键改名映射。新保存链路不再写入；读取时经
     /// `migrate_legacy_keymap` 升级进 `keybindings` 后清空。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keymap: BTreeMap<String, String>,
-    /// 自动更新检查周期（**分钟**，v0.5.0 起替代原小时粒度字段）；0 = 仅手动检查。
     /// 合法范围 0 或 1..=525600（1 分钟 ~ 1 年），其余值由 `clamp_update_interval_min`
     /// 钳制——最短间隔 1 分钟（用户规格下限）。
     #[serde(default = "default_update_interval_min")]
@@ -214,7 +204,6 @@ pub struct Config {
     /// 发现新版本后自动下载（仍需用户确认重启应用；`auto_apply` 打开时全自动）。
     #[serde(default)]
     pub auto_download: bool,
-    /// 发现新版本后**自动下载并安装、随后自动重启**（v0.5.0）：下载校验通过即等效于
     /// 用户点击「应用并重启」，无需人工介入；失败仍走重试/回滚链路并写更新日志。
     #[serde(default)]
     pub auto_apply: bool,
@@ -224,7 +213,6 @@ pub struct Config {
     /// 上次成功检查更新的 Unix  epoch 秒（0 = 从未检查；启动据此判定周期是否到期）。
     #[serde(default)]
     pub last_update_check: u64,
-    /// 【已废弃，只读兼容】v0.3.5 的旧沉浸模式字符串。
     ///
     /// 正确存储在 `client_display.window_mode`（设计文档 §4.3 的类型化字段）。
     /// 本字段仅用于一次性迁移：`Config::load` 读到旧配置里的它时写入 window_mode，
@@ -235,7 +223,6 @@ pub struct Config {
     /// 显式选定某主题时，亮暗仍跟随系统、仅切换色相。
     #[serde(default)]
     pub theme: ThemeChoice,
-    /// 是否显示帧率/码率等统计行（v0.5.4 用户需求「帧率等数据的显示（可隐藏）」）：
     /// 主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」两处
     /// 统计 Label 的显隐总开关。默认显示；关闭后两处统计隐藏，数据仍照常
     /// 统计（只影响展示，不影响推流/解码行为）。沉浸态本就整体隐藏观看页
@@ -280,40 +267,33 @@ pub struct Config {
     /// 口令不写本配置文件/日志/manifest/备份。
     #[serde(default)]
     pub auto_boot_start: bool,
-    /// 配对码自动轮换周期（秒，v0.8.0 起可配置）：开启共享期间每此周期
     /// 自动更换配对码（旧码对新连接立即失效；在途会话不受影响）。
     /// 0 = 不自动轮换（仅「刷新配对码」手动换）；合法范围 10..=3600，
     /// 野值由 `clamp_pin_refresh_secs` 回落默认 60。旧配置缺字段 = 60
-    /// （v0.8.0 之前的固定行为）。
     #[serde(default = "default_pin_refresh_secs")]
     pub pin_refresh_secs: u64,
-    /// 服务端显示配置（v0.14.0）：分辨率/帧率/HDR/屏幕 + 关屏开关。
     ///
     /// **按方向独立**：本字段只影响「本机作为服务端推流时」的行为，
     /// 与 `client_display` 完全隔离。`RoleMode::Dual`（默认）下同一进程
     /// 可同时推流与观看，两套参数互不覆盖。
     #[serde(default)]
     pub host_display: HostDisplay,
-    /// 客户端显示配置（v0.14.0）：分辨率/帧率/HDR/屏幕选择。
     ///
     /// **按方向独立**：本字段只影响「本机作为客户端观看时」的行为。
     /// 客户端可多选屏幕（`ScreenSelection::Multiple`），服务端恒单屏。
     #[serde(default)]
     pub client_display: ClientDisplay,
-    /// 端口策略（v0.14.0）：自动选择空闲端口 / 固定端口。
     ///
     /// `Auto` 从 `port` 起找第一个空闲端口；退避后的**实际**端口由
     /// `Runtime::host_actual_port()` 暴露（运行时值，不落盘），并通过 mDNS
     /// 重新广播——已互信客户端据此自动更新地址，**无需重新配对**。
     #[serde(default)]
     pub port_mode: PortMode,
-    /// 加密算法策略（v0.14.0）：自动 / 强制 AES-256-GCM / 强制 ChaCha20。
     ///
     /// 强制档只在**对端也支持**时生效；无共同算法则拒绝连接，
     /// **绝不降级到明文**（加密是安全边界）。
     #[serde(default)]
     pub cipher_choice: CipherChoice,
-    /// 游戏模式（v0.14.0）：会话期间屏蔽 Win 键与系统组合键，防止客户端
     /// 按键泄漏到主机桌面。仅作「下次会话是否启用」的默认值——钩子安装
     /// 在会话建立时进行，失败会明确告知而不静默。
     #[serde(default)]
@@ -324,7 +304,6 @@ pub struct Config {
     /// （至少一个修饰键 + 恰好一个主键，且不接受 Win 修饰）。
     #[serde(default)]
     pub game_exit_combo: String,
-    /// 虚拟显示后端偏好（v0.18.0 双驱动一键切换）：
     /// auto / zako / mtt。解析规则见
     /// `hermitix_twin::vdd_backend::VddBackendKind::parse`。
     ///
@@ -336,7 +315,6 @@ pub struct Config {
     pub vdd_backend: String,
 }
 
-/// R6 P1 旧配置迁移（纯函数，单测覆盖）：v0.5.x 及以前的旧 JSON 没有
 /// screen_mode 字段，但 `capture_monitor>0` 意味着用户当时就在推副屏——
 /// 升级后保持该行为（推断为「仅第二屏」），否则默认 PrimaryOnly 会静默
 /// 改推主屏。显式写过 screen_mode 的配置一律尊重显式值（`legacy` = false）。
@@ -374,8 +352,6 @@ fn default_single_instance() -> bool {
 fn default_jitter_ms() -> u32 {
     30
 }
-/// v0.4.0.1：默认输出宽度 1280 → 0（原生分辨率）。任何显示器都不再被
-/// 强制缩到 1280 宽——这是「画面糊」的最大单一根因。
 fn default_stream_width() -> u32 {
     0
 }
@@ -391,8 +367,6 @@ fn default_minimize_to_tray() -> bool {
 fn default_log_panel_height() -> u32 {
     240
 }
-/// 日志区域默认**完全隐藏**（v0.3.1 起）：☰ 菜单「显示日志区域」按需打开。
-/// 旧版（≤v0.3.0）折叠态会在底部留一条状态栏残条，用户反馈不可接受。
 fn default_log_area_visible() -> bool {
     false
 }
@@ -401,7 +375,6 @@ fn default_log_area_visible() -> bool {
 fn default_update_interval_min() -> u32 {
     360
 }
-/// 检查周期钳制（纯函数，单测覆盖）：0 = 仅手动检查（原样保留该语义值）；
 /// 其余钳到 1..=`UPDATE_INTERVAL_MAX_MIN`——1 分钟是用户规格的间隔下限，
 /// 1 年（525600 分钟）是上限兜底，防手写/旧配置中的越界值打爆轮询。
 pub fn clamp_update_interval_min(v: u32) -> u32 {
@@ -415,13 +388,11 @@ pub fn clamp_update_interval_min(v: u32) -> u32 {
 fn default_update_channel() -> String {
     "stable".into()
 }
-/// 配对码轮换周期默认 60 秒（v0.8.0 前即此固定值）：配置缺字段时保持一致，
 /// 用户显式档位（15/30/60/300/0=关闭）经设置页写入。
 fn default_pin_refresh_secs() -> u64 {
     crate::config::PIN_REFRESH_DEFAULT_SECS
 }
 
-/// 统计行默认**显示**（v0.5.4）：用户可就 fps/码率/丢帧/音频水位一键隐藏
 /// （设置页常规分区开关），但默认给——远控排查卡顿/糊画面时这两个数字是
 /// 第一现场证据，缺省隐藏会加大报障沟通成本。
 fn default_show_stats() -> bool {
@@ -439,7 +410,6 @@ fn default_language() -> String {
     "zh-CN".into()
 }
 
-/// 静态主机输入解析（F-DIS-003 纯函数，单测覆盖）：设置页「地址」输入框
 /// 唯一入口。接受 `IP` / `IP:端口` / `域名` / `域名:端口`；端口缺省 =
 /// 协议默认端口（[`crate::consts::DEFAULT_PORT`]），范围 1–65535。
 /// 名称缺省 = 地址本身（用户改名走设置页列表，不做强制填写）。
@@ -544,11 +514,7 @@ impl Default for Config {
     }
 }
 
-/// 迁移旧沉浸模式字段 → `client_display.window_mode`（v0.44.0 重构；设计 §4.3）。
 ///
-/// ## 为什么需要迁移
-///
-/// v0.3.5 起「连接后自动进入的窗口模式」存在顶级字符串字段 `immersive_on_connect`；
 /// 设计文档 §4.3 要求它作为**类型化**字段 `ClientDisplay.window_mode` 存在。
 /// 直接删旧字段会让老用户的设置**静默丢失**——那是静默失败，不做。
 ///
@@ -569,14 +535,12 @@ pub fn migrate_immersive_on_connect(cfg: &mut Config) {
     };
 }
 impl Config {
-    /// 配置文件路径：应用自身目录 `config.json`（v0.3.2 起统一由 paths 总闸解析，
     /// 严禁 %TEMP% / 用户主目录；旧 `~/.config/hermitix-twin/` 由启动迁移接管）。
     pub fn path() -> PathBuf {
         crate::paths::config_path()
     }
 
     /// 读取配置；文件不存在或损坏时安全回退默认值。
-    /// 新路径缺失时回读旧版 `~/.config/hermitix-twin/config.json`
     /// （迁移兜底：启动时 `paths::migrate_legacy_files` 已尽力复制，这里兜底读）。
     pub fn load() -> Self {
         let path = Self::path();
@@ -591,10 +555,8 @@ impl Config {
                     .is_some();
                 migrate_screen_mode(&mut cfg, !has_explicit_screen_mode);
                 let _skipped = migrate_legacy_keybindings(&mut cfg);
-                // 配对码轮换周期野值归一（手改配置/旧版本写入的越界值）：
                 // 0=关闭轮换合法保留，越界回落默认 60。
                 cfg.pin_refresh_secs = clamp_pin_refresh_secs(cfg.pin_refresh_secs);
-                // v0.44.0：旧 immersive_on_connect → client_display.window_mode（设计 §4.3）。
                 migrate_immersive_on_connect(&mut cfg);
                 cfg
             }
@@ -631,10 +593,8 @@ impl Config {
         }
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| crate::HermitixError::Config(e.to_string()))?;
-        // **原子写**（2026-12-12 修）：旧实现直接 fs::write(&path, ...) 会**先截断
         // 目标文件再写** → 进程崩溃 / 断电 / 磁盘满发生在半途 ⇒ config.json 只剩半截
         // JSON → 用户**全部设置丢失**。这与 hermitix_session::trust::TrustStore::save()
-        // 的同款缺陷同型（那处于 v0.4.3 已修为 .tmp + rename 并留有注释）——本次把
         // 配置也对齐同一范式（「一处有一处没有」）。
         //
         // 口径：临时文件与目标**同目录**（跨设备 rename 会失败，同目录才保证原子）；
@@ -694,4 +654,4 @@ impl Config {
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
-mod config_tests_split; // 按规则 22 拆出 ✓
+mod config_tests_split;

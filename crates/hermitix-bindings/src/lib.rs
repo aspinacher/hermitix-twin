@@ -27,7 +27,6 @@ const LIST_HOSTS_MAX_MS: u64 = 10_000;
 /// 轮询间隔：mDNS 应答到达后即可在下一轮 poll 出现。
 const LIST_HOSTS_POLL_MS: u64 = 250;
 
-// FFI 错误码：**唯一真相源在 `hermitix_core::error_codes`**（R-12）。
 //
 // - 具体条件复用权威登记码（高 4 位为域：DIS/SES/HST/CLI/INP/AUD/VID/NET/SEC/SYS/UI）；
 // - 泛化子系统错误用该域的泛化槽 `0xX00F`；
@@ -35,7 +34,6 @@ const LIST_HOSTS_POLL_MS: u64 = 250;
 //
 // 此处**不再自带任何私有 const**：重构前这里另写了一套（0x2003=PinMismatch、
 // 0x0002=InvalidArgument、0x5001=Discovery…），与文档撞号且域归属错位——
-// 同一个数字两种含义，壳层按码分流必然出错（R-12 已重构）。
 
 /// 跨 FFI 错误对象（UDL `[Error] interface`：成员方法=变体，参数=变体字段）。
 ///
@@ -138,7 +136,6 @@ impl std::error::Error for HermitixFfiError {}
 impl From<HermitixError> for HermitixFfiError {
     fn from(e: HermitixError) -> Self {
         // 码只从 core 的登记表取（`hermitix_core::error_codes` 是唯一真相源），
-        // 门面层不再自带任何数字——否则又是一套会漂的映射（R-12）。
         let code = e.code();
         match e {
             HermitixError::Capture(m) => Self::Capture {
@@ -192,7 +189,6 @@ impl From<HermitixError> for HermitixFfiError {
                 code,
                 message: format!("配对码错误次数过多，已锁定（{retry_after_secs} 秒后可再试）"),
             },
-            // v0.4.3 / R-11：互信失效/配对码轮换——独立变体 + SEC 域 0x9002，
             // 壳层据此提示「重新配对」，不再与「其他协议错」混作一谈。
             HermitixError::TrustRevoked(m) => Self::TrustRevoked {
                 code,
@@ -361,7 +357,6 @@ mod tests {
         format!("127.0.0.1:{port}")
     }
 
-    /// 正例：FFI 码 = core 登记码（对齐后的口径值），且不再出现撞号。
     #[test]
     fn error_code_mapping_is_stable() {
         assert_eq!(
@@ -386,7 +381,6 @@ mod tests {
         ));
     }
 
-    /// 正例：每个 core 变体在 FFI 面上拿到的码，都等于 core 登记表的码。
     /// 门面层若私自写死数字，这条会红。
     #[test]
     fn ffi_codes_come_from_the_core_registry() {
@@ -420,7 +414,6 @@ mod tests {
         }
     }
 
-    /// 正例：码错与锁定是两个码；撤销也不再混进泛化协议错（R-11 的兑现）。
     #[test]
     fn pin_and_revocation_errors_are_distinguishable() {
         let mismatch = HermitixFfiError::from(HermitixError::PinMismatch);
@@ -469,8 +462,6 @@ mod tests {
     }
 
     #[test]
-    /// 反例：非法 PIN 一律在连接前被拒（不给对端试探空间）。
-    /// 反例：非法 PIN 一律在连接前被拒（不给对端试探空间）。
     fn connect_invalid_pin_rejected() {
         let err = connect("127.0.0.1:49313".into(), "12".into()).unwrap_err();
         assert_eq!(err.code(), error_codes::generic(error_codes::DOMAIN_SYS));

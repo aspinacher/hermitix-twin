@@ -1,5 +1,3 @@
-//! 错误码机检（R-12）：文档口径 ↔ 实现登记表 ↔ 镜像源三者必须一致。
-//!
 //! ## 为什么要有这个
 //!
 //! 重构前，三份设计文档与 FFI 门面共用同一个错误码命名空间却互相撞号
@@ -212,7 +210,6 @@ pub fn parse_define_codes(text: &str, prefix: &str) -> Vec<MirrorCodeRow> {
     rows
 }
 
-/// 反馈通道错误码机检（R-18）。
 ///
 /// 反馈通道（输入回执 / 主机指令回执）携带的码**不得私造数字**：
 /// 每个码必须是**权威码**，或**已知域的泛化槽** `0xX00F`。
@@ -428,7 +425,6 @@ mod tests {
         (docs, ffi, mirrors)
     }
 
-    /// 正例：反馈通道的码来自权威表/泛化槽 → 不该报错。
     #[test]
     fn feedback_codes_accept_authority_and_generic_slot() {
         let problems = audit_feedback_codes(
@@ -438,7 +434,6 @@ mod tests {
         assert!(problems.is_empty(), "权威码与泛化槽都该放行：{problems:?}");
     }
 
-    /// 反例：反馈通道私造数字（既非权威码也非泛化槽）→ 必须报错。
     #[test]
     fn feedback_codes_reject_private_numbers() {
         let problems =
@@ -448,7 +443,6 @@ mod tests {
             "私造数字必须被报出来：{problems:?}"
         );
     }
-    /// 正例：对齐的登记表不该报错。
     #[test]
     fn audit_error_codes_accepts_aligned_registries() {
         let (docs, ffi, mirrors) = aligned();
@@ -460,7 +454,6 @@ mod tests {
         assert!(problems.is_empty(), "对齐的登记表不该报错：{problems:?}");
     }
 
-    /// 反例：同一码在两份文档里含义不同（重构前的 0x2002 撞号）→ 必须报错。
     #[test]
     fn audit_error_codes_detects_one_number_two_meanings() {
         let docs = vec![
@@ -474,7 +467,6 @@ mod tests {
         );
     }
 
-    /// 反例：同名不同码（PinMismatch 一处 0x1003 一处 0x2003）→ 必须报错。
     #[test]
     fn audit_error_codes_detects_same_name_different_code() {
         let docs = vec![
@@ -491,7 +483,6 @@ mod tests {
         );
     }
 
-    /// 反例：实现登记私造数字（既不是权威码也不是泛化槽）→ 必须报错。
     #[test]
     fn audit_error_codes_detects_private_number_in_implementation() {
         let (docs, _, _) = aligned();
@@ -512,7 +503,6 @@ mod tests {
         );
     }
 
-    /// 反例：码的域与声明域不符（DIS 域的码挂在 SES 变体上）→ 必须报错。
     #[test]
     fn audit_error_codes_detects_cross_domain_code() {
         let (docs, _, _) = aligned();
@@ -533,7 +523,6 @@ mod tests {
         );
     }
 
-    /// 反例：镜像源（鸿蒙头文件）与实现登记漂了 → 必须报错。
     #[test]
     fn audit_error_codes_detects_mirror_drift() {
         let (docs, _, _) = aligned();
@@ -558,7 +547,6 @@ mod tests {
         );
     }
 
-    /// 反例：文档码落在未登记域（重构前的 0x0002 InvalidArgument）→ 必须报错。
     #[test]
     fn audit_error_codes_detects_code_outside_known_domains() {
         let docs = vec![("旧门面", "const CODE_INVALID_ARGUMENT: u16 = 0x0002;\n")];

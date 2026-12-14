@@ -34,7 +34,6 @@ impl MouseBackend {
 
 /// 归一化坐标 → 相对增量（纯函数）。
 ///
-/// # 为什么抽成自由函数
 ///
 /// 这段换算与设备在不在无关，却是鼠标「走得快/跑出界」的唯一来源。
 /// 抽出来才能不装驱动也测得到——否则这条逻辑等于没测。
@@ -65,11 +64,7 @@ pub fn norm_to_delta(
 pub fn explain_open_error(e: hermitix_vmouse_client::VmouseError) -> String {
     use hermitix_vmouse_client::VmouseError as E;
     match e {
-        E::NotFound => {
-            // v0.16.20：不再叫用户「去安装」——设置页开页即自动检测自愈 ✓
-            // 此处只陈述事实原因 ✓（自愈入口见 self_heal_mouse ✓）。
-            "未找到虚拟鼠标设备（VID 1ACE / PID 0002）".into()
-        }
+        E::NotFound => "未找到虚拟鼠标设备（VID 1ACE / PID 0002）".into(),
         other => trf!("vm.open_fail", &[("o", &other.to_string())]),
     }
 }
@@ -90,16 +85,6 @@ impl VmouseBridge {
         hermitix_vmouse_client::probe()
     }
 
-    /// **带原因**的探测 ✓（2026-12-11 补：安装链需要它 ✓）。
-    ///
-    /// 为什么必须给原因 ✓：旧 `probe()` 只回布尔 ✓ → 探测失败时**原因被丢光** ✓
-    /// → 用户在「明明按了一键安装却仍不可用」时**无从判断卡在哪** ✓
-    /// → 只能看到一句没有任何信息量的 false ✗。
-    ///
-    /// 与 `open()` 复用同一条打开路径 ✓（探测 = 打开后立即关 ✓）→ 拿到的是
-    /// **同一套真实原因** ✓（含驱动未安装 / 设备节点不在线等 ✓），不是另造口径 ✓。
-    ///
-    /// 用途 ✓：驱动面板状态行 ✓ 与安装后的复检 ✓ 都应该显示这句话 ✓。
     pub fn probe_reason() -> (bool, String) {
         match Self::open() {
             Ok(b) => {
@@ -107,11 +92,8 @@ impl VmouseBridge {
                 (true, "虚拟鼠标 HID 设备在线".into())
             }
             Err(e) => {
-                // v0.16.20：区分「没装」和「装了但设备起不来」。
                 //
-                // 旧实现只会把 open() 的错误原样抛出，两种完全不同的处境
                 // 都被说成「请先安装虚拟鼠标驱动」——已经装过的用户会反复
-                // 重装而毫无进展（2026-12-13 真机踩坑）。
                 // 这里读 PnP 设备状态，把真实问题码报出来。
                 let diag = diagnose_device();
                 (false, format!("{e}{diag}"))
@@ -218,9 +200,6 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     match sub.as_str() {
         "probe" => {
-            // 用**带原因**的探测 ✓（2026-12-11 独立复核项 F ✓）：旧实现只打裸
-            // bool 的「设备不在」✓ → 分不清「设备根本不存在」与「设备在但打不开」✗
-            // → 排障时无从下手 ✗。vdd 侧 `ping` 失败时 `ControlError` 三分支 ✓ → 对齐 ✓。
             let (online, why) = VmouseBridge::probe_reason();
             if online {
                 println!("虚拟鼠标设备在线");
@@ -284,7 +263,6 @@ pub fn run_cli(args: &[String]) -> i32 {
             vm.scroll(-1, 0);
             println!("  滚轮：垂直/水平各 ±1 格 OK（相抵）");
             if with_buttons {
-                // v0.43.2 起含侧键：五个掩码两两不同（撞位=按键串台）。
                 for (name, mask) in [
                     ("左", hermitix_vmouse_protocol::buttons::LEFT),
                     ("右", hermitix_vmouse_protocol::buttons::RIGHT),
@@ -345,7 +323,6 @@ pub fn run_cli(args: &[String]) -> i32 {
 /// 虚拟鼠标驱动 INF 的硬件 ID（来自 INF `[Standard.NTamd64]` 段，勿手改）。
 ///
 /// 与 ZakoVDD 的 `Root\ZakoVDD` 同型：前缀 `Root\` 表示根枚举设备。
-/// 协议按钮号 → HID 报告按钮位（v0.43.2 侧键修复：3/4 侧键也进 HID）。
 ///
 /// 协议号：0=左 1=右 2=中 3=侧(Back) 4=侧(Forward)。
 /// 不认识的号返回 0——调用方据此把事件留给 injector 兜底（FALLBACK）。
@@ -399,24 +376,13 @@ use install_fix::enumerate_devnode_instance;
 pub fn uninstall() -> (String, bool) {
     #[cfg(windows)]
     {
-        // **必须按鼠标包自己的发布名卸** ✓（2026-12-11 独立复核抓到的同型漏修 ✓）：
         // `unregister_driver_package("")` 空参时内部只探测 **ZakoVDD** 的发布名
-        // （report.rs 的 query_driver_store 只匹配 zakovdd.inf* ✗）→ 传空参
-        // 会卸掉**显示器**驱动包 ✗ 而鼠标包原地不动 ✗ → 界面还显示成功 ✗。
-        // 与 `install()` 用 `published_name_for("ZakoVirtualMouse")` 完全同口径 ✓。
-        // 零残留两段 ✓：① 枚举卸**全部** INF 包副本 ✓（② 见下 ✓）
         let r = crate::vdd_control::unregister_all_copies("ZakoVirtualMouse");
         let mut lines: Vec<String> = vec![r.detail.clone()];
-        // ② 删已安装的 UMDF DLL ✓（SetupUninstallOEMInf 不删二进制 ✓ —— 调研差距 ② ✓）。
-        // 只在 INF 包卸载成功时做 ✓（包还在就删 DLL 会让系统状态不一致 ✗ ✓）。
         if r.ok {
             let d = crate::vdd_control::remove_installed_dll("ZakoVirtualMouse.dll");
             lines.push(d.detail);
         }
-        // ③ 设备节点零残留 ✓（v0.16.26 补 ✗ 此前只删 INF 包 + DLL ✗）：
-        //    父 devnode 与所有 HID 子设备都留在系统里 ✗（设备管理器可见一堆
-        //    Unknown 孤儿 ✗ 且每次重装都多几个 ✗ 2026-12-14 真机实证 ✓）。
-        //    先子后父 ✓ 幂等 ✓（真删到了才报 ✓）。
         lines.push(remove_all_vmouse_devices());
         (lines.join("\n"), r.ok)
     }
@@ -427,12 +393,10 @@ pub fn uninstall() -> (String, bool) {
 }
 /// 以管理员身份重启自身（ShellExecuteExW + runas 动词）。
 ///
-/// # 为什么必须自己重启，而不是让用户手动「以管理员运行」
 ///
 /// 用户装了驱动却因未提权失败，是最容易流失的一步。程序自己提权重启，
 /// 用户只需要在弹出的 UAC 上点「是」——这一步无法由程序代做（Windows 安全边界）。
 ///
-/// # 为什么不用脚本
 ///
 /// 用户明确要求驱动能力由项目自身提供。`Start-Process -Verb RunAs` 之类
 /// 属于外部脚本路径，会让「装驱动」这件事分裂到 Rust 之外。
@@ -487,7 +451,6 @@ fn elevate_self() -> i32 {
 
 /// UI 的驱动操作入口：已提权直接执行；未提权则拉起提权子进程并等它回传。
 ///
-/// # 为什么需要这条链
 ///
 /// GUI 普通启动时不是管理员。点「装驱动」若直接执行会得到错误码 5
 /// （拒绝访问）。本函数把「提权」消化在内部：用户只看到 UAC 弹窗，
@@ -576,7 +539,6 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
     (trf!("vm.win_only", &[("o", &op.to_string())]), false)
 }
 
-/// 供 UI 分栏状态行复用的一句话状态 ✓（2026-12-12 增设 ✓ 与 probe_reason 同源 ✓）。
 pub fn probe_summary() -> String {
     let (online, why) = VmouseBridge::probe_reason();
     if online {
@@ -586,12 +548,6 @@ pub fn probe_summary() -> String {
     }
 }
 
-/// 设置页「自动检测 + 自愈」入口（v0.16.20 用户要求 ✓：能正常工作就不提示安装 ✓ 缺失自行补全 ✓）。
-///
-/// 在线 → 直接返回就绪文案 ✓（不含任何「去安装」提示 ✓）；
-/// 不在线 → 幂等补全：落 UMDF DLL + 改设备栈（mshidumdf→WUDFRd）+ 重载设备 ✓
-/// （`run_elevated_op("install")` 内部已做 ✓ 未提权自动弹 UAC ✓）→ 复检后返回新状态 ✓；
-/// 设备已健康但仍无 HID 接口 → 如实报上游驱动缺陷 ✓ 不再提示重装 ✓。
 #[cfg(windows)]
 pub fn self_heal_mouse() -> String {
     let (online, _why) = VmouseBridge::probe_reason();
@@ -610,7 +566,6 @@ pub fn self_heal_mouse() -> String {
     }
 }
 
-/// 非 Windows：无可检测 ✓。
 #[cfg(not(windows))]
 pub fn self_heal_mouse() -> String {
     "虚拟鼠标驱动仅 Windows 可用".into()
@@ -658,7 +613,6 @@ mod tests {
         assert_eq!(norm_to_delta(f32::NAN, 0.5, (0.5, 0.5), 1920, 1080), (0, 0));
     }
 
-    /// 按钮掩码映射（v0.43.2 起含侧键 3/4）。
     ///
     /// **直接调生产函数**，不在测试里抄一份映射——抄一份就会与实现漂移：
     /// 本轮之前此测试抄的是「三键旧逻辑」，侧键缺口因此一直没被测试发现。
@@ -682,7 +636,6 @@ mod side_button_mask_tests {
 
     #[test]
     fn all_five_buttons_have_distinct_masks() {
-        // v0.43.2 侧键修复的回归锁：3/4 必须映射到 SIDE/EXTRA。
         let ms = [0u8, 1, 2, 3, 4].map(button_mask_for);
         assert_eq!(ms[0], buttons::LEFT);
         assert_eq!(ms[1], buttons::RIGHT);
@@ -703,4 +656,4 @@ mod side_button_mask_tests {
         assert_eq!(button_mask_for(255), 0);
     }
 }
-use crate::trf; // R-193 ✓
+use crate::trf;

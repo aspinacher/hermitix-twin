@@ -1,4 +1,3 @@
-//! secure 的显示模式/回执/Nack 流段（按规则 22 拆出；命令流见 command.rs ✓）。
 //! secure 的显示模式/回执/Nack/命令流段（按规则 22 从 secure.rs 拆出）。
 
 use super::rotation::EpochAnomaly;
@@ -42,14 +41,12 @@ pub struct SecureDisplaySender {
     socket: Arc<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
     flow: DisplayFlow,
     seq: u64,
 }
 
 impl SecureDisplaySender {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -57,11 +54,7 @@ impl SecureDisplaySender {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
@@ -151,9 +144,7 @@ pub struct SecureDisplayReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
-    /// 协议 §10：轮换窗口（窗口内仍接受上一纪元的包 ✓）。
     epoch_window: EpochWindow,
     flow: DisplayFlow,
     /// 重放防护窗口（策略见 `secure::replay`）：显示模式是「最新意图/最新状态」
@@ -162,7 +153,6 @@ pub struct SecureDisplayReceiver {
 }
 
 impl SecureDisplayReceiver {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -170,16 +160,11 @@ impl SecureDisplayReceiver {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        // 接收端：旧纪元在窗口内仍被接受 ✓（乱序包不丢 ✓）。
         self.epoch_window.open(_previous, grace);
     }
 
@@ -252,7 +237,6 @@ impl SecureDisplayReceiver {
         let seq = be_u64(&pkt[9..17])?;
         let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
-            // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
             if let EpochAnomaly::Jump { from, to } = anomaly {
                 tracing::warn!("§10：检测到 epoch 跳变（{from} → {to}）");
@@ -338,7 +322,6 @@ pub struct InputNack {
     pub seq: u32,
     /// 主机侧分类文案（空 = 旧端兼容，客户端按默认文案展示）。
     pub reason: String,
-    /// 稳定错误码（u16，高 4 位为域；R-18）：0 = 旧端未携带 / 未细分。
     /// 权限拒收带 `PERMISSION_DENIED`（0xA002），注入失败带 SYS 域泛化槽（0xA00F）。
     pub code: u16,
 }
@@ -348,13 +331,11 @@ pub struct SecureNackSender {
     socket: Arc<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
     seq: u64,
 }
 
 impl SecureNackSender {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -362,11 +343,7 @@ impl SecureNackSender {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
@@ -399,7 +376,6 @@ impl SecureNackSender {
         self.send_nack_with_code(input_seq, 0, reason, target)
     }
 
-    /// 带稳定错误码的 Nack（R-18）：权限拒收用 `PERMISSION_DENIED`（0xA002），
     /// 注入失败用 SYS 域泛化槽（0xA00F）；码只用于跨版本对齐，UX 仍以 reason 为准。
     pub fn send_nack_with_code(
         &mut self,
@@ -452,19 +428,15 @@ pub struct SecureNackReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
-    /// 协议 §10：轮换窗口（窗口内仍接受上一纪元的包 ✓）。
     epoch_window: EpochWindow,
     /// 重放防护窗口（策略见 `secure::replay`）：Nack 流是**按输入包 seq 关联**的
     /// 回执——客户端要拿它匹配在途请求，丢一条就意味着那次请求只能等到超时
     /// （并误报「未生效」）。故该流用 1024 位滑动窗口：窗口内未见过的序号照收，
-    /// 容忍 UDP 乱序；见过的（重放）与过旧的（窗口外）仍然拒绝。
     window: ReplayWindow,
 }
 
 impl SecureNackReceiver {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -472,16 +444,11 @@ impl SecureNackReceiver {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        // 接收端：旧纪元在窗口内仍被接受 ✓（乱序包不丢 ✓）。
         let _previous = self.epoch();
         self.epoch_window.open(_previous, grace);
     }
@@ -546,7 +513,6 @@ impl SecureNackReceiver {
         let seq = be_u64(&pkt[9..17])?;
         let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
-            // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
             if let EpochAnomaly::Jump { from, to } = anomaly {
                 tracing::warn!("§10：检测到 epoch 跳变（{from} → {to}）");

@@ -26,7 +26,6 @@ pub(crate) struct HostGpu {
     pub(crate) monitor_index: u32,
     /// R6 P2（v0.11）：复制模式（FrameMeta mirror 标记；SDR 帧也挂尾随段）。
     pub(crate) mirror: bool,
-    /// 实际生效的 DXGI 适配器/输出索引（v0.3.2 自动切换后可能与设置不同，
     /// 供状态播报与排查）。
     pub(crate) adapter_index: u32,
     pub(crate) output_index: u32,
@@ -161,9 +160,6 @@ impl HostGpu {
     }
 }
 
-/// GPU 管线**首帧上限** ✓（D-02a ✓）：超过此时限仍未交出首帧 ✓ → 交回 CPU 兜底 ✓。
-/// 取值依据：客户端首帧宽限 10 s ✓（`GUIDE_FIRST_FRAME_GRACE` 常规档 ✓）——
-/// 主机必须**留足余量**在客户端放弃前交出画面 ✓，否则用户观感是「连上了却没画面」✓。
 #[cfg(windows)]
 pub(crate) const GPU_FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(4);
 
@@ -172,7 +168,6 @@ pub(crate) const GPU_FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(4);
 #[cfg(windows)]
 pub(crate) const STANDBY_REFRESH: Duration = Duration::from_secs(2);
 
-/// 静止期保活帧触发判定（纯函数，单测覆盖）：对端活跃且满足其一——
 /// ① `peer_newer`：对端活动比上次保活新（新观看端接入，需首帧）；
 /// ② 距上次保活已超过 `STANDBY_REFRESH`（周期性重同步）。
 /// 对端不活跃（无观看端/已 stale）时不补发——没人看就不采。
@@ -191,7 +186,6 @@ pub(crate) fn standby_refresh_due(
 /// GPU Host 主循环：取 GPU 桌面纹理 → VP 转换 NV12 → MF 编码 → 加密分片发送。
 /// 桌面纹理的 DXGI 生命周期约束：VP Blt 与编码必须在 release_frame 前完成
 /// （resource 纹理仅在两次 ReleaseFrame 之间有效）。
-/// v0.5.3 静止期保活帧：桌面完全静止时 DXGI 桌面复制无帧可吐（Ok(None)），
 /// 观看端恰在此刻接入会黑屏等到画面变化——静止分支借 CPU(GDI) 补发当前
 /// 画面（BitBlt 不依赖画面变化），随后继续 GPU 待机（只补发不常采）。
 #[cfg(windows)]
@@ -201,9 +195,7 @@ pub(crate) fn host_gpu_loop(
     mut pipe: HostGpu,
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
-    // 共享产帧下无「单会话存活时钟」✓（会话存活判定归会话侧 ✓）→ None = 不判 ✓。
     last_seen: Option<Arc<AtomicU64>>,
-    // S5：共享产帧的总线 ✓。
     bus: &Arc<crate::runtime::frame_bus::FrameBus>,
 
     settings: VideoSettings,
@@ -231,7 +223,6 @@ pub(crate) fn host_gpu_loop(
     };
     #[cfg(not(windows))]
     let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
-    // S5：产帧侧**只发布** ✓；编码器名与 HDR 实况挂总线 ✓（会话侧统计取用 ✓）。
     bus.set_producer_info(&pipe.encoder.name(), &(hdr_detect)());
     let mut last_hdr_refresh = Instant::now();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
@@ -258,7 +249,6 @@ pub(crate) fn host_gpu_loop(
     let mut last_encode_out = Instant::now();
     let mut last_texture_seen = Instant::now();
     let mut idle_hint_sent = false;
-    // v0.5.3 静止期保活帧状态：CPU 捕获器/编码器惰性创建，桌面静止期间复用；
     // refreshed_seen 记录上次保活时见到的对端活动量（更小值 = 期间有新活动）。
     let mut standby: Option<(Capturer, Box<dyn VideoEncoder>)> = None;
     let mut standby_refreshed_seen: u64 = last_seen
@@ -266,20 +256,14 @@ pub(crate) fn host_gpu_loop(
         .map(|v| v.load(Ordering::Relaxed))
         .unwrap_or(0);
     let mut standby_last_refresh: Option<Instant> = None;
-    // GPU 路径周期性纯色质检（v0.3.2）：Tier1 零 CPU 设计无法逐帧校验，
     // 每 2s 借一帧 staging 只读采样（frame_is_uniform），连续纯色 ≥2s 告警
     // 一次、画面恢复即复位；借帧失败/超时不影响主管线（桌面静止无帧不算）。
     let mut uniform_probe_at = Instant::now();
     let mut uniform_since: Option<std::time::Instant> = None;
     let mut uniform_alerted = false;
-    // D-02a：GPU **首帧上限** ✓ —— 客户端首帧宽限只有 10 s ✓（types.rs GUIDE_FIRST_FRAME_GRACE 常规档 ✓），
-    // 而 DXGI 桌面复制在「无新画面 / 远程会话 / 驱动异常」时可能**迟迟不吐首帧** ✓。
-    // 不限时的话 ✓：客户端先放弃并断开 ✓ → 主机还在推流 ✓ → 用户观感=「连上了却没画面」✓。
-    // ⇒ GPU 管线必须在**上限内**交出首帧 ✓，否则交回 CPU 兜底 ✓（CPU 首帧是即时的 ✓）。
     let gpu_started = Instant::now();
     let mut gpu_first_frame_done = false;
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
-        // D-02a：首帧超时 → 交回 CPU 兜底 ✓（不拖过客户端宽限 ✓）。
         if !gpu_first_frame_done && gpu_started.elapsed() >= GPU_FIRST_FRAME_DEADLINE {
             return Err(HermitixError::Capture(format!(
                 "GPU 管线 {:.1}s 未交出首帧",
@@ -292,11 +276,9 @@ pub(crate) fn host_gpu_loop(
             ));
             return Ok(CaptureFlow::Reconfigure);
         }
-        // 周期性纯色质检：v0.3.4 起双链采样——
         // ① 内容链（VP→NV12→BGRA，即 Tier2 编码实际喂的像素）：权威信号；
         //    原始 BGRA 桌面纹理顺带采样，用于区分「桌面本身纯色（远端/锁屏）」
         //    与「转换链损坏（VP 源矩形空渲染等中间层缺陷）」。
-        // v0.3.3 及以前只读原始 BGRA，对中间层纯色完全失明（现场：主机日志
         // 无任何告警，客户端与本机预览却全纯色——VP 空源矩形实锤，见 gpu.rs）。
         if uniform_probe_at.elapsed() >= Duration::from_secs(2) {
             uniform_probe_at = Instant::now();
@@ -355,7 +337,6 @@ pub(crate) fn host_gpu_loop(
                         pipe.adapter_index, pipe.output_index
                     )));
                 }
-                // v0.3.3 第三层闭环：8s 仍纯色且还有未禁选候选 → 禁选当前适配器，
                 // 交回外层换下一个候选（避免把无效画面一路推完整个会话）。
                 if uniform_desktop_switch(uniform_ms) {
                     let alternatives = hermitix_capture::dxgi::enumerate_adapters();
@@ -401,7 +382,6 @@ pub(crate) fn host_gpu_loop(
         }
         // 编码器卡死判定：有帧进来却编码不出才算卡死。静止桌面 DuplicateOutput
         // 本就周期性无帧（见 screen_activity 说明），frames_since_encode 不增长，
-        // 不会误触回退——这是 v0.3.0 修复「看静止画面被踢到 CPU」的根因点。
         if gpu_encode_stuck(frames_since_encode, settings.fps, last_encode_out.elapsed()) {
             return Err(HermitixError::Capture(format!(
                 "GPU 连续 {frames_since_encode} 帧无编码输出（编码器卡死），切换 CPU"
@@ -431,7 +411,6 @@ pub(crate) fn host_gpu_loop(
                         "桌面静止，GPU 管线待机（不触发回退；画面变化即恢复推流）".into(),
                     ));
                 }
-                // v0.5.3 静止期保活帧：DXGI 复制在画面不变时无帧可吐，活跃
                 // 观看端（尤其新接入）会黑屏等到画面变化。借 CPU(GDI BitBlt)
                 // 补发当前桌面一帧，随后继续 GPU 待机——只补发不常采。
                 let seen_now = last_seen
@@ -590,7 +569,6 @@ pub(crate) fn host_gpu_loop(
                 };
                 payload = append_frame_meta(&payload, &meta);
             }
-            // 发布给所有订阅者 ✓（加密与发送归会话侧 ✓）。
             bus.publish(Arc::new(payload));
             gpu_first_frame_done = true;
             if last_hdr_refresh.elapsed() >= Duration::from_secs(1) {

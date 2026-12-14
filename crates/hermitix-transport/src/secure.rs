@@ -7,21 +7,12 @@
 //! 主机指令（R3）：HXS1(4) | stream=6(1) | epoch(4) | seq(8) | len(2) | ciphertext（input_key 域，载荷 = HostCommand JSON）
 //! 主机指令回执（R3）：HXS1(4) | stream=7(1) | epoch(4) | seq(8) | len(2) | ciphertext（av_key 域，载荷 = HostCommandReport JSON）
 //! AAD = session_id(4) | epoch(4) | stream(1) | seq(8)，杜绝重放与跨流重放。
-//! （v0.12.0：凭证流 3/4 随凭证登录移除，显示/指令/回执流依次前移——收发两端同版本发布。）
 //! 分流：`stream_kind()` 按 magic + stream 字节把同一 UDP 端口上的数据报分为
 //! 握手（HXP1）/ 视频 / 输入 / 音频 / 凭证（M4-C）/ 显示模式（M4-E），
 //! 对齐设计裁决的「单端口 48010」语义。
 
 use self::rotation::EpochAnomaly;
 
-/// **载荷长度守卫** ✓：把 `len as u16` 的**静默截断**改成显式报错 ✓。
-///
-/// 为什么必须守 ✓：所有加密流的包头都是 `len(2)`（u16 ✓）✓ → 载荷超过 65,535 字节时
-/// `as u16` 会**静默截断** ✗ → 包头写的是一个错长度、后面却挂着更长的密文 ✓ → 对端按错
-/// 长度解包 → **协议错位**（后续包全部解析失败 ✗）✓。本仓既有同类守卫 ✓（`lib.rs` 的
-/// 输入事件 ✓ / `audio.rs` 的分片数 ✓）→ 本函数把口径收成一处 ✓ 三处遗漏点已接入 ✓。
-///
-/// 边界 ✓：`u16::MAX` 本身**合法** ✓（不误报 ✓）；`+1` 即报错 ✓ 并说清是哪个载荷 ✓。
 pub(crate) fn len_as_u16(len: usize, what: &str) -> Result<u16> {
     if len > u16::MAX as usize {
         return Err(HermitixError::Protocol(format!(
@@ -72,12 +63,6 @@ pub const STREAM_COMMAND_RESULT: u8 = 7;
 pub const STREAM_INPUT_RESULT: u8 = 5;
 const SECURE_VIDEO_HEADER_LEN: usize = 4 + 1 + 8 + 2 + 2 + 4 + 2; // 23
 
-/// **非 panic 的大端读数助手** ✓（2026-12-12 增设 ✓）。
-///
-/// 为什么需要 ✓：收包解析原先写 `pkt[5..9].try_into().unwrap()` ✓ —— 目前**有长度守卫兜底**
-/// 所以不会炸 ✓；但这是**攻击者可控输入上的 panic 点** ✓：将来谁加字段忘了同步守卫 ✓
-/// 恶意包一触即 panic ✗。改为 `Option` 助手 ✓：位数不对就 `None` ✓ **守卫漂移也炸不起来** ✓
-///（fail-safe ✓ 与 R-76 的长度守卫同思路 ✓）✓。
 #[inline]
 pub(crate) fn be_u16(b: &[u8]) -> Option<u16> {
     let a: [u8; 2] = b.try_into().ok()?;
@@ -129,7 +114,6 @@ pub fn stream_kind(pkt: &[u8]) -> StreamKind {
         return StreamKind::Unknown;
     }
     if pkt[..4] == FRAME_MAGIC {
-        // HXP1 家族：H=HELLO，R=HELLO_ACK，I=旧版明文输入；其余按旧版视频帧处理。
         return match pkt[4] {
             b'H' | b'R' => StreamKind::Handshake,
             b'I' => StreamKind::Input,
@@ -157,13 +141,11 @@ pub struct SecureFrameSender {
     socket: Arc<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
     frame_id: u64,
 }
 
 impl SecureFrameSender {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -171,11 +153,7 @@ impl SecureFrameSender {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
@@ -286,9 +264,7 @@ pub struct SecureFrameReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
-    /// 协议 §10：轮换窗口（窗口内仍接受上一纪元的包 ✓）。
     epoch_window: EpochWindow,
     assembling: HashMap<u64, Assembler>,
     newest_frame: u64,
@@ -297,7 +273,6 @@ pub struct SecureFrameReceiver {
 }
 
 impl SecureFrameReceiver {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -305,20 +280,14 @@ impl SecureFrameReceiver {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        // 接收端：旧纪元在窗口内仍被接受 ✓（乱序包不丢 ✓）。
         self.epoch_window.open(_previous, grace);
     }
 
-    /// 检测到的 **epoch 跳变**次数（协议 §10 的触发条件 ✓；诊断与上层接线用 ✓）。
     pub fn epoch_jump_count(&self) -> u64 {
         self.epoch_window.jump_count()
     }
@@ -407,7 +376,6 @@ impl SecureFrameReceiver {
         let epoch = be_u32(&pkt[17..21])?;
         let len = be_u16(&pkt[21..23])? as usize;
         if total == 0 || idx >= total || SECURE_VIDEO_HEADER_LEN + len != pkt.len() || {
-            // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
             if let EpochAnomaly::Jump { from, to } = anomaly {
                 tracing::warn!("§10：检测到 epoch 跳变（{from} → {to}）");
@@ -519,13 +487,11 @@ pub struct SecureInputSender {
     socket: Arc<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
     seq: u64,
 }
 
 impl SecureInputSender {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -533,11 +499,7 @@ impl SecureInputSender {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
@@ -627,9 +589,7 @@ pub struct SecureInputReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
-    /// 协议 §10：轮换窗口（窗口内仍接受上一纪元的包 ✓）。
     epoch_window: EpochWindow,
     /// 重放防护窗口（策略见 `secure::replay`）：输入事件流是「最新意图」语义，
     /// 用严格递增——乱序包（KeyDown 晚于 KeyUp 到达）若被接收会造成按键粘滞。
@@ -650,7 +610,7 @@ pub use self::audio::*;
 use self::rotation::EpochWindow; // 原 pub 项保持 crate 外可达（integration/bench/runtime 在用）
 mod command;
 mod display;
-pub(crate) mod input_rx; // 按规则 22 拆出 ✓
+pub(crate) mod input_rx;
 pub use self::command::*;
 pub use self::display::*;
 #[cfg(test)]
@@ -660,4 +620,4 @@ mod tests_helpers;
 #[cfg(test)]
 mod tests_replay;
 #[cfg(test)]
-mod tests_split; // 按规则 22 拆出 ✓
+mod tests_split;

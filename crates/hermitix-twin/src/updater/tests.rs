@@ -2,11 +2,9 @@
 
 use super::*;
 
-/// **更新链路 HTTP 必须显式配超时**的源码级守护（2026-12-11 增设）。
 ///
 /// 为什么值得守：ureq 的 timeout_read **默认为「永不超时」** —— 网络半死时
 /// http_agent() 会把更新检查**挂死**（用户看到的就是设置页转圈到天荒地老）。
-/// 2026-12-11 实测现状：timeout_connect(10s) + timeout_read(30s) 已配
 ///（updater.rs:253-254，且注释写明了这个默认值陷阱）→ 本守护防回归。
 ///
 /// 口径：扫 updater.rs 的 http_agent 函数体 —— 两个 timeout 必须都在
@@ -17,7 +15,6 @@ fn updater_http_agent_must_set_both_timeouts() {
     let start = src
         .find("fn http_agent")
         .expect("updater.rs 应含 http_agent 函数");
-    // 取该函数之后 900 字符（覆盖整条 AgentBuilder 链 ✓）。
     let seg = &src[start..(start + 900).min(src.len())];
     assert!(
         seg.contains("timeout_connect"),
@@ -38,55 +35,37 @@ pub(super) fn test_tmp(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// 正例：**低于 min_supported 必须报 UnsupportedVersion** ✓ ——
-/// 旧实现只给 UpToDate ✗（假话 ✓）→ 用户不会去升级 ✗。
-/// 2026-12-11 核 manifest 发现该字段**无消费者** ✓ 才补 ✓。
-///
-/// v0.3.5 排障映射 ✓：HTTP 404/403/429/5xx 各自给出带下一步动作的中文原因 ✓
-/// 且都附发布页出口 ✓ —— 旧文案「HTTP 404」让用户无法判断是制品未上传还是网络问题 ✓。
 #[test]
 fn min_supported_gate_blocks_older_versions() {
     assert!(version_older("0.16.0", "0.16.1"));
     assert!(version_older("0.9.7", "0.16.1"));
     assert!(!version_older("0.16.1", "0.16.1"));
     assert!(!version_older("0.17.0", "0.16.1"));
-    // 同一版本 = 不旧于 ✓（边界 ✓）。
     assert!(!version_older("0.16.1", "0.16.1"));
 }
 
-/// 反例：**高于门槛不得误报** ✓（否则把能用的版本也说成不受支持 ✗）。
 #[test]
 fn min_supported_gate_does_not_false_alarm() {
     assert!(!version_older("0.16.1", "0.16.1"));
     assert!(!version_older("1.0.0", "0.16.1"));
-    // 与 version_newer 互为补集（不含相等 ✓）。
     assert_eq!(
         version_older("0.16.0", "0.16.1"),
         version_newer("0.16.1", "0.16.0")
     );
 }
-/// 契约测试：**哪个阶段该记住哪个版本号**（UI 与测试同源 ✓）。
-///
-/// 为什么单独测 ✓：2026-12-11 实测漏挂 `UnsupportedVersion` ✓ →
-/// 设置页「最新版本」行空着 ✗ → 用户最需要知道「最低要装到哪一版」时反而看不到 ✗。
-/// 新增阶段若漏挂 → 本测试**变红** ✓（比等用户发现好得多 ✓）。
 #[test]
 fn phase_known_latest_covers_every_version_bearing_state() {
     use super::phase_known_latest;
-    // 有新版本 → 记 latest ✓
     assert_eq!(
         phase_known_latest(&UpdatePhase::NewAvailable {
             latest: "0.17.0".into()
         }),
         Some("0.17.0".to_string())
     );
-    // 已最新 → 记当前版本 ✓
     assert_eq!(
         phase_known_latest(&UpdatePhase::UpToDate),
         Some(env!("CARGO_PKG_VERSION").to_string())
     );
-    // 低于最低支持版 → 记 min_supported ✓（**不是** None ✗ —— 这正是
-    // 用户此刻最该看到的数字 ✓：最低要装到这一版 ✓）
     assert_eq!(
         phase_known_latest(&UpdatePhase::UnsupportedVersion {
             current: "0.15.0".into(),
@@ -94,7 +73,6 @@ fn phase_known_latest_covers_every_version_bearing_state() {
         }),
         Some("0.16.1".to_string())
     );
-    // 与版本号无关的阶段 → None（不更新缓存 ✓ 保留上次已知值 ✓）
     for p in [
         UpdatePhase::Idle,
         UpdatePhase::Checking,
@@ -287,7 +265,6 @@ fn due_for_check_respects_interval_and_never_checked() {
     // 24h 周期（分钟语义）：23h59m 不到期，正好 24h 到期。
     assert!(!due_for_check(now - 24 * 3600 + 60, 24 * 60, now));
     assert!(due_for_check(now - 24 * 3600, 24 * 60, now));
-    // 分钟粒度下限：1 分钟周期，59s 不到期、60s 到期（v0.5.0 规格最短间隔）。
     assert!(!due_for_check(now - 59, 1, now));
     assert!(due_for_check(now - 60, 1, now));
     // 时钟回拨（last 在未来）不会误判为到期。
@@ -296,7 +273,6 @@ fn due_for_check_respects_interval_and_never_checked() {
 
 #[test]
 fn retry_policy_backs_off_and_caps() {
-    // v0.5.0 自动重试阶梯：30s → 90s → 240s → 600s 封顶。
     assert_eq!(retry_delay_secs(1), 30);
     assert_eq!(retry_delay_secs(2), 90);
     assert_eq!(retry_delay_secs(3), 240);
@@ -322,7 +298,6 @@ fn latest_of_extracts_version_from_asset_name() {
 
 #[test]
 fn update_bat_covers_backup_replace_rollback_relaunch() {
-    // 四阶段事件行必须齐全（Rust 侧据此归并历史）。
     for stage in ["begin", "backup", "replace", "rollback", "relaunch"] {
         assert!(
             UPDATE_BAT_TEMPLATE.contains(&format!("stage={stage} result=")),
@@ -330,7 +305,6 @@ fn update_bat_covers_backup_replace_rollback_relaunch() {
         );
     }
     // 关键能力：备份镜像（带排除）、镜像替换（带排除）、回滚镜像恢复、
-    // 等待退出、重启（显式工作目录）、六参数占位。v0.7.1：替换 /E → /MIR。
     assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%INSTALL%\" \"%BK%\" /MIR"));
     assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%STAGING%\" \"%INSTALL%\" /MIR"));
     assert!(UPDATE_BAT_TEMPLATE.contains("robocopy \"%BK%\" \"%INSTALL%\" /MIR"));
@@ -344,16 +318,11 @@ fn update_bat_covers_backup_replace_rollback_relaunch() {
     }
 }
 
-/// v0.5.0 头号缺陷守卫 + v0.7.1 重设计：用户数据与程序同目录
-/// （config.json/trust.json/identity.key/logs/backup/tmp）。v0.5.0 的教训是
-/// 替换步骤无排除的 /MIR 会删除用户数据；v0.7.1 的教训是替换步骤 /E 不删除
-/// 旧版残留（更新不生效）而备份步骤无排除会把 backup 自身吞进新备份形成
 /// 递归嵌套。终态语义：**备份/替换/回滚三行统一 /MIR + 同一排除表**——
 /// 程序文件干净替换，用户数据三步全程不触碰。
 #[test]
 fn replace_step_never_mirrors_and_excludes_user_data() {
     let bat = render_update_bat();
-    // v0.7.1：替换行改回 /MIR + 排除（/E 残留旧版文件 = 更新不生效根因）。
     let replace_line = bat
         .lines()
         .find(|l| l.contains("\"%STAGING%\" \"%INSTALL%\""))
@@ -374,8 +343,6 @@ fn replace_step_never_mirrors_and_excludes_user_data() {
             "替换行未排除用户数据文件 {file}: {replace_line}"
         );
     }
-    // v0.7.1：备份行同样排除用户数据目录——backup/logs/tmp 就在 INSTALL 内，
-    // 不排除则每次备份把上次的 backup 整体吞进新备份（递归嵌套根因）。
     let backup_line = bat
         .lines()
         .find(|l| l.contains("\"%INSTALL%\" \"%BK%\""))
@@ -390,7 +357,6 @@ fn replace_step_never_mirrors_and_excludes_user_data() {
             "备份行未排除用户数据目录 {dir}: {backup_line}"
         );
     }
-    // 回滚行：镜像恢复旧版程序文件，但同样排除用户数据（不删除、不用旧快照覆盖）。
     let rollback_line = bat
         .lines()
         .find(|l| l.contains("\"%BK%\" \"%INSTALL%\""))
@@ -405,7 +371,6 @@ fn replace_step_never_mirrors_and_excludes_user_data() {
             "回滚行未排除用户数据目录 {dir}: {rollback_line}"
         );
     }
-    // v0.7.1：重启显式 /D 落安装目录（helper cwd 继承应用退出前任意目录）。
     let relaunch_line = bat
         .lines()
         .find(|l| l.contains("start \"\""))
@@ -417,7 +382,6 @@ fn replace_step_never_mirrors_and_excludes_user_data() {
     // 占位符全部注入。
     assert!(!bat.contains("__USER_DATA"), "渲染后不得残留占位符: {bat}");
     // CRLF 行尾（cmd.exe 对 LF-only 批处理的 goto/label 会跳飞——
-    // 2026-12-01 e2e 实证：备份/替换/事件全部静默丢失）。
     assert!(
         !bat.replace("\r\n", "").contains('\n'),
         "helper 必须为 CRLF 行尾（LF-only 会让 cmd 跳飞）: 发现裸 LF"

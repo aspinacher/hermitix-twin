@@ -62,13 +62,11 @@ fn hdr_policy_gates_pipeline_by_host_mode_and_client_request() {
             true, // 本机有 HEVC Main10 编码器
         )
     };
-    // 正例：双方 Auto、源 HDR、能力齐备 → 启用。
     assert!(all_ok(
         hermitix_core::HdrMode::Auto,
         Some(hermitix_core::HdrMode::Auto)
     )
     .is_enabled());
-    // 反例①：主机「强制 SDR」→ 不得启用（用户选择优先于源与客户端）。
     let forced_sdr = all_ok(
         hermitix_core::HdrMode::Sdr,
         Some(hermitix_core::HdrMode::Hdr),
@@ -78,7 +76,6 @@ fn hdr_policy_gates_pipeline_by_host_mode_and_client_request() {
         forced_sdr.reason(),
         Some(hermitix_core::HdrDisabledReason::HostForcedSdr)
     );
-    // 反例②：客户端请求 SDR → 不得启用。
     let client_sdr = all_ok(
         hermitix_core::HdrMode::Auto,
         Some(hermitix_core::HdrMode::Sdr),
@@ -88,7 +85,6 @@ fn hdr_policy_gates_pipeline_by_host_mode_and_client_request() {
         client_sdr.reason(),
         Some(hermitix_core::HdrDisabledReason::ClientRequestedSdr)
     );
-    // 反例③：客户端请求位无法识别 → 保守不发 HDR（不静默当成 Auto）。
     let unknown = all_ok(hermitix_core::HdrMode::Auto, None);
     assert!(!unknown.is_enabled());
     assert_eq!(
@@ -150,8 +146,6 @@ fn host_hdr_mode_flows_from_config_into_video_settings() {
     );
 }
 
-/// v0.4.7：accept 暂态连接重置判定——Windows ICMP 回执（10054/10053）与
-/// 超时同类容忍，其余网络错误仍致命（主机停止服务的根因修复回归）。
 #[test]
 fn accept_tolerates_transient_conn_reset_but_not_other_network_errors() {
     assert!(is_conn_reset_message(
@@ -168,7 +162,6 @@ fn accept_tolerates_transient_conn_reset_but_not_other_network_errors() {
     ));
 }
 
-/// v0.4.7：回环目标判定——客户端同机自连不能抢绑主机同端口（HELLO 环回）。
 #[test]
 fn loopback_host_detection_guards_client_port_choice() {
     assert!(is_loopback_host("127.0.0.1"));
@@ -215,8 +208,6 @@ fn permanent_error_classifies_deterministic_failures_only() {
     assert!(!is_permanent_error(&HermitixError::Network("超时".into())));
 }
 
-/// v0.4.0.1 清晰度/卡顿默认值回归：原生流宽（不降采样）+ 30fps + 画质 80。
-/// 这三项是被用户实测「糊/卡」逼出来的默认值修正，防止未来被无意改回。
 #[test]
 fn default_settings_favor_clarity_and_smoothness() {
     let s = VideoSettings::default();
@@ -236,7 +227,6 @@ fn default_settings_favor_clarity_and_smoothness() {
     assert_eq!(target_size_for(1920, 1080, &s), (1920, 1080));
     assert_eq!(target_size_for(3840, 2160, &s), (3840, 2160));
     assert_eq!(target_size_for(1280, 800, &s), (1280, 800));
-    // 旧版 1280 缩窄档仍在（低带宽可手动选）：
     let scaled = VideoSettings {
         stream_width: 1280,
         ..Default::default()
@@ -244,7 +234,6 @@ fn default_settings_favor_clarity_and_smoothness() {
     assert_eq!(target_size_for(1920, 1080, &scaled), (1280, 720));
 }
 
-/// v0.4.2 GOP 间隔换算：秒 × fps；0 秒 = 每帧 IDR；fps 缺省钳 1。
 #[test]
 fn keyframe_interval_frames_maps_seconds_to_frames() {
     assert_eq!(keyframe_interval_frames(0, 30), 1, "0 秒 = 每帧 IDR");
@@ -258,7 +247,6 @@ fn keyframe_interval_frames_maps_seconds_to_frames() {
     assert_eq!(keyframe_interval_frames(3, 15), 45);
 }
 
-/// v0.4.0「刷新配对码」：规范化函数是显示与校验的唯一标准——
 /// 恰 6 位 ASCII 数字（容忍首尾空白）才接受；其余长度/字符一律拒绝。
 #[test]
 fn normalize_pin6_accepts_exactly_six_digits() {
@@ -414,7 +402,6 @@ fn probe_verdict_requires_real_frames() {
 #[test]
 fn gpu_encode_stuck_ignores_static_desktop() {
     // 静止桌面：DuplicateOutput 周期性无帧（见 screen_activity 说明）——
-    // 帧计数不增长，绝不误判卡死（v0.3.0 修复的核心误报场景）。
     assert!(!gpu_encode_stuck(0, 30, Duration::from_secs(600)));
     assert!(!gpu_encode_stuck(5, 30, Duration::from_secs(600)));
     // 真卡死：有帧无编码输出。
@@ -428,7 +415,6 @@ fn gpu_encode_stuck_ignores_static_desktop() {
     assert!(gpu_encode_stuck(360, 120, Duration::from_secs(4)));
 }
 
-/// v0.5.3 静止期保活帧触发判定：无活跃观看端不补发（没人看就不采）；
 /// 新观看端接入（活动更新）立即补首帧；周期重同步按 2s 间隔。
 #[test]
 #[cfg(windows)]
@@ -523,7 +509,6 @@ fn video_watchdog_distinguishes_first_frame_and_playback_stall() {
         ),
         None
     );
-    // v0.7.1 远程登录卡死修复：主机桌面不可见的登录窗口，首帧宽限放宽到
     // GUIDE_FIRST_FRAME_GRACE——常规 10s 超时点不再拆会话，宽限外才拆。
     assert_eq!(
         video_stall_reason(
@@ -571,7 +556,6 @@ fn capture_failure_retryable_only_for_capture_errors_within_grace() {
     ));
 }
 
-/// 对端端口裁决（v0.9.7 报障的回归锁）：0 = 回落默认端口（与
 /// bind_port 同源，测试可能被 HT_TEST_PORT 改道）；自定义端口原样
 /// 透传——自定义端口主机的输入/凭证/keepalive 必须落在同一端口。
 #[test]
@@ -591,8 +575,6 @@ fn host_listen_port_honors_custom_announcement() {
     // 0（未宣告/非法）同样落默认——绝不绑临时端口让对端找不着。
     assert_eq!(host_listen_port(0), bind_port(), "0 非合法端口，落默认钩子");
 }
-/// 端口模式裁定（v0.14.0 R4）：配置档优先，但**自定义端口恒按 Fixed**
-/// ——v0.9.7 修的「宣告 X 却听 48010」不能因新增 Auto 档而回归。
 #[test]
 fn effective_port_mode_respects_config_and_custom_port() {
     // 默认端口 + Auto → 允许退避
@@ -605,7 +587,6 @@ fn effective_port_mode_respects_config_and_custom_port() {
         effective_port_mode(hermitix_core::PortMode::Auto, 0),
         hermitix_core::PortMode::Auto
     );
-    // **自定义端口 + Auto → 仍按 Fixed**（保住 v0.9.7 修复）
     assert_eq!(
         effective_port_mode(hermitix_core::PortMode::Auto, 48011),
         hermitix_core::PortMode::Fixed,
@@ -648,7 +629,6 @@ fn target_sizes_cover_native_scaled_custom_and_even_alignment() {
         ..Default::default()
     };
     assert_eq!(target_size_for(1920, 1080, &scaled), (1280, 720));
-    // 已有尺寸小于目标宽度时不放大，沿用旧版“只缩窄”语义。
     assert_eq!(target_size_for(1024, 768, &scaled), (1024, 768));
 
     let custom = VideoSettings {

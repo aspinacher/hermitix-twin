@@ -1,5 +1,3 @@
-//! 互信与**权限位**的管道友好 CLI（R-13，协议 §12）。
-//!
 //! ## 用法
 //!
 //! ```text
@@ -27,9 +25,13 @@ pub enum TrustCommand {
     /// 列出全部互信设备与权限位。
     List,
     /// 设置某条记录的权限位。
-    SetPermissions { fingerprint: String, bits: u8 },
-    /// 解除撤销（协议 §9 / R-26）：清掉墓碑位，让该设备可重新配对。
-    Unrevoke { fingerprint: String },
+    SetPermissions {
+        fingerprint: String,
+        bits: u8,
+    },
+    Unrevoke {
+        fingerprint: String,
+    },
     /// 设置控制授权到期（协议 §12）：小时数（>0）或 `never`（永不过期）。
     Expire {
         fingerprint: String,
@@ -37,7 +39,6 @@ pub enum TrustCommand {
     },
 }
 
-/// 解析命令行参数（纯函数，便于单测）。
 pub fn parse_args(args: &[String]) -> Result<TrustCommand, String> {
     let Some(first) = args.first() else {
         return Err(usage());
@@ -204,7 +205,6 @@ pub fn run_cli(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    /// 正例：`trust expire <fingerprint> <小时|never>` 可解析（R-31 / 协议 §12）。
     #[test]
     fn parse_expire_command() {
         let cmd = parse_args(&["expire".to_string(), "fp1".to_string(), "24".to_string()])
@@ -225,11 +225,9 @@ mod tests {
                 hours: None
             }
         );
-        // 反例：0 小时非法（永不过期请写 never）。
         assert!(parse_args(&["expire".to_string(), "fp1".to_string(), "0".to_string()]).is_err());
     }
 
-    /// 正例：`trust unrevoke <fingerprint>` 可解析（R-26 / 协议 §9）。
     #[test]
     fn parse_unrevoke_command() {
         let cmd = parse_args(&["unrevoke".to_string(), "fp123".to_string()]).expect("应解析成功");
@@ -247,7 +245,6 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    /// 正例：两种子命令都能解析。
     #[test]
     fn parse_accepts_list_and_perms() {
         assert_eq!(parse_args(&args(&["list"])).unwrap(), TrustCommand::List);
@@ -260,7 +257,6 @@ mod tests {
         );
     }
 
-    /// 反例：缺参 / 未知子命令 / 非法权限位 → 用法错误（不猜、不静默当 0）。
     #[test]
     fn parse_rejects_bad_usage() {
         assert!(parse_args(&args(&[])).is_err());

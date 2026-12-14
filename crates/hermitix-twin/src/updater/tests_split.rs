@@ -1,5 +1,3 @@
-//! updater 测试续篇（按规则 22 拆出 ✓ —— 母件超 800 行 ✓）。
-
 use super::tests::test_tmp;
 use super::*;
 
@@ -62,12 +60,6 @@ fn extract_real_published_zip_with_backslash_entries() {
     let _ = std::fs::remove_dir_all(&dest);
 }
 
-/// 反例（2026-12-11 安全整改 ✓）：恶意 zip 必须**整包拒绝** ✓ ——
-/// `zip` 2.6.1 的 `extract()` 有已知路径穿越（GHSA-2QF6-H4Q7-HXF8 / CVE-2026-115908 ✓）✓。
-/// 测三类条目 ✓：① 绝对路径逃逸 ✓ ② `..` 逃逸 ✓ ③ 符号链接 ✓。
-///
-/// 期望 ✓：`extract_zip` 返回 **Err** ✓ 且**未在目标目录外落任何文件** ✓
-/// （不放行「解了一半」的更新 ✗ —— 要么干净全解 ✓ 要么明确失败 ✓）✓。
 #[test]
 fn malicious_zip_is_rejected_whole_package() {
     use std::io::Write as _;
@@ -77,7 +69,6 @@ fn malicious_zip_is_rejected_whole_package() {
     std::fs::create_dir_all(&dest).unwrap();
     let zip_path = tmp.join("evil.zip");
 
-    // ① 绝对路径条目：若不加校验，会把文件写到 C:/ 根 ✗。
     {
         let f = std::fs::File::create(&zip_path).unwrap();
         let mut z = zip::ZipWriter::new(f);
@@ -94,7 +85,6 @@ fn malicious_zip_is_rejected_whole_package() {
         "绝对路径条目必须被判不可信 ✓：{m1}"
     );
 
-    // ② `..` 逃逸条目：路径规范化后仍被拒 ✓。
     {
         let f = std::fs::File::create(&zip_path).unwrap();
         let mut z = zip::ZipWriter::new(f);
@@ -110,7 +100,6 @@ fn malicious_zip_is_rejected_whole_package() {
         e2
     );
 
-    // ③ 符号链接条目：一律不落地 ✓。
     {
         let f = std::fs::File::create(&zip_path).unwrap();
         let mut z = zip::ZipWriter::new(f);
@@ -126,7 +115,6 @@ fn malicious_zip_is_rejected_whole_package() {
         "符号链接条目必须被点名拒绝 ✓：{m3}"
     );
 
-    // ④ 目标目录外不得留下任何文件 ✓（这是本条测试的真正红线 ✓）。
     let escaped = tmp.join("escape.txt");
     assert!(
         !escaped.exists(),
@@ -138,7 +126,6 @@ fn malicious_zip_is_rejected_whole_package() {
 
 /// 手动 e2e 辅助（CI 不跑）：把渲染后的 helper 脚本落盘到
 /// `target/updater-test/e2e-bat/update.bat`，供在隔离目录里手工驱动
-/// bat 验证 robocopy 排除语义（见交接文档 v0.5.0「e2e」节）。
 /// 运行：`cargo test -p hermitix-twin updater::tests::materialize_update_bat -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -153,11 +140,9 @@ fn materialize_update_bat_for_manual_e2e() {
 
 // ============================================================ 假服务器 e2e
 //
-// v0.5.0 自动更新只做过「直连真实 Gitee」的 live_fetch（#[ignore] 手动跑），
 // 全链路（拉清单→比版本→预检→下载→校验→解压提升）从未用受控数据闭环过。
 // 这里在 127.0.0.1 ephemeral 端口起一个零依赖迷你 HTTP 源，用自制发布 zip
 // 把整条链路跑通；下载/解压一律落 target/updater-test（不碰真实数据路径，
-// 符合单测落盘纪律）。
 
 /// 迷你的受控 HTTP 源：serve /manifest.json 与 /asset，其余一律 404。
 /// 清单体按实际绑定端口现场生成（闭包传入）；Drop 时置停止位并唤醒

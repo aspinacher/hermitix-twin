@@ -26,7 +26,6 @@ pub(crate) fn walk_set_boot_check(widget: &gtk4::Widget, active: bool) {
 
 /// 开机自启状态行初值：系统真实态（计划任务 + 自动登录）人话描述。
 /// 配置开关只存用户意愿，这里的文字以 schtasks/Winlogon 实况为准。
-/// 会话助手状态行文案（v0.12.0）：已注册在运行 / 未安装。
 /// 会话角色提示（纯函数产物）：当前进程在 RDP 会话时明确告知抓不到主机锁屏。
 pub(crate) fn session_role_hint() -> String {
     match crate::secure_desktop::in_console_session() {
@@ -97,13 +96,11 @@ pub(crate) fn firewall_rule_present(exe: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 互信与授权现状（纯函数，单测覆盖）：把信任库条目与已连接客户端整理成诊断行。
 ///
 /// 为什么要有：诊断弹窗原本只报环境（版本/IP/端口/防火墙/mDNS），
 /// **看不到「谁被授了什么、谁正在连」**——用户排查「为什么我的键鼠没反应」时
 /// 最需要的就是这一段（授权位 + 墓碑 + 只读观看者占用）。
 ///
-/// 口径：只读观看者 = 已连接且**没有 INPUT 权限**的客户端（协议 §12 的路数上限口径 ✓）。
 pub(crate) fn trust_overview_lines(
     entries: &[(String, hermitix_session::TrustedDevice)],
     clients: &[crate::runtime::HostClientInfo],
@@ -187,7 +184,6 @@ pub(crate) fn run_diagnostics(
         lines.push("✗ 防火墙未放行本应用——跨机连接会被拦截（本机回环不受影响）".to_string());
         allow_btn.set_visible(true);
     }
-    // R-30：互信与授权现状（授权位 / 墓碑 / 只读观看者占用）——诊断的第一诉求。
     lines.extend(trust_overview_lines(
         &hermitix_session::TrustStore::load().entries(),
         clients,
@@ -195,15 +191,8 @@ pub(crate) fn run_diagnostics(
     report.set_text(&lines.join("\n"));
 }
 
-// 「诊断」窗单例句柄 ✓：重复开窗的唯一防线（2026-12-11 用户三要求之「解决双窗口」✓）。
 //
-// 为什么必须守 ✓：`open_diagnostics` 由设置页按钮 `connect_clicked` 直驱 ✓ →
-// 旧实现**每次点击都新建一个 modal Window** ✗ → 手快连点两下 = 两个模态窗叠在一起 ✗
-// （用户报障形态就是「意外双窗 / 重复开窗」✓）。
 //
-// 口径 ✓：已有**可见**实例 → `present()` 置前并**放弃本次新建** ✓（不刷新内容 ✓ ——
-// 诊断数据本就该由用户主动重开来看新的 ✓，复用反而可能展示过期结论 ✗）；
-// 没有可见实例 → 新建并登记 ✓（关掉后句柄仍在但不可见 ✓ → 下次开新窗拿新数据 ✓）。
 thread_local! {
     static DIAG_WIN: std::cell::RefCell<Option<gtk4::Window>> =
         const { std::cell::RefCell::new(None) };
@@ -211,7 +200,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// 复用/置前既有同名单窗 ✓。返回 `true` = 已有可见实例，调用方**不得再新建** ✓。
 fn present_if_open(
     slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<gtk4::Window>>>,
 ) -> bool {
@@ -246,7 +234,6 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
         win.set_transient_for(Some(&root));
     }
 
-    // 登记单例句柄 ✓：下次连点直接置前本窗，不再新建 ✗（双窗口防线 ✓）。
     DIAG_WIN.with_borrow_mut(|slot| *slot = Some(win.clone()));
     let diag_box = Box::new(Orientation::Vertical, 10);
     diag_box.set_margin_start(16);
@@ -259,7 +246,6 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
     report.set_xalign(0.0);
     report.set_css_classes(&["stat-mono"]);
 
-    // 协议 §10：手动触发密钥轮换 ✓（24h / 2²⁴ 包是自动触发 ✓，手动是补充 ✓）。
     let rotate_btn = Button::new();
     {
         let b = rotate_btn.clone();
@@ -346,7 +332,6 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
             let exe_path_delay = exe_path_c.clone();
             // 已连接客户端快照要**先克隆**再进 'static 闭包（不能把 RefCell 借条带出）。
             let clients_delay = app_c.host_clients.borrow().clone();
-            // R-164 ✓：世代号防连点时旧 1.5s 重查覆盖新结果 ✗
             let serial = app_c.feedback_serial.get().wrapping_add(1);
             app_c.feedback_serial.set(serial);
             let app_ser = app_c.clone();
@@ -397,7 +382,6 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
 
 /// 关于弹窗。
 pub(crate) fn show_about(app: &AppRef) {
-    // 与「诊断」同一用户诉求 ✓：连点两下只置前、不开第二个模态窗 ✗
     if present_if_open(&ABOUT_WIN) {
         return;
     }
@@ -414,7 +398,6 @@ pub(crate) fn show_about(app: &AppRef) {
         win.set_transient_for(Some(&root));
     }
 
-    // 登记单例句柄 ✓（与「诊断」同一防线 ✓）。
     ABOUT_WIN.with_borrow_mut(|slot| *slot = Some(win.clone()));
     let row_box = Box::new(Orientation::Vertical, 6);
     row_box.set_margin_start(20);

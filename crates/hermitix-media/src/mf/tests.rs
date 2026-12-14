@@ -4,7 +4,6 @@ use super::*;
 
 #[test]
 fn default_encoding_settings_match_current_behavior() {
-    // v0.4.0.1：默认帧率 20 → 30（跟手性），其余沿用估算语义。
     assert_eq!(DEFAULT_FPS, 30);
     assert_eq!(DEFAULT_BITRATE_KBPS, 0);
     assert_eq!(frame_duration_100ns(DEFAULT_FPS), 333_333);

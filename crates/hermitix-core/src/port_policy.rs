@@ -48,7 +48,6 @@ pub fn port_in_range(port: u16) -> bool {
     (PORT_MIN..=PORT_MAX).contains(&port)
 }
 
-/// 生成自动选端口的候选序列（纯函数，不实际 bind；便于单测）。
 ///
 /// 返回 preferred 及其后最多 PORT_FALLBACK_RANGE 个端口，
 /// 跳过超出 PORT_MAX 的值。preferred 非法时从 PORT_MIN 起。

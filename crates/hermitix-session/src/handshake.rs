@@ -7,17 +7,13 @@ pub struct HandshakeInitiator {
     identity: DeviceIdentity,
     salt: [u8; 16],
     pin: String,
-    /// 是否在 HELLO 请求快速通道（v0.4.3）。仅「本机信任库有该主机 Mutual
     /// 记录」时置位；权威判定在主机侧查库，伪造标志无意义（§6.2-2）。
     trust_fast: bool,
     /// HELLO 尾部**媒体能力**位（v0.7，R1 HDR）。只承载 HEVC/HDR 等媒体语义，
-    /// 不得与加密套件位复用同一字节。
     media_caps: u8,
     /// 客户端请求的 HDR 模式（R5）：随媒体字节的 bit1-2 下发，与能力位分位。
     /// 默认 Auto（跟随源）——与旧客户端行为一致（旧端不发此位=0=Auto）。
     hdr_request: HdrMode,
-    /// HELLO 尾部**加密套件能力**位。`None` = 旧客户端语义（只支持 AES）；
-    /// `Some(bitmap)` = 明确声明支持哪些套件。
     cipher_caps: Option<u8>,
 }
 
@@ -27,7 +23,6 @@ impl HandshakeInitiator {
         Self::with_pin("")
     }
 
-    /// 带 PIN 模式：**临时身份**（bench/e2e/单测用，不落盘、不锚定互信）。
     /// 生产客户端用 [`Self::with_identity`] 传长期 `DeviceIdentity`。
     pub fn with_pin(pin: &str) -> Result<Self> {
         Self::with_identity(DeviceIdentity::ephemeral(), pin)
@@ -51,7 +46,6 @@ impl HandshakeInitiator {
         })
     }
 
-    /// 请求互信免 PIN 快速通道（v0.4.3）：主机确认则全程不接触配对码，
     /// 未确认自动回落 PIN + VERIFY（对旧主机/未互信主机透明）。
     pub fn with_trust_fast(mut self, on: bool) -> Self {
         self.trust_fast = on;
@@ -61,7 +55,6 @@ impl HandshakeInitiator {
     /// 上报客户端**媒体能力**位（v0.7，R1 HDR）：按位或叠加（当前仅
     /// [`HELLO_CAP_FLAG_HEVC`]）。旧主机多收的尾字节被安全忽略。
     ///
-    /// 本方法绝不写加密套件位——加密能力由 [`Self::with_cipher_choice`] 单独声明；
     /// 也绝不写 HDR 请求位——那由 [`Self::with_hdr_request`] 单独声明。
     /// 传入位一律按 [`HELLO_CAP_MASK`] 掩码，越界位直接丢弃（防止误占请求位）。
     pub fn with_client_caps(mut self, caps: u8) -> Self {
@@ -78,12 +71,10 @@ impl HandshakeInitiator {
         self
     }
 
-    /// 按本端加密策略上报算法能力位（v0.14.0，R5）。
     ///
     /// 主机据此协商：Auto 客户端两种都报；强制档只报那一位——
     /// 主机若强制另一种，协商会失败并明确拒绝，而不是静默换算法。
     ///
-    /// 加密位使用**独立尾字节**，与 HEVC 媒体能力位物理隔离。旧实现把两者
     /// OR 进同一个 u8，HEVC bit0 会被主机误读为「支持 AES」，从而静默破坏
     /// 客户端的强制 ChaCha 选择。
     pub fn with_cipher_choice(mut self, choice: hermitix_core::CipherChoice) -> Self {
@@ -110,7 +101,6 @@ impl HandshakeInitiator {
             .map(|(ctx, _state)| ctx)
     }
 
-    /// 握手 + 主机回报的会话状态（M4-A，v0.3.5）：见 [`HostSessionState`]。
     /// 状态仅用于客户端引导（M4-B），不影响握手成败与后续加解密。
     pub fn handshake_with_state(
         &self,
@@ -122,7 +112,6 @@ impl HandshakeInitiator {
             .map(|o| (o.ctx, o.host_state))
     }
 
-    /// 完整握手（v0.4.3）：见 [`HandshakeOutcome`]——`fast_path` 标志供
     /// 调用方区分「互信直连」与「PIN 配对」，据此刷新互信账本。
     pub fn handshake_full(
         &self,
@@ -138,7 +127,6 @@ impl HandshakeInitiator {
         hello.extend_from_slice(&self.salt);
         hello.push(name_bytes.len() as u8);
         hello.extend_from_slice(&name_bytes);
-        // v0.4.3：尾字节 flags（bit0=快速通道请求）。
         // v0.6：再加尾字节协议版本——新客户端恒附两尾字节（flags 恒存在，
         // 便于主机按位次解析版本）；旧主机多收的 1 字节被安全忽略。
         // v0.7：再加尾字节媒体能力位（R1 HDR）——旧主机/旧客户端均透明。
@@ -150,7 +138,6 @@ impl HandshakeInitiator {
         hello.push(PROTOCOL_VERSION);
         // 媒体字节 = 能力位（bit0）+ HDR 请求位（bit1-2），两者语义分位。
         hello.push(pack_hdr_request(self.media_caps, self.hdr_request));
-        // v0.14.0：加密套件能力另占一字节（append-only 扩展）。旧主机忽略
         // 多出的尾字节并按 AES 工作；旧客户端不发此字节时新主机按 AES 兜底。
         if let Some(cipher_caps) = self.cipher_caps {
             hello.push(cipher_caps);
@@ -171,7 +158,6 @@ impl HandshakeInitiator {
                 "加密算法协商失败：主机与本机没有共同支持的加密套件".into(),
             ));
         }
-        // R-26 / 协议 §9：主机在 ACK 之前就明确拒绝（撤销墓碑）→ 带上稳定错误码，
         // 用户看到「已被撤销（0x9002）」而不是「收到非法握手响应」。
         if let Some(code) = parse_reject_frame(&buf, n) {
             return Err(reject_to_error(code));
@@ -192,7 +178,6 @@ impl HandshakeInitiator {
         session_id.copy_from_slice(&buf[37..41]);
         // M4-A：ACK 尾部可选状态字节（缺失 = 旧主机，按 Available 保持旧行为）。
         let host_session_state = parse_ack_state(&buf, n);
-        // v0.4.3：ACK 尾部可选 flags——主机确认快速通道才置位。
         let fast_path = parse_ack_flags(&buf, n) & ACK_FLAG_TRUST_ACK != 0;
         // v0.6：ACK 尾部可选协议版本——协商 = min(本端, 主机)，旧主机降级 v1。
         let negotiated = negotiate_version(PROTOCOL_VERSION, parse_ack_version(&buf, n));
@@ -208,10 +193,8 @@ impl HandshakeInitiator {
             derive_session_keys(&pin_salt(&self.salt, &self.pin), &shared)
         }
         .map_err(|e| HermitixError::Protocol(format!("派生会话密钥失败: {e}")))?;
-        // v0.14.0（R5）：ACK 尾部第 5 段是主机选定的加密算法；缺省按 AES 解释。
         let cipher = parse_ack_cipher(&buf, n);
         // 客户端也必须校验主机选择：旧主机可能忽略新能力字节并静默改选 AES。
-        // 强制 ChaCha 客户端绝不能被悄悄降级成别的套件。
         if !selected_cipher_is_offered(self.cipher_caps, cipher) {
             return Err(HermitixError::Protocol(format!(
                 "主机选择的加密算法不在本机声明的支持范围内（{cipher:?}）"
@@ -275,7 +258,6 @@ impl HandshakeInitiator {
                         };
                     }
                     AUTH_FAIL_TAG => return Err(HermitixError::PinMismatch),
-                    // R-26：主机明确拒绝（带稳定错误码）→ 如实转成领域错误，
                     // 用户看到「已被撤销（0x9002）」而不是只看到一个超时。
                     REJECT_TAG => {
                         let code = parse_reject_frame(&buf, n).unwrap_or(0);

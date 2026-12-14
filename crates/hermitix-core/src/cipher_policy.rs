@@ -47,7 +47,6 @@ impl CipherChoice {
     }
 }
 
-/// 协商加密算法（纯函数，单测覆盖）。
 ///
 /// local = 本端策略，peer_bitmap = 对端支持的算法位图。
 ///
@@ -127,8 +126,6 @@ mod tests {
     }
 
     #[test]
-    /// 正例：有交集时必须协商出算法（返回 None = 两端永远连不上）。
-    /// 正例：有交集时必须协商出算法（返回 None = 两端永远连不上）。
     fn negotiate_never_returns_none_for_valid_overlap() {
         // 遍历所有组合，确保有交集时必出结果
         let choices = [

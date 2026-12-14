@@ -20,7 +20,6 @@ pub const INFO_AV: &[u8] = b"hxp-v1/av";
 pub const INFO_INPUT: &[u8] = b"hxp-v1/input";
 pub const INFO_REKEY: &[u8] = b"hxp-v1/rekey";
 
-/// 信任模式（互信免 PIN 快速通道）HKDF 域分隔标签组（v0.4.3 互信机制）。
 /// 与 PIN 路径 `hxp-v1/*` **密码学隔离**：同一对端同一会话，两条路径派生出
 /// 不同密钥——PIN 会话录音无法在快速通道重放，反之亦然（设计文档 §4.3/§6.2-4）。
 pub const INFO_T_C2H: &[u8] = b"hxp-v1t/c2h";
@@ -31,7 +30,6 @@ pub const INFO_T_REKEY: &[u8] = b"hxp-v1t/rekey";
 
 /// 本地身份密钥对（X25519 StaticSecret）。
 ///
-/// Clone：主机会话级一次加载长期身份后按 accept 复用（v0.4.3），
 /// 私钥仅在进程内传递、不新增落盘点。
 #[derive(Clone)]
 pub struct IdentityKeypair {

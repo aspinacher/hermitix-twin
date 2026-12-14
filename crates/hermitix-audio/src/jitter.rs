@@ -213,8 +213,6 @@ mod tests {
     }
 
     #[test]
-    /// 正例：抖动缓冲区按序弹出，乱序不得丢帧（音频连续性守护）。
-    /// 正例：抖动缓冲区按序弹出，乱序不得丢帧（音频连续性守护）。
     fn continuous_frames_pop_in_order() {
         let mut jb = AudioJitterBuffer::with_limits(2, 40);
         for i in 0..6 {

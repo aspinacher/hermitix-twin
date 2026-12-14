@@ -14,7 +14,6 @@ mod gdk_button_tests {
         assert_eq!(gdk_button_to_proto(1), Some(0));
         assert_eq!(gdk_button_to_proto(2), Some(2));
         assert_eq!(gdk_button_to_proto(3), Some(1));
-        // GDK 8/9 = 后退/前进侧键 → 协议 3/4（v0.43.2 修复前被折叠成左键）。
         assert_eq!(gdk_button_to_proto(8), Some(3));
         assert_eq!(gdk_button_to_proto(9), Some(4));
     }
@@ -32,7 +31,6 @@ mod gdk_button_tests {
 #[cfg(test)]
 mod window_mode_immersive_map_tests {
     use crate::ui::{immersive_from_window_mode, ImmersiveMode};
-    /// v0.44.0：持久化 window_mode → 运行时沉浸态必须逐一对上（断了就是静默失败）。
     #[test]
     fn window_mode_maps_to_immersive_one_to_one() {
         assert_eq!(
@@ -49,7 +47,6 @@ mod window_mode_immersive_map_tests {
         );
     }
 
-    /// 反例：三态互不相同（防呆——若两个模式映到同一态，设置页就有一个选项是假的）。
     #[test]
     fn three_window_modes_map_to_three_distinct_immersives() {
         let all = [

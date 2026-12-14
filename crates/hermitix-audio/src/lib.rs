@@ -12,7 +12,6 @@
 //! × 100 帧/秒 = 1.536 Mbps），便于与视频共享单端口加密通道（stream=2）。
 //!
 //! 采集/播放目前为 Windows-only（WASAPI），非 Windows 平台返回
-//! [`HermitixError::Media`]；格式/转换/抖动缓冲为纯 Rust、全平台可用、全量单测覆盖。
 
 pub mod capture;
 pub mod convert;

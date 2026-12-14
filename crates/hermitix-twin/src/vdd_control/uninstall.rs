@@ -5,18 +5,8 @@
 //! 公开路径经 vdd_control 的 re-export 不变。
 
 use super::*;
-use crate::{tr, trf}; // R-192 ✓
+use crate::{tr, trf};
 
-/// **枚举并卸载同一 INF 的全部副本** ✓（调研差距 ③ ✓ 2026-12-11 ✓）。
-///
-/// 为什么必须逐个卸 ✓：重新签名 / 重打包会产生**新的 oemNN 号** ✓ → DriverStore
-/// 里会并存多个副本 ✓（2026-12-07 真机实测：oem62 + oem65 并存 ✗）✓。旧实现
-/// 只卸 `published_name` **单个** ✗ → 其余副本留下 ✓ → 下次升级判定与 Store
-/// 状态都不干净 ✓（可能撞到旧包 ✗）。
-///
-/// 口径 ✓：目录名（`<inf>_amd64_*` ✓）才是 SetupAPI 的真实身份 ✓（oemNN.inf
-/// 只是别名 ✓）→ 枚举目录再逐个 `SetupUninstallOEMInfW` ✓。
-/// 卸不动的**不阻断** ✓（如实记账 ✓）；全部失败才返回失败 ✓。
 #[cfg(windows)]
 pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
     let copies = crate::vdd_control::store_copies_in(
@@ -62,16 +52,6 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
     InstallOutcome::fail(tr!("vu.non_win"), 0)
 }
 
-/// **删除已安装的驱动 DLL**（零残留的下半段 ✓）。
-///
-/// 为什么必须自己删 ✓：`SetupUninstallOEMInfW` 只删 DriverStore 里的 **INF 包** ✓，
-/// **不会**删已安装驱动的二进制 ✓（行业实证 ✓：SetupAPI cannot delete the
-/// binaries of an installed driver ✓）→ UMDF DLL 会留在 `%SystemRoot%\\System32\\
-/// Drivers\\UMDF` 一类目录 ✗ → 「卸载零残留」缺这半段 ✓。
-///
-/// 口径 ✓：删**已安装**的那份 ✓（`installed_dll_hash` 的来源路径 ✓），不是删随包
-/// 原件 ✗（随包原件在安装目录里 ✓ 由卸载器/用户自行处理 ✓）✓；删不动**不阻断** ✓
-/// （如实记账 ✓ —— 文件被占用是常态 ✓，重启后可再删 ✓）。
 #[cfg(windows)]
 pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
     let path = installed_dll_path(dll_name);
@@ -90,19 +70,12 @@ pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
     }
 }
 
-/// 非 Windows：无可删 ✓（不假装 ✓）。
 #[cfg(not(windows))]
 pub fn remove_installed_dll(dll_name: &str) -> InstallOutcome {
     let _ = dll_name;
     InstallOutcome::ok(tr!("vu.non_win_dll"))
 }
 
-/// 定位已安装的 UMDF DLL 路径（只读 ✓）。
-///
-/// 为什么按此顺序 ✓：UMDF 驱动的 DLL 由 Windows 复制到
-/// `%SystemRoot%\\System32\\Drivers\\UMDF\\<version>\\<dll>` ✓（版本目录因 Windows
-/// 版本而异 ✓）→ 用通配**逐层探** ✓ 比硬编码某版本目录稳 ✓（硬编码在新版
-/// Windows 上必然失效 ✗ ✓）。
 #[cfg(windows)]
 fn installed_dll_path(dll_name: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var("SystemRoot")
@@ -163,7 +136,6 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
 
 /// 移除一个已存在的 devnode（DIF_REMOVE，需管理员；幂等：设备不在时按成功处理）。
 ///
-/// 用途（2026-12-13 真机实测）：只改注册表 + disable/enable 重载**不会**创建
 /// HID 子 PDO（Windows 不认鼠标、客户端拿不到可用接口）；必须 remove 后由
 /// 安装器重建 devnode 才会完整生成 HID 子设备 + Mouse 类子设备。
 /// vmouse install 前先调它，保证「干净起点」。

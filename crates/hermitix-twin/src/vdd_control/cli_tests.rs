@@ -61,7 +61,6 @@ fn usage_states_exit_codes() {
 /// 而不是错误。头文件原文：*Drivers that do not implement it are treated
 /// as legacy named-object frame producers*。
 ///
-/// 若这条回归，`vdd caps` 对 v0.15.10 这类老驱动会误报失败，
 /// 用户以为驱动坏了——实际只是没有 v2 能力。
 #[test]
 fn not_supported_maps_to_legacy_not_error() {
@@ -167,7 +166,6 @@ fn driver_store_entry_name_matching() {
 
 /// Display 类与 HID 类在非管理员下的行为对比（判别 0xE0000205 是否类特定）。
 ///
-/// 真机证据：提权后 HID 类创建报 0xE0000205；本实验（非管理员）两者都应报
 /// 0x80070005——若 Display 也拒绝，说明拒绝来自「Root 设备创建需要特权」这一
 /// 通用门槛而非 HID 类特有；若 Display 成功，则 HID 类有额外门槛。
 #[test]
@@ -217,12 +215,9 @@ fn private_set_class_comparison() {
 }
 /// 私有设备信息集里的创建实验（**不注册、不动系统**，无需管理员）。
 ///
-/// # 为什么存在
 ///
-/// 真机安装的 0xE0000205 卡在 SetupDiCreateDeviceInfoW，而每次重试
 /// 都要烧一次用户 UAC 点击。私有集里同样的参数组合可以零成本迭代：
 /// 这里被拒（非管理员 0x80070005）= Root 设备创建需要特权；
-/// 提权环境重跑同测试即得真机同参数的真实结果——零 UAC 迭代工具。
 #[test]
 fn create_device_info_in_private_set_matches_production_params() {
     use windows::core::PCWSTR;
@@ -293,15 +288,12 @@ fn handles_bom_crlf_and_empty_detail() {
 }
 
 #[test]
-/// 反例：结果文件首行是垃圾时必须判失败，绝不 panic。
-/// 反例：结果文件首行是垃圾时必须判失败，绝不 panic。
 fn garbage_first_line_is_failure_not_panic() {
     let (ok, detail) = parse_result_file("garbage\nwhatever");
     assert!(!ok, "首行不是 1 就必须算失败，不能panic");
     assert_eq!(detail, "whatever");
 }
 
-/// 与 CMD 臂同一套过滤逻辑（抽出来单测，防再回归）。
 fn strip_result(args: &[&str]) -> Vec<String> {
     let src = args;
     let mut out = Vec::new();
@@ -338,7 +330,6 @@ fn strips_result_pair_only() {
         vec!["CREATEMONITOR", "D:\\--result\\x.txt"]
     );
 }
-/// 反例：op 三处必须一致 (2026-12-11 实测分裂：UI 传 install_all,
 /// 而 CLI 白名单只有 install/reinstall/config/restore → 命令行落未知操作)。
 ///
 /// 三处 = UI 按钮传的 op 串 / CLI 白名单 / run_driver_op 的 match 臂。
@@ -379,9 +370,6 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
             cli.contains(&quoted),
             "CLI 白名单缺 op {op} -> 命令行用户用不到该功能"
         );
-        // 分派臂可能是**多 op 合并写法** ✓（v0.16.20 起 install_display /
-        // reinstall_display / install_all 共用一条显示器链 ✓ → 写成
-        // `"a" | "b" => {}` ✓）→ 两种形态都算命中 ✓（只认 `"op" =>` 会误报 ✗）。
         let arm = format!("{Q}{op}{Q} =>");
         let arm_merged = format!("{Q}{op}{Q} |");
         assert!(
@@ -389,12 +377,7 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
             "run_driver_op 分派处缺 op {op}"
         );
     }
-    // ---- install_all 的归属（v0.16.20 改口径 ✓）----
     //
-    // v0.16.27 再改口径 ✓（用户再次明确「两个驱动的界面分开」✓ 连协助页那一个
-    // 合并按钮也算没分开 ✗）：组合入口从**驱动卡与协助页横幅两处都移除** ✓。
-    // install_all 只作为 CLI / run_driver_op 分派的**底层组合能力**保留 ✓
-    // （命令行一把装完仍可用 ✓ 功能不删 ✓），界面上一律是两个驱动各自一个按钮 ✓。
     let q_all = format!("{Q}install_all{Q}");
     assert!(
         cli.contains(&q_all) && dispatch.contains(&q_all),
@@ -405,14 +388,11 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
         "**驱动卡**不得再出现 install_all ✓ —— 用户要求两个驱动完全分开 ✓"
     );
     let ra = include_str!("../ui/ra_panel.rs");
-    // 协助页横幅同样不许出现组合 op ✓（v0.16.27 ✓）：它必须是两条各自独立的
-    // 横幅 ✓ 各自按钮跑各自的 op ✓ —— 一个按钮装两个驱动就是没分开 ✗。
     assert!(
         !ra.contains(&q_all),
         "**协助页横幅**也不得出现 install_all ✓ —— 一个按钮装两个驱动就是没分开 ✓
          （CLI 仍可 install_all 一把装 ✓ 界面不给合并入口 ✓）✓"
     );
-    // 正向守卫：协助页必须给两个驱动各自一个按钮 ✓（跑各自的 op ✓）。
     for op in ["install_display", "vmouse:install"] {
         let quoted = format!("{Q}{op}{Q}");
         assert!(
@@ -420,9 +400,6 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
             "协助页横幅缺 {op} —— 该驱动没有自己的按钮 ✓ 分开就成了空话 ✓"
         );
     }
-    // ---- 发布脚本的唯一性守护 ✓ ----
-    // manifest 的 min_supported 口径只在 release.sh 一处生成 ✓：
-    // 别处若也写 manifest → 门槛口径就会漂移 ✓（2026-12-11 踩过 ✓）✓。
     let release_sh = include_str!("../../../../scripts/release.sh");
     let publish_sh = include_str!("../../../../scripts/publish.sh");
     assert!(
@@ -456,10 +433,6 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
             usage.contains(&format!("  {op} ")) || usage.contains(&format!("  {op}  ")),
             "用法文本未列 op `{op}` -> 用户看不到它"
         );
-        // 分派口径分两种 ✓（不是都走 run_driver_op ✓）：
-        //   - install/install_all/reinstall/config/restore → run_driver_op 的臂 ✓
-        //   - uninstall → CLI 自己有独立分支（不经 run_driver_op ✓）
-        // 所以这里按**各自实际路由**判 ✓，不能一律要求 dispatch 有臂 ✗。
         let routed = dispatch.contains(&format!("{Q}{op}{Q} =>"))
             || dispatch.contains(&format!("{Q}{op}{Q} |"))
             || cli.contains(&format!("{Q}{op}{Q} =>"));

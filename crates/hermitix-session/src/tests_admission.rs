@@ -1,11 +1,8 @@
-//! 接入门（R-27 / 协议 §12）的单元测试。
-//!
 //! 锁死：门命中 → 客户端在握手阶段被**明确拒绝**（带稳定错误码），而不是只等一个超时。
 
 use super::*;
 use std::sync::Arc;
 
-/// 正例：接入门命中 → 客户端拿到带错误码的拒绝（不是超时）。
 #[test]
 fn admission_gate_rejects_before_handshake() {
     let host = HandshakeResponder::with_pin("123456").expect("构造握手应答方失败");
@@ -32,7 +29,6 @@ fn admission_gate_rejects_before_handshake() {
     let _ = responder.join();
 }
 
-/// 反例：门不放行 → 握手照常完成（门不得误伤正常路径）。
 #[test]
 fn admission_gate_allows_when_not_triggered() {
     let host = HandshakeResponder::with_pin("123456").expect("构造握手应答方失败");

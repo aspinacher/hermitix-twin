@@ -1,5 +1,3 @@
-//! 错误码**单一真相源**（R-12 研发阶段重构）。
-//!
 //! ## 为什么要有这个模块
 //!
 //! 重构前，**三份设计文档 + 一处 FFI 门面**共用同一个错误码命名空间却互相撞号：
@@ -59,7 +57,6 @@ pub const fn domain_of(code: u16) -> u16 {
 }
 /// 反查：稳定错误码 → 登记名（None = 未登记/旧端自定义码）。
 ///
-/// 用途：把协议里的码**呈现**给用户与维护者（R-25/R-29）——只有码没有名字时，
 /// 排查者还得回查登记表；名字 + 码同时出现才有可操作性。
 pub fn name_of(code: u16) -> Option<&'static str> {
     // 三张登记表都要查：权限类权威码登记在 AUTHORITY_CODES，反馈类在
@@ -89,7 +86,6 @@ pub const PEER_NOT_FOUND: u16 = 0x1001;
 pub const PAIR_TIMEOUT: u16 = 0x1002;
 /// 配对码不一致（DIS）：码错，可立即重试。
 pub const PIN_MISMATCH: u16 = 0x1003;
-/// 配对码错误次数过多已锁定（DIS）：须等待剩余秒数再试（R-12 新增）。
 pub const PIN_LOCKED: u16 = 0x1004;
 /// 会话数已达上限（SES）。
 pub const SESSION_BUSY: u16 = 0x2001;
@@ -198,7 +194,6 @@ pub const AUTHORITY_CODES: &[(&str, u16)] = &[
     ("FOCUS_LOST", FOCUS_LOST),
 ];
 
-/// 反馈通道（输入回执 / 主机指令回执）使用的错误码登记（R-18）。
 ///
 /// 口径：反馈通道**不得私造数字**——只能用权威码，或该域的泛化槽 `0xX00F`。
 /// 机检（`crates/hermitix-twin/src/error_code_audit.rs`）逐条比对，越界即红。
@@ -228,7 +223,6 @@ pub struct ErrorCodeEntry {
 ///   码只表示「主机采集域的泛化错误」；
 /// - `Media` 跨音视频两域，暂落 VID 域泛化槽（**已知近似**，拆分该变体另立项）；
 /// - `TrustRevoked` 复用 SEC 域 `DeviceRevoked`（0x9002），壳层据此区分
-///   「被撤销」与「其他协议错」（R-11 撤销语义的兑现）。
 pub const ERROR_CODES: &[ErrorCodeEntry] = &[
     ErrorCodeEntry {
         name: "InvalidArgument",

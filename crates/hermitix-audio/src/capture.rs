@@ -232,7 +232,6 @@ mod imp {
 
 pub use imp::AudioCapturer;
 
-/// 帧长度不匹配时的调试辅助（单测/回归用）。
 #[allow(dead_code)]
 pub fn check_frame_len(samples: &[i16]) -> bool {
     samples.len() == AUDIO_FRAME_SAMPLES

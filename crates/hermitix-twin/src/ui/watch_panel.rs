@@ -60,12 +60,10 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     hint.append(&hint_label);
     hint.append(&exit_btn);
     overlay.add_overlay(&hint);
-    // M4-B 登录引导卡片（v0.3.6）：主机回报会话不可用（RDP 占用/锁屏安全桌面/
     // 未知）时浮在画面之上——原因 + 可自助的恢复步骤，取代静默纯色画面。
     // 沉浸态同样可见（不随 chrome 收束）：引导信息比画面装饰更重要。
     let card = app.guide_card.clone();
     card.set_css_classes(&["guide-card"]);
-    // 宽度自适应（v0.4.7）：固定 540 在窄窗口下会被 overlay 裁剪（登录表单
     // 被切掉半截）。GTK4 CSS 无 max-width、size-allocate 信号不可连接，
     // 故用 250ms 门控轮询：仅观看页活动时读取 overlay 实际宽度并请求
     // 卡宽（封顶 540 保持宽窗口既观光感、下限 340、永不超出画布），
@@ -98,13 +96,11 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     app.guide_steps.set_max_width_chars(52);
     app.guide_steps.set_css_classes(&["guide-steps"]);
     card.append(&app.guide_steps);
-    // v0.12.0：主机画面（锁屏/登录界面截图，来自会话助手）——
     // 凭证登录移除后的替代展示：用户先看到主机本机当前画面。
     app.guide_screen.set_can_shrink(true);
     app.guide_screen.set_halign(Align::Center);
     app.guide_screen.set_visible(false);
     card.append(&app.guide_screen);
-    // v0.12.0：凭证登录表单已整体移除（用户裁决）。RDP 占用/登录界面场景改为
     // 「看到主机本机锁屏画面」——由会话助手（SYSTEM）抓安全桌面，经 UiMessage
     // 送到 guide_screen（Picture 控件）展示；引导卡只留原因/步骤/按钮。
     let card_btns = Box::new(Orientation::Horizontal, 8);
@@ -178,7 +174,6 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     page.append(&overlay);
 
     // 底部控制条：加密信息 / 音量 / 音频状态 / 断开（沉浸态隐藏，退出时恢复）。
-    // v0.4.4：底条表面化（与分区卡同一令牌语言），与画面区形成稳定分隔。
     let bar = app.watch_controls.clone();
     bar.set_css_classes(&["watch-bar"]);
     let sec = Label::new(None);
@@ -264,7 +259,6 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         let retry = app.guide_retry.clone();
         retry.connect_clicked(move |_| app.stop_session());
     }
-    // v0.13.0：单机自测按钮——锁屏时点它即抓一张，不需要第二台机器/RDP。
     {
         let app = app.clone();
         let cap = app.guide_capture.clone();
@@ -292,7 +286,6 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
                     }
                 });
             // 2 秒后恢复按钮（无论成败都可再试）。
-            // R-164 ✓：世代号防连点时旧计时器提前恢复 ✗
             let b2 = b.clone();
             let serial = app.feedback_serial.get().wrapping_add(1);
             app.feedback_serial.set(serial);
@@ -353,7 +346,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
 pub(crate) fn write_window_size(app: &App) {
     let (w, h) = (app.win.width(), app.win.height());
     if w <= 1 || h <= 1 {
-        return; // 布局未完成时的 0 尺寸不写盘 ✗
+        return;
     }
     let mut cfg = app.config.borrow_mut();
     if cfg.window_width == w as u32 && cfg.window_height == h as u32 {
@@ -390,7 +383,6 @@ pub(crate) fn schedule_persist_log_height(app: &AppRef) {
     });
 }
 
-/// 日志级别 TextTag 前景随主题色板刷新（v0.4.8）。
 /// TextTag 是 TextBuffer 级对象，不继承 widget CSS：CSS 换色影响不到
 /// 已渲染的日志行，必须在主题切换/刷新时显式更新 tag 前景。
 pub(crate) fn sync_log_tag_colors(app: &App) {
@@ -422,18 +414,14 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
     }
 }
 
-/// 内置静态样式（v0.4.8 起拆分：**只含版式规则，不含任何色值**）。
 ///
-/// v0.4.2–v0.4.7 本函数是「单一设计令牌来源」，表面色用
 /// `alpha(currentColor, …)` 阶梯推导——单一色相、无品牌色、无语义色，
-/// 用户要求的配色重构未真正落地。v0.4.8 起：
 /// - 版式规则（字体阶梯、字号、字距、padding、圆角、min-width、过渡）
 ///   保留在本函数，随窗口生命周期一次挂载、不再变动；
 /// - 全部色值（表面/描边/品牌/语义）移交 `crate::theme`：运行时按
 ///   （主题选择 × 系统亮暗）物化为色板 CSS，切换主题即换 provider；
 ///   两套 provider 同优先级（APPLICATION），主题规则后加载者胜。
 ///
-/// 版式设计要点（v0.4.7 可读性修订口径延续）：
 /// 1. **对比度达标**：辅助文字不靠低透明度压层次——muted/steps-hint/
 ///    guide-steps/page-subtitle 统一 13px + 0.88；状态行 13px + 0.92；
 ///    legacy-row 弱化但仍读（label 0.75）；等宽地址 0.95。
@@ -443,11 +431,6 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 ///    **CJK 可读性下限**：含中文文字不低于 13px；window 级字体栈固定
 ///    Segoe UI → 雅黑回退，消除 Pango 逐字形回退导致的字体不一致。
 /// 3. **节奏统一**（GTK4 CSS 不支持 line-height，「行距」以块间距实现）：
-/// 4. **间距只用 4 的倍数**（2026-12-11 用户三要求之「布局合理性」✓）：
-///    padding / margin / border-width 全部落在 4/8/12/16/20/24 ✓；**禁止 3/5/7/10px
-///    这类随手值** ✗（调研落点：4/8pt 网格 + 反模式「无网格随手值」✓）✓。
-///    圆角属「型值」不属「间距」✓ → 仍按视觉取值（12/10/9/999px ✓）不强行归网格 ✓。
-///    改动前有 3px / 7px / 10px / 2px / 22px 共 8 处脱网格 ✓ 已全部归位 ✓。
 ///    卡片 padding 16px 20px、圆角 12px；列表行 9px/8px；过渡全局 130ms ease；
 ///    状态胶囊圆角 999px。描边只声明宽度与线型，颜色由 theme provider 给。
 pub(crate) fn load_css() {

@@ -1,6 +1,5 @@
 //! ZakoVDD 虚拟显示器帧通道读取（锁屏画面的正解）。
 //!
-//! 背景（v0.14.0）：v0.13.0 的 `secure_desktop` 走 `OpenInputDesktop` 直抓，
 //! 但**只在控制台会话且已提权**时可用；RDP 会话进程永远拿不到 Winlogon 桌面
 //! （`0x80070005`，会话隔离硬边界）。虚拟显示驱动（IddCx IDD）绕开了这个边界：
 //! 它在 session 0 的 WUDFHost 里接收 Windows 投递的帧，导出成**命名共享对象**，
@@ -20,7 +19,6 @@
 //! - 通道消失**不等于**设备销毁：Sunshine 用 8 秒窗口 + 100ms 重试 + 扫 16 个
 //!   索引扛过锁屏/用户切换。这里照抄该策略，失败返回 `Reinit` 而非直接报错。
 
-//! ## 状态：已接线（v0.17.0 起）
 //!
 //! 本模块已由 `runtime::host_cpu_loop` 经 `try_vdd_frame` 接入采集管线，
 //! 是「RDP/锁屏下远程仍看到主机画面」这一核心需求的唯一稳定路径。
@@ -29,13 +27,11 @@
 //! （`generation`/`write_seq`/`is_writing`）在本模块内被撕裂检测与代际比较使用，
 //! 不被模块外引用。它们不是无人用的死代码，只是内聚在本模块的探针。
 //!
-//! v0.23.0 审计：原先这里写着「monitor() 只有测试在用」——**该说法不实**，
 //! `monitor()` 实为零调用方（含测试），已删除。注释里不许为死代码编理由。
-//! 接线记录见 `docs/研发实施/交接-双端显示与端口加密可配置-v0.14.0.md`。
 
 #![cfg(windows)]
 
-use crate::{tr, trf}; // R-190 ✓ 帧通道错误走词条 ✓
+use crate::{tr, trf};
 use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
@@ -340,8 +336,6 @@ impl RawChannel {
             self.staging = staging;
             self.staging_for = key;
         }
-        // 不变量 unwrap → 明确错误 ✓（2026-12-12 修 ✓）：采集线程 panic = 画面直接断 ✗；
-        // 而 VddError::Reinit 会走**重试路径** ✓（本文件的既有错误语义 ✓）✓。
         let Some(staging) = self.staging.as_ref() else {
             return Err(VddError::Reinit(
                 "staging 纹理未就绪（不变量被破坏）".into(),

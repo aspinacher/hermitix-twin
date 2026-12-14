@@ -6,7 +6,6 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-/// 正例：首台成为控制器，同一台持续放行。
 #[test]
 fn first_peer_becomes_controller_and_keeps_it() {
     let mut state = ControlState::default();
@@ -21,7 +20,6 @@ fn first_peer_becomes_controller_and_keeps_it() {
     );
 }
 
-/// 反例：另一台设备在控制器**仍活跃**时被拒（默认单控制者）。
 #[test]
 fn second_peer_is_denied_while_controller_is_active() {
     let mut state = ControlState::default();
@@ -36,7 +34,6 @@ fn second_peer_is_denied_while_controller_is_active() {
     );
 }
 
-/// 正例：控制器空闲满 60s → 控制权**自动让出**（协议 §12）。
 #[test]
 fn idle_controller_releases_control_after_60s() {
     let mut state = ControlState::default();
@@ -61,7 +58,6 @@ fn idle_controller_releases_control_after_60s() {
     );
 }
 
-/// 正例：主人允许 → 控制权切给请求方。
 #[test]
 fn allowing_takeover_switches_controller() {
     let mut state = ControlState::default();
@@ -82,7 +78,6 @@ fn allowing_takeover_switches_controller() {
     );
 }
 
-/// 反例：主人拒绝 / 超时无响应 → 控制权**保持不变**（协议 §12）。
 #[test]
 fn denying_or_expiring_takeover_keeps_controller() {
     let mut state = ControlState::default();
@@ -113,7 +108,6 @@ fn denying_or_expiring_takeover_keeps_controller() {
     );
 }
 
-/// 反例：已有未过期请求 → 不重复发起（避免刷屏）。
 #[test]
 fn pending_request_is_not_duplicated() {
     let mut state = ControlState::default();

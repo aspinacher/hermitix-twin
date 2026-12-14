@@ -59,12 +59,10 @@ pub struct GpuAdapterInfo {
     /// 是否疑似虚拟显示驱动（按适配器名称启发式）。
     /// 远控软件（向日葵/AweSun、ToDesk、TeamViewer、spacedesk 等）安装的 IDD
     /// 虚拟显示驱动**不带 SOFTWARE 标志**混进硬件列表，且激活后也有
-    /// AttachedToDesktop 输出——v0.3.2 的输出级探测拦不住它。典型症状：
     /// DuplicateOutput 成功、帧正常到达但**全部纯色且不报错**（无错误码失效）。
     pub is_virtual_suspect: bool,
 }
 
-/// 虚拟显示驱动名称启发式（纯函数，单测覆盖）：命中 = 该适配器不该被选为
 /// 桌面复制源。覆盖主流远控/虚拟显示器厂商标识（大小写不敏感）：
 /// IddBox、（通用 IDD 驱动名含 "idd"）、ToDesk、向日葵/Oray/AweSun/ Sunlogin、
 /// Parsec、spacedesk、Hyperspace、USB 显示器中间件（usbmmidd）等。
@@ -164,7 +162,6 @@ pub struct GpuAdapterPlan {
     pub switch_reason: Option<String>,
 }
 
-/// GPU 适配器裁决（纯函数，单测覆盖——判定逻辑不依赖真实 DXGI 环境）：
 /// 1. 用户所选存在、有桌面输出且**不是虚拟显示驱动嫌疑**（真实可用源）
 ///    → 首选之，并附其余候选（硬失败时按序改试）；
 /// 2. 用户所选是虚拟显示驱动嫌疑（向日葵 IDD 等）或无桌面输出或不在列表
@@ -234,7 +231,6 @@ pub fn gpu_adapter_plan(adapters: &[GpuAdapterInfo], requested: u32) -> GpuAdapt
     }
 }
 
-/// 判定 DXGI 色域值是否为 HDR10 桌面（纯函数，单测覆盖）：仅
 /// `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`（RGB 全范围 + SMPTE ST.2084
 /// PQ 传递函数 + BT.2020 原色，枚举值 12）代表 Windows「HDR 显示」处于开启。
 pub fn is_hdr10_color_space(value: i32) -> bool {

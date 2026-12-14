@@ -20,8 +20,6 @@ pub(crate) fn sec_save(
         let save_for_feedback = save_btn.clone();
         save_btn.connect_clicked(move |_| {
             let result = (|| -> Result<(), String> {
-                // R-22：先在**暂存副本**上跑各节采集闭包——任一节校验失败就不动
-                // 真实配置（保持「先全部校验、再落盘」语义）；同时消除旧实现里
                 // 「外层 borrow_mut 仍存活又 borrow_mut」的 RefCell 双重借用 panic。
                 let mut staged = (*app.config.borrow()).clone();
                 collect_into_staged(&collectors, &mut staged)?;
@@ -91,13 +89,9 @@ pub(crate) fn sec_save(
             }
             err.set_text("");
             // 页面态保存反馈：按钮文案亮「已保存」并停留数秒再还原。
-            // R-157 ✓：1s → 4s（与安装引导完成反馈同口径 ✓ ra_panel.rs 的 4s ✓）
-            // —— 旧 1s 太短 ✗ 用户视线在别处就错过 ✗「以为没保存」✗
-            // （同类成功确认时长差 4 倍 ✗ 口径不一致 ✓ 本轮统一 ✓）✓。
             save_for_feedback.set_sensitive(false);
             save_for_feedback.set_label(&tr!("btn.saved"));
             let btn_back = save_for_feedback.clone();
-            // R-164 ✓：世代号防连点保存时旧计时器提前还原按钮 ✗
             let serial = app.feedback_serial.get().wrapping_add(1);
             app.feedback_serial.set(serial);
             let app_ser = app.clone();

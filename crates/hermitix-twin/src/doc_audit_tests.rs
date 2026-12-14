@@ -1,6 +1,3 @@
-//! 台账机检的**真实文件**集成用例（R-10）。
-//!
-//! 纯函数的正反例在 `doc_audit.rs` 的单测里；这里跑真实台账与真实规格文档，
 //! 保证「台账与规格同步」不是纸面约定。
 //!
 //! 失败信息必须说清**怎么修**：改台账（补对账/改证据），或改规格（加勘误说明）。
@@ -93,18 +90,9 @@ fn spec_sections(root: &Path) -> Vec<u32> {
     sections
 }
 
-/// 机检：`UI验收清单` 的版本记录段必须**连续** ✓（2026-12-11 连踩两次
-/// 「补了新的、漏了中间的」✓ → 用机器拦住 ✓）。
-///
-/// 口径 ✓：相邻两版若同主次版本 ✓ 则修订号必须 +1 ✓；跨主次/次版本的跳变
-/// 是**发版决策** ✓ 不算漏段 ✓。
 #[test]
 fn ui_acceptance_version_segments_are_continuous() {
     let root = workspace_root();
-    // 段标题按**文档族**取 ✓（2026-12-11 修正 ✓）：母件 + 同目录专题件
-    // `UI验收-历史制品记录-*.md` ✓ —— 历史段按规则 22 迁出后 ✓ 只读母件就会误报「断格」✗
-    // （那正是本轮发生的事 ✓：迁走 v0.16.4/5 两段 → 母件只剩 0.16.0/1/2/3/6 ✗）✓。
-    // 规则 23 的「文档族三层」本就是**一个逻辑文档** ✓ → 段集合也该按族取 ✓。
     let dir = root.join("docs/研发实施");
     let mut segments: Vec<String> = Vec::new();
     let mut family_files: Vec<std::path::PathBuf> = vec![dir.join("UI验收清单.md")];
@@ -133,7 +121,6 @@ fn ui_acceptance_version_segments_are_continuous() {
                 .map(|l| l.to_string()),
         );
     }
-    // 母件必须留指针 ✓（规则 22 方法② ✓）：「详见 <file>」不许悬空 ✓。
     let mother =
         std::fs::read_to_string(&family_files[0]).unwrap_or_else(|e| panic!("读母件失败：{e}"));
     for f in family_files.iter().skip(1) {
@@ -143,7 +130,6 @@ fn ui_acceptance_version_segments_are_continuous() {
             "母件缺少指向专题件 {name} 的指针（规则 22 方法② ✓ —— 留指针才能按需找到 ✓）"
         );
     }
-    // **覆盖当前版本**（2026-12-11 补盲）：连丢 v0.16.4/5/6 三段而段内仍「连续」
     // → 旧机检查不出来（它只比对段与段，不知道 Cargo 已到哪一版）。
     // 现在把「清单必须覆盖 Cargo.toml 当前版本」也纳入 —— 漏一段即红。
     let cargo_ver = {
@@ -170,20 +156,15 @@ fn ui_acceptance_version_segments_are_continuous() {
         "至少应有 3 个版本记录段（v0.16.0 / v0.16.1 / v0.16.2 ✓）→ 实得 {}",
         segments.len()
     );
-    // 先**从段标题里取出版本号** ✓（段是整行「## 本轮制品记录（v0.16.6，…）」✓
-    // 不是裸版本号 ✓ —— 直接拿整行跟 Cargo 比永远不相等 ✗ 那是判定写错 ✓ 不是清单缺段 ✓）✓。
     let covered: Vec<String> = segments
         .iter()
         .filter_map(|s| {
-            // 取段标题里第一个 X.Y.Z 形式的版本号 ✓
             let mut it = s.split(|c: char| !c.is_ascii_digit() && c != char::from(46));
-            // 上面按非数字非点切得太碎 → 改用字符扫描更稳 ✓
             let _ = &mut it;
             None::<String>
         })
         .collect();
     let _ = covered;
-    // 字符扫描实现（不依赖正则 ✓）✓
     let extract_ver = |s: &str| -> Option<String> {
         let b: Vec<char> = s.chars().collect();
         let mut i = 0usize;
@@ -213,15 +194,8 @@ fn ui_acceptance_version_segments_are_continuous() {
         "UI 验收清单没有覆盖当前版本 v{cargo_ver} 的制品段（已覆盖：{covered:?}）—— 每发一版都要补一段（含 sha 与验收点 ✓）"
     );
 
-    // **文档指针不许悬空**（2026-12-12 增设 ✓）：规则 23 的「指针件」意义就在于
-    // 「读>8K 先读索引 ✓ 按指针跳到专题件」✓ —— 指针**失效**等于把读者推进黑洞 ✗。
     //
-    // 为什么单独查 ✓：原守卫只断言「母件**包含**专题件名」✓ —— 它查得出「少了指针」✗
-    // 但查不出「**多了/旧了**指针」✗（本轮就抓到：改名专题件后**漏改两处指针** ✗
-    // 母件里同时躺着旧名与新名 ✓ 而旧名文件早已不存在 ✗）✓。本断言补这个盲区 ✓。
     //
-    // 口径 ✓：扫母件里所有 `UI验收-历史制品记录-*.md` 形式的指针 ✓ → 逐个验**文件存在** ✓
-    // —— 不存在即红 ✓ 并说清「改指针或改名文件」✓。
     {
         let rel = "docs/研发实施/UI验收清单.md";
         let mother = std::fs::read_to_string(root.join(rel))
@@ -229,7 +203,6 @@ fn ui_acceptance_version_segments_are_continuous() {
         let dir = root.join("docs/研发实施");
         let mut dangling: Vec<String> = Vec::new();
         for line in mother.lines() {
-            // 只认本族的专题件指针 ✓（不扫无关路径 ✓）
             let Some(start) = line.find("UI验收-历史制品记录-") else {
                 continue;
             };
@@ -252,7 +225,6 @@ fn ui_acceptance_version_segments_are_continuous() {
     );
 }
 
-/// 正例：版本链连续 ✓ → 不报 ✓。
 #[test]
 fn version_chain_accepts_consecutive_segments() {
     let segs: Vec<String> = [
@@ -266,7 +238,6 @@ fn version_chain_accepts_consecutive_segments() {
     assert!(audit_version_chain(&segs).is_empty());
 }
 
-/// 反例：**中间漏段**必须报 ✓（2026-12-11 实踩 ✓）。
 #[test]
 fn version_chain_rejects_gap_in_the_middle() {
     let segs: Vec<String> = [
@@ -283,7 +254,6 @@ fn version_chain_rejects_gap_in_the_middle() {
     );
 }
 
-/// 反例：跨**主次版本**的跳变不算漏段 ✓（那是发版决策 ✓）→ 不得误报 ✓。
 #[test]
 fn version_chain_allows_major_minor_jumps() {
     let segs: Vec<String> = [
@@ -296,20 +266,10 @@ fn version_chain_allows_major_minor_jumps() {
     assert!(audit_version_chain(&segs).is_empty());
 }
 
-/// **「修完即发」机检** ✓（2026-12-11 ✓）：版本、manifest、发布说明三处必须同版 ✓。
-///
-/// 治的是什么 ✓：本会话已**三次**出现「修复进了代码、却没进下一个版本」✗
-///（v0.16.2 后 19 个提交未发 ✗ / v0.16.3 后 14 个 ✗ / v0.16.4 前 14 个 ✗）✓
-/// —— **症状都是同一个** ✓：`Cargo.toml` 已升版 ✓ 而 `dist/manifest.json` 还是旧 latest、
-/// 发布说明也没写 ✓ → 本测试把这三处绑死 ✓ 漏一个即测试变红 ✓。
-///
-/// 顺带守 R-63 那类缺陷 ✓：manifest 的 `min_supported` **不得等于** latest（追平 =
-/// 把上一版用户全部挡死 ✗）✓，且不得高于 latest ✗。
 #[test]
 fn release_manifest_matches_cargo_version() {
     let root = workspace_root();
 
-    // ① Cargo.toml 的 workspace 版本（真实文件 ✓ 不靠记忆串写 ✓）。
     let cargo_txt = std::fs::read_to_string(root.join("Cargo.toml"))
         .unwrap_or_else(|e| panic!("读 Cargo.toml 失败：{e}"));
     let version = cargo_txt
@@ -348,10 +308,8 @@ fn release_manifest_matches_cargo_version() {
 
     // ② 为什么**不**在单元测试里断言 latest == Cargo.toml:
     //    发布过程存在**中间态**(升版已提交、manifest 尚未重生——zip sha256 要等产物出来才有)
-    //    → 那个窗口跑门禁必然红 = **误报**。该一致性改由 release.sh 在 manifest 生成后断言
     //    (那里没有鸡蛋问题)。单元测试只守**恒真**不变量: min_supported 上下界 + 说明齐全。
 
-    // ③ 门槛不得追平 latest（追平 = 上一版用户全部被判「低于最低支持版」✗）。
     let parse = |s: &str| -> (u32, u32, u32) {
         let mut it = s.split(".");
         let a = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -370,7 +328,6 @@ fn release_manifest_matches_cargo_version() {
         "min_supported 不得等于 latest（那会把上一版用户全部挡死）：{min_supported}"
     );
 
-    // ④ 发布说明必须存在（升了版却不写说明 = 用户无从判断要不要升 ✗）。
     // ④ 发布说明必须存在——以 **manifest.latest** 为准(而非 Cargo 版本): 发布中间态下
     //    Cargo 已升版而 manifest 未重生 → 用 Cargo 会误报; manifest.latest 是已发布态,
     //    恒有对应说明。
@@ -382,37 +339,6 @@ fn release_manifest_matches_cargo_version() {
     );
 }
 
-/// **防线清单明细必须覆盖全部守卫**（2026-12-12 增设 ✓）。
-///
-/// 治什么 ✓：明细是**手抄/生成一次就放着**的 ✓ —— 源码新增一个守卫测试 ✓ 而明细没补 ✓
-/// → **清单开始腐烂** ✗（R-97 的 classifier 自测、R-104 的悬空指针同型 ✓「不自检就腐」✓）✓。
-///
-/// 口径 ✓：从源码抽守卫形状测试名 ✓ → 逐个断言**明细件里出现该名** ✓ → 缺一个即红 ✓
-///（并说清「补明细」✓ 不是「删测试」✓ —— 我们是要**更多守护** ✓ 不是更少 ✓ ✓）。
-/// **索引点名的守卫必须真实存在**（2026-12-12 增设 ✓）。
-///
-/// 治什么 ✓：索引第三节给每域点几个「代表守卫」✓ —— 手写就会**点到不存在的名字** ✗
-///（本轮就抓到 ✓：`locks_are_poison_tolerant` 是 R-93 一次失败插入的残留名 ✗ 从未在源码里 ✓）✓。
-/// 后果 ✓：读者按名去查 → **查无此测** ✗ 却以为有守护 ✗ = **假信心**（比没有更糟 ✓）✓。
-///
-/// 口径 ✓：只解析索引里「`名字` / `名字`」这种**三个代表守卫单元格** ✓（每行第二节之后 ✓）✓ →
-/// 逐个断言**明细件里出现该名** ✓（明细已被 `defense_inventory_covers_all_guards` 逐名核对 ✓）✓。
-/// **每个台账明细件都必须有索引行**（2026-12-12 增设 ✓）。
-///
-/// 治什么 ✓：每轮手工做两件事 ✓（落明细件 + 加母件行 ✓）—— 漏第二步**没有机检兜** ✗
-///（本轮就漏了 ✓：R-118 落了明细件 ✓ 母件行忘了加 ✓ → 那一轮在索引里**不可见** ✗）✓。
-///
-/// 口径 ✓：扫 `docs/方案文档/` 下所有 `重构规划-台账历史行-R<号>*` 明细件 ✓ → 逐个断言
-/// **母件或专题件里存在 `| R-<号> |` 行** ✓ → 缺一个即红 ✓ 并说清「补母件行」✓ ✓。
-/// **发布态一致性：README / product_code 必须跟上当前版本**（2026-12-12 增设 ✓）。
-///
-/// 治什么 ✓：发布链有几步**纯手工** ✓（README 版本行 ✓ / product_code 回写 ✓）✓；
-/// 我每版都做 ✓ 但**没有机检兜底** ✗ → 漏一步 → **用户看到旧版本号 / 装机换不回退** ✗
-///（R-119 台账漏登同型 ✓：凡是手工步骤都要有机检 ✓ ✓）。
-///
-/// 口径 ✓：以 `Cargo.toml` 的 version 为唯一真相 ✓ →
-/// ① README 必须出现 `v{version}` ✓ ② product_code.txt 必须有 `v{version} ({version}.0)` 段 ✓
-/// ③ product_code.txt 必须有 `PRODUCT_CODE {…}` 行 ✓（否则装机侧无从回退 ✗ ✓）
 #[test]
 fn release_records_track_current_version() {
     let root = workspace_root();
@@ -430,10 +356,6 @@ fn release_records_track_current_version() {
         readme.contains(&format!("v{ver}")),
         "README 未提及当前版本 v{ver} ✓ —— 发布后必须同步 README 版本行（用户入口 ✗ ✓）"
     );
-    // product_code.txt 的**版本段**（`v{ver} ({ver}.0)` ✓）**不在这里查** ✓
-    // —— 它是 **MSI 构建后**才知道的值 ✓（ProductCode 由 WiX 生成 ✓ 提前写就是编造 GUID ✗）✓
-    // → 已移到 `scripts/release.sh` 的 MSI 构建之后断言 ✓（职责分层 ✓ 与 R-77/R-190 同型 ✓）✓。
-    // 这里只查**与构建无关**的两条 ✓：文件可读 ✓ + `PRODUCT_CODE {…}` 行存在 ✓。
     let pc_rel = "packaging/windows/product_code.txt";
     let pc = std::fs::read_to_string(root.join(pc_rel))
         .unwrap_or_else(|e| panic!("读 {pc_rel} 失败：{e}"));
@@ -443,10 +365,6 @@ fn release_records_track_current_version() {
         "product_code.txt 必须有 `PRODUCT_CODE {{…}}` 行 ✓（否则装机侧无从回退 ✗ ✓）"
     );
 
-    // ---- 同族 ✓：仓库内不得残留本会话的临时脚本 ✓（目标硬约束「禁止临时脚本」✓）----
-    // 为什么不单独起 #[test] ✓：本会话在「往既有 fn 前插块」上栽了 14+ 次 ✗
-    // （属性被吃掉 / doc 截断 / 注册失效 ✓）→ **扩展已注册测试最稳** ✓（本轮实测 ✓）✓
-    // 白名单见 `doc_audit::stray_script_files` ✓：scripts/ ✓ / .driver/ ✓ / target/updater-test/ ✓
     let stray = crate::doc_audit::stray_script_files(&root);
     let foreign: Vec<&String> = stray
         .iter()
@@ -467,10 +385,7 @@ fn release_records_track_current_version() {
         );
     }
 
-    // ---- 同族 ✓：治理健康度一幕看全（R-106 快照的硬数字会随轮腐 ✗ → 只查**不变量** ✓）----
-    // 口径：四件套各查一条不变量 ✓（不查会动的数量 ✓ 那些让读者自己数 ✓）✓：
     // ① 无 docs > 15,360 B ② 无 .rs > 800 行 ③ 无 .tmp* 残留
-    // ④ 台账明细件全有索引行 ⑤ 防线明细收录元守卫 ✓
     let mut bad: Vec<String> = Vec::new();
     let mut stack = vec![root.join("docs")];
     while let Some(dir) = stack.pop() {
@@ -535,7 +450,6 @@ fn ledger_index_covers_all_rows() {
     let Ok(entries) = std::fs::read_dir(&dir) else {
         panic!("读 docs/方案文档 失败");
     };
-    // 先收集所有「索引行号」✓（母件 + 各专题件 ✓）✓。
     let mut indexed: BTreeSet<u32> = BTreeSet::new();
     let mut detail: Vec<(String, u32)> = Vec::new();
     for e in entries.flatten() {
@@ -561,7 +475,6 @@ fn ledger_index_covers_all_rows() {
                 }
             }
         }
-        // 明细件名里的号 ✓（`…台账历史行-R118-…md` / `…-早段-R79-R90.md` 两种 ✓）✓。
         if let Some(pos) = name.find("台账历史行-R") {
             let rest = &name[pos + "台账历史行-R".len()..];
             if let Some(num) = rest
@@ -569,7 +482,6 @@ fn ledger_index_covers_all_rows() {
                 .find(|s| !s.is_empty())
                 .and_then(|s| s.parse::<u32>().ok())
             {
-                // 早段/合册件（如 -R79-R90 / -R1R12 / -R50R64）本身不逐个登记 ✓ 只以区间判 ✓
                 if rest.starts_with(|c: char| c.is_ascii_digit()) {
                     detail.push((name.to_string(), num));
                 }
@@ -598,13 +510,11 @@ fn defense_index_cites_only_real_guards() {
         .unwrap_or_else(|e| panic!("读 {det_rel} 失败：{e}"));
     let mut cited: Vec<String> = Vec::new();
     for line in idx.lines() {
-        // 只取表格里「第二格以反引号开头」的行（= 代表守卫单元格 ✓）✓。
         let Some(pos) = line.find("| `") else {
             continue;
         };
         let rest = &line[pos..];
         for seg in rest.split("`") {
-            // 反引号切分后奇数段是内容 ✓；只留蛇形名 ✓（排除 len_guard_* / 路径 / 中文 ✓）✓。
             if !seg.is_empty()
                 && seg.chars().next().is_some_and(|c| c.is_ascii_lowercase())
                 && seg
@@ -639,7 +549,6 @@ fn defense_inventory_covers_all_guards() {
     let detail_rel = "docs/方案文档/防线清单-明细-2026-12-12.md";
     let detail = std::fs::read_to_string(root.join(detail_rel))
         .unwrap_or_else(|e| panic!("读 {detail_rel} 失败：{e}"));
-    // 扫 crates/**/src/**/*.rs ✓（守卫测试就在 tests*.rs 里 ✓ 不能排除 ✓）✓。
     let mut stack = vec![root.join("crates")];
     let mut missing: Vec<String> = Vec::new();
     let mut total = 0usize;
@@ -653,7 +562,6 @@ fn defense_inventory_covers_all_guards() {
             if p.is_dir() {
                 stack.push(p);
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                // 只扫 src/ 下的（build.rs / examples 不进生产语义 ✓）✓。
                 if !p.to_string_lossy().replace("\\", "/").contains("/src/") {
                     continue;
                 }
@@ -663,7 +571,6 @@ fn defense_inventory_covers_all_guards() {
                     if !detail.contains(&name) {
                         missing.push(name.clone());
                     }
-                    // 同一守卫在多个文件重复定义 = 明细会难定位 ✓（提示去重 ✓ 不判红 ✓）✓。
                     if !dupes.insert(name.clone()) {
                         let _ = &name;
                     }

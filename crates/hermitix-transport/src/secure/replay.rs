@@ -45,7 +45,6 @@ pub fn replay_policy_for_stream(stream: u8) -> ReplayPolicy {
 mod tests {
     use super::*;
 
-    /// 正例：Nack 流用滑动窗口（它按输入 seq 关联，丢一条就永久等不到）。
     #[test]
     fn nack_stream_uses_sliding_window() {
         assert_eq!(
@@ -54,7 +53,6 @@ mod tests {
         );
     }
 
-    /// 反例：输入事件流不得用窗口（乱序注入会造成按键按下/抬起颠倒 → 粘滞键）。
     #[test]
     fn input_stream_stays_strict() {
         assert_eq!(
@@ -63,7 +61,6 @@ mod tests {
         );
     }
 
-    /// 正例：命令/回执流全部严格递增（最新意图、最新状态语义）。
     #[test]
     fn command_and_result_streams_stay_strict() {
         for s in [
@@ -80,7 +77,6 @@ mod tests {
         }
     }
 
-    /// 反例：未知流按最严处理（不得因不认识就放宽安全口径）。
     #[test]
     fn unknown_stream_falls_back_to_strict() {
         assert_eq!(

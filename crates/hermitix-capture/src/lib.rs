@@ -17,7 +17,6 @@ use std::time::Instant;
 
 /// 显示器信息（枚举序 + 逻辑分辨率 + 虚拟桌面坐标）。
 /// x/y 为虚拟桌面坐标（主屏可能非原点；副屏在左/上时为负）——主机侧输入
-/// 注入把归一化坐标映射回采集显示器矩形时必需（v0.7.1 鼠标漂移修复）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorInfo {
     /// 枚举序索引（设置页 `capture_monitor` 即此值；0 = 第一块，通常为主显示器）。
@@ -199,7 +198,6 @@ mod tests {
 
     #[test]
     fn monitor_rect_matches_enumeration_and_falls_back() {
-        // v0.7.1 鼠标漂移修复：monitor_rect 与枚举结果一致，越界回退第一块。
         let monitors = enumerate_monitors().expect("桌面环境应能枚举显示器");
         let (x, y, w, h) = monitor_rect(0).expect("应可取到首屏矩形");
         let first = &monitors[0];

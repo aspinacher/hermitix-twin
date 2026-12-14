@@ -1,9 +1,6 @@
-//! 安全桌面（Winlogon 登录/锁屏画面）截图（v0.12.0）。
-//!
 //! 用户裁决（Sunshine 模型）：「登录的时候先看到 Windows 的登录画面，然后在这
 //! 个界面输入用户名密码」。登录/锁屏态下控制台会话的输入桌面是 Winlogon 安全
 //! 桌面，普通权限进程既看不到也抓不到（本产品的 DXGI 采集路径在 RDP 会话里时
-//! 抓的甚至是 RDP 虚拟屏——用户报障「抓错屏幕」的根因）。
 //!
 //! 通道：**本进程内直接抓**（用户裁决：不允许外部独立进程）。
 //! SetThreadDesktop 切入当前输入桌面（登录态即 Winlogon）→ BitBlt 屏幕 DC →
@@ -17,7 +14,7 @@
 //! 缺失），登录界面本身不受影响；DXGI 在高权限下能否跨会话抓 Winlogon 未在本机
 //! 验证——故取 GDI 这条已被广泛使用的路径。
 
-use crate::{tr, trf}; // R-185 ✓ 安全桌面文案走词条 ✓
+use crate::{tr, trf};
 use std::path::{Path, PathBuf};
 
 /// 安全桌面截图的临时目录（应用 tmp 目录下；随会话清理）。
@@ -60,7 +57,6 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
     use windows::Win32::System::Threading::GetCurrentThreadId;
 
     // 会话隔离硬门：RDP 会话里的进程抓不到物理控制台锁屏——
-    // 与其把错图当"主机画面"骗人，不如明确拒绝（用户报障「抓错屏幕」的根因）。
     match in_console_session() {
         Ok(true) => {}
         Ok(false) => {

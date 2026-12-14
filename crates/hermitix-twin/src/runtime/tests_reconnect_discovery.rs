@@ -1,6 +1,5 @@
 //! R-8：客户端重连必须**重新发现**（主机 IP/端口变化后自动找回）。
 //!
-//! 缺陷（设计 `方案文档-互信配对与端口加密变化兼容-2026-12-06.md` §10.1 阶段 3
 //! 自标「未验证」的那条）：客户端重连只重试**会话开始时缓存的地址**
 //! （`hs_target` 一次构建、终身不变）——主机换 IP/端口后，自动重连永远连不上
 //! 旧地址，场景 1/2/7「端口或 IP 变化后客户端还能找回」**不成立**（只有用户
@@ -10,10 +9,6 @@
 //! 客户端每次握手前按主机名解析目标地址——有更新就用更新的，没有就沿用旧地址。
 //!
 //! 本文件锁死：
-//! - 正例：发现结果给出新地址 → 用新地址；发现结果整表替换（旧主机消失）；
-//! - 反例：发现结果里**没有**该主机（主机下线）→ 沿用旧地址继续退避重试；
-//! - 反例：发现结果里是**别的**主机 → 不得串台（张冠李戴）；
-//! - 反例：端到端——主机换端口后客户端自动重连到新地址（修复前会一直连旧地址）。
 
 use crate::runtime::*;
 
@@ -29,7 +24,6 @@ fn cache_with(entries: &[(&str, &str, u16)]) -> HashMap<String, (String, u16)> {
         .collect()
 }
 
-/// 正例：发现结果里有该主机的最新地址 → 用新地址（IP/端口变化后自动找回）。
 #[test]
 fn resolve_client_target_prefers_discovered_address() {
     let map = cache_with(&[("主机A", "192.168.1.77", 48011)]);
@@ -40,7 +34,6 @@ fn resolve_client_target_prefers_discovered_address() {
     );
 }
 
-/// 反例：发现结果里**没有**该主机（它下线了）→ 沿用旧地址继续退避重试，
 /// 不得因为缺数据而放弃或乱连。
 #[test]
 fn resolve_client_target_falls_back_when_host_not_discovered() {
@@ -52,7 +45,6 @@ fn resolve_client_target_falls_back_when_host_not_discovered() {
     );
 }
 
-/// 反例：发现结果里是**别的**主机 → 不得串台（不得把 B 的地址用到 A 上）。
 #[test]
 fn resolve_client_target_ignores_other_hosts() {
     let map = cache_with(&[("主机B", "192.168.1.88", 48010)]);
@@ -63,7 +55,6 @@ fn resolve_client_target_ignores_other_hosts() {
     );
 }
 
-/// 反例：地址为空串 → 视为无发现结果（不得连到空地址）。
 #[test]
 fn resolve_client_target_ignores_empty_address() {
     let map = cache_with(&[("主机A", "", 48010)]);
@@ -74,7 +65,6 @@ fn resolve_client_target_ignores_empty_address() {
     );
 }
 
-/// 正例：发现端口为 0（未知）→ 回落**协议默认端口**（与握手端口口径一致）。
 ///
 /// **不能硬编码 48010**：`session_peer_port(0)` → `bind_port()` 会优先读
 /// 进程级测试钩子 `HT_TEST_PORT`——并行全量跑时别的用例会把它改成随机端口，
@@ -92,7 +82,6 @@ fn resolve_client_target_uses_default_port_for_zero_discovered_port() {
     );
 }
 
-/// 正例：发布新列表会**整表替换**——下线主机从缓存里消失（重连回落到旧地址）。
 #[test]
 fn publish_discovered_hosts_replaces_the_whole_table() {
     let rt = Runtime::new();
@@ -123,7 +112,6 @@ fn publish_discovered_hosts_replaces_the_whole_table() {
 ///
 /// 为什么不用 `bind(:0)`：那个端口来自 OS 临时端口池（Windows 49152+），
 /// 随时可能被别的套接字发出去——本轮第一版就是这么写的，并行全量跑时
-/// 间歇失败（项目既有教训：端口 TOCTOU）。固定段 + 进程内计数器 = 确定且不撞池。
 #[cfg(windows)]
 fn pick_test_port() -> u16 {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -149,7 +137,6 @@ fn runtime_client_reconnects_to_host_after_address_change() {
     // 这正是「客户端只重试缓存地址」缺陷的现场症状：ICMP 10054 无限重试）。
     //
     // **端口怎么取**：不用「bind(:0) → 释放 → 主机再绑」——那个窗口里端口可能
-    // 被别的并行测试抢走（项目既有教训：端口 TOCTOU），也不从临时端口段
     // （Windows 49152+）取——OS 随时可能把它当临时端口发出去。这里从
     // **非临时端口段**按进程内计数器递增取号，同进程内不重复、跨进程靠段位错开。
     let port_b = pick_test_port();

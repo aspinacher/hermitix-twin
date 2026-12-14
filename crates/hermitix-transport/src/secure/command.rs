@@ -1,6 +1,5 @@
 //! secure 的主机指令流段（按规则 22 从 display.rs 拆出）。
 //!
-//! 承载协议 §10 的 REKEY 请求/确认 ✓（控制通道 C0 的双向请求/响应 ✓）。
 
 use super::rotation::EpochAnomaly;
 
@@ -31,14 +30,12 @@ pub struct SecureCommandSender {
     socket: Arc<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
     flow: CommandFlow,
     seq: u64,
 }
 
 impl SecureCommandSender {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -46,11 +43,7 @@ impl SecureCommandSender {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
@@ -91,18 +84,10 @@ impl SecureCommandSender {
         self.send_json(cmd, target)
     }
 
-    /// 当前发送序号（协议 §10 的切换点取「下一包」用 ✓）。
     pub fn seq(&self) -> u64 {
         self.seq
     }
 
-    /// 发送协议 §10 的 **REKEY 请求**（Client → Host，控制通道 ✓）。
-    ///
-    /// **方向说明** ✓：本方法走 `CommandFlow::Command` ✓ → 只能 **Client → Host** ✓。
-    /// 主机发起轮换时 ✓（协议 §10 角色对称 ✓）需用
-    /// [`Self::send_rekey_to_client`] ✓（Result 方向 ✓）。
-    ///
-    /// 载荷 = REKEY 规范字节（44 字节）的十六进制形式 ✓（唯一真相在 rekey.rs ✓）。
     pub fn send_rekey(&mut self, payload_hex: &str, target: &str) -> Result<()> {
         self.send_command(
             &HostCommand::Rekey {
@@ -112,10 +97,6 @@ impl SecureCommandSender {
         )
     }
 
-    /// 发送协议 §10 的 **REKEY 请求**（**Host → Client** ✓，控制通道 Result 方向 ✓）。
-    ///
-    /// 用途 ✓：协议 §10 的发起方是**角色对称**的 ✓ —— 主机也可发起 ✓ →
-    /// 此时请求要发往**客户端** ✓ → 与 `send_rekey`（Client → Host ✓）方向相反 ✓。
     pub fn send_rekey_to_client(&mut self, payload_hex: &str, target: &str) -> Result<()> {
         if self.flow != CommandFlow::Result {
             return Err(HermitixError::Protocol(
@@ -130,9 +111,6 @@ impl SecureCommandSender {
         )
     }
 
-    /// 发送协议 §10 的 **REKEY 确认**（**Client → Host** ✓，控制通道 Command 方向 ✓）。
-    ///
-    /// 用途 ✓：主机发起轮换时 ✓，确认由客户端回给主机 ✓ → 需要 client → host 的载荷 ✓。
     pub fn send_rekey_ack_to_host(&mut self, ack: &RekeyAck, target: &str) -> Result<()> {
         if self.flow != CommandFlow::Command {
             return Err(HermitixError::Protocol(
@@ -142,7 +120,6 @@ impl SecureCommandSender {
         self.send_json(&HostCommand::RekeyAck { ack: ack.clone() }, target)
     }
 
-    /// 发送协议 §10 的 **REKEY 确认**（Host → Client，控制通道 ✓）。
     pub fn send_rekey_ack(&mut self, ack: &RekeyAck, target: &str) -> Result<()> {
         if self.flow != CommandFlow::Result {
             return Err(HermitixError::Protocol(
@@ -198,11 +175,9 @@ impl SecureCommandSender {
 /// 主机指令流消息（R3）：按接收器方向解析出的业务载荷。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandPacket {
-    /// 客户端发来的主机指令（含协议 §10 的 REKEY 请求 ✓）。
     Command(HostCommand),
     /// 主机回传的指令受理结论。
     Report(HostCommandReport),
-    /// 协议 §10：主机对 REKEY 请求的确认（带响应方新公钥与切换点 ✓）。
     RekeyAck(RekeyAck),
 }
 
@@ -238,9 +213,7 @@ pub struct SecureCommandReceiver {
     socket: Option<UdpSocket>,
     cipher: AeadContext,
     session: SessionContext,
-    /// 协议 §10：当前纪元（可切换 ✓；原子量 → 高频路径无锁 ✓）。
     current_epoch: std::sync::atomic::AtomicU32,
-    /// 协议 §10：轮换窗口（窗口内仍接受上一纪元的包 ✓）。
     epoch_window: EpochWindow,
     flow: CommandFlow,
     /// 重放防护窗口（策略见 `secure::replay`）：主机指令是「最新意图」语义 →
@@ -249,7 +222,6 @@ pub struct SecureCommandReceiver {
 }
 
 impl SecureCommandReceiver {
-    /// 当前纪元（协议 §10 的纪元切换 ✓）。
     pub fn epoch(&self) -> u32 {
         self.current_epoch
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -257,16 +229,11 @@ impl SecureCommandReceiver {
 
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
-    /// 顺序要紧 ✓：先换钥（旧钥降为「上一把」✓，窗口内仍可解乱序包 ✓），
-    /// 再翻纪元 ✓ → 在途的旧包仍用**旧纪元 + 旧钥**（自洽 ✓）→ 对端的
-    /// 纪元窗口 ✓ + 旧钥兜底 ✓ 正好接住 ✓。
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
-        // 先记住旧纪元（窗口要开给**旧**纪元 ✓，不是新纪元 ✗）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        // 接收端：旧纪元在窗口内仍被接受 ✓（乱序包不丢 ✓）。
         let _previous = self.epoch();
         self.epoch_window.open(_previous, grace);
     }
@@ -340,7 +307,6 @@ impl SecureCommandReceiver {
         let seq = be_u64(&pkt[9..17])?;
         let len = be_u16(&pkt[17..19])? as usize;
         if SECURE_INPUT_HEADER_LEN + len > pkt.len() || {
-            // 协议 §10：纪元跳变检测（计数 ✓ + 明确告警 ✓）。
             let anomaly = self.epoch_window.classify(epoch, self.epoch());
             if let EpochAnomaly::Jump { from, to } = anomaly {
                 tracing::warn!("§10：检测到 epoch 跳变（{from} → {to}）");
@@ -383,8 +349,6 @@ impl SecureCommandReceiver {
                 Err(report_err) => match serde_json::from_slice::<RekeyAck>(&json) {
                     Ok(ack) => CommandPacket::RekeyAck(ack),
                     Err(ack_err) => match serde_json::from_slice::<HostCommand>(&json) {
-                        // 主机发来的 **REKEY 请求** ✓（协议 §10 角色对称 ✓ → 主机也可发起 ✓）
-                        // 走 Result 方向 ✓ → 与回执同流 ✓ → 故回执/确认解析失败后再试它 ✓。
                         Ok(cmd) => CommandPacket::Command(cmd),
                         Err(cmd_err) => {
                             tracing::warn!(

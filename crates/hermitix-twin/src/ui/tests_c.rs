@@ -33,7 +33,6 @@ mod tests {
     }
 
     /// M4-D：未锁定返回 None；未来时刻返回向上取整的剩余秒数；过期返回 None。
-    /// 配对码轮换到期判定（v0.8.0 可配置化的 ticker 纯函数锁）：
     /// 0 = 关闭自动轮换（恒不自动换，仅手动刷新）；否则满配置周期才换。
     #[test]
     fn pin_refresh_due_respects_configured_cycle() {
@@ -49,7 +48,6 @@ mod tests {
         assert!(pin_refresh_due(Duration::from_secs(15), 15));
     }
 
-    /// 配对码下次轮换倒计时文案（v0.10.1 打磨的纯函数锁）：0 档明示
     /// 不自动更换；剩余秒数向上取整语义（锚点已过 59.9s → 还剩 1 秒）；
     /// 到期瞬间显示「即将自动更换」。
     #[test]
@@ -112,7 +110,6 @@ mod tests {
         assert!(pin_hint_text(0).contains("刷新配对码"));
     }
 
-    /// v0.7.1 输出分辨率下拉 → 宽高：与保存链同一映射（纯函数单测锁死，
     /// 防止指引行与持久化值对不上）。
     #[test]
     fn resolution_for_combo_matches_save_chain_mapping() {
@@ -130,7 +127,6 @@ mod tests {
         assert_eq!(resolution_for_combo(Some("custom"), "x", "y"), (0, 0));
     }
 
-    /// v0.7.1 远程画面模糊指引：低于原生才提示、原生/不低于无提示。
     #[test]
     fn resolution_advisory_flags_downscale_and_silences_native() {
         let uhd = vec![(3840u32, 2160u32)];
@@ -191,7 +187,6 @@ mod tests {
         assert!(text.contains("未切换为「复制」"), "{text}");
     }
 
-    /// 加密算法配置 roundtrip（v0.14.0 R5）：三个档位 + 未知回落 Auto。
     /// UI 只做「档位 id ↔ 枚举」映射，这里锁死映射本身不错位。
     #[test]
     fn cipher_choice_config_roundtrip() {
@@ -248,7 +243,6 @@ mod tests {
         assert_ne!(names[0].1, names[2].1);
     }
 
-    /// 切采集屏意图的状态机（v0.14.0 R1）：暂存 → 握手后取走 → 失败即清。
     ///
     /// 锁住三个不变式：
     /// 1. `take()` 语义保证不会重复发送（同一次会话只发一次）；

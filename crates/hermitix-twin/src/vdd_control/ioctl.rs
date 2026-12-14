@@ -38,8 +38,6 @@
 
 //!
 
-//! ## IOCTL 码推导（勿手改，有公式反推的单测锁死）
-
 //!
 
 //! `CTL_CODE(DeviceType, Function, Method, Access)` =
@@ -62,7 +60,7 @@
 
 #![cfg(windows)]
 
-use crate::trf; // R-194 ✓
+use crate::trf;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 
 use windows::Win32::Foundation::*;
@@ -70,8 +68,6 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 
 use windows::Win32::System::IO::DeviceIoControl;
-
-// ---- IOCTL 码（CTL_CODE 手工推导，单测锁死）----------------------------
 
 /// `IOCTL_VDD_COMMAND` = CTL_CODE(0x22, 0x800, BUFFERED, FILE_WRITE_DATA)
 pub const IOCTL_VDD_COMMAND: u32 = 0x0022_A000;
@@ -292,14 +288,12 @@ impl ControlChannel {
     }
     /// 下发一条命令，返回**驱动的人话回执**（空串 = 驱动没回话）。
     ///
-    /// # 为什么要回执而不是只返回 Ok/Err
     ///
     /// 驱动可能拒绝命令（参数错、需要提权、状态不允许），此时
     /// `DeviceIoControl` 本身仍可能成功——真正的结论在输出缓冲里。
     /// 若 `out_size` 传 0 把它丢掉，「被拒」与「成功」对调用方完全一样，
     /// 这就是静默失败。驱动调试场景绝不允许。
     ///
-    /// （实测教训：`CREATEMONITOR` 曾返回「OK 已下发」但虚拟屏没建起来，
     /// 正是因为看不到驱动回了什么。）
     pub fn command(&self, command: &str) -> Result<String, ControlError> {
         let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
@@ -348,8 +342,6 @@ impl ControlChannel {
             // 驱动不实现这个 IOCTL：ERROR_NOT_SUPPORTED(50)。
 
             // 头文件明确「按 legacy 命名对象帧生产者对待」——**不是错误**，
-
-            // 调用方应继续走命名对象路径（v0.15.10 就是这种）。
             Err(ControlError::IoFailed { source, .. }) if source.contains("50") => Ok(None),
 
             Err(e) => Err(e),
@@ -438,7 +430,6 @@ impl FrameChannelCaps {
 
 /// 当前进程是否以**提升的管理员权限**运行。
 ///
-/// # 为什么驱动调试必须知道这个
 ///
 /// ZakoVDD 的命令里，创建/销毁虚拟显示器、改拓扑、改 EDID 这类都要动 PnP，
 /// 未提权时驱动**接受 IOCTL 但不产生实际效果**（实测：`CREATEMONITOR` 返回
@@ -453,9 +444,7 @@ pub fn is_elevated() -> bool {
 
 /// 探测控制接口是否**真的可用**（枚举 + 实际打开一次）。
 ///
-/// # 为什么必须真打开（2026-12-13 真机实证）
 ///
-/// 旧实现只做 `SetupDiEnumDeviceInterfaces` —— 设备被禁用/驱动 DLL 没被
 /// UMDF 宿主加载时，**接口注册表项仍然在，枚举照样成功**，于是这个函数
 /// 谎报「就绪」。install_all 第 ② 步据此通过、第 ③ 步 `ControlChannel::open()`
 /// 却失败，报出「控制接口不存在——请先安装驱动」，用户看到的是一条

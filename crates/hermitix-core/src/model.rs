@@ -164,7 +164,6 @@ pub enum InputEvent {
         seq: u32,
         #[serde(default)]
         reason: String,
-        /// 稳定错误码（u16，高 4 位为域；R-18）：0 = 旧端未携带 / 未细分。
         #[serde(default)]
         code: u16,
     },
@@ -183,7 +182,6 @@ pub enum InputEvent {
 
 impl InputEvent {
     /// 既有 `Key` 事件的等价 Chord 形态（D1：Key ≡ Chord{空修饰, Some(key), Down/Up}）。
-    /// 序列化互转由协议层单测保证。
     pub fn chord_from_key(key: &str, down: bool) -> InputEvent {
         InputEvent::Chord {
             mods: Mods::default(),
@@ -252,14 +250,12 @@ impl ModState {
 /// 主机指令（R3 一键重启，F-LOGIN-UNLOCK，协议 v2 追加流）：客户端在
 /// 观看页发起，主机侧短消息执行。**不含任何凭证类载荷**。
 /// 载荷经 AEAD 加密通道（input_key 域）传输，seq 严格递增防重放。
-// 注意：不再派生 `Copy`——REKEY 请求要携带载荷（十六进制串 ✓），`Copy` 与之冲突。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostCommand {
     /// 立即重启被控端（主机执行 `ExitWindowsEx(EWX_REBOOT|EWX_FORCE)`，
     /// 失败回落 `shutdown /r /t 0`；进程退出即在途会话自然终止）。
     Reboot,
-    /// 切换主机采集的显示器（v0.14.0 R1 客户端多屏选择）。
     ///
     /// 客户端「看主机哪块屏」是个请求，主机才是真正拥有那些屏的一方；
     /// 本指令把客户端的意图传给主机，主机据此改采集源（会话内重配，
@@ -273,48 +269,23 @@ pub enum HostCommand {
     },
     /// 协议 §10「密钥轮换」请求（客户端 → 主机，控制通道 C0）。
     ///
-    /// 载荷 = REKEY 规范字节（44 字节）的**十六进制**形式 ✓（传输层的
-    /// `RekeyPayload` 是唯一真相 ✓，这里只搬运字符串 ✓）。
-    ///
-    /// 收到后主机校验：目标纪元必须**递增** ✓ → 回 `RekeyAck` → 双方在
-    /// `switch_at_seq` 处同时切换密钥与纪元（旧钥保留 60 s 处理乱序包 ✓）。
     Rekey {
-        /// REKEY 载荷（十六进制，88 字符 ✓）。
         payload_hex: String,
     },
-    /// 协议 §10「密钥轮换」**确认**（客户端 → 主机，控制通道 C0 ✓）。
-    ///
-    /// 为什么放在 HostCommand 里 ✓：C0 是**双向**请求/响应通道 ✓（协议 §3 表 ✓）
-    /// ——**主机也可发起轮换** ✓（§10「发起方…对方确认」是角色对称的 ✓）→
-    /// 此时确认由**客户端**回给**主机** ✓ → 需要一条 client → host 的载荷通道 ✓。
-    /// 本变体即该通道 ✓（与 `Rekey` 同一方向 ✓ → 同一解析器 ✓）。
     RekeyAck {
-        /// 确认载荷（对端新 ephemeral 公钥 + 切换点 ✓）。
         ack: RekeyAck,
     },
-    /// **会话关闭**通知（客户端 → 主机，控制通道 C0 ✓）。
-    ///
-    /// 用途 ✓：客户端**主动结束**会话时告知主机 ✓ → 主机**立即**释放该会话
-    /// （路由 ✓ / 队列 ✓ / 线程 ✓）并把设备页的「已连接」撤掉 ✓，
-    /// 而不必等存活超时（8 s ✓）——避免设备页在客户端已走后仍显示「已连接」✓。
-    ///
-    /// 语义边界 ✓：这是**尽力而为**的通知 ✓（UDP 可能丢 ✓）→ 主机仍保留
-    /// 存活超时兜底 ✓（崩溃/断网场景 ✓ 仍能回收 ✓）。
     SessionClose {
-        /// 关闭原因（人话可读 ✓，供主机日志与状态栏 ✓）。
         reason: String,
     },
 }
 
 /// 协议 §10「密钥轮换」确认（主机 → 客户端，控制通道 C0）。
 ///
-/// 回执携带**响应方**的新 ephemeral 公钥与切换点 ✓——发起方据此派生双方共享的
-/// 新会话密钥 ✓（双方的新密钥由同一个 DH 得出 ✓，无需各自上传）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RekeyAck {
     /// 响应方的新 ephemeral 公钥（32 字节）。
     pub new_pub: [u8; 32],
-    /// 切换点：该序号及之后的包用**新密钥** ✓。
     pub switch_at_seq: u64,
 }
 
@@ -332,7 +303,6 @@ impl HostCommandOutcome {
     /// 结果的一句话标签（客户端状态行直出）。
     pub fn label(self) -> &'static str {
         match self {
-            // R-17：标签必须与**指令种类**无关——此前 Accepted 固定写「主机正在重启」，
             // 于是「切换采集显示器」也被告知主机要重启（假消息）。具体结论看 detail。
             HostCommandOutcome::Accepted => "主机已受理",
             HostCommandOutcome::Unsupported => "主机无法执行",
@@ -345,7 +315,6 @@ impl HostCommandOutcome {
 pub struct HostCommandReport {
     pub outcome: HostCommandOutcome,
     pub detail: String,
-    /// 稳定错误码（u16，高 4 位为域；R-18）：0 = 未细分 / 成功受理。
     /// 拒绝类回执应带上权威码（如 `PERMISSION_DENIED` 0xA002），供跨版本对齐。
     #[serde(default)]
     pub code: u16,
@@ -357,7 +326,6 @@ impl HostCommandReport {
         Self::with_code(outcome, detail, 0)
     }
 
-    /// 带稳定错误码的回执（R-18）：拒绝类回执带上权威码（如 `PERMISSION_DENIED`）。
     pub fn with_code(outcome: HostCommandOutcome, detail: impl Into<String>, code: u16) -> Self {
         let detail = detail.into();
         let detail = if detail.trim().is_empty() {
@@ -425,7 +393,6 @@ impl DisplayMode {
         }
     }
 
-    /// 单屏场景下的可执行性判定（纯函数，单测覆盖；UI 与主机侧共用同一判据）。
     /// 返回 None = 可用；Some(理由) = 该模式下不可用（需保持现状或回退）。
     pub fn unavailable_reason(self, active_displays: u32) -> Option<String> {
         if active_displays >= self.required_displays() {
@@ -438,9 +405,6 @@ impl DisplayMode {
             DisplayMode::SecondOnly => {
                 format!("「仅第二屏幕」需要至少 2 台显示器，当前仅 {active_displays} 台")
             }
-            // 0 台活动显示器时同样会走到这里（headless / 枚举失败 / 虚拟屏未就绪 ✓）
-            // —— 原先写 unreachable!() 会**直接 panic** ✗（本判定 UI 下拉与主机侧
-            // 共用 ✓ → 一 panic 就是整进程崩 ✗）→ 改为如实给理由 ✓。
             DisplayMode::Extend | DisplayMode::PrimaryOnly => {
                 format!("未检测到活动显示器（当前 {active_displays} 台）——请检查主机显示输出或虚拟显示器是否就绪")
             }

@@ -4,10 +4,7 @@
 //! - HELLO     : tag=H | client_pub[32] | salt[16] | name_len[1] | name[name_len]
 //!   [| flags[1] [| version[1] [| media_caps[1] [| cipher_caps[1]]]]];
 //!   （name_len=0 或总长=53 的旧格式 = 无设备名，兼容解析；
-//!   v0.4.3 起尾字节 flags bit0=TRUST_FAST_REQ 请求互信免 PIN 快速通道；
-//!   **媒体能力与加密套件能力分字节**，同一字节不得复用不同语义位）
 //! - HELLO_ACK : tag=R | host_pub[32]   | session[4] [| state[1] [| flags[1]]]
-//!   （M4-A：v0.3.5 起尾部附 1 字节主机会话状态；v0.4.3 再附 1 字节 flags，
 //!   bit0=TRUST_FAST_ACK 主机确认快速通道。旧格式仍被完整解析——旧客户端
 //!   只检查最小长度，额外字节被忽略）
 //! - VERIFY    : tag=V | AEAD(input_key, b"HXVERIFY", AAD=b"HXP1-VERIFY", seq=0)   （PIN 路径）
@@ -21,7 +18,6 @@
 //! VERIFY_OK——**两端 PIN 不一致时发起方在握手期即收到 PinMismatch**，
 //! 而不是等到首帧 AEAD 失败黑屏（评审 B-1）。
 //!
-//! 信任模式（v0.4.3 互信机制）：互信设备重连时客户端 HELLO 置 TRUST_FAST_REQ，
 //! 主机按信任库（fp(client_pub) 命中 Mutual）决定是否置 TRUST_OK 快速通道——
 //! 双方以 `hxp-v1t/*` 标签派生会话钥（不含 PIN），一次 TRUST_OK 令牌往返确认，
 //! **全程不接触配对码**；主机不置确认位则客户端自动回落 PIN + VERIFY（§9.1 互连矩阵）。
@@ -37,9 +33,7 @@ pub use packet_source::{PacketSource, UdpSource};
 pub use permissions::{PermissionBits, DEFAULT_PERMISSIONS};
 pub use trust::{TrustCheck, TrustLevel, TrustStore, TrustedDevice};
 
-/// 测试专用：本 crate 单测二进制内所有改动 `HERMITIX_DATA_DIR` 的用例
 /// （trust.rs 持久化往返 / identity.rs 身份落盘）共用此锁串行——环境变量
-/// 是进程级全局，并行设置互相覆盖会让隔离断言误判（2026-11-30 事故纪律）。
 #[cfg(test)]
 pub(crate) static TEST_DATA_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -66,7 +60,6 @@ const AUTH_FAIL_TAG: u8 = b'F';
 /// 尾字节 = 剩余锁定秒数（u8，封顶 255）。旧客户端不认识该 tag →
 /// 当作未知包忽略，最终表现为等待校验超时（行为不变，只是信息更少）。
 const PIN_LOCKED_TAG: u8 = b'L';
-/// 主机**明确拒绝**帧（tag=X，R-26）：主机拒绝本次握手并带上稳定错误码。
 /// 载荷 = 错误码 u16（小端），如 0x9002 = DeviceRevoked（协议 §9 撤销墓碑）。
 /// 旧客户端不认识该 tag → 当未知包忽略（行为退化为等超时，不更坏）；
 /// 新客户端据此把「已被撤销」如实呈现给用户，而不是只看到一个超时。
@@ -76,9 +69,7 @@ const HELLO_LEN: usize = 4 + 1 + 32 + 16;
 /// 含 name_len 字节的最小 HELLO 长度。
 const HELLO_NAMED_MIN: usize = HELLO_LEN + 1;
 const ACK_LEN: usize = 4 + 1 + 32 + 4;
-/// ACK + M4-A 尾部状态字节（v0.3.5 起 Host 总是发这个长度）。
 const ACK_STATE_LEN: usize = ACK_LEN + 1;
-/// ACK + v0.4.3 尾部 flags 字节（新 Host 总是发这个长度；旧客户端按 42 字节解析）。
 const ACK_FLAGS_LEN: usize = ACK_STATE_LEN + 1;
 /// ACK + v0.6 尾部协议版本字节（新 Host 总是发这个长度；旧客户端忽略）。
 const ACK_VERSION_LEN: usize = ACK_FLAGS_LEN + 1;
@@ -92,20 +83,15 @@ const ACK_FLAG_TRUST_ACK: u8 = 0x01;
 /// HELLO **媒体能力**字节 bit0（v0.7，R1 HDR）：客户端支持 HEVC Main10 解码 +
 /// HDR 呈现链。旧客户端无该尾字节 = 0（主机按 8bit SDR 链推流——发送门）。
 ///
-/// 该字节只承载媒体语义；加密套件能力另见 [`HELLO_CIPHER_CAP_BIT_AES`] /
 /// [`HELLO_CIPHER_CAP_BIT_CHACHA`]。二者曾复用 bit0，导致「HEVC 能力」被误判为
 /// 「支持 AES」，进而让强制 ChaCha 的客户端被主机静默改选 AES。
 pub const HELLO_CAP_FLAG_HEVC: u8 = 0x01;
 /// HELLO 媒体字节里**能力位**的掩码（当前只有 bit0 = HEVC）。
 ///
 /// bit1-2 归属客户端 HDR 请求（`hermitix_core::pack_hdr_request`），
-/// 与能力位物理隔离——两类语义不得共用同一位（R-4 教训）。
 pub const HELLO_CAP_MASK: u8 = 0x01;
-/// HELLO **加密套件能力**字节 bit0：客户端支持 AES-256-GCM。
 pub const HELLO_CIPHER_CAP_BIT_AES: u8 = CipherKind::BIT_AES;
-/// HELLO **加密套件能力**字节 bit1：客户端支持 ChaCha20-Poly1305。
 pub const HELLO_CIPHER_CAP_BIT_CHACHA: u8 = CipherKind::BIT_CHACHA;
-/// 加密套件协商拒绝标记：主机发现双方无共同套件时回此帧，客户端据此
 /// 给出明确错误，而不是等 ACK 超时后得到含糊的网络错误。
 const CIPHER_FAIL_TAG: u8 = b'C';
 /// ACK 尾部主机输入能力位（v0.8 按键映射 P4 收尾）：bit0 = 主机侧**一定不可
@@ -156,13 +142,11 @@ fn sanitize_name(name: &str) -> Vec<u8> {
     bytes
 }
 
-/// 信任校验上下文（v0.14.0 R5 起跟随协商算法）：
 /// 两端若已约定 ChaCha，这里也必须用 ChaCha，否则 TRUST_OK 校验必然失败。
 fn verify_ctx(key: [u8; 32], session_id: [u8; 4], cipher: CipherKind) -> AeadContext {
     AeadContext::new(cipher, key, session_id)
 }
 
-/// 加密算法协商（v0.14.0，R5）。
 ///
 /// # 规则
 ///
@@ -171,7 +155,6 @@ fn verify_ctx(key: [u8; 32], session_id: [u8; 4], cipher: CipherKind) -> AeadCon
 /// 3. 本端 Auto → 取双方共同支持里偏好的（AES 优先：有硬件加速，更快）
 /// 4. 无交集 → 返回 None
 ///
-/// # 为什么绝不降级到明文
 ///
 /// 加密是安全边界。协商失败必须显式失败，让用户看到「对端不支持该算法」，
 /// 而不是悄悄改成不加密——那会把键鼠输入暴露给同网段。
@@ -184,7 +167,6 @@ pub fn negotiate_cipher_kind(
     peer_bitmap: u8,
 ) -> Option<CipherKind> {
     const AES_BIT: u8 = CipherKind::BIT_AES;
-    // 旧端不发声能力位：按只支持 AES 解释（历史行为）。
     let peer = if peer_bitmap == 0 {
         AES_BIT
     } else {
@@ -195,8 +177,6 @@ pub fn negotiate_cipher_kind(
 
 /// 按**明确存在**的加密能力字节协商。
 ///
-/// `None` = 旧客户端没有加密能力字节，按历史行为只支持 AES；
-/// `Some(0)` = 新客户端明确声明不支持任何套件，必须拒绝（不得按旧端兜底）。
 fn negotiate_cipher_from_offer(
     local_choice: hermitix_core::CipherChoice,
     peer_offer: Option<u8>,
@@ -208,10 +188,6 @@ fn negotiate_cipher_from_offer(
     }
 }
 
-/// 校验主机在 ACK 中选定的套件是否确实属于客户端声明的能力。
-///
-/// `None` = 旧客户端没有加密能力字节，按历史语义只接受 AES；
-/// `Some(bitmap)` = 选定套件必须在该位图中。
 ///
 /// 这一步防止旧主机忽略新客户端的独立能力字节后静默改选别的算法。
 fn selected_cipher_is_offered(offer: Option<u8>, selected: CipherKind) -> bool {
@@ -219,7 +195,6 @@ fn selected_cipher_is_offered(offer: Option<u8>, selected: CipherKind) -> bool {
     allowed & selected.bit() != 0
 }
 
-/// 对真实套件位图求交集；零交集返回 None（明确拒绝，不降级）。
 fn negotiate_cipher_from_bitmap(
     local_choice: hermitix_core::CipherChoice,
     peer_bitmap: u8,
@@ -268,7 +243,6 @@ fn parse_pin_locked_frame(buf: &[u8], n: usize) -> Option<u32> {
     }
 }
 
-/// 构造主机拒绝帧：`FRAME_MAGIC | 'X' | 错误码(u16 小端)`（R-26）。
 fn reject_frame(code: u16) -> Vec<u8> {
     let mut frame = Vec::with_capacity(7);
     frame.extend_from_slice(&FRAME_MAGIC);
@@ -286,7 +260,6 @@ fn parse_reject_frame(buf: &[u8], n: usize) -> Option<u16> {
     }
 }
 
-/// 拒绝帧的错误码 → 领域错误（R-26）。
 ///
 /// 0x9002（DeviceRevoked）→ `TrustRevoked`（SEC 域，指向「重新配对/联系主机」）；
 /// 其余码 → 协议错误并原样带上码（不猜语义）。
@@ -298,8 +271,6 @@ fn reject_to_error(code: u16) -> HermitixError {
     }
 }
 
-/// ACK 尾部第 5 段（v0.14.0 R5）：主机把选定的加密算法回传给客户端。
-/// 缺失（旧 ACK）= 0 → 客户端按 AES 解释，保持历史行为。
 const ACK_CIPHER_LEN: usize = ACK_INPUT_LEN + 1;
 /// 建立好的会话上下文（双方对称）。不派生 Debug：含密钥材料，禁止进日志。
 #[derive(Clone)]
@@ -315,12 +286,9 @@ pub struct SessionContext {
     /// 对端**媒体能力**位（v0.7，R1 HDR）：bit0 = HEVC Main10 解码能力
     /// （[`HELLO_CAP_FLAG_HEVC`]）。主机侧 = HELLO 媒体能力字节（缺失 = 0，
     /// 旧客户端按 8bit SDR 推流）；客户端侧恒 0（主机不消费该语义）。
-    /// 加密套件能力不混入此字段——见 [`SessionContext::cipher`]。
     pub peer_caps: u8,
-    /// 协商后的加密算法（v0.14.0，R5）。
     ///
     /// **双方必须一致**，否则解密必然失败。默认 `Aes256Gcm`：
-    /// 旧端（HELLO 无 ChaCha 位 / 旧 ACK 无算法字节）按历史行为走 AES，
     /// 不破坏兼容。绝不在无交集时静默回落明文。
     pub cipher: CipherKind,
 }
@@ -354,7 +322,6 @@ impl SessionContext {
     }
 }
 
-/// 主机会话状态（M4-A 远程登录，v0.3.5）：ACK 尾部 1 字节回传给客户端，
 /// 客户端据此在「主机桌面不可见」（RDP 占用/锁屏安全桌面）时给出登录引导
 /// （M4-B），而不是静默推纯色画面让用户以为应用坏了。
 ///
@@ -425,7 +392,6 @@ fn parse_ack_state(buf: &[u8], n: usize) -> HostSessionState {
     }
 }
 
-/// 从 ACK 帧解析可选尾部 flags 字节（v0.4.3 信任模式）。
 /// `n < ACK_FLAGS_LEN`（旧主机/未启用）= 0（无确认位 → 客户端回落 PIN 路径）。
 fn parse_ack_flags(buf: &[u8], n: usize) -> u8 {
     if n < ACK_FLAGS_LEN {
@@ -460,9 +426,7 @@ fn parse_ack_input_caps(buf: &[u8], n: usize) -> u8 {
     }
 }
 
-/// 从 ACK 帧解析选定的加密算法（v0.14.0 R5）。
 ///
-/// `n < ACK_CIPHER_LEN`（旧主机/未启用）= 0 → 按 AES 解释，保持历史行为。
 /// 收到未知位同样回落 AES——绝不因为认不出就拒绝连接（那会让新客户端
 /// 连不上旧主机，属兼容性事故）。
 fn parse_ack_cipher(buf: &[u8], n: usize) -> CipherKind {
@@ -499,9 +463,7 @@ fn parse_hello_caps(buf: &[u8], n: usize, name_end: usize) -> u8 {
     }
 }
 
-/// 解析 HELLO 尾部的**加密套件能力**字节。
 ///
-/// `None` = 旧客户端没有该字节（只支持 AES）；`Some(0)` = 明确声明无套件支持。
 /// 该字节紧跟媒体能力字节，二者语义物理隔离，禁止再合并回同一 u8。
 fn parse_hello_cipher_offer(buf: &[u8], n: usize, name_end: usize) -> Option<u8> {
     if n > name_end + 3 {
@@ -511,7 +473,6 @@ fn parse_hello_cipher_offer(buf: &[u8], n: usize, name_end: usize) -> Option<u8>
     }
 }
 
-/// 握手完整结果（v0.4.3）：会话上下文 + 主机回报的会话状态 + 是否走了免 PIN
 /// 快速通道（客户端据此刷新互信账本的 `last_verified`）。
 pub struct HandshakeOutcome {
     pub ctx: SessionContext,
@@ -546,8 +507,6 @@ mod tests_pin_lock;
 mod tests_revoke;
 pub use self::handshake::*;
 
-/// 接入门类型（R-27 / 协议 §12）：返回 `Some((错误码, 原因))` = 拒绝该客户端。
 ///
-/// 用类型别名而非内联展开：clippy 的 `type_complexity` 门禁（`-D warnings`）不允许
 /// 把这个双层 `Option<Arc<dyn Fn…>>` 直接写在字段/参数上。
 pub type AdmissionGate = Arc<dyn Fn(&[u8; 32]) -> Option<(u16, String)> + Send + Sync>;

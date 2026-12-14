@@ -1,10 +1,5 @@
-//! app_runtime（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行 ✓）。
-//!
-//! `impl App` 的方法分组；连接流程一家已拆到 `app_connect.rs`（R-154 ✓）。
-//! 方法改 pub(crate) 后由母文件调用（公开路径不变 ✓）。
-
 use super::*;
-use crate::{tr, trf}; // R-186 ✓
+use crate::{tr, trf};
 impl App {
     // ---- 系统托盘（关闭按钮最小化到通知区域）----
 
@@ -65,7 +60,7 @@ impl App {
     /// 拆托盘 → 退出 GApplication。
     pub(crate) fn exit_app(&self) {
         write_log_panel_height(self);
-        write_window_size(self); // R-169 ✓ 退出时落盘窗口尺寸 ✓
+        write_window_size(self);
         self.stop_session();
         self.shutdown_tray();
         if let Some(gapp) = self
@@ -81,7 +76,6 @@ impl App {
     // ---- 自动更新（impl App 方法）----
 
     /// （重）启动周期检查线程：停旧起新；interval_min=0 表示仅手动（线程即退）。
-    /// **分钟粒度**（v0.5.0）：检查间隔可配置、最短 1 分钟（用户规格下限）。
     /// 线程**持续运行**（不再单次轮询后退出）：每 60s 醒一次，到点才真正查
     /// （网络调用不频发，1 分钟档也就是每分钟一次）；停止标志分段响应，
     /// 设置页改周期/改手动即停旧起新、立即生效。auto_download/auto_apply 为
@@ -114,7 +108,6 @@ impl App {
                 // 到点判定：从未检查/已到期才真正查（周期 1 分钟时每分钟判一次）。
                 // busy 占用判定：手动检查/下载在飞时跳过本轮（下一 tick 再判，
                 // 最坏晚一个周期）——否则周期线程与手动任务并发跑同一下载文件，
-                // 这正是 busy 标志要防的事（v0.5.0 持续轮询后概率大增）。
                 let now = updater::unix_now();
                 let last = last_check.load(Ordering::SeqCst);
                 if updater::due_for_check(last, interval_min, now)
@@ -203,7 +196,6 @@ impl App {
     pub(crate) fn handle_message(self: &AppRef, msg: UiMessage, weak_pic: &glib::WeakRef<Picture>) {
         match msg {
             UiMessage::HostClients(clients) => {
-                // R-14：主机侧「谁正在看」快照 → 设备页标注 + 删除按钮升级为「撤销并断开」。
                 *self.host_clients.borrow_mut() = clients;
                 // 连接态变了 → 互信列表的「已连接」标注与重建签名都要更新。
                 *self.trusted_sig.borrow_mut() = String::new();
@@ -211,7 +203,6 @@ impl App {
                 rebuild_trusted_list(self, &devices);
             }
             UiMessage::Phase(Phase::StreamingHost { client }) => {
-                // v0.5.4：真实对端推流中 = 自动更新的「会话进行中」判据置真。
                 self.session_active.set(true);
                 logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
                 self.header_status.set_text(&trf!(
@@ -222,7 +213,6 @@ impl App {
                     "status.host_connected",
                     &[("client", client.as_str())]
                 ));
-                // v0.4.0：不再切「投屏/副屏」页面（已移除）——用户留在当前页，
                 // 本机识别码卡（含配对码/统计）即在远程协助页原地更新。
             }
             UiMessage::Phase(Phase::Watching) => {
@@ -234,12 +224,10 @@ impl App {
                     .set_text(&tr!("status.waiting_first_frame"));
                 self.page.set(PAGE_WATCH);
                 self.stack.set_visible_child_name(PAGE_WATCH);
-                // 沉浸模式（v0.3.5）：按设置的「自动进入」应用（默认常规窗口）。
                 self.apply_window_mode_on_connect();
             }
             UiMessage::Phase(Phase::HostWaiting) => {
                 // 客户端断开、主机回到等待态：无真实对端流量，会话标志置假
-                // （v0.5.4——后台广播不得再拖住自动更新的自动安装）。
                 self.session_active.set(false);
                 logsink::push_ui(LogLevel::Warn, "主机 · 客户端断开，等待重连");
                 self.header_status.set_text(&tr!("status.host_waiting"));
@@ -251,7 +239,6 @@ impl App {
                     .set_text(&tr!("status.not_streaming"));
                 // R1 P1：HDR 桌面实况行回落提示（推流中会随统计重新上报）。
                 self.hdr_state.set_text(&tr!("status.not_streaming"));
-                // v0.4.0：客户端断开不强行切页（原主机页已移除）——停留在当前页，
                 // 远程协助页本机卡的状态行已同步。
             }
             UiMessage::Phase(Phase::Connecting { .. }) => {
@@ -288,7 +275,6 @@ impl App {
                 self.ra_host_pin.set_text(&p);
             }
             UiMessage::HostState(state) => {
-                // M4-A/v0.3.6：主机回报的会话状态（ACK 尾部 1 字节解析而来）。
                 // 不可用/未知 → 弹 M4-B 引导卡片；可用 → 确保不弹。
                 logsink::push_ui(
                     LogLevel::Info,
@@ -365,7 +351,6 @@ impl App {
                 );
             }
             UiMessage::SecureShot(path) => {
-                // v0.13.0：进程内直抓的安全桌面截图 → 引导卡展示；
                 // 文件不在（抓取失败/未提权）→ 卡片内**如实说明**，不留空白。
                 let file = gio::File::for_path(&path);
                 if file.query_exists(None::<&gio::Cancellable>) {
@@ -405,12 +390,10 @@ impl App {
                 ));
             }
             UiMessage::Failed(kind, m) => {
-                // v0.5.4：致命失败 = 会话终结（自动更新「会话进行中」判据置假）。
                 self.session_active.set(false);
                 logsink::push_ui(LogLevel::Error, &format!("连接失败：{m}"));
                 self.on_failed(kind, &m)
             }
-            // v0.4.0.1 修复：Host 每秒 fps 诊断行只进日志面板，不再覆盖
             // ra_host_status 的「已连接 xx」会话摘要（stats 标签已同源展示）。
             UiMessage::HostTick(s) => {
                 logsink::push_ui(LogLevel::Info, &s);
@@ -427,8 +410,6 @@ impl App {
             }
             UiMessage::Secured(s) => {
                 logsink::push_ui(LogLevel::Info, &format!("加密通道已建立（{s}）"));
-                // v0.14.0 游戏模式：会话建立后才装全局键盘钩子。
-                // **为什么必须在这里而不是连接时**：连接前会话未建立，
                 // 过早装钩子会连本机自己的按键一起吞掉（用户无法操作本机）。
                 // 用户态钩子收不到也不拦截 Ctrl+Alt+Del（系统安全关注键）。
                 if self.game_mode_on.get() {
@@ -451,7 +432,6 @@ impl App {
                     self.watch_title
                         .set_text(&trf!("status.watching_stats", &[("s", &s.to_string())]));
                 }
-                // v0.14.0（R1）：握手完成 = 指令通道可用。此时补发暂存的
                 // 「切采集屏」意图——首连即生效，不必让用户重连。
                 {
                     let pending = self.pending_monitor.borrow_mut().take();
@@ -535,8 +515,6 @@ impl App {
             UiMessage::Update(phase) => {
                 logsink::push_ui(LogLevel::Info, &format!("更新：{}", phase.describe()));
                 // 缓存「最新版本」供设置页「最新版本」行与下载按钮联动。
-                // 口径抽在 `updater::phase_known_latest` ✓（UI 与测试**同源** ✓）——
-                // 写在 match 里没人能单测 ✓ → 阶段一变多就漏挂 ✓（实测漏过 ✓）。
                 if let Some(v) = updater::phase_known_latest(&phase) {
                     *self.latest_known.borrow_mut() = Some(v);
                 }
@@ -544,12 +522,9 @@ impl App {
                     *self.staged_dir.borrow_mut() = Some(dir.clone());
                 }
                 self.update_status.set_text(&phase.describe());
-                // v0.5.0 auto_apply：下载校验通过即自动安装并重启（可配置开关）。
                 // 放在 describe() 之后：apply_update_now 的「正在应用/失败」
                 // 状态不被覆盖；**真实会话**（有人在看/正在连）进行中则排队到
                 // 结束后应用，不打断正在进行的连接。
-                // v0.5.4：判据从 `runtime.is_some()` 改为 `session_active`——
-                // v0.5.1 起冷启动默认开主机，后台广播也会造出 runtime，旧判据下
                 // 「默认开主机」用户的自动更新永远停在 deferred 装不上。
                 if let UpdatePhase::Staged { latest, .. } = &phase {
                     if self.config.borrow().auto_apply {
@@ -598,7 +573,6 @@ impl App {
                     &[("name", &name.to_string())]
                 ));
                 self.takeover_box.set_visible(true);
-                // R-164 ✓：世代号防连续接管请求时旧 5s 计时器误拒新请求 ✗
                 let serial = self.feedback_serial.get().wrapping_add(1);
                 self.feedback_serial.set(serial);
                 let box_timeout = self.takeover_box.clone();
@@ -634,12 +608,10 @@ impl App {
                 self.exit_app();
             }
             UiMessage::Frame(_fid, bgra, w, h) => {
-                // v0.3.7 起主机不再本机预览（用户裁决）：解码帧只服务观看页。
                 // 键鼠回传归一化基准：记住最新帧尺寸（1×1 防除零）。
                 self.frame_size.set((w, h));
                 // 客户端纯色画面识别：主机锁屏/冻屏/远程客户端最小化或采集
                 // 异常时收到的帧会是纯色（无错误码，画面照推）。持续 3s 提示
-                // 一次，画面恢复即清除——用户现场报障「推流纯色背景」的
                 // 客户端可见出口（主机侧另有状态栏/日志告警）。
                 if crate::runtime::frame_is_uniform(&bgra) {
                     let since = *self

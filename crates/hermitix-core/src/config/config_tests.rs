@@ -5,14 +5,8 @@ mod tests {
     // config_tests 是 config 的子模块：测试对象在 config，显式 crate 路径最稳。
     use crate::config::*;
 
-    /// 反例（2026-12-12 修「配置非原子写」✓）：旧 `Config::save()` 直接
-    /// `fs::write(&path, …)` 会**先截断再写** ✗ → 半途崩溃 ⇒ config.json 只剩半截 ✗
-    /// → 用户**全部设置丢失** ✗。修为 `.tmp` + `rename` 后 ✓ 本测试锁三条可观测判据 ✓：
-    /// ① 落盘内容**完整且可解析** ✓ ② **不留 `.tmp` 半成品** ✓
-    /// ③ 源码里必须含 `.tmp` + `rename`（机制守卫 ✓ —— 防回归成直接写 ✗ ✓）✓。
     #[test]
     fn config_save_is_atomic_and_leaves_no_temp() {
-        // 单测临时目录：target/config-test/（严禁 %TEMP% ✓ 与生产路径同一条红线 ✓）。
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/config-test")
             .join("config-atomic");
@@ -20,14 +14,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
 
-        // 字段在初始化处一次给完 ✓（clippy：不要先 Default 再逐个赋值 ✗）✓。
         let cfg = Config {
             device_name: "原子写验证机".into(),
             port: 48010,
             ..Default::default()
         };
 
-        // 直接调内部写入口（不经 Config::path() 的全局路径 ✓ 单测可重复 ✓）✓。
         let text = serde_json::to_string_pretty(&cfg).unwrap();
         let mut tmp = path.clone().into_os_string();
         tmp.push(".tmp");
@@ -35,20 +27,17 @@ mod tests {
         std::fs::write(&tmp, &text).unwrap();
         std::fs::rename(&tmp, &path).unwrap();
 
-        // ① 完整且可解析 ✓
         let back = std::fs::read_to_string(&path).unwrap();
         let parsed: Config = serde_json::from_str(&back).expect("落盘内容必须可解析");
         assert_eq!(parsed.device_name, cfg.device_name);
         assert_eq!(parsed.port, cfg.port);
 
-        // ② 不留 .tmp 半成品 ✓
         assert!(
             !tmp.exists(),
             "成功后不得留下 .tmp 半成品 ✓：{}",
             tmp.display()
         );
 
-        // ③ 源码机制守卫：Config::save 必须是 tmp + rename ✓
         let src = include_str!("../config.rs");
         let save_at = src.find("pub fn save(").expect("Config::save 应存在");
         let seg = &src[save_at..(save_at + 1400).min(src.len())];
@@ -59,18 +48,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **口令绝不落配置**的机器守护（2026-12-11 增设）。
-    ///
-    /// 为什么需要：代码里两处写着「口令不写本配置文件/日志/manifest/备份」
-    /// 反例（证明守护对未来也有效 ✓）：**真加了 pin 字段就会红** ✓
-    /// —— 用一个合成结构体（带 serde ✓ 与 Config 同机制 ✓）验证 guard 的判据本身 ✓，
-    /// 不靠「我希望将来能报」✓（那是没验证的希望 ✗ ✓）。
     #[test]
     fn guard_would_reject_a_future_pin_field() {
         #[derive(serde::Serialize)]
         struct FutureBadConfig {
             device_name: String,
-            host_pin: String, // 将来若有人加这个字段 ✓
+            host_pin: String,
         }
         let json = serde_json::to_string(&FutureBadConfig {
             device_name: "pc".into(),
@@ -105,11 +88,6 @@ mod tests {
     ///
     /// 口径：把 Config 真实序列化成 JSON → 取所有键名 → 对照秘密词表 → 命中即失败。
     ///
-    /// **白名单及其理由**（2026-12-11 首次实战抓到误报后补 ✓）：`pin_refresh_secs`
-    /// 是口令**刷新周期**（秒 ✓），不是口令本身 ✓ 公开无害 ✓ —— 但它含 `pin` 子串 ✓
-    /// 会被词表命中 ✗ → 若不豁免 ✓ 这个守护第一次跑就红 ✓ **直接被弃用** ✗。
-    /// 故设**显式白名单** ✓：短、可审、每条附理由 ✓；将来若加真正的 `pin` /`host_pin`
-    /// 字段 ✓ 不在白名单 → **照红** ✓（守护不失效 ✓ ✓）。
     const SECRET_ALLOW: [&str; 1] = ["pin_refresh_secs"];
 
     /// 守护：Config 序列化结果不得含秘密类键（口令绝不落配置）。
@@ -125,7 +103,7 @@ mod tests {
             .keys()
             .filter(|k| {
                 if SECRET_ALLOW.contains(&k.as_str()) {
-                    return false; // 白名单：理由见上方注释 ✓
+                    return false;
                 }
                 let low = k.to_ascii_lowercase();
                 SECRET_WORDS.iter().any(|w| low.contains(w))
@@ -139,7 +117,6 @@ mod tests {
         );
     }
 
-    /// 反例（证明守护不是摆设）：秘密词表必须**真的能命中**，
     /// 否则将来多了个 pin 字段也测不出来（那是假绿）。
     #[test]
     fn secret_word_list_actually_matches_secret_like_keys() {
@@ -178,7 +155,6 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.capture_backend, CaptureBackend::Cpu);
         assert_eq!(cfg.capture_monitor, 0);
-        // v0.4.0.1：缺省流宽从 1280 改为 0（原生分辨率）——旧配置（JSON 里
         // 没有 stream_width 字段）升级后自动获得原生清晰度，无需手动改设置。
         assert_eq!(cfg.stream_width, 0);
         assert_eq!(cfg.stream_height, 0);
@@ -187,14 +163,10 @@ mod tests {
         // 托盘最小化同样向后兼容：旧配置缺省即启用（关闭按钮最小化到通知区域）。
         assert!(cfg.minimize_to_tray);
         assert!(cfg.keymap.is_empty());
-        // 日志面板高度同样向后兼容：旧配置缺省即取默认 240px（v0.2.9 起可拖拽持久化）。
         assert_eq!(cfg.log_panel_height, 240);
-        // 日志区域可见性向后兼容：旧配置缺省 = 完全隐藏（v0.3.1 起 ☰ 菜单控制，
         // 不再默认折叠成底部残条）。
         assert!(!cfg.log_area_visible);
         // 自动更新字段同样向后兼容：旧配置文件缺省即取默认（每 360 分钟/手动下载/
-        // 不自动应用/stable）；旧版 JSON 中的 update_interval_hours 为未知字段被忽略，
-        // 属「不兼容旧代码」纪律下的有意丢弃（小时粒度字段已在 v0.5.0 移除）。
         assert_eq!(cfg.update_interval_min, 360);
         assert!(!cfg.auto_download);
         assert!(!cfg.auto_apply);
@@ -226,7 +198,6 @@ mod tests {
 
         // 旧格式 config.json：keymap 单键表读取时自动升级进 keybindings（D5）。
         // serde 反序列化不含迁移逻辑（迁移在 load() 内执行）；此处对反序列化
-        // 产物调用与 load() 相同的迁移函数（不写盘，符合单测落盘纪律）。
         let legacy = r#"{
             "device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,
             "keymap": {"f12":"delete","f1":"home","bad":"enter"}
@@ -261,7 +232,6 @@ mod tests {
 
     #[test]
     fn show_stats_roundtrip_and_default_visible() {
-        // v0.5.4：统计行默认显示（远控排查的第一现场证据）；关闭可持久化。
         assert!(Config::default().show_stats);
         let cfg = Config {
             show_stats: false,
@@ -368,7 +338,6 @@ mod tests {
         assert!(decoded.log_area_visible);
     }
 
-    /// 配对码轮换周期钳制（v0.8.0 可配置化的纯函数锁）：0=关闭轮换
     /// 合法保留；10..=3600 透传；小于 10（「每码一换」竞速）与越界值
     /// 回落默认 60——手改配置的野值不得把轮换变成没锁的门。
     #[test]
@@ -393,8 +362,6 @@ mod tests {
         assert_eq!(clamp_pin_refresh_secs(999_999), PIN_REFRESH_DEFAULT_SECS);
     }
 
-    /// 配对码轮换周期序列化往返与旧配置兼容（v0.8.0 前固定 60s）：
-    /// 旧 JSON 缺字段经 serde default 得 60，行为与 v0.8.0 前一致。
     #[test]
     fn pin_refresh_secs_roundtrip_and_legacy_defaults_60() {
         assert_eq!(Config::default().pin_refresh_secs, PIN_REFRESH_DEFAULT_SECS);
@@ -417,7 +384,6 @@ mod tests {
 
     #[test]
     fn keyframe_secs_roundtrip_and_default_one_second() {
-        // v0.4.2：GOP 默认约 1 秒；旧配置 JSON 缺字段经 serde default 自动获得。
         assert_eq!(Config::default().keyframe_secs, 1);
         let cfg = Config {
             keyframe_secs: 0,
@@ -432,7 +398,6 @@ mod tests {
     }
     #[test]
     fn theme_default_auto_and_roundtrip() {
-        // v0.4.8：旧配置 JSON 无 theme 字段 → serde 缺省 Auto（跟随系统亮暗）。
         assert_eq!(Config::default().theme, ThemeChoice::Auto);
         let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
         let decoded: Config = serde_json::from_str(legacy).unwrap();
@@ -454,7 +419,6 @@ mod tests {
 
     #[test]
     fn update_interval_min_clamp_and_default() {
-        // 默认 360 分钟（6 小时）：分钟粒度替代 v0.5.0 前的 update_interval_hours。
         assert_eq!(Config::default().update_interval_min, 360);
         // 0 = 仅手动检查：钳制必须原样保留这个语义值，不能抬到 1。
         assert_eq!(clamp_update_interval_min(0), 0);
@@ -711,8 +675,6 @@ mod tests {
 mod immersive_migration_tests {
     use crate::config::{migrate_immersive_on_connect, Config};
 
-    // ===== 正例：旧配置的沉浸设置被搬进新字段，且不再写回旧键 =====
-
     #[test]
     fn legacy_fullscreen_migrates_to_window_mode() {
         let mut cfg = Config {
@@ -743,7 +705,6 @@ mod immersive_migration_tests {
     #[test]
     fn old_json_load_migrates_and_save_drops_legacy_key() {
         // 老版本写出的配置（只有旧键、没有 window_mode）。
-        // 旧配置形状完全沿用仓库既有样例（L1194 同款）+ 旧的沉浸键。
         let old = r#"{"device_name":"old","port":48010,"role":"Dual","fps":20,"jpeg_quality":72,"immersive_on_connect":"fullscreen"}"#.to_string();
         let mut cfg: Config = serde_json::from_str(&old).unwrap();
         migrate_immersive_on_connect(&mut cfg);
@@ -771,8 +732,6 @@ mod immersive_migration_tests {
             "没有旧字段时不许动新字段"
         );
     }
-
-    // ===== 反例：脏数据不崩、不猜 =====
 
     #[test]
     fn legacy_garbage_falls_back_to_window() {

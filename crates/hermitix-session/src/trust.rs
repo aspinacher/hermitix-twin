@@ -1,13 +1,8 @@
-//! 本地互信库（TOFU：Trust On First Use + v0.4.3 三级信任等级）。
 //! 记录对端 X25519 **长期**公钥指纹；库键 = 指纹本身（跨连接稳定）。
-//! 存于应用自身目录 `trust.json`（v0.3.2 起统一由 `hermitix_core::paths`
 //! 解析——严禁 %TEMP% / 用户主目录；旧 ~/.config 由启动迁移接管），私钥永不入库。
 //!
-//! v0.4.3 互信机制修订（相对旧版的行为变化，均有意为之）：
-//! - **库键统一为指纹**：旧版 `check(device_id, pubkey)` 的「设备 ID」在实践中
 //!   就是指纹，双钥匙归一消除语义分裂。
 //! - **`TrustCheck::Changed` 结构性不可达而被移除**：不同指纹 = 不同条目 = New。
-//!   旧版「恒 New」的根因是握手用临时密钥（G-1/G-2），非键制问题；长期身份落地后
 //!   指纹稳定， Trusted 可达、快速通道可行。指纹变化的设备按 New 处理——必须
 //!   重新走完整 PIN 配对（30s 轮换，冒充者无当前 PIN，MITM 仍被阻断）；
 //!   设计文档 v1.0 §4.4/§5.4/§6.2-3 的「Changed 硬失败」相应改写（见 v1.1 修订）。
@@ -20,14 +15,11 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// 信任等级（v0.4.3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrustLevel {
-    /// 互信：PIN 配对通过后双方各自落盘；可走免 PIN 快速通道（v0.4.3）。
     Mutual,
     /// 凭证登录授权（Phase 2 并入信任库；Phase 1 仅 UI 与授权记录合并展示）。
     Credential,
-    /// v0.4.2 及更早的旧记录：仅展示，不参与免验判定（重连需配对码）。
     Legacy,
 }
 
@@ -74,7 +66,6 @@ pub struct TrustedDevice {
     pub user: Option<String>,
     /// 权限位（协议 §12：VIEW=1 INPUT=2 AUDIO=4 CLIPBOARD=8 ADMIN=16）。
     ///
-    /// **旧库无此字段 → 默认全位**：既有互信不受影响（R-13 的向后兼容底线）。
     /// 已存在的记录在重新配对（`mark_mutual`）时**不会被重置**——用户的授权
     /// 不能被一次重连悄悄抹掉。
     #[serde(default = "default_permissions")]
@@ -141,7 +132,6 @@ pub struct TrustStore {
     devices: HashMap<String, TrustedDevice>,
 }
 
-/// 信任库写入进程锁（v0.4.3）：同一安装可能同时以 host 与 client 双角色
 /// 运行（本应用二者合一），两侧 accept/connect 会并发落账**同一个**
 /// trust.json——「读-改-写」无原子性，后写者的整文件替换会丢先写者的
 /// 条目（集成测试实证：两条 Mutual 只剩一条）。锁内重读合并再原子替换，
@@ -193,15 +183,11 @@ impl TrustStore {
             .is_some_and(TrustedDevice::is_mutual)
     }
 
-    /// 换密钥信号（v0.31.0；方案文档场景 6 / 实施阶段 6）。
-    ///
-    /// # 为什么需要
     ///
     /// 设备真的换了（重装系统 / 换硬件都会换密钥）时，[`Self::check`] 返回 `New`，
     /// 于是走「完整 PIN 配对」。**行为是安全的**，但用户看不到任何异常——
     /// 可能在不知情的情况下与一个「名字一样、密钥却变了」的设备重新配对。
     ///
-    /// # 为什么只做提示、不做安全判定
     ///
     /// 设备名**可仿冒**：攻击者报同一个名字毫无成本。所以与
     /// [`Self::has_mutual_named`] 同一性质——本函数只产生**给人看的提示**，
@@ -255,10 +241,8 @@ impl TrustStore {
                     entry.name = record_name.clone();
                     entry.last_verified = now;
                     entry.level = TrustLevel::Mutual;
-                    // R-26 / 协议 §9：**撤销是黏性的**——重新配对**不**清除墓碑。
                     // 设备可能已丢失、PIN 可能被旁人看到；只有主机侧显式「解除撤销」
                     // 才恢复（见 [`Self::unrevoke`]）。                    // 权限位**不重置**：重连/重新配对不得把用户的只读授权悄悄恢复成全位
-                    // （R-13：授权变更后立即生效，且必须扛得住一次重连）。
                 }
                 None => {
                     devices.insert(
@@ -305,16 +289,10 @@ impl TrustStore {
         self.permissions_for_fingerprint(&Self::fingerprint(pubkey))
     }
 
-    /// 信任库里**是否已有该设备**的记录 ✓。
-    ///
-    /// 与 `permissions_for` 的区别 ✓：那个问「有哪些权限」✓（未知 → 0 ✓），
-    /// 这个问「**是不是已授权过的设备**」✓（未知 → false ✓）。
-    /// 接入门用它区分「新客户端」与「已授权的只读观看者」✓（协议 §12 ✓）。
     pub fn has_record(&self, pubkey: &[u8; 32]) -> bool {
         self.devices.contains_key(&Self::fingerprint(pubkey))
     }
 
-    /// 按**指纹**判断信任库里是否已有该设备 ✓（未知 → false ✓）。
     pub fn has_record_by_fingerprint(&self, fingerprint: &str) -> bool {
         self.devices.contains_key(fingerprint)
     }
@@ -423,7 +401,6 @@ impl TrustStore {
             .filter(|v| *v != 0)
     }
 
-    /// 显式**解除撤销**（R-26 / 协议 §9）：清掉墓碑位，让该设备可以重新配对。
     ///
     /// 这是撤销的**唯一**恢复入口（重新配对不会自动清除墓碑）——设备丢失场景下，
     /// 「谁能连回来」必须由主机主人显式决定。
@@ -443,7 +420,6 @@ impl TrustStore {
         })
     }
 
-    /// 该公钥是否**已被撤销**（墓碑）。主机握手用它做前置拒绝（R-26）。
     pub fn is_revoked(&self, pubkey: &[u8; 32]) -> bool {
         self.devices
             .get(&Self::fingerprint(pubkey))
@@ -469,7 +445,6 @@ impl TrustStore {
     }
 
     /// 原子保存：先写 `trust.json.tmp` 再 rename 覆盖——修并发/崩溃半文件
-    /// （UI 删除线程与主机 accept 线程并发落账，v0.4.3）。
     pub fn save(&self) -> Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
@@ -500,7 +475,6 @@ impl TrustStore {
         self.devices.is_empty()
     }
 
-    /// 枚举全部互信设备（v0.4.0 设备页数据源）：(设备 ID = 公钥指纹, 记录)。
     /// 按首次信任时间升序（老设备在前）；UI 列表展示与「直接连接」据此构建。
     /// 同一毫秒内连续信任（同一批次测试/快速重连）时间戳相同，
     /// 用指纹（key）做稳定的次级排序——否则枚举顺序不确定，UI 会随机跳动。
@@ -528,11 +502,9 @@ mod tests {
         [seed; 32]
     }
 
-    // 2026-11-30 「客厅主机」预置数据事故修复后纪律：状态机/枚举类断言一律
     // 内存构造（serde_json::from_str，同 IT-10/config.rs 模式）；唯一需要落盘
     // 覆盖的持久化用例走 HERMITIX_DATA_DIR 隔离临时目录（paths 总闸文档钦定的
     // 测试逃生门），与 identity.rs 的落盘用例共用 crate::TEST_DATA_DIR_LOCK
-    // 串行（进程级环境变量禁并行）。新增单测禁止再调用任何会写用户数据路径的 API。
 
     #[test]
     fn trust_check_new_then_trusted() {
@@ -604,7 +576,6 @@ mod tests {
 
     #[test]
     fn mark_mutual_upgrades_legacy_and_is_idempotent_in_isolated_dir() {
-        // 隔离目录内实测 mark_mutual 本体：预置一份**旧版** trust.json
         // （Legacy、无 level 字段）→ load → mark_mutual → 断言保持 first_seen、
         // 升级 Mutual、刷新 name；二次调用幂等（first_seen 不变）。
         let _guard = crate::TEST_DATA_DIR_LOCK

@@ -1,7 +1,7 @@
 //! runtime 的 io 段（按规则 22 拆出）。
 
 use super::*;
-use crate::{tr, trf}; // R-180 ✓ 状态消息走词条 ✓
+use crate::{tr, trf};
 
 /// Host 输入分发循环：同一 socket 收包 → 输入事件解密 → 注入系统。
 /// 线程管线参数直传：拆参数结构体会拉长全部调用点且无行为收益，按管线惯例放行。
@@ -11,18 +11,14 @@ pub(crate) fn run_host_input(
     session_stop: Arc<AtomicBool>,
     last_seen: Arc<AtomicU64>,
     socket: Arc<UdpSocket>,
-    // S2：本会话的收包队列 ✓（由收包泵按源地址投递 ✓ —— 本线程**不再读 socket** ✓）。
     rx: std::sync::mpsc::Receiver<Vec<u8>>,
     ctx: SessionContext,
     peer: &str,
     tx: &async_channel::Sender<UiMessage>,
-    // v0.7.1 鼠标漂移修复：采集显示器矩形（虚拟桌面坐标）。None = 未解析
     // （枚举失败等）→ 注入退回主显示器路径（单主屏等价）。
     monitor_rect: Option<(i32, i32, u32, u32)>,
-    // v0.14.0（R1）：客户端请求切换采集屏时改这里（会话内重配）。
     video_settings: Arc<Mutex<VideoSettings>>,
 ) -> Result<()> {
-    // v0.7.1 鼠标卡顿修复：输入线程最高优先——主机采集/编码吃满 CPU 时，
     // 调度抖动不再表现为鼠标迟滞（本线程绝大多数时间阻塞在收包上）。
     raise_thread_priority(ThreadPriority::Input);
 
@@ -40,10 +36,8 @@ pub(crate) fn run_host_input(
         CommandFlow::Result,
     )));
     let mut injector = Injector::new()?;
-    // R-13（协议 §12）：主机侧权限闸门——按对端指纹查信任库权限位，
     // 无 INPUT 位则**不注入系统**并回 Nack（只读设备仍可看画面、仍需保活）。
     let permission_gate = PermissionGate::new(&ctx.peer_pubkey);
-    // 虚拟鼠标 HID 后端（v0.40.0）：FPS 串流场景 raw input 游戏只认 HID 相对
     // 增量，SendInput 注入会被忽略/出现加速度畸变。设备在则优先走它，
     // 不在则回退 SendInput 并**明确告知**——绝不静默降级（vmouse client
     // 的第 5 条设计约束：不能让用户以为 FPS 鼠标正常）。
@@ -73,14 +67,12 @@ pub(crate) fn run_host_input(
     if vmouse.is_none() {
         tracing::info!("输入注入后端：SendInput（虚拟鼠标未启用）");
     }
-    // v0.7.1：归一化坐标按采集显示器矩形注入（多显示器/副屏采集落点修正）。
     injector.set_capture_rect(monitor_rect);
     if let Some((x, y, w, h)) = monitor_rect {
         let _ = tx.send_blocking(UiMessage::Status(format!(
             "输入映射基准：采集显示器矩形 ({x}, {y}) {w}×{h}"
         )));
     }
-    // S2：读超时由队列等待承担 ✓（socket 的读权归收包泵 ✓ —— 本线程不再读 socket ✓）。
     let _ = tx.send_blocking(UiMessage::Status(tr!("status.input_ready")));
     // M4-E：会话建立即回报当前显示模式与显示器清单（客户端下拉初始值）。
     let init_report = crate::display::current_display_report();
@@ -91,15 +83,11 @@ pub(crate) fn run_host_input(
             &[("e", &e.to_string())]
         )));
     }
-    // S2：包由收包泵按源地址投递 ✓（队列里只有本会话的包 ✓）。
-    // R-13：拒收计数与 Nack 节流时钟（首个拒收立即回执，之后每秒最多一条）。
-    // 协议 §10：主机侧轮换触发统计 ✓（密钥年龄 ✓ / 加密包数 ✓ / epoch 跳变 ✓）。
     let key_started_at = std::time::Instant::now();
     let mut encrypted_packets: u64 = 0;
     let mut denied_input_events: u64 = 0;
     let mut last_denied_nack = std::time::Instant::now() - Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
-        // 取本会话的下一个包 ✓（超时=继续轮询 ✓；通道断开=会话结束 ✓）。
         let payload = match rx.recv_timeout(Duration::from_millis(DISPATCH_TIMEOUT_MS)) {
             Ok(p) => p,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
@@ -107,10 +95,6 @@ pub(crate) fn run_host_input(
         };
         let n = payload.len();
         let buf = payload.as_slice();
-        // 协议 §10：主机侧**轮换触发判定** ✓（四个条件任一 ✓）。
-        // 口径 ✓：加密包数取本会话**收到**的加密包数 ✓（客户端侧取发出数 ✓ ——
-        // 同一把密钥下加密过的包数 ✓，方向不同但同源 ✓）；密钥年龄自本会话建立起算 ✓；
-        // epoch 跳变取接收端计数 ✓（对端跳着换 ✓ → 触发核对 ✓）。
         encrypted_packets = encrypted_packets.wrapping_add(1);
         let triggers = hermitix_transport::secure::rotation::RotationTriggers {
             age: key_started_at.elapsed(),
@@ -136,7 +120,6 @@ pub(crate) fn run_host_input(
         if let Some(pkt) = disp_rx.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
             if let DisplayPacket::Mode(mode) = pkt {
-                // R-16（§12 ADMIN 位）：显示拓扑切换会改主机桌面布局 → 属「改配置」类
                 // 动作，无 ADMIN 位 → 拒绝执行并回执说明原因（不静默、不执行）。
                 if !permission_gate.allows_admin() {
                     let detail = format!(
@@ -183,7 +166,6 @@ pub(crate) fn run_host_input(
         // R3 一键重启指令（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
         if let Some(pkt) = cmd_rx.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
-            // R-16（§12 ADMIN 位）：主机指令属「改配置/管理」类动作（重启、切采集屏），
             // 无 ADMIN 位 → 拒绝执行并回执说明原因（绝不执行后再解释）。
             if !permission_gate.allows_admin() {
                 let detail = format!(
@@ -206,13 +188,9 @@ pub(crate) fn run_host_input(
                 let _ = tx.send_blocking(UiMessage::Status(detail));
                 continue;
             }
-            // R-17：按指令种类分别处理——此前这里匹配的是「任意指令」，于是
             // 「切换采集显示器」也走进重启路径：先回执「被控端正在重启」（假消息，
             // 用户以为对方在重启自己），随后又回一条「不支持」。
             match pkt.command() {
-                // 客户端**主动结束**会话 ✓ → 立即释放本会话 ✓（不等 8 s 存活超时 ✓）。
-                // 返回后输入线程退出 ✓ → sess_done ✓ → 会话整体收尾 ✓（路由注销 ✓ /
-                // 设备页「已连接」撤掉 ✓ / 线程与队列回收 ✓）。
                 Some(HostCommand::SessionClose { reason }) => {
                     tracing::info!(peer = %peer, "客户端主动结束会话：{reason}");
                     let _ = tx.send_blocking(UiMessage::Status(trf!(
@@ -221,8 +199,6 @@ pub(crate) fn run_host_input(
                     )));
                     return Ok(());
                 }
-                // 协议 §10：客户端回的**轮换确认** ✓（主机发起 ✓ → 角色对称 ✓）。
-                // 主机收到确认 ✓ → 派生新密钥 ✓ → 登记待应用 ✓（各端自行切换 ✓）。
                 Some(HostCommand::RekeyAck { ack }) => {
                     let step =
                         hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, ack);
@@ -305,7 +281,6 @@ pub(crate) fn run_host_input(
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let _ = sender.send_report(&report, peer);
                 }
-                // v0.14.0（R1 客户端多屏选择）：切换采集显示器。这是**会话内重配**，
                 // 走既有的 settings_changed → CaptureFlow::Reconfigure 路径，
                 // 不拆除输入/音频/网络会话。
                 // 协议 §10：REKEY 请求 → 校验 → 生成新 ephemeral → 派生新密钥 → 回确认。
@@ -327,7 +302,6 @@ pub(crate) fn run_host_input(
                             epoch,
                             switch_at_seq,
                         } => {
-                            // 响应方也生成一对新 ephemeral ✓（双方各自持有新私钥 ✓）。
                             let own = match hermitix_crypto::IdentityKeypair::generate() {
                                 Ok(kp) => kp,
                                 Err(e) => {
@@ -369,7 +343,6 @@ pub(crate) fn run_host_input(
                                     tracing::warn!("§10：轮换确认发送失败: {e}");
                                 }
                             }
-                            // 登记待应用轮换 ✓（视频/音频端在各自线程切换 ✓）。
                             crate::runtime::set_pending_rotation(crate::runtime::PendingRotation {
                                 session_id: ctx.session_id,
                                 new_epoch: epoch,
@@ -378,8 +351,6 @@ pub(crate) fn run_host_input(
                                 grace: hermitix_crypto::KEY_ROTATION_GRACE,
                                 switch_at_seq,
                             });
-                            // 本线程持有的收发端立即切换 ✓（输入/指令/显示/回执 ✓）；
-                            // 视频与音频端在各自线程，由「待应用轮换」承接 ✓。
                             let pending = match crate::runtime::pending_rotation(ctx.session_id) {
                                 Some(p) => p,
                                 None => {
@@ -423,11 +394,9 @@ pub(crate) fn run_host_input(
                 Some(&HostCommand::SetCaptureMonitor { index }) => {
                     // enumerate_monitors 返回 Result：枚举失败时本机屏数未知，
                     // 保守拒绝（不猜屏数），并如实告知。
-                    // R-17：切屏也要**回执客户端**——此前只发 UI 状态，客户端收不到
                     // 「切没切成」的结论，只能盯着画面变化去猜。
                     let report = match hermitix_capture::enumerate_monitors() {
                         Ok(monitors) if (index as usize) < monitors.len() => {
-                            // v0.14.0（R1）：改共享 VideoSettings，采集循环经
                             // settings_changed 走 CaptureFlow::Reconfigure——
                             // 会话内重配，不拆除输入/音频/网络。
                             {
@@ -493,7 +462,6 @@ pub(crate) fn run_host_input(
         }
         if let Some(event) = receiver.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
-            // R-13（协议 §12 授权位）：无 INPUT 权限 → 拒收输入（不注入系统），
             // 并回 Nack 告知客户端（权威反馈走 Nack 通道，设计 §4.7）。
             // 保活（Keepalive）不受此约束——只读设备仍需保活，否则会被误判超时踢掉。
             if requires_input_permission(&event) && !permission_gate.allows_input() {
@@ -585,7 +553,6 @@ pub(crate) fn run_host_input(
                     continue;
                 }
             }
-            // v0.40.0 鼠标分流：启用虚拟鼠标时鼠标事件走 HID 相对增量，
             let mut took_vmouse = false;
             if let Some(vm) = vmouse.as_ref() {
                 if !vm.is_available() {
@@ -604,7 +571,6 @@ pub(crate) fn run_host_input(
                             }
                         }
                         hermitix_core::InputEvent::MouseButton { button, down } => {
-                            // SIDE/EXTRA（v0.43.2 修复：此前 _ => 0 静默丢弃）。
                             let mask = crate::vmouse_bridge::button_mask_for(*button);
                             if mask != 0 {
                                 vm.button(mask, *down);
@@ -660,7 +626,6 @@ pub(crate) fn run_host_audio(
     tx: &async_channel::Sender<UiMessage>,
     audio_on: Arc<AtomicBool>,
 ) -> Result<()> {
-    // R-15（§12 AUDIO 位）：未获授音频权限的客户端，主机**连采集都不开**
     let gate = PermissionGate::new(&ctx.peer_pubkey);
     let mut denied_notified = false;
     loop {

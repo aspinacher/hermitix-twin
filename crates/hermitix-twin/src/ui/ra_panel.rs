@@ -6,13 +6,10 @@ use super::*;
 /// 远程协助首屏（参考向日葵「远程协助」页）：
 /// 区一「远程协助本机」= 共享开关 + 本机识别码 + 配对码大字 + 刷新配对码/自动轮换；
 /// 区二「远程协助他人」= 自动发现下拉选设备 + 配对码 + 连接（无手动输入字段）。
-/// v0.4.0：移除「远程桌面/远程文件」勾选（连接即远程桌面，单一语义）；
 /// 主机推流统计收在本机卡内（原投屏/副屏主机页已移除）。
-/// **单个驱动的提示横幅**（v0.16.27 用户要求两个驱动界面彻底分开）。
 ///
 /// 一条横幅只属于一个驱动：标题 / 正文 / 按钮 / 执行的 op 全由参数给——
 /// 显示器那条跑 install_display（装设备→等控制接口→建虚拟屏），
-/// 鼠标那条跑 vmouse:install。旧的合并横幅一个按钮跑 install_all
 ///（把两个驱动一起装）正是「没分开」的实处，本函数把它拆掉。
 ///
 /// 结果处理与原实现同口径：成功给结论（部分完成点名缺谁）、失败如实报错
@@ -130,13 +127,9 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     page.append(&page_header(app, "ra.title", "ra.subtitle"));
 
     // ---- 启动自检横幅：两个驱动**各自一条**、各自一个按钮、各自跑自己的 op ----
-    // 用户明确要求「两个驱动的界面分开」（强调多轮 ✓）。旧实现是一条合并横幅 +
-    // 一个按钮跑 install_all（把两个驱动一起装）→ 那就是没分开 ✗。
-    // 现在：显示器驱动一条、虚拟鼠标驱动一条；只装某个就只显某条（含合并判定拆掉 ✓）。
     #[cfg(windows)]
     {
         let check = crate::vdd_control::StartupCheck::probe();
-        // ① 虚拟鼠标驱动：设备不在才提示 ✓（它自己的状态/自己的 op ✓）。
         if check.mouse_missing() {
             page.append(&driver_prompt_banner(
                 app,
@@ -146,7 +139,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 "vmouse:install",
             ));
         }
-        // ② 虚拟显示器驱动：包未注册 / 虚拟屏未开 / 需激活 三种情况各自提示 ✓。
         if check.display_missing()
             || check.display_monitor_missing()
             || check.display_needs_activate()
@@ -161,10 +153,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
         }
     }
 
-    // ---- 区一：远程协助本机（v0.4.4：Frame → section_card，开关移卡片头右侧）----
     let (my_card, my_head, my_box) = section_card(app, "sec.my");
     // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，
-    // 配对码区在开关开启后才显现（与旧版行为完全一致）。
     let sw_cap = Label::new(None);
     app.tr_text({
         let l = sw_cap.clone();
@@ -175,8 +165,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     my_head.append(&sw_cap);
     my_head.append(&app.ra_host_switch);
     app.ra_host_switch.set_valign(Align::Center);
-    // 可定位名（v0.16.26 补 ✓）：供自动化联调脚本经 UI Automation 按名找到开关 ✓
-    // —— 没有它只能靠坐标盲点，那正是此前多轮联调卡住的直接原因 ✓。
     app.ra_host_switch.set_widget_name("ra_host_switch");
     app.ra_host_switch
         .set_tooltip_text(Some(&tr!("tip.host_switch")));
@@ -208,7 +196,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_pin.set_justify(gtk4::Justification::Center);
     app.ra_host_pin.set_halign(Align::Center);
     app.ra_host_pin.set_selectable(true);
-    // 可定位名（v0.16.26 补 ✓）：联调脚本按名读配对码 ✓（此前只能截图识字 ✗）。
     app.ra_host_pin.set_widget_name("ra_host_pin");
     code_box.append(&app.ra_host_pin);
     let pin_secs = app
@@ -224,7 +211,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     note.set_justify(gtk4::Justification::Center);
     note.set_wrap(true);
     code_box.append(&note);
-    // 配对码下次轮换倒计时（v0.10.1 打磨：轮换可预期化）——1s ticker 驱动，
     // 与周期设置同源；关闭轮换档位下明示「不会自动更换」。
     app.pin_rotation_hint.set_css_classes(&["muted"]);
     app.pin_rotation_hint
@@ -233,7 +219,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     code_box.append(&app.pin_rotation_hint);
     let code_btn_row = Box::new(Orientation::Horizontal, 8);
     code_btn_row.set_halign(Align::Center);
-    // v0.4.0「刷新配对码」：立即换新码（下一个客户端生效；在途会话不受影响）。
     app.ra_host_refresh_pin
         .set_css_classes(&["suggested-action"]);
     code_btn_row.append(&app.ra_host_refresh_pin);
@@ -265,21 +250,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_status.set_wrap(true);
     app.ra_host_status.set_text(&tr!("status.host_hint"));
     my_box.append(&app.ra_host_status);
-    // ---- 阶段 3 首屏主次（2026-12-13 ✓ R-146 方案 ✓）----
-    // 高频「协助他人」升为**首屏第一卡** ✓（旧版两卡 1:1 ✗ 主次不分 ✗）✓；
-    // 低频「共享本机」降为第二卡 ✓（收起时只占一行卡片头 ✓）✓。
-    // 构造顺序不变 ✓（my_card 先建 ✓ 只是挂载顺序对调 ✓）✓。
-    // （两卡挂载统一移至 peer_card 构建完成后 ✓ 阶段 3 顺序：peer 先、my 后 ✓）
 
-    // ---- 区二：远程协助他人（v0.4.4：Frame → section_card；设备计数与
-    //      v0.4.9：原「查看设备」按钮按用户裁决移除（与侧边栏「设备」行重复，
     //      且误触造成「开共享像跳设备页」的困惑），头右侧只留设备计数。----
     let (peer_card, peer_head, peer_box) = section_card(app, "sec.peer");
-    // v0.4.9：设备计数右侧原「查看设备」按钮按用户裁决移除（设备页与远程协助页
     // 同源，侧边栏「设备」行即入口；按钮误触还造成「开共享像跳页」的困惑）。
     peer_head.append(&app.ra_dev_count);
 
-    // v0.4.0：设备选择改为下拉框——候选 = 局域网在线主机（mDNS 自动发现填充）
     // + 互信设备（含未在线，仅作状态提示）。选中在线主机即就绪连接；
     // 无手动输入兜底：主机只能来自自动发现，确认流程零配置。
     let pick_row = Box::new(Orientation::Horizontal, 8);
@@ -326,7 +302,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.client_error.set_css_classes(&["error-text"]);
     peer_box.append(&app.client_error);
 
-    // 低频「共享本机」挂第二位 ✓（vexpand=false ✓ 不与高频争空间 ✓）✓。
     page.append(&peer_card);
     peer_card.set_vexpand(true);
     page.append(&my_card);
@@ -357,9 +332,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                 app.set_connect_form_enabled(false);
                 let msg = trf!("notice.host_offline_ra", &[("name", name)]);
                 combo.set_tooltip_text(Some(&msg));
-                // R-154 ✓：tooltip 要 hover 才可见 ✗ —— 关键状态必须落**常驻可见行** ✓
                 app.set_connect_notice(&msg);
-                // R-165 ✓：同步清设备页反馈行 ✗（跨页残留「已选主机」✗）
                 app.set_dev_notice(&tr!("notice.selection_cancelled"));
                 app.ra_pin_entry.grab_focus();
                 return;
@@ -389,7 +362,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                             ]
                         );
                         combo.set_tooltip_text(Some(&msg));
-                        // R-154 ✓：选中即给可见确认 ✓（旧版只有 tooltip ✗）✓
                         app.set_connect_notice(&msg);
                     }
                     None => {
@@ -421,14 +393,11 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
                         &[("name", &name.to_string()), ("addr", &addr.to_string())]
                     );
                     combo.set_tooltip_text(Some(&msg));
-                    // R-154 ✓：可见确认 + **下一步提示** ✓（与空态守卫同口径 ✓）✓
                     app.set_connect_notice(&msg);
                 }
                 None => {
                     *app.selected_host.borrow_mut() = None;
                     app.set_connect_form_enabled(false);
-                    // R-154 补漏（R-155 ✓）：上一轮只修了三个 Some 分支 ✗ 漏了这里 ✗
-                    // —— 设备消失同样必须**可见告知** ✓（机翻刷新间隙选中目标掉线 ✗）✓。
                     let msg = tr!("notice.host_gone_ra");
                     combo.set_tooltip_text(Some(&msg));
                     app.set_connect_notice(&msg);
@@ -471,7 +440,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
         let btn = app.ra_host_stop.clone();
         btn.connect_clicked(move |_| app.stop_session());
     }
-    // 「刷新配对码」（v0.4.0）：同一入口服务手动按钮与自动轮换 ticker。
     {
         let app = app.clone();
         let btn = app.ra_host_refresh_pin.clone();
@@ -490,7 +458,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             copy_to_clipboard(&text);
             b.set_label(&tr!("btn.copied"));
             let btn_reset = b.clone();
-            // R-162 ✓ 4s ✓；R-164 ✓ 世代号防连点时旧计时器提前还原 ✗
             let serial = app.feedback_serial.get().wrapping_add(1);
             app.feedback_serial.set(serial);
             let app_ser = app.clone();
@@ -515,7 +482,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             copy_to_clipboard(&text);
             b.set_label(&tr!("btn.copied"));
             let btn_reset = b.clone();
-            // R-162 ✓ 4s ✓；R-164 ✓ 世代号 ✓
             let serial = app.feedback_serial.get().wrapping_add(1);
             app.feedback_serial.set(serial);
             let app_ser = app.clone();
@@ -531,8 +497,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     // 整页可滚动：远程协助页合并了本机共享 + 协助他人两区，矮窗口下内容
     // 超出视口必须可滚（否则下方「连接」一行会被挤出屏幕）。
     let scroll = ScrolledWindow::new();
-    // R-161 ✓：ra 页可滚 ✓ 设备下拉在滚动区内 ✗ 滚轮停在下拉上会改选中主机 ✗
-    // 并触发 connect_changed 副作用 ✗（v0.5.4「翻滚改配置值」同族 ✗）→ 挂滚轮透传 ✓
     block_scroll_warp(&app.ra_device_combo, &scroll);
     scroll.set_child(Some(&page));
     scroll.set_vexpand(true);

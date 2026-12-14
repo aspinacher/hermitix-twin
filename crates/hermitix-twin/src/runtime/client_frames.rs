@@ -1,7 +1,7 @@
 //! runtime 的 client_frames 段（按规则 22 拆出）。
 
 use super::*;
-use crate::tr; // R-180 ✓ 状态消息走词条 ✓
+use crate::tr;
 
 /// R1：HDR 桌面实况文案（探测结果 + 实际编码链档位 → 设置页「HDR 桌面」行）。
 /// `hdr_chain` = 当前管线是否 HDR 链（HEVC Main10）：HDR 桌面但链为 SDR
@@ -30,7 +30,6 @@ pub(crate) struct HostTicker {
     pub(crate) last: Instant,
     pub(crate) encoder: String,
     pub(crate) hdr_detect: Box<dyn Fn() -> String + Send>,
-    /// 产帧侧信息源 ✓（共享产帧时编码器名/HDR 实况由产帧侧提供 ✓）。
     pub(crate) producer: Option<Arc<crate::runtime::frame_bus::FrameBus>>,
 }
 
@@ -47,7 +46,6 @@ impl HostTicker {
         }
     }
 
-    /// 挂上产帧侧信息源 ✓（共享产帧后统计不再依赖本会话的产帧侧探测 ✓）。
     pub(crate) fn with_producer(mut self, bus: Arc<crate::runtime::frame_bus::FrameBus>) -> Self {
         self.producer = Some(bus);
         self
@@ -69,7 +67,6 @@ impl HostTicker {
             return;
         }
         let secs = elapsed.as_secs_f64().max(1e-6);
-        // 共享产帧时 ✓：编码器名与 HDR 实况以**产帧侧**为准 ✓（会话侧探测不到 ✓）。
         let (encoder, hdr) = match &self.producer {
             Some(bus) => {
                 let info = bus.producer_info();
@@ -126,19 +123,12 @@ pub(crate) fn run_client_frames(
     tx: &async_channel::Sender<UiMessage>,
     jitter: Option<(Arc<Mutex<AudioJitterBuffer>>, Arc<AtomicBool>)>,
     decoder_choice: VideoDecoderChoice,
-    // v0.7.1 远程登录卡死修复：握手回报主机桌面不可见（needs_guidance）——
     // 用户在引导卡内完成登录前首帧不会来，首帧宽限放宽（有界）。
     host_guidance: bool,
-    // R-11：撤销监视器——对端互信被撤销 → 本会话**立即**结束（不等看门狗）。
     revocation: Option<RevocationWatch>,
-    // 协议 §10：加密包数统计（轮换触发判定用 ✓；由本循环发布 ✓）。
     rotation_packets: Arc<AtomicU64>,
-    // 协议 §10：epoch 跳变计数（第四个触发条件 ✓）。
     rotation_jumps: Arc<AtomicU64>,
-    // 协议 §10：主机发起轮换时 ✓（角色对称 ✓）客户端要**回确认** ✓ → 需要命令发送器 ✓
-    //（Command 方向 ✓ = client → host ✓）。
     command_handle: Option<CommandHandle>,
-    // 协议 §10：回确认时需要主机的地址 ✓（client → host ✓）。
     rekey_target: Option<String>,
 ) -> Result<()> {
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
@@ -177,7 +167,6 @@ pub(crate) fn run_client_frames(
     let mut hdr_reported = false;
     let started = Instant::now();
     let mut last_decoded: Option<Instant> = None;
-    // v0.7.1 远程登录卡死修复：主机桌面不可见的登录窗口，首帧宽限放宽（有界）。
     let first_frame_grace = if host_guidance {
         GUIDE_FIRST_FRAME_GRACE
     } else {
@@ -185,18 +174,14 @@ pub(crate) fn run_client_frames(
     };
     let mut last_diag = Instant::now();
     let mut video_packets = 0u64;
-    // 协议 §10：轮换触发统计（加密包数 + 密钥年龄 ✓）。
     let mut encrypted_packets = 0u64;
     let mut decode_inputs = 0u64;
     let mut decode_waiting = 0u64;
     let mut decode_errors = 0u64;
     while !stop.load(Ordering::Relaxed) {
-        // 协议 §10：统计本会话的加密包数 ✓（触发判定在 keepalive 侧 ✓）。
         encrypted_packets = encrypted_packets.wrapping_add(1);
         rotation_packets.store(encrypted_packets, Ordering::Relaxed);
-        // 发布 epoch 跳变计数 ✓（协议 §10 的第四个触发条件 ✓）。
         rotation_jumps.store(receiver.epoch_jump_count(), Ordering::Relaxed);
-        // R-11：用户在设备页删掉了对端的互信记录 → 立即结束会话（不等看门狗超时）。
         // 上层按永久错误处理 → **不自动重连/重配**（撤销若被自动重连抵消 = 没撤销）。
         if let Some(watch) = revocation.as_ref() {
             if watch.is_revoked() {
@@ -256,7 +241,6 @@ pub(crate) fn run_client_frames(
                 Some(CommandPacket::Report(report)) => {
                     let _ = tx.send_blocking(UiMessage::HostCommandReport(report));
                 }
-                // 协议 §10：轮换确认 → 派生新密钥 → 本线程各端切换 ✓。
                 Some(CommandPacket::RekeyAck(ack)) => {
                     let step =
                         hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, &ack);
@@ -272,7 +256,6 @@ pub(crate) fn run_client_frames(
                                     continue;
                                 }
                             };
-                            // 确认必须与本次发起的轮换一致 ✓（否则切到错误密钥 ✗）。
                             if !crate::runtime::initiated_matches(&initiated, epoch, switch_at_seq)
                             {
                                 tracing::warn!("§10：轮换确认与已发起记录不一致（拒绝切换）");
@@ -329,8 +312,6 @@ pub(crate) fn run_client_frames(
                         }
                     }
                 }
-                // 协议 §10：主机发来的 **REKEY 请求** ✓（角色对称 ✓ → 主机也可发起 ✓）
-                // → 客户端响应 ✓（派生 ✓ → 回确认 ✓ → 登记待应用 ✓）。
                 Some(CommandPacket::Command(cmd)) => match cmd {
                     HostCommand::Rekey { payload_hex } => {
                         let payload =
@@ -508,8 +489,6 @@ pub(crate) fn run_client_frames(
             if kind == MediaKind::H264 {
                 let annexb = hermitix_media::annexb::lp_to_annexb(data);
                 if let Some(size) = hermitix_media::sps::frame_size(&annexb) {
-                    // 同一守卫内直接取旧值 ✓（2026-12-12 修 ✓）：原先 is_some_and + unwrap
-                    // 虽然安全 ✓ 但属「靠不变量兜底」✓ → 改成 if let 直接把旧值拿出来 ✓ 无 panic 点 ✓
                     if let Some(old) = h264_size {
                         if old != size {
                             // MS H.264 MFT 热改输入/输出类型后可能持续 NEED_MORE_INPUT。
@@ -594,7 +573,6 @@ pub(crate) fn run_client_frames(
                             lost = 0;
                             bytes = 0;
                         }
-                        // 停机前最后一道闸（v0.4.0.1）：帧已解码完成但停机标志
                         // 可能在此刻才被置位——不再把画面推给已停的 UI 通道。
                         // 否则 stop() 返回后通道里会残留一帧「合法在途帧」，
                         // 被停机语义误判为持续产出。

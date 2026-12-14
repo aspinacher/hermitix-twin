@@ -1,6 +1,5 @@
 //! 设备身份私钥的持久化后端（设计承诺：私钥不落盘明文）。
 //!
-//! ## 背景
 //!
 //! 设计承诺在三处独立文档里重复出现：
 //!
@@ -29,9 +28,7 @@
 //! | 形式 | 字节 | 含义 |
 //! |---|---|---|
 //! | `HXDPAPI1` + DPAPI blob | 变长 | 受保护（Windows） |
-//! | 原始 32 字节 | 32 | 旧版明文（迁移源） |
 //!
-//! 读到旧版明文时**就地迁移**（写回受保护形式）——**绝不能因为换存储而丢身份**：
 //! 公钥一变，对端会按「新设备」要求重新 PIN 配对，等于把一次安全加固变成一次体验事故。
 
 use hermitix_core::Result;
@@ -39,7 +36,6 @@ use hermitix_core::Result;
 /// 身份私钥长度（X25519 原始私钥 32 字节）。
 pub const SECRET_LEN: usize = 32;
 
-/// 受保护形式的魔数（8 字节）：与旧版 32 字节明文区分。
 pub const PROTECTED_MAGIC: &[u8; 8] = b"HXDPAPI1";
 
 /// 当前平台是否提供系统级保护。
@@ -65,7 +61,6 @@ pub fn is_protected(blob: &[u8]) -> bool {
 
 /// 把私钥转成**可落盘**的字节（受保护则「魔数 + 密文」，否则明文）。
 ///
-/// 魔数必须在这里加——落盘形式靠它区分「受保护」与「旧版明文」，
 /// 少了它每次加载都会被当成无法解释 → 身份每次重建（互信全丢）。
 pub fn protect(secret: &[u8; SECRET_LEN]) -> Result<Vec<u8>> {
     if !backend_protects() {
@@ -87,7 +82,6 @@ pub fn protect(secret: &[u8; SECRET_LEN]) -> Result<Vec<u8>> {
 /// - `Err(e)`：平台后端真出错了（如 DPAPI 调用异常）。
 pub fn unprotect(blob: &[u8]) -> Result<Option<[u8; SECRET_LEN]>> {
     if !is_protected(blob) {
-        // 旧版明文：直接按 32 字节明文解释。
         if blob.len() == SECRET_LEN {
             let mut key = [0u8; SECRET_LEN];
             key.copy_from_slice(blob);
@@ -100,8 +94,6 @@ pub fn unprotect(blob: &[u8]) -> Result<Option<[u8; SECRET_LEN]>> {
 
 /// 读取本机身份私钥（明文）；`None` = 尚未创建。
 ///
-/// 读取本机身份私钥（明文）。集成测试与换机工具用 ✓；
-/// 生产读取走 `DeviceIdentity::load_or_create()` ✓（它内部也调本函数族 ✓）。
 pub fn local_secret() -> Result<Option<[u8; SECRET_LEN]>> {
     let path = hermitix_core::paths::identity_path();
     match std::fs::read(&path) {
@@ -112,16 +104,6 @@ pub fn local_secret() -> Result<Option<[u8; SECRET_LEN]>> {
 
 /// 写入本机身份私钥（按平台保护后落盘）。
 ///
-/// **生产入口也走这里** ✓（`DeviceIdentity::load_or_create()` 新建身份时即调本函数 ✓）——
-/// 旧注释写「生产路径不走这里」是**过时且危险**的 ✓（会让人以为这里可以随便改 ✗）。
-///
-/// **必须原子写** ✓（2026-12-12 修 ✓）：旧实现 `fs::write(&path, blob)` 先截断再写 ✓
-/// → 崩溃/断电/磁盘满在半途 ⇒ identity.key 半截损坏 ✗ → 下次启动 `load_or_create()`
-/// 按设计「不静默复用可疑字节」**重建新身份** ✓ → **全部互信设备失效** ✗（用户要逐一
-/// 重新配对 ✗）✓。非原子写把「一次崩溃」变成「全量重新配对」✓ 完全可防 ✓。
-///
-/// 口径同 `trust::TrustStore::save()` ✓：`.tmp` **同目录**（ rename 才原子 ✓）+ rename ✓；
-/// rename 失败清掉临时文件 ✓ 不留半成品 ✓。
 pub fn store_secret(secret: &[u8; SECRET_LEN]) -> Result<()> {
     let path = hermitix_core::paths::identity_path();
     let blob = protect(secret)?;
@@ -143,7 +125,6 @@ pub fn store_secret(secret: &[u8; SECRET_LEN]) -> Result<()> {
     Ok(())
 }
 
-/// 把旧版明文私钥**就地迁移**为受保护形式。
 ///
 /// 返回是否迁移成功（失败只告警——身份仍可用，只是私钥还在明文文件里）。
 pub fn migrate_legacy_plaintext(secret: &[u8; SECRET_LEN]) -> bool {

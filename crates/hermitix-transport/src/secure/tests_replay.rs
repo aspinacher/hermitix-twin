@@ -1,14 +1,11 @@
 //! F-DIS-004 / 协议设计 §8：重放防护的**策略分流**测试（按规则 22 从 tests.rs 拆出）。
 //!
-//! 背景：设计 §8 承诺「每方向 1024 位滑动窗口」，实现原状是各接收器一律
 //! `seq <= last`（严格递增）。严格递增比窗口更严，但会让**按序号关联的回执**
 //! 被永久丢弃——客户端按输入包 seq 等特定 Nack，两条 Nack 乱序到达时，
 //! 先到的那条会被当成旧包丢掉 → 客户端只能等到超时并误报「未生效」。
 //!
 //! 本文件锁死分流后的语义：
 //!
-//! - 正例：Nack 流（按 seq 关联）→ 1024 位窗口，**乱序两条都收**、重放仍拒；
-//! - 反例：输入事件流（最新意图）→ 严格递增，**乱序包照旧丢弃**
 //!   （否则 KeyDown/KeyUp 颠倒 → 按键粘滞）。
 
 use super::*;
@@ -53,7 +50,6 @@ fn capture_two_nacks(host_ctx: SessionContext) -> (Vec<u8>, Vec<u8>) {
     (first, second)
 }
 
-/// 正例：Nack 流乱序到达时**两条都收**（窗口容忍乱序）。
 ///
 /// 这是本项重构修掉的真实缺陷：客户端按 Nack 载荷里的输入 seq 匹配在途请求，
 /// 丢一条就意味着那次请求只能等到超时（并误报「未生效」）。
@@ -72,7 +68,6 @@ fn nack_stream_accepts_out_of_order_packets() {
     assert_eq!(got_first.seq, 41);
 }
 
-/// 反例：窗口**不放宽重放防护**——同一条 Nack 重放必须仍被拒。
 #[test]
 fn nack_stream_still_rejects_replay() {
     let (host_ctx, client_ctx) = paired_sessions();
@@ -86,13 +81,11 @@ fn nack_stream_still_rejects_replay() {
     assert!(rx.feed_packet(&first).is_none(), "重放必须被拒");
 }
 
-/// 反例：**认证失败的包不得推进重放窗口**（否则伪造高序号可打瘫会话）。
 ///
 /// 攻击者构造一个包头合法、密文被篡改（认证必失败）且 seq 很大的包——
 /// 若接收器在解密前就把窗口推进到该 seq，其后**所有真实包**（seq 更小）
 /// 都会被判「不大于 highest」而丢弃 → 会话直接瘫掉。
 ///
-/// 本用例是 2026-12-08 R-7 实施中被集成用例
 /// `it13_stale_session_keepalive_rejected` 抓到的真实回归的正面防线。
 #[test]
 fn failed_authentication_does_not_advance_window() {
@@ -135,7 +128,6 @@ fn failed_authentication_does_not_advance_window() {
     );
 }
 
-/// 反例：输入事件流维持**严格递增**——乱序包照旧丢弃。
 ///
 /// 理由（见 hermitix-core/src/replay_window.rs 模块文档）：KeyDown(9) 迟到而
 /// KeyUp(10) 先到时，若两条都收，注入顺序颠倒 → 按键粘滞

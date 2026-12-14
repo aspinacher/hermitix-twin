@@ -12,7 +12,7 @@ use self::pipe::*;
 use self::router::*;
 use self::stream::*;
 use self::types::*;
-use crate::{tr, trf}; // R-200 ✓
+use crate::{tr, trf};
 
 impl Runtime {
     pub fn new() -> Self {
@@ -32,21 +32,13 @@ impl Runtime {
             host_port_mode: hermitix_core::PortMode::Auto,
             // R-8：发现地址缓存（主机名 → 地址/端口），UI 每次 mDNS 轮询后发布。
             discovered_hosts: Arc::new(Mutex::new(HashMap::new())),
-            // R-11：撤销的对端指纹集合（设计 §9 撤销语义）。
             revoked_peers: Arc::new(Mutex::new(HashSet::new())),
-            // S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
             producer_pool: Arc::new(crate::runtime::producer_pool::ProducerPool::new()),
-            // 会话线程句柄表 ✓（主机线程内部派生 ✓ → 与 Runtime 共享 ✓）。
             session_handles: Arc::new(Mutex::new(Vec::new())),
-            // R-14：主机侧已连接客户端（UI 设备页显示「谁正在看」+ 一键撤销）。
             host_clients: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
-    /// 主机级产帧池句柄 ✓（**测试**观测产帧次数与桶数 ✓）。
-    ///
-    /// 仅测试用 ✓：生产侧统计走帧总线自身的信息 ✓（FrameBus ✓）与产帧池的
-    /// 累计计数 ✓（会话收尾日志 ✓）→ 无需从 Runtime 暴露 ✓。
     #[cfg(test)]
     pub(crate) fn producer_pool(&self) -> Arc<crate::runtime::producer_pool::ProducerPool> {
         self.producer_pool.clone()
@@ -57,7 +49,6 @@ impl Runtime {
         self.input_handle.clone()
     }
 
-    // R-14 的登记/注销/快照走 host_clients_* 自由函数（共享句柄）：
     // 主机 accept 线程与 UI 都只拿得到句柄副本，不持有 &Runtime。
 
     /// 主机实际监听端口（0 = 未绑定）。UI 据此重新广播 mDNS。
@@ -112,7 +103,6 @@ impl Runtime {
             .unwrap_or_else(|e| e.into_inner()) = settings;
     }
 
-    /// v0.4.0「刷新配对码」：UI 的手动刷新按钮与 30s 自动轮换调用。
     /// 写入后由 accept 循环在下一次握手前读取——**在途会话不受影响**
     /// （正在推流的客户端继续用旧码直到断开；下一个客户端必须用新码）。
     /// 非法值（非 6 位数字）拒绝写入，UI 按钮入口已由 random_pin6 保证合法。
@@ -175,7 +165,6 @@ impl Runtime {
 
     /// R3：发送主机指令（Client → Host，AEAD 加密通道）。
     /// UI 在观看页「重启主机」确认后调用；主机先回执后执行。
-    /// 当前客户端会话的目标地址（协议 §10 的手动轮换需要 ✓；无会话 → 空串 ✓）。
     pub fn current_input_target(&self) -> String {
         self.input_target
             .lock()
@@ -183,10 +172,6 @@ impl Runtime {
             .clone()
     }
 
-    /// 协议 §10：**发起会话密钥轮换**（客户端侧 ✓）。
-    ///
-    /// 流程：生成新 ephemeral ✓ → 组 REKEY 载荷（目标纪元 = 当前 + 1 ✓）→ 经控制通道
-    /// 发出 ✓ → 等对端确认（`RekeyAck` ✓）→ 派生新密钥 ✓ → 各端切换 ✓。
     pub fn request_key_rotation(&self, target: &str) -> Result<()> {
         crate::runtime::request_rotation(&self.command_handle, target)
     }
@@ -203,7 +188,6 @@ impl Runtime {
         }
     }
 
-    /// 端口模式裁定（v0.14.0 R4）：配置档优先，但**自定义端口恒按 Fixed**。
     /// 启动真实 Host：绑定设备宣告端口（host_listen_port）→ 等待握手 →
     /// 加密捕获 + 输入注入（复用同一 socket）。
     /// `audio_enabled` 控制握手成功后是否派生音频采集线程（loopback 系统混音）。
@@ -224,7 +208,6 @@ impl Runtime {
         let audio_on = self.audio_on.clone();
         audio_on.store(audio_enabled, Ordering::Relaxed);
         let pin = pin.to_string();
-        // v0.4.0：初始配对码入库——accept 循环与「刷新配对码」共用这把锁，
         // 保证线程内读到的永远是当前生效码（而非启动时快照）。
         *self.host_pin.lock().unwrap_or_else(|e| e.into_inner()) = pin.clone();
         let host_pin = self.host_pin.clone();
@@ -232,19 +215,14 @@ impl Runtime {
         let port_mode = self.host_port_mode;
         let tx_cap = tx.clone();
         let stop_cap = stop.clone();
-        // R-11：撤销集合句柄（主机会话期的撤销监视用；在线程外克隆）。
         let revoked_peers = self.revoked_peers.clone();
-        // 会话线程句柄表 ✓（主机线程内部派生会话 ✓ → 需要与 Runtime 共享 ✓）。
         let session_handles = self.session_handles.clone();
-        // R-14：主机侧已连接客户端登记表（UI 设备页显示 + 一键撤销）。
         let host_clients = self.host_clients.clone();
-        // S5.2b：产帧池句柄在线程外克隆 ✓（闭包是 move 的 ✓ → 不能在闭包内取 self ✓）。
         let producer_pool = self.producer_pool.clone();
         let h = std::thread::Builder::new()
             .name("host-capture".into())
             .spawn(move || {
                 // 会话循环：一个主机进程服务先后多个客户端——客户端断开/超时后
-                // 回到 accept，后续客户端免重启直连（v0.2.4 修复第二客户端连不上）。
                 let result = (|| -> Result<()> {
                     // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
                     // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
@@ -257,15 +235,11 @@ impl Runtime {
                     // 默认端口（48010）时保留测试钩子（HT_TEST_PORT：本机 48010
                     // 被 Sunshine 等占用时 e2e/集成测试仍可跑空闲端口）。
                     //
-                    // v0.14.0（R4 端口自动选择）：改用 `portpick::bind_udp_port`——
                     // 探测与使用之间**不释放 socket**，消除生产环境同源的 TOCTOU
                     // （全量回归曾因该竞态间歇失败，见 docs/需求细化/需求文档-
-                    // 双端显示与端口加密可配置-2026-12-06.md §四）。
                     // 端口策略按既有语义推导：宣告为默认端口/0 → Auto（自动退避）；
                     // 自定义端口 → Fixed（被占用则明确报错，绝不静默换端口）。
                     let preferred = host_listen_port(device.port);
-                    // v0.14.0（R4）：端口模式取自配置；裁定规则见
-                    // `effective_port_mode`（自定义端口恒按 Fixed，保 v0.9.7 修复）。
                     let port_mode = effective_port_mode(port_mode, device.port);
                     let bound = hermitix_transport::portpick::bind_udp_port(
                         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -282,10 +256,7 @@ impl Runtime {
                     host_actual.store(listen_port as u32, Ordering::Relaxed);
                     let socket = Arc::new(bound.socket);
                     tune_udp_buffers(socket.as_ref());
-                    // D-01（S1.1/S1.2）：收包泵是主机 socket 的**唯一**读者 ✓。
-                    // 握手与会话都从路由表取包 ✓ → 新客户端的 HELLO 不会被会话线程抢读 ✓。
                     let router = Arc::new(SessionRouter::new());
-                    // S5.2b：主机级产帧池 ✓（按客户端能力分桶 ✓ → 同桶共享同一份编码 ✓）。
 
 
                     let _pump = HostPacketPump::start(socket.clone(), router.clone());
@@ -299,7 +270,6 @@ impl Runtime {
                     // 把本机 PIN 交给 UI 展示。
                     let _ = tx_cap.send_blocking(UiMessage::Pin(pin.clone()));
 
-                    // v0.4.3 互信机制·身份层：本机长期身份在 host 会话开始前
                     // 一次加载（identity.key 落盘，重启不换密钥）——对端客户端
                     // 的互信记录才能跨重启命中。每次 accept 克隆复用，不再
                     // 重读磁盘。
@@ -312,7 +282,6 @@ impl Runtime {
                     // 常亮只在握手成功后生效，等连接期间照样锁屏掉登录。
                     // 生命周期 = host 线程（start_host 起、stop 触发 return 后
                     // Drop 恢复原策略）；SPI/电源 API 失败仅记日志不阻断。
-                    // v0.14.0（R1 关屏）：先把「保持屏幕常亮」读出来——熄屏与
                     // ES_DISPLAY_REQUIRED 是直接冲突的两个意图，同时启用会持续
                     // 打架（详见 hermitix_capture::power::blank_screen_allowed）。
                     let keep_awake = Config::load().keep_display_awake;
@@ -361,10 +330,8 @@ impl Runtime {
                             device.name, listen_port
                         )));
 
-                        // v0.4.0「刷新配对码」：responder 每次 accept 前按当前生效码
                         // 重建（M4-A 的会话状态探针一并重装）——UI 刷新/自动轮换后，
                         // 下一个客户端即时用上新码；在途会话用旧码直到断开，不受影响。
-                        // v0.4.3 互信机制：同时装长期身份与信任门——客户端 HELLO 声明
                         // 快速通道时，按长期公钥查信任库，确认互信才免 PIN。
                         let pin_now = host_pin
                             .lock()
@@ -388,13 +355,10 @@ impl Runtime {
                         // 能力位，客户端据此在按钮发出前置灰不支持组合（Nack
                         // 保留为运行期兜底）。
                         .with_input_caps_probe(host_input_caps_bits)
-                        // v0.14.0（R5 加密可切换）：把配置的算法策略带进握手。
                         // 与对端能力位协商；无交集则明确拒绝连接，绝不降级明文。
                         .with_cipher_choice(host_cfg.cipher_choice)
                         .with_trust_gate(host_peer_is_mutual)
-                        // R-26 / 协议 §9：撤销墓碑 = 黏性前置拒绝（回 REJECT + 0x9002）。
                         .with_revocation_gate(host_peer_is_revoked)
-                        // R-27 / 协议 §12：只读观看者最多 4 路——超限在握手阶段拒。
                         .with_admission_gate(viewer_cap_gate(host_clients.clone()))
                         // F-DIS-004：注入 PIN 限速登记表（按对端 IP 计数）。
                         .with_pin_guard(pin_guard.clone());
@@ -404,7 +368,6 @@ impl Runtime {
                             if stop_cap.load(Ordering::Relaxed) {
                                 return Ok(());
                             }
-                            // S1.2：握手从**路由表**取包 ✓（不再自己读 socket ✓）。
                             let mut src = RouterSource::new(router.clone(), socket.clone());
                             match responder.accept_from(&mut src) {
                                 Ok(v) => break v,
@@ -413,8 +376,6 @@ impl Runtime {
                                     continue; // 残留包（旧会话尾巴）
                                 }
                                 Err(HermitixError::PinMismatch) => {
-                                    // 主机码每 N 秒轮换（默认 60 ✓）→ 对方可能用了过期码 ✓；
-                                    // 不说「客户端输错了」——主机用户会误怪对方 ✓。
                                     let _ = tx_cap.send_blocking(UiMessage::Status(format!(
                                         "有客户端提交的配对码未被接受，已拒绝（继续等待）——注意本机配对码每 {} 秒轮换一次，对方可能用了过期码",
                                         hermitix_core::config::PIN_REFRESH_DEFAULT_SECS
@@ -428,10 +389,6 @@ impl Runtime {
                                     )));
                                     continue;
                                 }
-                                // **针对单个客户端**的拒绝 ✓ → 只拒这一位 ✓，主机**继续服务** ✓。
-                                // 旧实现把它们当致命错误 ✓ → 主机线程直接退出 ✓（外部可触发 DoS ✓：
-                                // 任意客户端发一个不兼容的加密套件 ✓ 或撞上只读路数上限 ✓，
-                                // 就能把整台主机的共享服务打死 ✓）。2026-12-10 端到端用例实测 ✓。
                                 Err(HermitixError::Protocol(m))
                                     if m.contains("主机拒绝连接") || m.contains("加密算法协商失败") =>
                                 {
@@ -440,7 +397,6 @@ impl Runtime {
                                     )));
                                     continue;
                                 }
-                                // v0.4.3：客户端声明互信但信任门未放行/令牌校验失败
                                 // （撤销/伪造）——非协议损坏，继续等待而非结束 accept。
                                 Err(HermitixError::Protocol(m))
                                     if m.contains("信任模式校验失败") =>
@@ -471,7 +427,6 @@ impl Runtime {
                             peer,
                             hex4(ctx.session_id)
                         )));
-                        // v0.4.3 互信账本：accept 成功后无条件落一笔 Mutual（幂等，
                         // 覆盖 PIN 首配与快速通道 refresh 两条路径）——主机侧从此记住
                         // 该客户端公钥，下次其 HELLO 声明快速通道即可放行。
                         if let Err(e) = host_mark_peer_mutual(&ctx.peer_pubkey, &client_name) {
@@ -479,8 +434,6 @@ impl Runtime {
                                 "互信记录写入失败（{e}），本会话仍可用，重启后需重新配对"
                             )));
                         }
-                        // R-14：登记「谁正在看本机画面」——UI 设备页据此标注，
-                        // 并把该行的删除按钮升级为「撤销并断开」（R-11 机制）。
                         let client_fp =
                             hermitix_session::TrustStore::fingerprint(&ctx.peer_pubkey);
                         host_clients_register(
@@ -504,16 +457,12 @@ impl Runtime {
                         // SetThreadExecutionState 只会刷新执行态标志，但屏保
                         // 原值会被第二次读到的「已禁用」态覆盖，退出恢复失效。
 
-                        // S2：为该会话建独立收包队列并登记到路由表 ✓
-                        // （之后该客户端的包只进这个队列 ✓ → 两个会话互不串台 ✓）。
                         let peer_addr: std::net::SocketAddr = peer.parse::<std::net::SocketAddr>().map_err(|e| {
                             HermitixError::Protocol(trf!("rt.bad_peer", &[("p", &peer.to_string()), ("e", &e.to_string())]))
                         })?;
                         let (session_tx, session_rx) =
                             std::sync::mpsc::sync_channel(SESSION_QUEUE_LIMIT);
                         router.register(peer_addr, session_tx.clone());
-                        // 登记前到达的包（客户端握手完就发首个包 ✓）→ 排空进本会话队列 ✓，
-                        // 否则这些包会留在待握手队列里**丢失** ✓（表现为指令无回执 ✓）。
                         for payload in router.drain_pending_for(peer_addr) {
                             let _ = session_tx.try_send(payload);
                         }
@@ -523,8 +472,6 @@ impl Runtime {
                             pending = router.pending_len(),
                             "已登记会话路由（D-01 多客户端调度 ✓）"
                         );
-                        // S3：会话整体挪进独立线程 ✓ → accept 循环立即继续 ✓
-                        // （第二个客户端可在第一个会话存活期间接入 ✓ → D-01 核心症状消除 ✓）。
                         let session_params = HostSessionParams {
                             stop_cap: stop_cap.clone(),
                             socket: socket.clone(),
@@ -542,7 +489,6 @@ impl Runtime {
                             client_fp: client_fp.clone(),
                             session_rx,
                         };
-                        // 报错通道单独克隆 ✓：会话线程的 move 闭包不得夺走外层的 tx_cap ✓。
                         let tx_session_err = tx_cap.clone();
                         let session_handles = session_handles.clone();
                         let session_thread = std::thread::Builder::new()
@@ -555,8 +501,6 @@ impl Runtime {
                                 }
                             })
                             .map_err(|e| HermitixError::Network(e.to_string()))?;
-                        // 会话线程句柄入共享表 ✓ → Runtime::stop() 统一 join ✓
-                        // （此前就地丢弃 ✓ → 线程游离 ✓ → stop() 等不到它退出 ✓）。
                         session_handles
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -574,7 +518,6 @@ impl Runtime {
     /// 停止所有线程。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // R-176 ✓：VDD 拓扑监听线程随会话停止 ✓（停止位 ✓ 单例防叠加 ✓）
         #[cfg(windows)]
         crate::watch_wire::stop_vdd_watch();
         *self.input_handle.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -587,7 +530,6 @@ impl Runtime {
             .command_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
-        // v0.4.0：配对码随会话清空（下次启动必是新码，绝不复用旧码）。
         self.host_pin
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -595,7 +537,6 @@ impl Runtime {
         for h in self.handles.drain(..) {
             let _ = h.join();
         }
-        // 会话线程一并回收 ✓（句柄在共享表 ✓ → 主机线程退出后仍能 join ✓）。
         for h in self
             .session_handles
             .lock()

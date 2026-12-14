@@ -16,13 +16,10 @@ pub const SECURE_MAGIC: [u8; 4] = *b"HXS1";
 pub const CHUNK_PAYLOAD_MAX: usize = 1400;
 /// 视频帧头长度：magic(4) + frame_id(u64) + idx(u16) + total(u16) + len(u16) = 18。
 pub const FRAME_HEADER_LEN: usize = 18;
-/// 默认目标帧率（v0.4.0.1：20 → 30；30 是串流跟手性的行业保底值，
 /// CPU 采集路径在 1080p 下仍有足够余量，卡顿用户可在设置页调回 15/20）。
 pub const DEFAULT_FPS: u32 = 30;
-/// 默认画质（0-100；v0.4.0.1：72 → 80。同时驱动 JPEG 回退编码与
 /// H.264 自动码率估算（w*h*4*quality/80），80 档 1080p ≈ 8.3 Mbps）。
 pub const DEFAULT_JPEG_QUALITY: u8 = 80;
-/// 默认 GOP 关键帧间隔（秒）：1 = 约 1 秒一个关键帧（v0.4.2 起从「每帧
 /// IDR」调整——每帧 IDR 在原生 1080p/30fps 下把 30% 以上预算耗在帧内编码上，
 /// 1 秒 GOP 是局域网串流的行业基线；0 = 每帧 IDR（旧行为，设置页可切回）。
 /// 换算帧数 = 秒 × fps（runtime::keyframe_interval_frames）。

@@ -275,10 +275,8 @@ impl Drop for ScreenSaverOff {
     }
 }
 
-/// 熄屏守卫（v0.14.0 R1「服务端关屏」）：会话期间关闭物理屏幕，
 /// 停止时（Drop）恢复。
 ///
-/// ## 为什么需要门槛
 ///
 /// 熄屏与「屏幕常亮」（[`DisplayAwake`] 的 `ES_DISPLAY_REQUIRED`）是
 /// **直接冲突**的两个意图：前者要关，后者要开，同时启用会持续打架
@@ -384,7 +382,6 @@ impl MonitorOff {
 }
 /// 发送显示器电源广播消息。`off = true` 关闭，`false` 开启。
 ///
-/// # 为什么用 SendMessageTimeoutW 而不是 SendMessageW
 ///
 /// `HWND_BROADCAST` 会等**所有**顶层窗口处理完消息。任何一个失速
 /// （不泵消息的）窗口都会让调用无限阻塞——实测它把全量测试卡死 4 分钟以上，
@@ -417,9 +414,6 @@ unsafe fn set_monitor_power(off: bool) {
     }
 }
 
-/// 熄屏门槛裁定（纯函数，可单测）。
-///
-/// # 为什么需要这个函数
 ///
 /// 「服务端关屏」不是无条件可用的，两个硬前提：
 ///
@@ -485,7 +479,6 @@ mod tests {
     }
 
     /// 屏保抑制守卫 start→stop 往返：线程正常回收（含进入时读原值 + 退出
-    /// 恢复两条 SPI 路径），重复 stop 幂等。真机行为（屏保实际停用/恢复）
     /// 属 Win32 侧效果，由 UI 验收清单真人走查确认。
     #[test]
     fn screensaver_off_start_stop_roundtrip_is_idempotent() {
@@ -507,7 +500,6 @@ mod tests {
         saver.stop();
     }
 
-    /// **Windows 门控**（2026-12-12 补）：这两个守卫在**发版平台**上此前**无任何覆盖**
     ///（原有两个用例都是 `#[cfg(not(windows))]`，只在非 Windows 跑）。
     /// 而「退出恢复」是**安全相关**的：若 stop 不清除 `ES_DISPLAY_REQUIRED`，
     /// 用户机器会**永不休眠**（表现为「电脑再也不睡了」，极难排查）。
@@ -576,8 +568,6 @@ mod tests {
     #[test]
     fn monitor_off_start_stop_is_safe() {
         // 只验证生命周期（构造/回收/幂等），**不真发广播**：
-        // 真熄屏会关掉用户屏幕——旧版注释声称不真的做，实际却调了 start()
-        // 真发广播（虚假注释，v0.42.0 修正）。注入 no-op 发送器后，
         // 生命周期路径与生产完全一致，副作用归零。
         let mut g = super::MonitorOff::start_with_noop();
         g.stop();

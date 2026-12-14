@@ -1,19 +1,13 @@
-//! R-22：设置页**采集闭包**的单元测试。
-//!
 //! 补上设置页「零自动化覆盖」的既有缺口（本轮改造把「读控件 → 写配置」下沉到
 //! 各节闭包后，这段逻辑终于可测）。
 //!
 //! 覆盖：
-//! - 正例：各节闭包按登记顺序生效；
-//! - 反例：任一节校验失败 → **后续节不再执行**（配合调用方丢弃暂存副本 → 真实配置
-//!   不被半写），这正是旧实现 panic 的反面。
 
 #[allow(unused_imports)]
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// 正例：全部成功 → 各节写入都生效。
 #[test]
 fn collectors_apply_in_order() {
     let mut staged = Config::default();
@@ -32,7 +26,6 @@ fn collectors_apply_in_order() {
     assert_eq!(staged.bitrate_kbps, 20_000);
 }
 
-/// 反例：中间节校验失败 → 报错且**后续节不再执行**（真实配置由调用方丢弃暂存副本保护）。
 #[test]
 fn collector_error_stops_before_later_collectors() {
     let mut staged = Config::default();
@@ -59,8 +52,6 @@ fn collector_error_stops_before_later_collectors() {
     );
 }
 
-/// 反例（故障留证）：旧的保存路径「外层 `borrow_mut` 仍存活时又 `borrow_mut`」必然 panic——
-/// 这就是 R-22 修掉的**真实用户可见故障**（点「保存并应用」即崩）。
 /// 本用例把该失败模式固化成断言：RefCell 双重可变借用必须 panic，
 /// 因此新路径只能用「暂存副本 + 一次 borrow_mut」写法。
 #[test]

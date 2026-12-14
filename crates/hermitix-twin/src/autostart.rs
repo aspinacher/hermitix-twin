@@ -17,9 +17,8 @@
 //! - 关闭自启 = 删计划任务 + 清 Winlogon 四项值（含 DefaultPassword），
 //!   任一步失败都会显式报错并留在设置页状态提示。
 //!
-//! 非 Windows：全部空实现（返回不可用），本地单测覆盖路径分支。
 
-use crate::{tr, trf}; // R-184 ✓ 开机自启文案走词条 ✓
+use crate::{tr, trf};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,7 +27,6 @@ use std::process::Command;
 #[cfg(windows)]
 pub const TASK_NAME: &str = "HermitixTwin-AutoBoot";
 
-/// 秘密名：Winlogon 约定读取的自动登录口令项（历史 LSA 命名沿用，见落点决策）。
 #[cfg(not(windows))]
 pub const LSA_SECRET_NAME: &str = "DefaultPassword";
 
@@ -68,13 +66,11 @@ fn shell_run(program: &str, args: &[&str]) -> std::io::Result<bool> {
 
 /// 以当前提权身份运行 schtasks：注册开机自启计划任务。
 /// - 触发器 `ONLOGON`：在**用户登录的交互会话**里启动——只有交互会话才能
-///   用 GDI 抓屏（会话 0 的 ONSTART 任务抓不到桌面，v0.13.0 会话隔离实证）。
 /// - 动作：直接运行本 exe（主机模式启动由应用自身按配置决定）。
 #[cfg(windows)]
 pub fn enable_plan_task() -> Result<(), BootStartError> {
     let exe = current_exe_path().ok_or_else(|| BootStartError::new(tr!("boot.no_exe_path")))?;
     let exe_arg = format!("\"{}\"", exe.display());
-    // 删除旧的同名任务再建（/F 覆盖，避免已存在报错；不存在也属预期）。
     let _ = shell_run("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
     let args = [
         "/Create".to_string(),
@@ -145,7 +141,6 @@ pub fn current_domain() -> String {
 
 // —— Windows 自动登录凭证（Winlogon AutoAdminLogon）——
 //
-// 口令落点决策（2026-12-05 记录）：与 Windows 原生 `netplwiz` 自动登录同一机制——写
 // HKLM Winlogon 的 `DefaultPassword`（REG_SZ）。不选 LSA `LsaStorePrivateData`
 // 的原因：POLICY_ALL_ACCESS 需 SeTcb 特权（仅 SYSTEM/域管持有），普通 UAC 提权
 // 下必失败；而 Winlogon 只要 `DefaultPassword` 值存在即可自动登录，与
@@ -234,7 +229,6 @@ pub fn auto_logon_ready() -> bool {
 // —— 提权执行器 ——
 //
 // HKLM 注册表与计划任务（/RU 层面之外的单用户任务）都需管理员。UI 线程不可同步
-// 等 UAC（冻结窗口，审计前教训）——模式与防火墙「一键放行」一致：
 //   ShellExecute(runas) 拉起本 exe 的 `--autostart-apply` 子命令 → UAC 弹窗
 //   → 提权子进程干活（写 HKLM/建任务）→ 写结果到 tmp/ 结果文件 → 退出。
 // 父进程轮询结果文件（timeout_add_local 1.2s 起），全链路无 UI 线程阻塞。
@@ -245,7 +239,6 @@ pub fn auto_logon_ready() -> bool {
 
 /// 暂存/结果文件名（**父进程生成**；路径经命令行显式传给提权子进程）。
 ///
-/// 历史事故（v0.9.0 开机自启静默失效）：口令暂存文件与结果文件的路径最初都
 /// 由「各自进程用自己的 pid 推导」——父子 pid 不同，子进程把结果写进
 /// `autostart-result-<子pid>.txt`，父进程永远轮询 `autostart-result-<父pid>.txt`，
 /// 结果永不到达、父进程只会在 144s 后误报「执行超时」，而系统侧其实已改完。
@@ -272,12 +265,9 @@ pub fn clear_staged_password() {
     }
 }
 
-/// **开机清扫陈旧口令暂存文件**（2026-12-12 补）。
 ///
-/// 为什么需要：暂存口令的生命周期覆盖已很全（UAC 取消 / 超时 / 收到结果三条 path
 /// 都清）—— 但**进程被杀 / 断电 / 崩溃**这三条不在任何 path 上 →
 /// `tmp/autostart-pw-<pid>.txt` 会**无限期滞留明文口令**（磁盘上躺着用户 Windows
-/// 登录口令）；clear_staged_password 只能清**本进程**的那份，清不掉历史残留。
 /// 本函数在应用启动时扫掉残留，把「崩溃后永久滞留」这条缝补上。
 ///
 /// 口径：只认 `autostart-pw-*.txt` 前缀（绝不扫别的文件）；仅启动期调用
@@ -380,7 +370,6 @@ pub fn elevate_apply(args_suffix: &str) -> Result<(), BootStartError> {
 ///
 /// 用法：`--autostart-apply <mode> "<pw-path>" "<result-path>" [account] [domain]`，
 /// mode = enable | disable。**结果文件路径由父进程生成并经命令行传入**——
-/// 子进程只写给定路径（见 `staged_result_path` 文档里的历史事故记录）。
 /// 结果内容：`OK` 或 `ERR:<message>`。
 #[cfg(windows)]
 pub fn run_apply_command(
@@ -420,7 +409,6 @@ pub fn run_apply_command(
 }
 
 /// 提权子命令参数行（父进程生成）：`--autostart-apply <mode> "<pw>" "<result>" "<account>" "<domain>"`。
-/// 纯函数——父子进程对「结果文件路径」的唯一约定点，单测锁定（历史事故的回归锁）。
 pub fn build_apply_param(
     mode: &str,
     pw_path: &str,
@@ -554,11 +542,6 @@ pub fn status() -> BootStartStatus {
 mod tests {
     use super::*;
 
-    /// 反例（2026-12-12 补「崩溃后口令滞留」缝 ✓）：暂存口令已覆盖 UAC 取消 /
-    /// 超时 / 收到结果三条清理 path ✓ —— 但**进程被杀 / 断电 / 崩溃**不在任何 path 上 ✓
-    /// → 明文口令会无限期躺在 tmp/ ✗。本测试锁两件事 ✓：
-    /// ① 存在**开机清扫**函数 ✓ 且只在启动期跑 ✓（源码守卫 ✓）✓；
-    /// ② 它**只认** autostart-pw-*.txt 前缀 ✓（绝不扫别的文件 ✗ —— 删错文件比不删更糟 ✓）✓。
     #[test]
     fn stale_password_sweep_exists_and_is_narrowly_scoped() {
         let src = include_str!("autostart.rs");
@@ -566,17 +549,14 @@ mod tests {
             .find("pub fn sweep_stale_password_files")
             .expect("应存在开机清扫函数（崩溃后口令滞留的兜底 ✓）");
         let seg = &src[at..(at + 900).min(src.len())];
-        // ① 只认本功能前缀 ✓
         assert!(
             seg.contains("autostart-pw-"),
             "清扫必须只认 autostart-pw- 前缀 ✓（绝不扫别的文件 ✗）"
         );
-        // ② 只删 .txt ✓（双保险 ✓）
         assert!(
             seg.contains("ends_with(\".txt\")"),
             "清扫必须同时校验 .txt 后缀 ✓（双保险 ✓）"
         );
-        // ③ 启动期接线 ✓（否则函数是死的 ✓）✓
         let build = include_str!("ui/app_build.rs");
         assert!(
             build.contains("sweep_stale_password_files()"),
@@ -585,7 +565,6 @@ mod tests {
     }
     /// 计划任务是**机器级全局状态**：读状态的测试与写任务的测试必须互斥，
     /// 否则 cargo test 的并行线程会互相看到对方的写入，得到假失败
-    /// （2026-12-07 实测：status 读到 false、随后直读变 true，根因即此）。
     static PLAN_TASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
@@ -647,7 +626,6 @@ mod tests {
         assert!(r.is_err());
     }
 
-    /// 父子路径一致性（v0.9.0 静默失效根因的回归锁）：父进程用 build_apply_param
     /// 把**自己生成的**结果路径写进参数行，子进程 parse 回来的必须是同一个
     /// 路径——父轮询的文件正是子写入的文件。
     #[test]

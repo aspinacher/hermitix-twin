@@ -1,7 +1,7 @@
 //! runtime 的pipe段（按规则 22 从 runtime.rs 拆出）。
 
 use super::*;
-use crate::{tr, trf}; // R-198 ✓ 显卡切换说明走词条 ✓
+use crate::{tr, trf};
 
 pub(crate) fn tune_udp_buffers(socket: &UdpSocket) {
     const BUFFER_SIZE: usize = 4 * 1024 * 1024;
@@ -56,7 +56,6 @@ pub fn keyframe_interval_frames(keyframe_secs: u32, fps: u32) -> u64 {
 /// 可自动恢复）与「永久失败」（配置/硬件层面，需人工介入）。
 ///
 /// 依据：windows HRESULT Display 文本（形如「拒绝访问。(0x80070005)」）+
-/// 本项目自身的错误包装文案。分类纯函数，单测全量覆盖。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuFailure {
     /// RDP/锁屏/安全桌面/驱动重置(TDR)——CPU 兜底 + 后台定时重试 GPU。
@@ -116,12 +115,10 @@ pub(crate) fn describe_gpu_failure(e: &HermitixError) -> (String, bool) {
 }
 
 /// GPU 管线初始化工厂（run_host_capture 与 CPU 路径的重试探测共用）。
-/// v0.3.3 适配器裁决（`gpu_adapter_plan`）：用户所选（须有桌面输出且非
 /// 虚拟显示驱动嫌疑）→ 主屏所属真实显卡 → 其余候选按序改试。修复现场
 /// 「GPU 捕获命中虚拟显示适配器（向日葵 IDD 等）导致本机预览/推流均为
 /// 纯色」：命中无桌面输出**或名称命中虚拟显示驱动**的适配器时自动改走
 /// 主屏显卡并播报，而不是把无效帧原样推给客户端。
-/// v0.3.3 试采验证（确保选中"正确"的 GPU，而非只靠启发式）：
 /// 每个候选适配器组装管线后先做短序列试采（见 `verify_gpu_adapter`），
 /// 试采全纯色的适配器即验证失败、不再推流，改试下一个候选；`demoted`
 /// 为本会话内已验证失败的适配器禁选表（启动试采失败 + 运行期 8s 连续
@@ -216,7 +213,6 @@ pub(crate) fn start_gpu_pipe(
     }))
 }
 
-/// 启动试采结论（纯判定，单测覆盖——不依赖真实 DXGI 环境）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuProbeVerdict {
     /// 至少一帧非纯色：该适配器桌面复制可用，验证通过。
@@ -265,17 +261,14 @@ pub(crate) fn verify_gpu_adapter(dx: &mut DxgiCapturer) -> GpuProbeVerdict {
     probe_verdict(&samples)
 }
 
-/// HDR 管线裁决（纯函数，单测覆盖——判定逻辑不依赖真实 DXGI/MFT 环境）。
 ///
 /// 裁决口径唯一落在 `hermitix_core::resolve_hdr_decision`（R5）：
 /// 主机策略（`host_display.profile.hdr`）× 客户端请求（HELLO 携带）
 /// × 源/能力事实 → 启用或「回落 SDR + 原因」。
 ///
-/// 旧实现只查五个能力事实，**完全不看 `HdrMode`**——用户选「强制 SDR」
 /// 仍会发出 HDR10/HEVC 链（死配置）。本函数保留旧签名语义为薄封装，
 /// 生产路径改用 [`hdr_pipeline_decision`] 拿完整原因。
 ///
-/// FrameMeta 尾随段附加裁决（纯函数，单测覆盖——R6 P2 v0.11）：HDR 链
 /// （色彩元数据）或复制模式（mirror 标记）任一开启即附加；两者皆无时载荷
 /// 保持纯 `tag_payload` 形态（旧端零感知、默认场景零开销）。
 pub fn needs_frame_meta(hdr: bool, mirror: bool) -> bool {
@@ -421,7 +414,6 @@ pub(crate) fn build_and_verify_pipe(
         use_hdr,
         protocol_v2,
     )?;
-    // v0.3.3 启动试采验证：全纯色即该适配器无效（虚拟显示驱动/输出未激活的
     // 典型形态），直接判失败让上层改试下一候选——不把无效帧推给客户端。
     match verify_gpu_adapter(&mut pipe.dx) {
         GpuProbeVerdict::Pass | GpuProbeVerdict::Neutral => {}
@@ -440,7 +432,6 @@ pub(crate) fn build_and_verify_pipe(
     Ok(Some(pipe))
 }
 
-/// 编码器卡死判定（纯函数，单测覆盖）：
 /// 采集到帧却持续编码不出才算卡死；静止桌面无帧输入（0 帧计数）不算。
 /// 阈值 = 3 个帧间隔 × fps 且不低于 90 帧，同时距上次编码输出至少 3 秒。
 pub fn gpu_encode_stuck(frames_since_encode: u64, fps: u32, since_output: Duration) -> bool {
@@ -451,7 +442,6 @@ pub fn gpu_encode_stuck(frames_since_encode: u64, fps: u32, since_output: Durati
 /// 帧是否为「纯色」：稀疏采样（4096 字节步长）至多出现 2 种字节值即判纯色。
 /// 用途：识别「不报错但无效」的采集形态——远程会话（RDP 客户端最小化/冻屏）下
 /// 合成器只输出纯色，DXGI/GDI 都会如实拿到纯色帧并成功编码推出（现场症状：
-/// 推流画面纯色背景、无任何错误日志）。CPU 路径每帧自带完整像素，检测零成本。
 /// 注意：真实桌面（哪怕纯色壁纸）通常带光标/部件，采样值会超过 2 种。
 pub fn frame_is_uniform(buf: &[u8]) -> bool {
     if buf.is_empty() {
@@ -478,17 +468,14 @@ pub fn frame_is_uniform(buf: &[u8]) -> bool {
 /// 真正纯色的桌面也只提示不阻断——画面如实推流。
 pub const UNIFORM_DESKTOP_ALERT_MS: u64 = 2000;
 
-/// 纯色桌面告警策略（纯函数，单测覆盖）：连续纯色达到阈值返回 true。
 pub fn uniform_desktop_alert(uniform_ms: u64) -> bool {
     uniform_ms >= UNIFORM_DESKTOP_ALERT_MS
 }
 
-/// 连续纯色多久才触发"自动改选适配器"（毫秒，v0.3.3）：2s 告警之后，
 /// 若纯色持续到 8s 且仍存在未试候选，则禁选当前适配器并切换下一个。
 /// 阈值取得比告警大一档，避免桌面瞬时变化造成适配器震荡。
 pub const UNIFORM_DESKTOP_SWITCH_MS: u64 = 8000;
 
-/// 运行期纯色自动改选策略（纯函数，单测覆盖）：连续纯色达到阈值返回 true。
 pub fn uniform_desktop_switch(uniform_ms: u64) -> bool {
     uniform_ms >= UNIFORM_DESKTOP_SWITCH_MS
 }
@@ -497,7 +484,6 @@ pub fn uniform_desktop_switch(uniform_ms: u64) -> bool {
 /// PrimaryOnly 恒主屏（忽略采集显示器选择）；SecondaryOnly 用所选屏
 /// （0 = 未选副屏，回退主屏并提示）。以独立参数下传，不改写 settings——
 /// settings_changed 仍按用户原始配置判定 Reconfigure。
-/// 捕获循环与输入注入循环共用同一裁决（v0.7.1：输入侧据此解析采集矩形）。
 pub(crate) fn resolve_effective_monitor(
     settings: &VideoSettings,
     tx: &async_channel::Sender<UiMessage>,
@@ -531,7 +517,6 @@ pub(crate) fn resolve_effective_monitor(
     }
 }
 
-/// 环境性采集失败的重试判定（纯函数，单测覆盖）：`Capture` 类错误（截屏
 /// 被拒：主机停在登录界面/会话 0/桌面被远程会话占用）在宽限内可重试——
 /// 凭证登录与桌面交还的恢复窗口内拆会话 = 用户观感「登录到一半连接断了」；
 /// 网络/协议类错误不重试（重试不会变好），宽限外同样终断。宽限与客户端
@@ -549,11 +534,8 @@ pub(crate) fn capture_failure_retryable(err: &HermitixError, elapsed: Duration) 
 pub(crate) fn run_host_capture(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
-    // 共享产帧下无「单会话存活时钟」✓（会话存活判定归会话侧 ✓）→ None = 不判 ✓。
     last_seen: Option<Arc<AtomicU64>>,
-    // S5：共享产帧总线 ✓（产帧侧发布 ✓ / 会话侧订阅并按各自密钥发送 ✓）。
     bus: &Arc<crate::runtime::frame_bus::FrameBus>,
-    // 客户端能力门 ✓（主机级产帧按能力分桶 ✓）。
     gates: HdrGates,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
@@ -561,12 +543,10 @@ pub(crate) fn run_host_capture(
     // 采集宽限起点（本会话建立时刻）：环境性截屏失败（登录界面/会话 0/
     // 桌面被远控占用）在 CAPTURE_GRACE 内不拆会话，见下方 match 分支。
     let capture_entered = Instant::now();
-    // GPU 适配器禁选表（v0.3.3）：本会话内经试采验证失败/运行期 8s 纯色
     // 改选写入；start_gpu_pipe 过滤候选时剔除。仅本会话内存有效——
     // 环境变化（RDP 回本地控制台、驱动重装）后新会话重新裁决。
     #[cfg(windows)]
     let demoted: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
-    // v0.7.1 画面卡顿修复：采集/编码线程高于正常优先——帧节拍器不能被
     // 同进程其他线程（音频/输入/登录校验）反压拖出节奏抖动。
     raise_thread_priority(ThreadPriority::Media);
     loop {
@@ -596,7 +576,6 @@ pub(crate) fn run_host_capture(
             // R1 v0.7 HDR 管线裁决输入（来自握手上下文，整个会话不变）：
             // 对端 HEVC 能力位 + 协议版本协商 v2。客户端 v0.6 及以下不上报
             // 能力位 → 全链路 H.264 SDR，行为与 v0.6 完全一致。
-            // 能力门由调用方传入 ✓（主机级产帧按能力分桶 ✓）。
             if let (Some(HdrMode::Hdr), Some(reason)) = (
                 gates.client_hdr_request,
                 hdr_pipeline_decision(
@@ -618,7 +597,6 @@ pub(crate) fn run_host_capture(
             // 远程会话（RDP 等）下 DXGI Desktop Duplication 不可用：现场实测两种形态
             // ——初始化即失败（0x8000FFFF 灾难性故障），或初始化成功但持续输出
             // 纯色帧（远程客户端最小化/冻屏时合成器只给纯色，且**不报错**）。
-            // 两种形态都会把无效画面推给客户端（症状：推流画面纯色背景）。
             // 处置：远程会话一律走 CPU(GDI)——GDI BitBlt 拿的是会话桌面位图，
             // 客户端恢复显示后画面即恢复；回到本地控制台会话再自动/手动回 GPU。
             if crate::winsession::is_remote_session() {
@@ -683,7 +661,6 @@ pub(crate) fn run_host_capture(
             // 环境性采集失败（截屏被拒：主机停在登录界面/会话 0/桌面被远程
             // 会话占用）在宽限内**不拆会话**：凭证登录与桌面交还的恢复窗口
             // 内拆会话 = 用户观感「登录到一半连接断了」（RDP 登录中主机的凭证
-            // 登录报障复现路径第二段——host 侧对应 v0.7.1 客户端看门狗宽限）。
             // 桌面恢复（tscon 交还控制台/UAC 确认/本机解锁）后本循环重建采集
             // 管线即自然续推；宽限有界（与客户端 needs_guidance 首帧宽限同源），
             // 超限照旧终断。网络/协议类错误不宽限——重试不会变好。

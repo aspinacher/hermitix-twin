@@ -7,7 +7,6 @@
 //!
 //! Windows 双窗口修复：GUI 应用必须声明 `windows_subsystem = "windows"`。
 //! 缺省 PE 子系统是 CONSOLE(3)，进程启动时除主窗口外还会额外弹出一个控制台
-//! 窗口（用户实测「启动时显示两个窗口」即为此）。声明后由 tracing → logsink
 //! 内存环形缓冲 → UI 底部「日志面板」承担原控制台的输出职责。
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -46,7 +45,7 @@ mod updater;
 #[cfg(test)]
 mod ux_tests;
 #[cfg(test)]
-mod ux_tests_b; // UX 文案守卫 // 元守卫 ✓ // 布局红线守护 ✓
+mod ux_tests_b;
 mod vdd_backend;
 mod vdd_channel;
 mod vdd_control;
@@ -70,7 +69,6 @@ fn main() -> glib::ExitCode {
     // 提权子命令协议（autostart::build_apply_param 生成）：
     // `--autostart-apply <mode> "<pw-path>" "<result-path>" [account] [domain]`。
     // 结果文件路径由父进程生成并经此传入——父/子不得各自用 pid 推路径
-    // （v0.9.0 静默失效根因，回归锁见 autostart 单测）。
     if let Some(a) = autostart::parse_apply_args(argv.get(1..).unwrap_or(&[])) {
         std::process::exit(autostart::run_apply_command(
             &a.mode,
@@ -81,7 +79,6 @@ fn main() -> glib::ExitCode {
         ));
     }
 
-    // v0.18.0 ZakoVDD 驱动调试子命令：必须在 GTK/单实例/日志初始化之前分流。
     //   hermitix-twin.exe vdd ping                 廉价存活探测
     //   hermitix-twin.exe vdd caps                 帧通道能力协商
     //   hermitix-twin.exe vdd CMD CREATEMONITOR   透传驱动命令
@@ -92,7 +89,6 @@ fn main() -> glib::ExitCode {
         std::process::exit(vdd_control::run_cli(&argv[2..]));
     }
 
-    // v0.41.0：虚拟鼠标后端探测/自检（与 vdd 同范式：管道友好、不建窗）。
     //   hermitix-twin.exe vmouse probe   设备在不在（不打开句柄）
     //   hermitix-twin.exe vmouse info    后端状态 + 协议常量
     //   hermitix-twin.exe vmouse selftest 打开 + 单向移动 1 像素 + 关
@@ -101,7 +97,6 @@ fn main() -> glib::ExitCode {
         std::process::exit(vmouse_bridge::run_cli(&argv[2..]));
     }
 
-    // R-13：互信与权限位的管道友好子命令（与 vdd/vmouse 同范式：不建窗）。
     //   hermitix-twin.exe trust list
     //   hermitix-twin.exe trust perms <fingerprint> <view,input|0x03|none>
     // 权限位是主机侧授权数据（信任库），没有设置入口就是死配置——UI 开关另立项。
@@ -109,7 +104,6 @@ fn main() -> glib::ExitCode {
         std::process::exit(trust_cli::run_cli(&argv[2..]));
     }
 
-    // v0.13.0：进程内安全桌面抓取探针（验证用，非 GUI）：
     // `hermitix-twin.exe --secure-capture-probe <out-path>` → 打印结果即退出。
     // 无窗口、无单实例、无外部进程——与 UI 按钮走同一 capture_to_jpeg。
     if argv.get(1).map(String::as_str) == Some("--secure-capture-probe") {
@@ -129,7 +123,6 @@ fn main() -> glib::ExitCode {
             }
         }
     }
-    // v0.13.0：桌面安全边界探针（验证用）——直接测普通进程能否打开 Winlogon 桌面，
     // 不需要锁屏就能证伪/证实「进程内能否抓锁屏」。`--desktop-probe`。
     if argv.get(1).map(String::as_str) == Some("--desktop-probe") {
         use windows::Win32::System::StationsAndDesktops::{
@@ -190,8 +183,6 @@ fn main() -> glib::ExitCode {
         .with(logsink::SinkLayer.with_filter(filter))
         .try_init();
 
-    // 路径治理（v0.3.2）：一切落盘只允许出现在应用自身目录。
-    // 启动时把 v0.3.2 前散落在 C 盘的旧文件（~/.config/hermitix-twin、
     // %LOCALAPPDATA%/HermitixTwin）**复制**进应用目录——旧文件保留，
     // 是否清理由用户决定，不做任何删除。
     let migrated = hermitix_core::paths::migrate_legacy_files();
@@ -206,7 +197,6 @@ fn main() -> glib::ExitCode {
         tracing::info!("v0.3.2 起所有配置/日志/暂存只写应用目录，不再使用 C 盘用户目录与 %TEMP%");
     }
 
-    // 零 C 盘输出治理（用户裁决 2026-12-03）：数据根 = exe 目录（MSI 默认装到
     // D:\Hermitix Twin）。若程序被手动装到/复制到系统盘，启动告警播报——
     // 不改写行为，仅让用户知道当前落盘位置违背治理红线。
     let data_root = hermitix_core::paths::app_data_dir();
@@ -227,7 +217,6 @@ fn main() -> glib::ExitCode {
     // 默认非 NON_UNIQUE：同 application_id 的第二实例经 D-Bus 把 activate 转交
     // 首实例后即退出（实测第二实例窗口都建不出来）。NON_UNIQUE 下每个实例都是
     // 独立 GApplication，各自 activate → 各自建窗，多开才真正成立。多开来源两个：
-    // 设置页「同时只运行一个实例」开关（持久化；v0.9.3 起两层全旁路——修复前
     // 只旁路互斥层，开关形同虚设）+ HT_ALLOW_MULTI=1（仅 debug 构建）。
     #[cfg(debug_assertions)]
     let allow_multi = std::env::var("HT_ALLOW_MULTI").is_ok_and(|v| v == "1");
@@ -262,12 +251,10 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
-/// 多开裁决（纯函数，单测覆盖——设置页「单实例」开关生效性的唯一锁）。
 /// 两层独立防护共用同一裁决：Win32 命名互斥体（[`single_instance`]）与
 /// GApplication 唯一语义（application_id 默认唯一，第二实例经 D-Bus 把
 /// activate 转交首实例后静默退出）。
 ///
-/// 曾经的不变量破坏（用户报障「单实例的配置项失效了」）：旧实现让设置页
 /// 开关只旁路互斥层、NON_UNIQUE 标志只认调试变量 HT_ALLOW_MULTI（且该
 /// 变量在 release 构建被编译期剔除）——关掉开关后第二实例仍被
 /// GApplication 吞掉，设置页文案「关闭后下次启动可多开」名存实亡。

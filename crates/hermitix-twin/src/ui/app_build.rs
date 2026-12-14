@@ -5,16 +5,12 @@ use super::*;
 
 pub fn build(app: &Application, config: Config) {
     load_css();
-    // 开机清扫陈旧的开机自启口令暂存文件 ✓（2026-12-12 补 ✓）：进程被杀/断电/崩溃
-    // 不在任何清理 path 上 ✓ → tmp/autostart-pw-<pid>.txt 曾会**无限期滞留明文口令** ✗
-    //（磁盘上躺着用户 Windows 登录口令 ✗）→ 启动时扫掉历史残留 ✓ 补上这条缝 ✓。
     crate::autostart::sweep_stale_password_files();
     register_local_icon_theme();
     let gtk_app = app.clone();
     let win = ApplicationWindow::builder()
         .application(app)
         .title("Hermitix Twin")
-        // R-169 ✓：窗口尺寸走配置持久化（0 = 未设置 → 默认 1180×760 ✓ 最小窗红线不变 ✓）
         .default_width(if config.window_width > 0 {
             config.window_width as i32
         } else {
@@ -25,20 +21,10 @@ pub fn build(app: &Application, config: Config) {
         } else {
             760
         })
-        // 硬性最小窗 ✓（2026-12-11 用户三要求之「布局合理性」✓）：
-        // 旧实现只给 default_size ✗ → 用户可以把窗缩到内容不可用 ✗
-        // （侧栏 188px + 标题栏 + 状态栏一挤 ✓ 主内容区被压没 ✗ —— 调研反模式第 6 条 ✓）。
-        // 720×480 的取值依据 ✓：宽度扣掉**侧栏治理区间 208~240px** 仍余 480~512px
-        // = 67%~71% ≥ 用户红线 60% ✓（2026-12-13 修 ✗：旧注释写「侧栏 188px」✓
-        // 而代码里**根本没有 188 这个数** ✗ —— 那句话描述的是意图 ✓ 不是约束 ✗
-        // → 与 R-116「已知错的数」同族 ✗ → 现已由 theme.rs 的 min/max-width 真落地 ✓）✓；
-        // 高度扣掉标题栏 40px 与状态栏仍余 ~380px 给内容 ✓。
         .width_request(720)
         .height_request(480)
         .build();
-    // CSD 架构（v0.4.9 引入 → v0.5.0 收口）：自绘窗口控制按钮（最小化/
     // 最大化/关闭）配对 GtkWindow 层 set_decorated(false)——原生标题栏与
-    // 系统 □—× 一并去掉（v0.4.9 曾试 GdkToplevel 层单独关闭，实机未生效，
     // 导致原生按钮与自绘按钮「多了一份」，见 suppress_native_frame 文档）。
     // header 不注册为 titlebar（否则 decorated=false 时整体隐形），改为
     // 内容区顶部子件（见下方 shell 组装）。
@@ -56,7 +42,6 @@ pub fn build(app: &Application, config: Config) {
     log_pane.set_resize_start_child(true); // 窗口拉伸增量给内容区
     log_pane.set_resize_end_child(false); // 日志面板保持用户拖出的高度
 
-    // 底部状态栏（v0.4.9 起）**恒可见**：不再随日志区域开关整体消失——
     // 折叠/展开按钮必须随时可达。日志区域的折叠态不再隐藏整个状态栏，
     // 改为仅折叠日志面板本身（面板在状态栏内部，见下方 append）。
     // 数据源 = logsink（tracing 事件 + UI 状态），发布版无控制台可查，
@@ -72,10 +57,8 @@ pub fn build(app: &Application, config: Config) {
     // App 构造会移走 config；日志区域初始可见性提前取样（状态栏恒在，
     // 仅日志面板据此决定初始折叠/展开）。
     let log_area_init = config.log_area_visible;
-    // 统计行显隐初值同样提前取样（v0.5.4）：App 构造会移走 config。
     let show_stats_init = config.show_stats;
     let log_height = clamp_log_height(config.log_panel_height as i32);
-    // 沉浸模式（v0.3.5）先建空壳容器：App 需要持有，观看页/HeaderBar 稍后往里装内容
     // （GTK 容器是共享堆对象，先建壳后填子件与后建再填等价）。
     let header_shell = HeaderBar::new();
     let watch_root_shell = Box::new(Orientation::Vertical, 8);
@@ -182,7 +165,7 @@ pub fn build(app: &Application, config: Config) {
         combo_sent: RefCell::new(Vec::new()),
         combo_toast: RefCell::new(None),
         combo_toast_serial: Cell::new(0),
-        feedback_serial: Cell::new(0), // R-164 ✓ 一次性反馈还原世代号 ✓
+        feedback_serial: Cell::new(0),
         combo_btn_widgets: RefCell::new(Vec::new()),
         combo_host_caps: Cell::new(0),
 
@@ -220,7 +203,6 @@ pub fn build(app: &Application, config: Config) {
         reboot_btn: Button::new(),
         win: win.clone(),
         tray: RefCell::new(None),
-        // 自引用：供行内闭包（设备页删除按钮等）持有 AppRef（v0.4.2）。
         self_ref: RefCell::new(None),
         i18n_refresh: RefCell::new(Vec::new()),
     });
@@ -248,7 +230,6 @@ pub fn build(app: &Application, config: Config) {
         app.tr_text(move || b.set_label(&tr!("btn.got_it")));
         let c = app.client_audio.clone();
         app.tr_text(move || c.set_label(Some(&tr!("chk.play_audio"))));
-        // R-163 ✓：以下字段按钮构造期曾硬编码中文 ✗ 语言切换后不变 ✗ 补登记 ✓
         let b = app.dev_connect_btn.clone();
         app.tr_text(move || b.set_label(&tr!("btn.connect")));
         let b = app.guide_capture.clone();
@@ -266,28 +247,20 @@ pub fn build(app: &Application, config: Config) {
         .set_value(app.config.borrow().audio_volume.clamp(0.0, 1.0) as f64);
     app.volume_scale.set_width_request(140);
 
-    // ---- 主题色板（v0.4.8 颜色重构）：窗口建好后立即挂载，日志 TextTag 与
     // 页面控件都从这里取色；present 后按真实系统亮度再刷新一次（见函数尾部）。
     let theme_choice = app.config.borrow().theme;
     theme::apply_theme(&win, theme_choice);
 
-    // ---- 顶栏（v0.5.2：标题回归标题栏 + 原生窗口控制按钮 + 状态 chip 移交状态栏）----
-    // v0.5.0 曾把应用名从标题栏移除（当时侧栏品牌头是唯一名称展示位）；用户
     // 实机反馈「左上角多出来的标题」「标题应该在标题栏」——标题的正确位置是
     // 标题栏，侧栏不再重复。应用名+版本号 pack_start 于标题栏左侧。
-    // 状态 chip（「主机，等待连接」等）v0.4.0 起放在标题栏中央（带底色药丸），
-    // 用户 v0.5.2 裁决：这行字应该在状态栏而不是标题栏，且其底色与周围不一致
     // ——移入底部状态栏首行，去药丸底色，与日志摘要同排展示。
     // 窗口控制按钮（最小化/最大化/关闭）不再自绘：GTK4 HeaderBar 在 root 为
     // GtkWindow 时会自动挂载原生 GtkWindowControls（贴窗口右上角，标准 –□×
-    // 顺序），v0.4.9 起的自绘按钮与之并存形成「右上角两套按钮」（用户实机
-    // 反馈）。v0.5.2 删除自绘实现；原生按钮样式由 theme.rs 统一收编
     // （透明底 + hover 反馈 + 关闭键 hover 红，选择器 button.minimize 等）。
     let header = app.header.clone();
     // 标题走 HeaderBar 默认 title_widget 机制（不 pack_start 自摆、不占位
     // 抑制）：GtkHeaderBar 的标题槽位承载「应用名 + 版本」，居中显示
     // （GTK 默认布局；title_widget 非空即不回落显示 GtkWindow::title，
-    // 中央无重复标题）。v0.5.2 用户裁决：标题在标题栏、仅此一份。
     let title_row = Box::new(Orientation::Horizontal, 6);
     let app_title = Label::new(Some("Hermitix Twin"));
     app_title.set_css_classes(&["app-title"]);
@@ -301,7 +274,6 @@ pub fn build(app: &Application, config: Config) {
     // 状态 chip 已移入底部状态栏（见状态栏组装段，用户裁决）。
     // 标题栏 = 左侧标题（title_widget）+ 右侧原生窗口按钮。
 
-    // ---- 标题栏拖动移窗（v0.4.9）：GtkWindow 不会给内容区子件自动挂
     //      移动手势（gtkwindow.c 只有 resize 边缘热区；GtkWindowHandle 才自带
     //      拖动），而本平台原生标题栏已被 set_decorated(false) 去掉——窗口
     //      会陷入「不能移动」。这里补一个与 GtkWindowHandle 同机制的 drag
@@ -332,7 +304,6 @@ pub fn build(app: &Application, config: Config) {
         header.add_controller(drag);
     }
 
-    // ---- 三页 + 左侧导航（v0.4.0：远程协助 / 设备 / 设置；观看为会话态栈页）----
     let ra_page = build_ra_page(&app);
     let devices_page = build_devices_page(&app);
     let settings_page = build_settings_page(&app);
@@ -344,16 +315,12 @@ pub fn build(app: &Application, config: Config) {
     // 默认首屏 = 远程协助（本机识别码 + 协助他人双卡）。
     stack.set_visible_child_name(PAGE_RA);
 
-    // HeaderBar 不再注册为窗口 titlebar（v0.5.0 CSD 收口）：改为窗口内容区
-    // 顶部第一子件（见下方 shell 组装）。原因：v0.4.9 起 GdkToplevel 层
     // `set_decorated(false)` 在实机未生效，原生 □—× 与自绘按钮并存
-    // （用户反馈「多了一份」）；GtkWindow 层 `set_decorated(false)` 实证
     // 可清 Win32 样式位，但会把 set_titlebar 注册的 title_box 整体置不可见
     // （update_csd_visibility），故 header 必须退回到内容区。
 
     // CSD 兜底：realize 时（surface 已存在、窗口尚未映射）从 GdkToplevel
     // 层再关一次原生边框——主路径是 build 尾部的 GtkWindow 层
-    // set_decorated(false)，这里是 v0.4.9 遗留的双保险。present 后另有
     // 兜底调用（见文件末尾）。
     {
         let win_realize = win.clone();
@@ -361,14 +328,11 @@ pub fn build(app: &Application, config: Config) {
     }
 
     // ---- 底部状态栏 + 可折叠日志面板（默认折叠；展开后分隔条可拖拽调高度）----
-    // v0.4.9：状态栏恒可见（见上方 status_bar 构造），折叠按钮改为普通
     // 非 flat 按钮——常驻状态下需要明确的控件边界，避免用户找不到入口。
-    // v0.5.2：状态 chip（角色/连接状态）自标题栏移入状态栏首行（用户裁决
     // 「主机等待连接这几个字应该在状态栏而不是标题栏」），去药丸底色，
     // 与日志摘要同排：[角色状态] [日志摘要…] [显示日志 ▾]。
     app.header_status.set_text(&tr!("status.ready"));
     status_row.append(&app.header_status);
-    // v0.13.0：会话角色提示——RDP 会话里抓不到主机控制台锁屏，必须让用户一眼看到。
     app.session_role_status.set_css_classes(&["dim-label"]);
     app.session_role_status.set_text(&session_role_hint());
     status_row.append(&app.session_role_status);
@@ -394,11 +358,9 @@ pub fn build(app: &Application, config: Config) {
     app.log_view.add_css_class("log-view");
     {
         let buffer = app.log_view.buffer();
-        // 日志级别色随主题色板（v0.4.8）：v0.4.2 起的固定 #e53935/#e08a00/
         // #9aa0a6 在亮/暗两主题下对比度不一致——error 亮板 4.19:1、暗板 2.50:1。
         // 改为从 theme::current_palette() 取语义前景（danger/warning/info/
         // text_dim，WCAG AA 校准）；主题切换时由 sync_log_tag_colors 整表刷新。
-        // info 行显式给信息色：空 color 属性才触发 Gtk-WARNING（v0.2.9 教训），
         // 给实际色值无此问题。
         let p = theme::current_palette();
         buffer.create_tag(
@@ -443,16 +405,13 @@ pub fn build(app: &Application, config: Config) {
 
     // 内容区（上）+ 底部状态栏/日志面板（下）装入分隔面板：
     // 日志区域打开后，拖动中间的分隔条即可手工调整日志面板高度。
-    // 内容区 = 左侧导航 + 页面栈（v0.3.7 向日葵式布局）。
     let content = Box::new(Orientation::Horizontal, 0);
     let sidebar = build_sidebar(&app);
     content.append(&sidebar);
     content.append(&stack);
     log_pane.set_end_child(Some(&status_bar));
-    // v0.5.0 CSD 收口（用户反馈「最大化最小化关闭的按钮多了一份」——v0.4.9
     // 起 GdkToplevel 层 set_decorated(false) 在实机未生效，原生 □—× 与
     // 自绘 win-ctrl 并存）。改走 GtkWindow 层 set_decorated(false)：
-    // v0.4.9 第一阶段实证该调用可清 Win32 样式位（原生按钮/边框消失），
     // 副作用是 set_titlebar 注册的自定义 titlebar 整体隐形——故 header
     // 已改为本 shell 的普通内容子件，不再注册为 titlebar（见上方注释）。
     let shell = Box::new(Orientation::Vertical, 0);
@@ -463,10 +422,7 @@ pub fn build(app: &Application, config: Config) {
     // 启动告警治理：GtkPaned 在窗口映射前的 0×0 预测量级联里会以 for_size=0
     // 测量 start_child，凡是最小高度 >0 的盒都会触发 GTK 的
     // "Trying to measure GtkBox ... for height of 0, but it needs at least N"
-    // 告警（v0.3.1 引入 Paned 起每次启动都有，仅 stderr 噪声、无功能影响；
-    // 实锤：把 Paned 换成普通 Box 时告警数=0，见 2026-12-01 交接记录）。
     // 对策：start_child（内容区）延后到窗口 present 之后挂载——预量级联发生时
-    // Paned 还没有这个子件，告警根因消失；挂载后 GTK 正常重新测量与分配。
     let pane_for_attach = log_pane.clone();
     let content_for_attach = content.clone();
     glib::timeout_add_local(Duration::from_millis(0), move || {
@@ -499,10 +455,8 @@ pub fn build(app: &Application, config: Config) {
         });
     }
 
-    // ---- 窗口动作（v0.4.0：☰ 菜单移除后仅保留 F11 快捷键落点；
     //      原菜单功能全部改由设置页按钮直接调用方法）----
     let actions = gio::SimpleActionGroup::new();
-    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
     // F11 走 win.immersive-toggle（沉浸态↔常规态）；设置页另有定向按钮。
     let a_tg = app.clone();
     let act_tg = gio::SimpleAction::new("immersive-toggle", None);
@@ -512,7 +466,6 @@ pub fn build(app: &Application, config: Config) {
     actions.add_action(&act_tg);
     win.insert_action_group("win", Some(&actions));
     // 本地键预算表（KEY_LOCAL_RESERVED，按键映射 D2）驱动 accel 注册：
-    // 表内 Accel 项逐项注册快捷键，表外键一律不注册——单测
     // local_reserved_matches_accel_registration 校验两侧一致，
     // 新功能键位必须先登记进表，杜绝「本地抢键/远端丢键」散判回归。
     for rule in KEY_LOCAL_RESERVED
@@ -545,9 +498,7 @@ pub fn build(app: &Application, config: Config) {
     let app_msg = app.clone();
     let weak_pic = app.watch_picture.downgrade();
     glib::spawn_future_local(async move {
-        // 帧合并（v0.3.2 内存治理）：UiMessage::Frame 携带数 MB BGRA，
         // 观看态 60fps 汇入远快于绘制——无界队列会积压成 GB 级（本机内存
-        // 耗竭事故教训）。每批只保留最新一帧（预览/观看只关心最新画面），
         // 其余消息保持到达顺序即时处理。
         while let Ok(msg) = rx.recv().await {
             let mut pending = msg;
@@ -565,7 +516,6 @@ pub fn build(app: &Application, config: Config) {
             if let Some(frame) = latest_frame {
                 app_msg.handle_message(frame, &weak_pic);
             }
-            // 沉浸模式（v0.3.5）：离开观看页（回主机库/连接失败/主机侧）即退出沉浸，
             // 否则隐藏的 HeaderBar/底部会残留到别的页面；并同步系统手势改写的窗口态。
             if app_msg.page.get() != PAGE_WATCH && app_msg.immersive.get().is_immersive() {
                 app_msg.set_immersive(ImmersiveMode::Windowed);
@@ -597,7 +547,6 @@ pub fn build(app: &Application, config: Config) {
     app.reconfigure_tray();
 
     // ---- 设备发现定时器（客户端页可见即生效；进程内 mdns-sd）----
-    // v0.4.5 起无手动输入主机兜底：发现是选设备的唯一来源，故不受
     // auto_discover 配置开关约束（设置页开关已移除，恒开）。
     let app_disc = app.clone();
     glib::timeout_add_local(
@@ -610,7 +559,6 @@ pub fn build(app: &Application, config: Config) {
         },
     );
 
-    // ---- 配对码自动刷新（v0.4.0 起；v0.8.0 周期可配置）----
     // 1s ticker 轻量（只比较 Instant）；手动「刷新配对码」重置锚点，
     // 因此自动轮换恒在「最后一次手动/Auto 刷新」满一个配置周期后发生。
     // 在途会话不受影响：runtime 只对下一个客户端握手用新码。
@@ -640,7 +588,6 @@ pub fn build(app: &Application, config: Config) {
             if let Ok(cfg) = app_pin.config.try_borrow() {
                 last_secs = cfg.pin_refresh_secs;
             }
-            // v0.10.1：倒计时文案与轮换判定同源同 tick（周期档位/剩余秒数
             // 用户随时可见——「码被偷换」的预期管理）。调试暂停开关下明示。
             #[cfg(debug_assertions)]
             let static_paused = std::env::var_os("HT_PIN_STATIC").is_some();
@@ -702,14 +649,13 @@ pub fn build(app: &Application, config: Config) {
                 // 真正退出路径：同步落盘日志面板高度（去抖定时器等不到）。
                 drop(cfg);
                 write_log_panel_height(&app);
-                write_window_size(&app); // R-169 ✓ 真退出路径也落盘窗口尺寸 ✓
+                write_window_size(&app);
                 app.stop_session();
                 app.shutdown_tray();
                 glib::Propagation::Proceed
             }
         });
     }
-    // 主题色板刷新（v0.4.8）：present 后首个 idle 再探一次窗口前景亮度——
     // 此刻样式级联已解析，探针拿到真实系统亮暗，按（主题 × 系统亮度）
     // 物化最终色板；日志 TextTag 前景同步更新（buffer 级对象不继承 CSS）。
     let app_theme = app.clone();
@@ -720,10 +666,8 @@ pub fn build(app: &Application, config: Config) {
         glib::ControlFlow::Break
     });
     win.present();
-    // v0.4.9 CSD 兜底：present 后 surface 必存在，再确保一次原生边框关闭
     // （realize 回调之外的延时/重复 present 路径均收敛到这里）。
     suppress_native_frame(&win);
-    // v0.5.0 用户指示「远程协助本机默认打开」：窗口呈现后经开关 notify 链路
     // 启动主机（与用户手动打开完全同一入口——广告/配对码/识别码/状态行同步），
     // 幂等由 set_active 仅在状态变化时触发 notify 保证；之后每次启动均默认共享。
     {

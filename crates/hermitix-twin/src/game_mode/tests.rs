@@ -219,17 +219,14 @@ fn exit_combo_requires_exact_modifiers() {
 
 /// 全局键盘钩子的**唯一**测试（装 → 验活 → 发退出键 → 验置位 → 卸 → 验幂等）。
 ///
-/// # 为什么必须只有一个测试
 ///
 /// `ACTIVE`/`HOOK`/`EXIT_PENDING` 是**进程级全局状态**，而 Rust 默认**并行**跑测试。
-/// v0.35.0 实测：曾拆成两个 #[test]（生命周期 + 端到端），
 /// `cargo test -p hermitix-twin --bins game_mode` 默认并行跑 **5/5 全失败**
 /// （一个在装、另一个在卸或发键）。加 `--test-threads=1` 能过，但那只是把问题
 /// 推给调用方的命令行 Flag——**用最自然的命令跑就会失败**。
 ///
 /// 合并成一个测试，从根上消除竞争，不依赖任何外部 Flag。
 ///
-/// # 为什么这条最关键
 ///
 /// 游戏模式会吞掉本机的 Win 键、Win+L/D/Tab、Alt+Tab、Alt+F4。
 /// 若 uninstall 不幂等、或留下半装状态，**用户的本机键盘就再也听使唤了**
@@ -243,7 +240,6 @@ fn exit_combo_requires_exact_modifiers() {
 ///    断言失败也不会把钩子留在系统里吞用户的键。
 ///
 /// 是否启用真实按键合成。**默认关**——本测试会往用户桌面真发
-/// Ctrl+Alt+Shift+Q（2026-12-07 曾两次把用户键盘卡死；stuck_key_sweep 已加同款门，
 /// 这是第二个合成入口——按「枚举每个合成入口逐个门控」的纪律补上）。
 fn liveness_enabled() -> bool {
     std::env::var("HERMITIX_INPUT_LIVENESS").ok().as_deref() == Some("1")
@@ -303,7 +299,6 @@ fn global_keyboard_hook_lifecycle_and_exit_combo() {
 
     // ---- 3) 端到端：合成退出组合键 ----
     // 锁屏/UAC 安全桌面下 SendInput 合成键到不了本会话的低层钩子
-    // （2026-12-07 实测：解锁时全绿、锁屏时报「钩子却没置退出标志」）。
     // 这是环境边界不是代码回归——此时只验生命周期（装→卸→幂等），
     // 端到端分支留给解锁环境；**绝不跳过卸载**（钩子挂着用户键盘就被锁了）。
     if crate::winsession::on_secure_desktop() {
@@ -328,7 +323,6 @@ fn global_keyboard_hook_lifecycle_and_exit_combo() {
     }
     // 钩子回调靠**安装线程的消息循环**驱动，等待时必须泵消息——
     // 只 sleep 不泵的话，回调要等测试框架偶然帮忙泵一次才有机会跑，
-    // 表现为「单跑常常过、全量跑时灵时不灵」（v0.34.0 实测到的 flaky）。
     let mut fired = false;
     for _ in 0..200 {
         unsafe { pump_messages() };

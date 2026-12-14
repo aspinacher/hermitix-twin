@@ -8,7 +8,7 @@
 //! 3. 切换后回读当前拓扑校验；不符合同样回退扩展并回报，绝不留下不可恢复配置；
 //! 4. 执行入口只在主机角色的加密会话内被调用（与输入回传同密钥域，非广播命令）。
 
-use crate::trf; // R-189 ✓ 显示模式文案走词条 ✓
+use crate::trf;
 use hermitix_core::{DisplayInfo, DisplayMode, DisplayReport};
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,6 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                         displays,
                     }
                 } else {
-                    // 安全回退**必须核对结果**: 旧实现 let _ = set_topology(...) 把回退
                     // 失败也吞了, 却对用户说「已安全回退」—— 回退没成功却报成功,
                     // 属诚实性缺陷(规则 6)。现在: 回退成败分别措辞。
                     let fb = set_topology(SAFE_FALLBACK);
@@ -71,8 +70,6 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
             }
             Err(code) => {
                 // 3) 系统拒绝：不动配置并回报（SetDisplayConfig 失败通常整体不生效，
-                //    这里仍显式回退一次扩展，双保险防中间态）。回退成败同样如实措辞 ✓
-                // （旧实现吞掉回退失败却报「已回退」✗ —— 回退没成功却报成功 ✗）。
                 let fb = set_topology(SAFE_FALLBACK);
                 let detail = match fb {
                     Ok(()) => format!(
@@ -183,7 +180,6 @@ pub fn enumerate_displays() -> Vec<DisplayInfo> {
 
 /// 串流前的显示拓扑快照（设计 §6.3：会话结束据此恢复用户的原始配置）。
 ///
-/// ## 为什么需要它
 ///
 /// `auto_configure` 会把拓扑改成「克隆 + VDD 主屏」。若会话结束后不恢复，
 /// 用户的桌面将**一直停在克隆态**——这是真实缺陷（设计 §6.3 明示恢复动作）。
@@ -199,7 +195,6 @@ pub fn enumerate_displays() -> Vec<DisplayInfo> {
 /// 恢复走同一条已验证的空路径 SetDisplayConfig + CDS_SET_PRIMARY。
 ///
 /// 残留局限（如实记录）：恢复后 VDD 显示器仍在系统里（只是不再主屏、不再克隆）。
-/// 要连 VDD 一起收走，必须做完整 paths 恢复——待真机可验证后再补。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologySnapshot {
     /// 变更前的 CCD 拓扑。
@@ -272,7 +267,6 @@ pub fn restore_topology(_snap: &TopologySnapshot) -> Result<(), String> {
 }
 /// 回读当前 CCD 拓扑（QueryDisplayConfig 的 currenttopologyid）。
 ///
-/// v0.20.0 起公开：锁屏捕获就绪判定（vdd_backend）需要它——
 /// VDD 必须在克隆拓扑下镜像物理屏，锁屏画面才到得了 VDD。
 #[cfg(windows)]
 pub fn current_topology() -> Option<DisplayMode> {
@@ -351,7 +345,6 @@ fn set_topology(_mode: DisplayMode) -> Result<(), u32> {
 
 /// 从「建屏前后的显示器名单」里找出新出现的 GDI 设备名（即新建的虚拟屏）。
 ///
-/// # 为什么用前后 diff 而不是按驱动名匹配
 ///
 /// GDI 设备名（`\\.\DISPLAY#`）由 Windows 按枚举顺序分配，与驱动名无关，
 /// 按名字猜会漏。前后 diff 是唯一不依赖命名约定的识别方式。
@@ -361,7 +354,6 @@ pub fn pick_new_display(before: &[String], after: &[String]) -> Option<String> {
 
 /// 把指定 GDI 设备名（`\\.\DISPLAY#`）设为主显示器。
 ///
-/// # 为什么用 ChangeDisplaySettingsExW 而不是 SetDisplayConfig
 ///
 /// CCD 克隆拓扑（SDC_TOPOLOGY_CLONE）不携带「谁是主屏」——主屏归属
 /// 由源位置 (0,0) 决定，用 CCD 改主屏要重排全部路径，复杂且易错。
@@ -450,13 +442,6 @@ mod tests {
         assert_eq!(DisplayMode::Duplicate.unavailable_reason(2), None);
     }
 
-    /// 反例（2026-12-11 缺陷修复 ✓）：**0 台活动显示器时四种模式都必须给理由 ✓**
-    /// 反例（2026-12-11 诚实性缺陷修复 ✓）：set_topology 的真实 Win32 实现**不可单测**
-    /// （改屏幕拓扑 ✗）→ 本测试锁**可测的那半** ✓：fallback 两种结局必须**分别措辞** ✓。
-    ///
-    /// 为什么值得锁 ✓：旧实现把 fallback 失败 let _ = 吞掉 ✓ 却照样说「已安全回退」✓
-    /// —— **回退没成功却报成功** ✓ 用户照着这句话去操作只会更错 ✗。
-    /// 措辞分水岭 = 是否含「也未生效」✓：成功态**不得**出现该串 ✓。
     #[test]
     fn fallback_wording_separates_success_from_failure() {
         let ok_line = "「{}」切换后未生效——已安全回退为「{}」。";
@@ -486,8 +471,6 @@ mod tests {
             "失败态不得谎称已回退 ✓：{err_line}"
         );
     }
-    /// —— 旧实现对「扩展 / 仅电脑屏幕」写 unreachable!() ✗ → 真实走到即**整进程 panic** ✗
-    /// （枚举失败 / headless / 虚拟屏未就绪时 count 就是 0 ✓ → apply_display_mode 直接崩 ✗）✓。
     #[test]
     fn zero_displays_never_panics_and_explains_why() {
         for mode in DisplayMode::ALL {
@@ -561,8 +544,6 @@ mod topology_snapshot_tests {
     use super::{restore_topology, snapshot_topology, TopologySnapshot};
     use hermitix_core::DisplayMode;
 
-    // ---------- 正例 ----------
-
     #[test]
     fn snapshot_is_some_with_mode_or_none() {
         if let Some(snap) = snapshot_topology() {
@@ -597,8 +578,6 @@ mod topology_snapshot_tests {
         let back: TopologySnapshot = serde_json::from_str(&json).unwrap();
         assert_eq!(back, snap);
     }
-
-    // ---------- 反例 ----------
 
     #[test]
     fn unknown_current_topology_still_needs_restore() {

@@ -1,9 +1,5 @@
-//! R-13：权限位（协议 §12）数据模型的测试。
-//!
 //! 锁死：
-//! - 正例：旧信任库**无 permissions 字段** → 默认全位（既有互信不破坏）；
 //!   设置权限位 → 落盘生效；重新配对（mark_mutual）**不重置**用户已收回的权限；
-//! - 反例：未知指纹 → **无任何权限**（fail closed，不是默认放行）；
 //!   给不存在的记录设权限 → 返回 false（不假装改成功，也不新建半条记录）。
 
 use crate::permissions::PermissionBits;
@@ -45,7 +41,6 @@ impl Drop for IsolatedHome {
     }
 }
 
-/// 正例 + 向后兼容：旧信任库（无 permissions 字段）→ 默认**全位**。
 #[test]
 fn legacy_trust_file_without_permissions_defaults_to_all() {
     let _home = IsolatedHome::new("legacy");
@@ -69,7 +64,6 @@ fn legacy_trust_file_without_permissions_defaults_to_all() {
     assert!(perms.allows_input(), "旧库默认应允许输入（向后兼容）");
 }
 
-/// 正例：设置权限位 → 落盘 → 重新加载后生效。
 #[test]
 fn set_permissions_persists_to_disk() {
     let _home = IsolatedHome::new("set");
@@ -88,7 +82,6 @@ fn set_permissions_persists_to_disk() {
     assert_eq!(perms.describe(), "VIEW");
 }
 
-/// 正例：重新配对（mark_mutual）**不得**把用户收回的权限悄悄恢复成全位。
 #[test]
 fn reconnect_does_not_reset_permissions() {
     let _home = IsolatedHome::new("reconnect");
@@ -111,7 +104,6 @@ fn reconnect_does_not_reset_permissions() {
     assert!(perms.allows_view());
 }
 
-/// 反例：未知指纹 → 无任何权限（fail closed）。
 #[test]
 fn unknown_fingerprint_has_no_permissions() {
     let _home = IsolatedHome::new("unknown");
@@ -126,7 +118,6 @@ fn unknown_fingerprint_has_no_permissions() {
     assert!(!perms.allows_view());
 }
 
-/// 反例：给不存在的记录设权限 → 返回 false（不假装改成功，也不新建记录）。
 #[test]
 fn set_permissions_on_unknown_record_reports_no_change() {
     let _home = IsolatedHome::new("miss");
@@ -143,7 +134,6 @@ fn set_permissions_on_unknown_record_reports_no_change() {
     );
 }
 
-/// 正例：权限位与信任等级互不干扰（只读访客仍是 Mutual，可走免 PIN 快速通道）。
 #[test]
 fn permissions_and_trust_level_are_independent() {
     let _home = IsolatedHome::new("level");

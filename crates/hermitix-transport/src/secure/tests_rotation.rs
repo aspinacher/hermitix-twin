@@ -21,7 +21,6 @@ fn test_session_context() -> SessionContext {
     }
 }
 
-/// 正例：开窗后接收器接受上一纪元（乱序包 → 媒体流不中断 ✓）。
 #[test]
 fn receiver_accepts_previous_epoch_within_rotation_window() {
     let ctx = test_session_context();
@@ -42,7 +41,6 @@ fn receiver_accepts_previous_epoch_within_rotation_window() {
     assert!(rx.rotation_open(), "窗口应处于开放态");
 }
 
-/// 反例：关闭窗口后旧纪元立即作废。
 #[test]
 fn receiver_rejects_previous_epoch_after_close() {
     let ctx = test_session_context();

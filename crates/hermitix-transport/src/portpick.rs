@@ -1,11 +1,9 @@
 //! UDP 端口选择：把散落各处的「探测端口→释放→再绑定」集中成一个可测函数。
 //!
-//! ## 为什么必须有这个模块
 //!
 //! 全量回归（`cargo test --workspace`）暴露出一个真实缺陷：loopback 测试
 //! **间歇性失败（13/14 passed）**，单独跑 12 次却全过。
 //!
-//! 根因是 **TOCTOU（time-of-check-to-time-of-use）端口竞态**：
 //!
 //! ```ignore
 //! let port = { UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port() };

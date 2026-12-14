@@ -1,19 +1,5 @@
-//! UX 文案守卫（2026-12-13 增设 ✓ —— 界面交互设计专家职责 ✓）。
-//! ⚠️ 追加守卫时**只许 append 新段** ✓ 不许把整份原文一起拼进去 ✗
-//! （本文件已 4 次因此重复定义 ✗ E0428 ✗ —— appendFileSync 第一参永远只传 L.join(NL) ✓）✓。
-//! 追加前先查 fn 名是否已存在（幂等 ✓）✓。
-//!
-//! 治什么 ✓：用户实测提过「完全看不出来成功还是失败」（R-125 ✓）✓
-//! 根因之一 = 错误文案直接 Debug 格式 / 裸英文串 ✓ 用户读不懂 ✗ ✓。
-//! 本守卫保证仓里**不许退化**回那种形态 ✓ ✓。
-
-/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
-
 #[test]
 fn ux_error_copy_is_human_readable() {
-    // 只扫**面向用户**的源码 ✓（ui 设置子页 + vdd_control 装卸 ✓）✓。
-    // 内部 crate 的 Err 走 `?` 上传 ✓ 由 UI 层统一润色 ✓ → 扫它们会误报一片 ✗
-    // （R-140 首版教训 ✓ 判据要够准 ✓ ✓）✓。
     let files = [
         include_str!("ui/settings_save.rs"),
         include_str!("ui/settings_static.rs"),
@@ -34,27 +20,19 @@ fn ux_error_copy_is_human_readable() {
         for (i, line) in src.lines().enumerate() {
             let t = line.trim();
             if t.starts_with("//") || t.starts_with("///") {
-                continue; // 注释是写给人看的 ✓
+                continue;
             }
-            // **定位 Err( 而非行首** ✓（2026-12-13 修 ✗ 覆盖面漏 ✓）✓：
-            // 首版用 `starts_with("Err(")` ✗ → `= Err(...)` / `return Err(...)` /
-            // `let x = Err(...)` 全都漏 ✗（实测塞反例就是不红 ✗ ✓）✓
-            // → 改为「找到 Err( 在其后取片段」✓ 与 R-141「覆盖面自查」同思路 ✓ ✓）。
             let Some(err_at) = t.find("Err(") else {
                 continue;
             };
             if t.contains("tr!(") || t.contains("trf!(") {
-                // R-166 ✓ 行内已入词条 ✓
-                continue; // R-166 ✓ 已入词条表 ✓
+                continue;
             }
             let seg = &t[err_at..];
-            // 坏形态 1：Debug 格式化进错误 ✓
             if seg.contains("{:?}") || seg.contains("{:#?}") {
                 bad.push(format!("第 {i} 行 Debug 格式化错误：{t}"));
                 continue;
             }
-            // 坏形态 2：Err("纯 ASCII 无空格短串") ✓ —— 用户读不懂 ✗
-            // （有空格的多半是句子 ✓ 放宽 ✓ 免得误报 "device busy" 这类 ✓ ✓）✓
             if let Some(rest) = seg.strip_prefix("Err(") {
                 if let Some(open) = rest.find(q) {
                     let body = &rest[open + 1..];
@@ -79,21 +57,11 @@ fn ux_error_copy_is_human_readable() {
     );
 }
 
-/// **空态必须带下一步动作**（2026-12-13 增设 ✓）
-///
-/// 治什么 ✓：用户实测提过「没提示」✓ —— 空列表只有「暂无」两个字 ✓
-/// 用户不知道**接下来该干嘛** ✗ → 只能退出重进/乱点 ✗ ✓。
-///
-/// 判据（要紧 ✓ 不能像 R-140 首版误报一片 ✗）✓：
-/// - 只查**三个真列表**的空态 ✓（互信设备 / 发现主机 / 静态主机 ✓）✓；
-/// - 每个空态必须**同时**满足 ✓：① 是人话（含中文 ✓）② 带**动作句** ✓）✓。
-
 #[test]
 fn empty_states_carry_next_action() {
     let dp = include_str!("ui/devices_panel.rs");
     let dph = include_str!("ui/devices_panel_helpers.rs"); // 互信空态文案在 helper（R-147 拆分 ✓）
     let st = include_str!("ui/settings_static.rs");
-    // 互信设备 ✓
     assert!(
         dp.contains("empty.trusted") || dph.contains("empty.trusted"), // R-172 ✓ 词条键 needle ✓
         "互信设备空态须存在 ✓"
@@ -102,13 +70,11 @@ fn empty_states_carry_next_action() {
         dp.contains("empty.trusted") || dph.contains("empty.trusted"), // R-172 ✓ 词条键 needle ✓
         "互信设备空态须带**下一步动作** ✓ —— 告诉用户怎么发起首次连接 ✓"
     );
-    // 发现主机 ✓
     assert!(dp.contains("empty.devices"), "发现主机空态须存在 ✓");
     assert!(
         dp.contains("empty.devices"), // R-172 ✓ 词条键 needle ✓
         "发现主机空态须带**下一步** ✓ —— 告诉用户等什么/做什么 ✓"
     );
-    // 静态主机 ✓
     assert!(st.contains("empty.static"), "静态主机空态须存在 ✓");
     assert!(
         st.contains("empty.static"),
@@ -116,10 +82,7 @@ fn empty_states_carry_next_action() {
     );
 }
 
-/// 所有 set_text/set_label 的字符串字面量必须是人话（2026-12-13 增设）。
-/// 治什么：R-142 只守了 Err(...) 的错误文案，而任意 set_text 也面向用户。
 /// 判据：只认紧邻字符串字面量（set_text(" 后紧跟引号）；坏形态 = 纯 ASCII 且无空格且长度 >= 3。
-/// 预扫教训：首版从 set_text( 后找第一个引号，抓到别的串误报 chk.play_audio，故改为紧邻判据。
 
 #[test]
 fn ui_labels_are_human_readable() {
@@ -178,42 +141,25 @@ fn ui_labels_are_human_readable() {
     );
 }
 
-/// **阶段 1 连接一体化**（2026-12-13 增设 ✓ R-146 方案 A ✓）
-///
-/// 治什么 ✓：用户实测「操作不舒服」的头号根因 ✗ —— 设备页选了主机 ✗
-/// 必须跨页去「远程协助」输配对码 ✗（devices_panel 旧文案原话「前往…页」✗）✓。
-///
-/// 判据 ✓：① 旧跨页文案**必须消失** ✓ ② 设备页内嵌表单存在（6 位输入 ✓
-/// 就地连接入口 ✓）③ 交互核心统一在 app_runtime（两页共用 ✓ 不复制逻辑 ✓）✓。
-
 #[test]
 fn devices_connect_flow_is_self_contained() {
     let dp = include_str!("ui/devices_panel.rs");
-    // ① 跨页文案必须消失 ✓（含注释 ✓ 不留过期说法 ✓）✓
     assert!(
         !dp.contains("前往「远程协助」页"),
         "设备页仍有跨页指引 ✓ —— 阶段 1 连接一体化未完成 ✗（R-146 缺陷 1 ✓）✓"
     );
-    // ② 内嵌表单 ✓
     assert!(
         dp.contains("app.dev_pin_entry.set_max_length(6)")
             && dp.contains("start_client_with_pin")
             && (dp.matches("app.set_connect_form_enabled(false)").count() >= 3), // R-159 ✓ 裸调用已收口到 helper ✓
         "设备页缺内嵌配对码表单或就地连接入口 ✓"
     );
-    // ③ 交互核心统一 ✓（不复制逻辑 ✓ —— R-154 拆到 app_connect.rs ✓ 路径跟走 ✓）✓
     let rt = include_str!("ui/app_connect.rs");
     assert!(
         rt.contains("pub(crate) fn start_client_with_pin"),
         "app_connect 缺统一连接入口 start_client_with_pin ✓（两页共用 ✓）✓"
     );
 }
-
-/// **设置页四组分组存在且按序**（2026-12-13 增设 ✓ 阶段 2 ✓）
-///
-/// 治什么 ✓：15 个分节原本纵向塞满一页 ✗ 无分组标识 ✓ 用户找一项靠滚动盲扫 ✗。
-/// 四组标题 = 视觉路标 ✓；依赖链（video→display→vdd→driver 等）决定**组序必须固定** ✓
-/// —— 守卫同时锁「存在」与「顺序」✓；全部 sec_ 调用必须仍在（分组只加标题 ✓）✓。
 
 #[test]
 fn settings_page_has_four_ordered_groups() {
@@ -250,8 +196,6 @@ fn settings_page_has_four_ordered_groups() {
         assert!(ui.contains(sec), "设置分节缺失 {sec}");
     }
 }
-/// **首屏主次：协助他人卡必须挂首位**（2026-12-13 增设 ✓ 阶段 3 ✓）
-/// 治什么 ✓：旧版两卡 1:1 ✗ 高频「协助他人」与低频「共享本机」平分首屏 ✗（R-146 缺陷 4 ✓）✓
 
 #[test]
 fn ra_page_peer_card_mounted_first() {
@@ -266,14 +210,11 @@ fn ra_page_peer_card_mounted_first() {
         peer < mine,
         "首屏主次颠倒 ✓ —— 高频「协助他人」必须挂第一卡 ✓（低频「共享本机」第二 ✓）✓"
     );
-    // 「他人」卡保留 vexpand ✓（窗口拉伸给高频卡 ✓）✓
     assert!(
         rp.contains("peer_card.set_vexpand(true)"),
         "peer_card 必须保留 vexpand ✓ —— 窗口拉伸增量给高频卡 ✓"
     );
 }
-
-/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
 
 #[test]
 fn checklist_v01612_covers_interaction_phases() {
@@ -281,7 +222,6 @@ fn checklist_v01612_covers_interaction_phases() {
     let ui = include_str!("ui.rs");
     let rp = include_str!("ui/ra_panel.rs");
     let cl = include_str!("../../../docs/交付成果/v0.16.12-真机验收操作清单.md");
-    // 清单 D 节三要点 ✓（与源码关键形态对应 ✓）✓
     for k in [
         "## D. 交互重构三阶段",
         "不跳页",
@@ -290,7 +230,6 @@ fn checklist_v01612_covers_interaction_phases() {
     ] {
         assert!(cl.contains(k), "v0.16.12 清单缺交互验收要点 {k} ✓");
     }
-    // 源码侧关键形态仍在 ✓（清单引用的东西不能被后续改动删掉 ✓）✓
     assert!(
         dp.contains("app.dev_pin_entry.set_max_length(6)"),
         "设备页内嵌表单缺失 ✓"
@@ -301,8 +240,6 @@ fn checklist_v01612_covers_interaction_phases() {
         "首屏主次挂载缺失 ✓"
     );
 }
-
-/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
 
 #[test]
 fn connect_failure_stays_on_origin_page() {
@@ -317,7 +254,6 @@ fn connect_failure_stays_on_origin_page() {
             && rt.contains("self.set_dev_error(&text)"), // R-160 ✓ 设备页失败走红字分级 ✓
         "on_failed 未按来源页分流 ✓ —— 设备页失败仍会跨页 ✗"
     );
-    // 按钮恢复：connect_btn 与 dev_connect_btn 都要置回可点 ✓
     let on_failed = &rt[rt.find("fn on_failed").unwrap_or(0)..];
     let on_failed = &on_failed[..on_failed.find("\n    }").unwrap_or(on_failed.len())];
     assert!(
@@ -326,14 +262,10 @@ fn connect_failure_stays_on_origin_page() {
     );
 }
 
-/// **错误文案必须是人话**（不是 Debug、不是裸英文短串 ✓）
-
 #[test]
 fn connect_selection_feedback_is_always_visible() {
     let rp = include_str!("ui/ra_panel.rs");
     let rt = include_str!("ui/app_connect.rs");
-    // ① 分级 helper 必须存在且有显式 css 分级 ✓（防一律红字的狼来了 ✗）✓
-    // 判据（E0762 教训 ✓：不用字符字面量装长串 ✗）✓：
     // ① 两个 helper 都在 ② 各自显式设 css 类（>=2 处 set_css_classes）③ muted/error-text 两档都有
     assert!(
         rt.contains("fn set_connect_notice") && rt.contains("fn set_connect_error"),
@@ -347,38 +279,23 @@ fn connect_selection_feedback_is_always_visible() {
         rt.contains("muted") && rt.contains("error-text"),
         "缺 muted / error-text 分级档位 ✓"
     );
-    // ② RA 页三个选中分支都要落到可见行 ✓
     assert!(
         rp.matches("set_connect_notice").count() >= 4,
         "RA 页下拉反馈未全部落到常驻可见行 ✓（三分支 + None 消失分支 ✗ tooltip-only 不够 ✗ hover 才可见 ✗）✓"
     );
-    // ③ 「免配对码直连中」必须走 notice 样式 ✓（R-138 注释骗同族 ✓）
-    // —— 判据取**调用点整体形态** ✓ 不查出现顺序 ✗（首现可能在 doc 注释里 ✗）✓。
     assert!(
         rt.contains("set_connect_notice(&trf!("), // R-166 ✓ 已迁词条 ✓ needle 同步 ✓,
         "「免配对码直连中…」仍在用错误样式 ✓ —— 进行中提示显示成红字 ✗（R-154 ✓）✓"
     );
-    // R-155 ✓：None（选中目标消失）分支也必须可见告知 ✓
     assert!(
         rp.contains("notice.host_gone_ra"), // R-166 ✓ 词条键 needle ✓,
         "选中目标消失无可见告知 ✓ —— 用户只看到连接键变灰 ✗（R-155 ✓ 补 R-154 漏网 ✓）✓"
     );
 }
 
-/// **成功确认必须停留够久**（2026-12-13 增设 ✓）
-///
-/// 治什么 ✓：设置保存「已保存」原只闪 **1 秒** ✗ 用户视线在别处就错过 ✗
-/// 「以为没保存」✗ 又重点一次 ✗（重复操作同族 ✗）✓ —— 而安装引导完成反馈是 **4 秒** ✓
-/// **同类成功确认时长差 4 倍** ✗ 口径不一致 ✗ ✓。
-/// 判据 ✓：保存反馈时长 ≥2s（与安装 4s 同量级 ✓ 不弱智长 ✓）✓。
 #[test]
 fn success_feedback_lasts_long_enough() {
     let sv = include_str!("ui/settings_save.rs");
-    // 「已保存」还原点必须 ≥2s ✓（1s 太短 ✗ 会错过 ✗）✓
-    // 判据 needle 必须**照抄源码实际形态** ✓（R-157 自罚 ✗）：我首版写成
-    // "timeout_add_seconds_local(4)" ✓ 多一个右括号 ✗ 与源码 "(4, move" 不匹配 ✗
-    // → 守卫**恒红** ✗（误报型 ✗ 与漏报型相反 ✗ 但同样是判据 bug ✓）✓。
-    // 教训 ✓：写 needle 前先把**目标行原文**贴进注释 ✓ 逐个字符对 ✓（R-138 同族 ✗）✓。
     let has_four_sec = sv.contains("timeout_add_seconds_local(4,");
     let has_short_ms = sv.contains("from_millis(1000)") || sv.contains("from_millis(300)");
     assert!(
@@ -387,12 +304,6 @@ fn success_feedback_lasts_long_enough() {
     );
 }
 
-/// **设置分组必须覆盖全部 15 节（无孤儿节）**（2026-12-13 增设 ✓ R-158 ✓）
-///
-/// 治什么 ✓：R-148 分了 4 组 ✗ 但 `sec_static`（静态主机 ✗ 跨网段直连清单 ✗ 213 行 ✓）
-/// 飘在第④组之后、保存按钮之前 ✗ **无组标题** ✗ —— 用户找它时它是孤儿 ✗
-/// 判据 ✓：把 `sec_static` 的调用夹在①组标题与②组标题之间 ✓（第①组「主机」语义 ✓）✓
-/// + 四个组标题之间不得出现任何 `sec_` 调用（防再飘出 ✗）✓。
 #[test]
 fn no_orphan_section_outside_groups() {
     let ui = include_str!("ui.rs");
@@ -401,13 +312,11 @@ fn no_orphan_section_outside_groups() {
         .find("④ 通用配置与安全（端口 / 加密）")
         .expect("④ 组标题缺失 ✓");
     let st = ui.find("sec_static(app").expect("sec_static 调用缺失 ✓");
-    // sec_static 必须落在①组区间内 ✓（g1 < st < g2 ✓ 用 g4 兜底反向 ✓ g2 之后 ✗）
     assert!(st > g1, "sec_static 在①组之前 ✗（孤儿 ✓ 无组标题 ✗）✓");
     assert!(
         st < g4,
         "sec_static 在第④组之后 ✗ —— 孤儿位重现 ✗（R-148 遗留 ✓ R-158 已修 ✓）✓"
     );
-    // 全部 sec_ 调用只许出现一次 ✓（重复 = 重复注册采集闭包 ✗ 保存两次写同一控件 ✗）✓
     for sec in [
         "sec_header(",
         "sec_update(",
@@ -420,17 +329,6 @@ fn no_orphan_section_outside_groups() {
         assert!(n == 1, "{sec} 调用 {n} 次 ✗ —— 必须恰好一次 ✓");
     }
 }
-/// **连接表单启停必须走唯一入口 set_connect_form_enabled**（2026-12-13 增设 ✓ R-159 ✓ 名含 must ✓ 进机检口径 ✓）
-///
-/// 治什么 ✓：R-151 修过「清空 selected_host 时内嵌表单跟着禁用」✓ 但审计仍发现
-/// 裸 set_sensitive 散落 ✗ —— 三件（connect_btn / dev_pin_entry / dev_connect_btn）
-/// 启停不同步 ✗：主机下线后 ra 页「连接」还能点 ✗、设备页输码框还能敲 ✗
-/// 点了才提示「请先选择一台主机」✗ —— R-155「分支漏网」同族第三次 ✗ ✓。
-///
-/// 判据 ✓：① app_connect.rs 之外的 ui 源文件（排除 tests）不得出现裸调用 ✓
-/// （换行拼接后匹配 ✓ 防 app.connect_btn 换行 .set_sensitive 漏网 ✗）✓；
-/// ② helper 存在且三件齐全 ✓；③ 每个 selected_host 清空行之后 30 行内
-/// 必须有 set_connect_form_enabled(false) ✓（逐点覆盖 ✓ 删一处即红 ✓）✓。
 #[test]
 fn connect_form_enable_must_have_single_entry() {
     let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -458,7 +356,7 @@ fn connect_form_enable_must_have_single_entry() {
     let mut bad: Vec<String> = Vec::new();
     for (name, src) in &sources {
         if name == "ui/app_connect.rs" {
-            continue; // helper 函数体内允许 ✓
+            continue;
         }
         let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         for n in needles {
@@ -511,14 +409,6 @@ fn connect_form_enable_must_have_single_entry() {
         n = missed.len()
     );
 }
-/// **设备页反馈行错误必须红字**（2026-12-13 增设 ✓ R-160 ✓ 名含 must ✓ 进机检 ✓）
-///
-/// 治什么 ✓：R-154 给 ra 页 client_error 做了 notice/error 分级 ✓ 但设备页
-/// dev_select_hint 一律 muted ✗ —— 连接失败（❌ 前缀）显示成灰字 ✗
-/// 用户分不清「已选主机」和「连不上」✗（狼来了同族 ✗）✓。
-/// 判据 ✓：① 裸 dev_select_hint.set_text 只许出现在 app_connect.rs 的 helper 体内
-/// （flat 拼接防换行 ✓ 排除 tests ✓）② 两个 helper 齐备且分别含 muted / error-text ✓
-/// ③ devices_panel.rs 每个 start_client_with_pin 调用之后 6 行内必须有 set_dev_error ✓
 #[test]
 fn dev_hint_error_must_be_red_text() {
     let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -541,7 +431,7 @@ fn dev_hint_error_must_be_red_text() {
     let mut bad: Vec<String> = Vec::new();
     for (name, src) in &sources {
         if name == "ui/app_connect.rs" {
-            continue; // helper 体内允许 ✓
+            continue;
         }
         let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         if flat.contains("dev_select_hint.set_text(") {
@@ -590,15 +480,6 @@ fn dev_hint_error_must_be_red_text() {
         "设备页发起连接的错误未走 set_dev_error ✗ 行号 {missed:?}（R-160 ✓）"
     );
 }
-/// **滚动区内的下拉/滑杆必须挂 block_scroll_warp**（2026-12-13 增设 ✓ R-161 ✓ 名含 must ✓ 进机检 ✓）
-///
-/// 治什么 ✓：v0.5.4 用户报障「设置页翻滚时配置被悄悄改了」✓ 已用 block_scroll_warp 修复设置页 ✓
-/// 但 ra 页设备下拉 ra_device_combo 漏挂 ✗ —— ra 页可滚 ✗ 滚轮停在下拉上会改选中主机 ✗
-/// 并触发 connect_changed 副作用（改 selected_host / 按钮敏感态 / 弹提示）✗ 同族 ✗。
-/// 判据 ✓：① ra_panel.rs 必须给 ra_device_combo 挂 block_scroll_warp ✓
-/// ② 每个 ComboBoxText::new() 的变量要么已挂 block_scroll_warp ✓ 要么在白名单
-/// （app_build.rs 的 ra_device_combo 由①管 ✓ watch_display_combo 所在 watch 页无 scroll ✓ 由③锁）✓
-/// ③ watch_panel.rs 不得出现 ScrolledWindow（加了 scroll 就必须给 volume_scale 也挂 ✗）✓
 #[test]
 fn ra_device_combo_must_be_scroll_warped() {
     let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -618,13 +499,11 @@ fn ra_device_combo_must_be_scroll_warped() {
             ));
         }
     }
-    // ① ra 页设备下拉必须挂 ✓
     let rp = std::fs::read_to_string(ui_dir.join("ra_panel.rs")).unwrap();
     assert!(
         rp.contains("block_scroll_warp(&app.ra_device_combo"),
         "ra 页设备下拉未挂 block_scroll_warp ✗ —— 滚动会改选中主机并触发副作用 ✗（R-161 ✓ v0.5.4 同族 ✓）"
     );
-    // ② 每个 ComboBoxText::new() 变量必须已挂或在白名单 ✓
     let mut unguarded: Vec<String> = Vec::new();
     for (name, src) in &sources {
         for line in src.lines() {
@@ -641,7 +520,6 @@ fn ra_device_combo_must_be_scroll_warped() {
             if var.is_empty() {
                 continue;
             }
-            // app_build.rs 里的两个 App 字段：ra_device_combo 由①管 ✓ watch_display_combo 在无 scroll 的 watch 页 ✓
             if name == "ui/app_build.rs" {
                 continue;
             }
@@ -656,19 +534,12 @@ fn ra_device_combo_must_be_scroll_warped() {
         "滚动区内下拉漏挂滚轮透传 {n} 处 {unguarded:?}（R-161 ✓）",
         n = unguarded.len()
     );
-    // ③ watch 页不得出现 ScrolledWindow（出现则 volume_scale 也要挂 ✗）✓
     let wp = std::fs::read_to_string(ui_dir.join("watch_panel.rs")).unwrap();
     assert!(
         !wp.contains("ScrolledWindow"),
         "watch 页出现了 ScrolledWindow —— volume_scale 也必须挂 block_scroll_warp ✗"
     );
 }
-/// **成功确认停留必须统一 4s**（2026-12-13 增设 ✓ R-162 ✓ 名含 must ✓ 进机检 ✓）
-///
-/// 治什么 ✓：R-157 把「已保存」从 1s 统一到 4s ✓ 但「已复制」按钮反馈仍是 2s ✗ ——
-/// 同为操作成功确认 ✗ 时长差 2 倍 ✗ 用户视线在别处就错过复制成功 ✗（R-157 同族 ✗）✓。
-/// 判据 ✓：ra_panel.rs 每个 set_label("已复制") 之后 12 行内必须是 4s 还原点
-/// （from_secs(4) 或 timeout_add_seconds_local(4, ✓）✓ 改回 2s 即红 ✓
 #[test]
 fn copy_feedback_must_last_four_secs() {
     let rp = include_str!("ui/ra_panel.rs");
@@ -688,19 +559,12 @@ fn copy_feedback_must_last_four_secs() {
         missed.is_empty(),
         "「已复制」成功确认未统一 4s ✗ 行号 {missed:?}（R-162 ✓ 与「已保存」同口径 ✓）"
     );
-    // 已复制点必须存在（防整个反馈被删 ✗）✓
     assert!(
         rp.matches("set_label(&tr!(\"btn.copied\"))").count() >= 2, // R-163 ✓ 已复制走词条后 needle 同步 ✓
         "ra 页缺「已复制」反馈 ✓"
     );
 }
 
-/// **联调关键控件必须有可定位名**（v0.16.26 增设 ✓）：
-///
-/// 治什么 ✓：远程玩游戏的联调（开共享 → 读配对码 → 客户端连接）此前只能靠
-/// **坐标盲点**截图识字 ✗ —— 多轮卡在这上面 ✗（本会话实测：按坐标点开关多次点空 ✗）✓。
-/// GTK4 控件设了 widget_name 后，UI Automation 可按名定位 ✓ 联调脚本才能可靠 ✓。
-/// 本守卫锁死两个名字 ✓：`ra_host_switch`（共享开关 ✓）、`ra_host_pin`（配对码 ✓）。
 #[test]
 fn e2e_controls_have_stable_widget_names() {
     let rp = include_str!("ui/ra_panel.rs");

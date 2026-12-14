@@ -15,7 +15,6 @@ pub(crate) fn sec_update(
     // ---- 更新分区（自动更新）：置顶排放 ----
     // 用户常找不到更新入口（此前埋在设置最底部，默认 760px 窗口一屏放不下）。
     // 置顶后打开设置即可见「立即检查更新」与全部更新配置项。
-    // v0.4.4：分区标题并入 section_card 头部，行内容进卡内 content。
     let cfg = app.config.borrow();
     let (update_card, _update_head, update_box) = section_card(app, "sec.update");
     let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
@@ -31,7 +30,6 @@ pub(crate) fn sec_update(
     )));
     setting_row(&update_box, "上次检查", &last_check_label);
     let interval_combo = ComboBoxText::new();
-    // v0.5.0：分钟粒度（用户规格「检查间隔可配置且最短为每分钟一次」）。
     // id 即分钟数：0 = 仅手动；1 分钟为下限档；默认 360（6 小时）。
     for (id, label) in [
         ("0", tr!("opt.update.interval.0").as_str()),
@@ -62,7 +60,6 @@ pub(crate) fn sec_update(
     }
     auto_dl_check.set_active(app.config.borrow().auto_download);
     update_box.append(&auto_dl_check);
-    // v0.5.0 auto_apply：下载校验通过即自动安装并重启，无需人工点「应用并重启」。
     // 会话（共享/观看）进行中则推迟到结束后，不打断正在进行的连接。
     let auto_apply_check = CheckButton::new();
     {
@@ -163,7 +160,6 @@ pub(crate) fn sec_update(
             let app_btn2 = app_btn.clone();
             let b2 = b.clone();
             // 300ms 后恢复按钮（检查本身是异步线程， busy 未起效前给视觉反馈即可）。
-            // R-164 ✓：世代号防连点 ✗
             let serial = app_btn.feedback_serial.get().wrapping_add(1);
             app_btn.feedback_serial.set(serial);
             let app_ser = app_btn.clone();
@@ -195,7 +191,6 @@ pub(crate) fn sec_update(
 
     form.append(&update_card);
 
-    // R-22：本节采集闭包（控件 → 配置值）。保存节统一执行，节之间不再共享控件。
     collectors.push(std::boxed::Box::new({
         let interval_combo = interval_combo.clone();
         let auto_dl_check = auto_dl_check.clone();

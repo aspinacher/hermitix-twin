@@ -1,5 +1,3 @@
-//! 「已连接客户端」的展示口径（R-14，纯函数，便于单测）。
-//!
 //! ## 口径
 //!
 //! - **已连接按指纹判定**（对端长期公钥指纹 = 信任库键），**不按名称**——
@@ -8,7 +6,7 @@
 //!   用户不必猜删除按钮对当前会话意味着什么。
 
 use crate::runtime::HostClientInfo;
-use crate::trf; // R-166 ✓ P2 带参词条宏 ✓
+use crate::trf;
 use std::collections::BTreeSet;
 
 /// 已连接客户端的指纹集合。
@@ -40,7 +38,6 @@ pub(crate) fn trusted_row_meta_text(
         (false, true, true) => "在线 · 旧版记录重连需配对码",
         (false, false, true) => "未在线 · 旧版记录重连需配对码",
     };
-    // R-28：授权位随行展示——权限已在主机侧真实生效（R-15/R-16），
     // 用户必须能在设备页看见自己到底授了什么。
     trf!(
         "dev.row",
@@ -73,7 +70,6 @@ mod tests {
         }
     }
 
-    /// 正例（R-28）：次行文案必须带**授权位**——权限已在主机侧真实生效，
     /// 用户必须能在设备页看见自己授了什么。
     #[test]
     fn row_meta_shows_permission_bits() {
@@ -93,7 +89,6 @@ mod tests {
         );
     }
 
-    /// 正例：已连接集合按**指纹**取（同名不同设备不得混淆）。
     #[test]
     fn connected_set_is_keyed_by_fingerprint() {
         let clients = vec![client("fp-a", "客厅主机"), client("fp-b", "客厅主机")];
@@ -103,7 +98,6 @@ mod tests {
         assert_eq!(set.len(), 2, "同名不同指纹是两台设备");
     }
 
-    /// 正例：已连接行的文案点明「正在看本机画面 + 删除即撤销并断开」。
     #[test]
     fn connected_row_states_the_consequence() {
         let text = trusted_row_meta_text(false, true, false, false, "观看、键鼠输入", "");
@@ -113,7 +107,6 @@ mod tests {
         assert!(trusted_delete_tooltip(false).contains("撤销"));
     }
 
-    /// 反例：旧记录即使已连接，也必须保留「旧版记录重连需配对码」的提示。
     #[test]
     fn legacy_rows_keep_the_legacy_hint() {
         assert!(
@@ -126,7 +119,6 @@ mod tests {
         );
     }
 
-    /// 正例：未连接时保持原口径（在线/未在线/旧记录四态互不串味）。
     #[test]
     fn disconnected_rows_keep_previous_wording() {
         assert!(

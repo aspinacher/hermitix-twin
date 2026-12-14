@@ -161,9 +161,6 @@ pub fn tr(key: &str) -> String {
     key.to_string()
 }
 
-/// 带参模板查找（P2 动态文案 ✓ R-166 ✓）：`trf!("status.watching", &[("s", "1080p")])`
-/// → 词条模板内 `{s}` 被替换 ✓。模板走与 tr() 相同的三层回落 ✓；
-/// 占位符未提供时保留原样 ✓ 不 panic ✓（缺键时整段回落键名并记 warn ✓ 与 tr 一致 ✓）。
 pub fn trf(key: &str, args: &[(&str, &str)]) -> String {
     let mut s = tr(key);
     for (k, v) in args {
@@ -242,7 +239,6 @@ mod tests {
     }
     #[test]
     fn trf_replaces_placeholders_and_falls_back() {
-        // R-166 ✓ P2 带参模板：占位符替换 + 缺键回落 + 未提供占位符保留原样 ✓
         set_lang(Lang::ZhCn);
         assert_eq!(trf("test.template", &[("name", "世界")]), "你好 世界");
         set_lang(Lang::En);
@@ -254,8 +250,6 @@ mod tests {
 
     #[test]
     fn en_table_must_be_translated() {
-        // R-168 P3 ✓：en 内嵌表不得残留中文值（test. 前缀测试键豁免 ✓ 纯符号串无中文自动豁免 ✓）。
-        // 名含 must ✓ 进机检 ✓。
         let en = embedded().get("en").unwrap();
         let bad: Vec<&String> = en
             .iter()
@@ -272,8 +266,6 @@ mod tests {
 
     #[test]
     fn locale_tables_must_have_same_keys() {
-        // R-163 ✓：新增词条必须双表同时加 ✗ 只加一张表 = 另一语言回落/缺键 ✗。
-        // 名含 must ✓ 进机检 ✓。
         let tables = embedded();
         let zh: std::collections::BTreeSet<&String> = tables.get("zh-CN").unwrap().keys().collect();
         let en: std::collections::BTreeSet<&String> = tables.get("en").unwrap().keys().collect();

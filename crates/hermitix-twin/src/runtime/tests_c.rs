@@ -5,11 +5,9 @@ use crate::runtime::*;
 // 隔离夹具（TestHome + 全进程唯一的 TEST_HOME_LOCK）统一在 tests_iso ——
 // tests_b 与 tests_c 必须共用**同一把锁**：环境变量是进程级全局资源，
 // 两把锁互不感知会让一个测试的 Drop 把另一个测试的隔离当场拔掉
-// （2026-12-08 R-6 验收实测：读取 identity.key 失败 NotFound）。
 #[cfg(windows)]
 use super::tests_iso::TestHome;
 
-/// 配置真实文件存取验收（v0.14.0 R1/R2/R3/R4/R5 的**文件级**闭环）。
 ///
 /// 前面的测试都只验证 serde 内存 roundtrip，没验证过「写盘→读回」——
 /// 而用户重启后拿到的是磁盘上的那份。这里补上真实 save/load，并顺带
@@ -116,7 +114,6 @@ fn legacy_config_file_keeps_old_fields_and_defaults_new_ones() {
     let _home = TestHome::new();
     let path = hermitix_core::Config::path();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // 一份「升级前」的配置：只有旧字段，没有任何 v0.14.0 新键。
     let legacy = r#"{
             "device_name": "old-box",
             "port": 48010,

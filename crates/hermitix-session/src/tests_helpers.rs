@@ -10,7 +10,6 @@ use std::time::Duration;
 /// accept() 的完整返回（会话上下文 + 客户端设备名 + 主机声明的设备名）。
 type AcceptResult = Result<(SessionContext, String, String)>;
 
-/// 起一个主机握手线程（默认加密策略 ✓）—— 供握手类用例共享 ✓。
 pub(crate) fn spawn_host(
     host_pin: &str,
     port: u16,

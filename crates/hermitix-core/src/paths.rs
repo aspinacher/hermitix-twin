@@ -1,5 +1,3 @@
-//! 文件输出路径总闸（v0.3.2 用户裁决）。
-//!
 //! 硬性规则：**应用的任何落盘只允许出现在「应用自身目录」，严禁
 //! %TEMP% / C:\Windows\Temp / 用户主目录（~/.config、%LOCALAPPDATA% 等）**。
 //! 便携 zip 解压到哪，配置/日志/备份/暂存就落在那——卸载/拷贝/分发
@@ -66,7 +64,6 @@ pub fn trust_path() -> PathBuf {
     app_data_dir().join("trust.json")
 }
 
-/// 长期设备身份私钥路径：`应用根/identity.key`（v0.4.3 互信机制身份层）。
 /// 32 字节原始 X25519 私钥，**明文落盘是已知风险**（防护等同信任库被读取
 /// 即等价于设备被冒充；Phase 2 做 Windows DPAPI / Keychain 封装）。
 /// 与 trust.json 同目录同权限策略，卸载/拷贝随应用目录一并消失。
@@ -74,7 +71,6 @@ pub fn identity_path() -> PathBuf {
     app_data_dir().join("identity.key")
 }
 
-/// 更新可追溯历史：`应用根/update-history.jsonl`。
 pub fn history_path() -> PathBuf {
     app_data_dir().join("update-history.jsonl")
 }
@@ -86,17 +82,14 @@ pub fn history_path() -> PathBuf {
 pub fn topology_snapshot_path() -> PathBuf {
     app_data_dir().join("topology-snapshot.json")
 }
-/// 旧版配置路径（v0.3.2 前：`~/.config/hermitix-twin/config.json`）——仅迁移只读。
 pub fn legacy_config_path() -> PathBuf {
     legacy_home().join("config.json")
 }
 
-/// 旧版信任库路径（v0.3.2 前：`~/.config/hermitix-twin/trust.json`）——仅迁移只读。
 pub fn legacy_trust_path() -> PathBuf {
     legacy_home().join("trust.json")
 }
 
-/// 旧版更新历史路径（v0.3.2 前：`%LOCALAPPDATA%/HermitixTwin/update-history.jsonl`）。
 pub fn legacy_history_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -110,7 +103,6 @@ fn legacy_home() -> PathBuf {
     PathBuf::from(home).join(".config").join("hermitix-twin")
 }
 
-/// 系统盘判定（用户裁决 2026-12-03：部署后不允许有任何文件输出到 C 盘）。
 /// Windows 按 `%SystemDrive%`（缺省 `C:`）前缀比对；其他平台恒 false——
 /// 该红线是 Windows 部署治理规则，非跨平台语义。
 pub fn on_system_drive(path: &std::path::Path) -> bool {
@@ -128,7 +120,6 @@ pub fn on_system_drive(path: &std::path::Path) -> bool {
     }
 }
 
-/// 一次性迁移（v0.3.2 起）：把散落在 C 盘的旧文件**复制**进应用目录
 /// （`copy` 而非 `move`——旧文件不删，是否清理由用户决定）。
 /// 目标已存在时跳过；返回实际迁移的 (源, 目标) 列表，供启动日志播报。
 pub fn migrate_legacy_files() -> Vec<(PathBuf, PathBuf)> {

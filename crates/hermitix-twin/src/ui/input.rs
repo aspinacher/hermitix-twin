@@ -53,7 +53,6 @@ pub(crate) fn attach_input(app: &AppRef, win: &ApplicationWindow) {
             }
             let Some(b) = gdk_button_to_proto(press_state.current_button()) else {
                 // 侧键 8/9 之外的按钮（含滚轮 4/5）不映射——不再把未知键
-                // 折叠成左键（v0.43.2 修复：侧键曾被当左键发出去）。
                 return;
             };
             let (nx, ny) = normalize(&app, x, y);

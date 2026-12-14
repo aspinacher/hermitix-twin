@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// CLI 用法文本（一行行拼，便于单测断言子命令齐全）。
 pub fn cli_usage() -> String {
     [
         "ZakoVDD 驱动调试（用户态控制通道）",
@@ -36,7 +35,6 @@ pub fn cli_usage() -> String {
 
 /// CLI 主入口。返回进程退出码。
 ///
-/// 分流逻辑独立成函数（而非塞在 main.rs）是为了可单测——
 /// 参数解析与错误映射是纯逻辑，不碰真实设备也能验。
 pub fn run_cli(args: &[String]) -> i32 {
     let Some(sub) = args.first() else {
@@ -94,13 +92,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         // 驱动管理走 run_driver_op——CLI 与设置页 UI 同一实现，
         // 不在这两处各写一遍（改一处忘另一处必然漂移）。
         // install_display / reinstall_display = 显示器单驱动完整链（装 → 等接口 →
-        //   建屏 ✓ 收口即用 ✓ 不顺手装鼠标 ✓）；install_all = 同一条链 + 鼠标步骤。
         // 漏列 = UI 能一键装、命令行不能 → 又是「一处有一处没有」的分裂。
         "install" | "install_display" | "reinstall_display" | "install_all" | "reinstall"
         | "config" | "restore" | "uninstall" => {
             // 未提权：先用 runas 重启自己干活；拿不到 result（本机 runas 通道失效）时
-            // 由 run_driver_op_elevated 内部降级到「提权计划任务」通道 ✓
-            //（v0.16.26：实测 runas 返回 True 但目标程序从不运行 ✓ 故必须有降级 ✓）。
             if !is_elevated() {
                 let (text, ok) = super::elevated::run_driver_op_elevated(sub);
                 println!("{text}");
@@ -227,7 +222,6 @@ pub fn run_cli(args: &[String]) -> i32 {
 
         "CMD" => {
             // 后续参数以空格拼回一条命令（驱动侧按整串解析）。
-            // v0.43.7：--result <path> 是本进程的结果回传通道，**不是驱动命令的一部分**，
             // 必须剔掉再拼——否则驱动收到 "REFRESHMODES --result D:\..." 这种污染串，
             // 解析失败只会回空（实测踩到：命令看似下发成功、实际什么都没干）。
             let rest: Vec<String> = {
@@ -253,9 +247,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 
             let command = rest.join(" ");
 
-            // v0.43.7：未提权就自己弹 UAC 干活（与 install 同一套路）。
             // 以前这里只打一句 WARN——命令被驱动「静默无效果」地收下，
-            // 调用方还以为成功了（2026-12-07 实测：REFRESHMODES 既无 UAC 也无回传）。
             if !is_elevated() {
                 return elevate_self(args);
             }
@@ -299,7 +291,6 @@ pub fn run_cli(args: &[String]) -> i32 {
             let present = control_interface_present();
 
             println!("控制接口: {}", if present { "在线" } else { "不在" });
-            // 锁屏捕获就绪度（v0.20.0）：只看「通道在」不够，拓扑不对也读不到锁屏。
             #[cfg(windows)]
             {
                 let topo = crate::display::current_topology();

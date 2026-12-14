@@ -1,5 +1,3 @@
-//! 诊断弹窗的「互信与授权现状」用例（R-30）。
-//!
 //! 锁死：诊断必须报出互信条数、每条记录的等级/墓碑/**授权位**，以及已连接客户端
 //! 与只读观看者占用——用户排查「为什么我的键鼠没反应」时最需要这一段。
 
@@ -22,7 +20,6 @@ fn device(name: &str, permissions: u8, revoked: bool) -> TrustedDevice {
     }
 }
 
-/// 正例：互信条数、授权位、墓碑、已连接客户端与只读观看者占用都要出现。
 #[test]
 fn trust_overview_reports_entries_and_clients() {
     let entries = vec![
@@ -57,7 +54,6 @@ fn trust_overview_reports_entries_and_clients() {
     );
 }
 
-/// 反例：空信任库也必须给出一行结论（不能返回空列表让诊断“少一段”）。
 #[test]
 fn trust_overview_always_reports_counts() {
     let lines = trust_overview_lines(&[], &[]);

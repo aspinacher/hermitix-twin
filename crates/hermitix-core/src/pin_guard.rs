@@ -1,6 +1,5 @@
 //! PIN 尝试限速（F-DIS-004）：连续 N 次错误锁定 T 秒。
 //!
-//! 背景：需求 F-DIS-004 明确「PIN 错误 → `PinMismatch`（**限 5 次，锁定 60s**）」，
 //! 但实现里主机每次失败都只是「已拒绝（继续等待）」、客户端失败后立刻能再提交
 //! 正确形状的 6 位码——**无限次尝试**，等于没有限速。
 //!
@@ -197,7 +196,6 @@ mod tests {
         Instant::now()
     }
 
-    /// 正例：前 4 次失败仍允许尝试，且剩余次数逐次递减。
     #[test]
     fn failures_below_threshold_stay_allowed() {
         let t = now();
@@ -213,7 +211,6 @@ mod tests {
         assert!(!s.is_locked(t));
     }
 
-    /// 反例：第 5 次失败进入锁定，并给出锁定秒数。
     #[test]
     fn fifth_failure_locks_for_sixty_seconds() {
         let t = now();
@@ -231,7 +228,6 @@ mod tests {
         assert!(s.lock_remaining(t).is_some());
     }
 
-    /// 反例：锁定期内再失败**不延长锁定**（避免被无限续期）。
     #[test]
     fn failures_during_lock_do_not_extend_it() {
         let t = now();
@@ -249,7 +245,6 @@ mod tests {
         );
     }
 
-    /// 正例：锁定到期自动恢复，且失败计数归零（重新从 5 次起算）。
     #[test]
     fn lock_expires_and_counter_resets() {
         let t = now();
@@ -271,7 +266,6 @@ mod tests {
         );
     }
 
-    /// 正例：成功一次清零失败计数（凭据正确就不该累计）。
     #[test]
     fn success_clears_failure_count() {
         let t = now();
@@ -285,7 +279,6 @@ mod tests {
         assert!(!s.is_locked(t));
     }
 
-    /// 反例：不同键互不影响（连 A 失败不能锁住 B）。
     #[test]
     fn different_keys_have_independent_counters() {
         let t = now();
@@ -304,7 +297,6 @@ mod tests {
         );
     }
 
-    /// 正例：成功只清该键的计数。
     #[test]
     fn success_only_clears_its_own_key() {
         let t = now();
@@ -316,7 +308,6 @@ mod tests {
         assert_eq!(g.failures(&"b".to_string()), 1);
     }
 
-    /// 正例：外部权威（主机）判定锁定 → 本地同步该窗口。
     #[test]
     fn external_lock_is_mirrored_locally() {
         let t = now();

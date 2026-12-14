@@ -1,18 +1,15 @@
 //! runtime 的host_cpu段（按规则 22 从 runtime.rs 拆出）。
 
 use super::*;
-use crate::trf; // R-200 ✓
+use crate::trf;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn host_cpu_loop(
     stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
-    // 共享产帧下无「单会话存活时钟」✓（会话存活判定归会话侧 ✓）→ None = 不判 ✓。
     last_seen: Option<Arc<AtomicU64>>,
-    // S5：共享产帧的总线 ✓（产帧侧发布 ✓ / 会话侧订阅并发送 ✓）。
     bus: &Arc<crate::runtime::frame_bus::FrameBus>,
     settings: VideoSettings,
-    // 客户端能力门 ✓（主机级产帧按能力分桶 ✓ → 这里只需能力 ✓，不需要会话上下文 ✓）。
     gates: HdrGates,
     tx: &async_channel::Sender<UiMessage>,
     video_settings: Arc<Mutex<VideoSettings>>,
@@ -28,7 +25,6 @@ pub(crate) fn host_cpu_loop(
     #[allow(unused_variables)]
     let retry_gates = gates;
     let mut capturer = Capturer::new_for(settings.quality, effective_monitor)?;
-    // v0.18.0（双驱动一键切换）+ v0.17.0（锁屏捕获核心）：
     // 先按用户配置的后端偏好 resolve 出**实际可用**的后端，再决定是否
     // 建 VDD 帧通道。resolve() 只做廉价探测（命名映射读魔数 / CCD 枚举），
     // 没有可用后端时整块直接 None，此后本管线与接入前完全一致。
@@ -114,8 +110,6 @@ pub(crate) fn host_cpu_loop(
     };
     #[cfg(not(windows))]
     let hdr_detect: Box<dyn Fn() -> String + Send> = Box::new(|| String::new());
-    // S5：产帧侧**只发布** ✓（共享同一份编码结果 ✓）；加密与发送归会话侧 ✓。
-    // 编码器名与桌面 HDR 实况挂在总线上 ✓ → 会话侧统计直接取 ✓（无需各自探测 ✓）。
     bus.set_producer_info(&encoder.name(), &(hdr_detect)());
     let mut last_hdr_refresh = Instant::now();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
@@ -170,7 +164,6 @@ pub(crate) fn host_cpu_loop(
         // 纯色帧识别（远程会话「无错误失效」形态）：连续纯色 ≥2s 才提示一次，
         // 画面恢复即复位；仅提示不阻断（画面如实推流）。
         //
-        // v0.29.0：**按采集源给不同排查方向**。此前的文案只描述 GDI 路径的成因
         // （客户端最小化/冻屏、屏幕关闭、RDP 合成器）。但采集源配成 VDD 时，
         // 持续纯色更可能是「驱动侧没持续出帧」——照 GDI 文案去排查会白费。
         //（本环境实测到的锁屏期偶发单帧纯黑正是 VDD 来源，见交接文档 §27.5。）
@@ -247,9 +240,7 @@ pub(crate) fn host_cpu_loop(
                     },
                 );
             }
-            // 发布给所有订阅者 ✓（每个观看者用**自己的**会话密钥加密发送 ✓）。
             bus.publish(Arc::new(payload));
-            // HDR 实况每秒刷新一次 ✓（探测有成本 ✓，不能每帧做 ✓）。
             if last_hdr_refresh.elapsed() >= Duration::from_secs(1) {
                 last_hdr_refresh = Instant::now();
                 bus.set_producer_info(&encoder.name(), &(hdr_detect)());

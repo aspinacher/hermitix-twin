@@ -1,12 +1,10 @@
 //! 加密算法协商矩阵测试（规则 22 从 tests.rs 拆出）。
 //!
 //! 任何一格错都意味着两端实际算法不一致 → 解密必失败，故单独成册。
-//! 握手辅助在兄弟模块 tests_helpers ✓；母件 tests.rs 的测试辅助按需导出。
 
 use super::tests_helpers::*;
 use super::*;
 
-/// 加密算法协商矩阵（v0.14.0 R5）：逐组合验证，任何一格错都意味着
 /// 两端实际算法不一致 → 解密必失败。
 #[test]
 fn negotiate_cipher_kind_covers_all_combinations() {
@@ -59,7 +57,6 @@ fn negotiate_cipher_kind_covers_all_combinations() {
         "强制 ChaCha 而对端只支持 AES 必须拒绝"
     );
 
-    // 对端能力位 0 = 旧端。按只支持 AES 解释（历史行为），
     // 这样强制 ChaCha 的本端会明确拒绝而不是误判。
     assert_eq!(
         negotiate_cipher_kind(C::Auto, 0),
@@ -74,7 +71,6 @@ fn negotiate_cipher_kind_covers_all_combinations() {
     );
 }
 
-/// 真实 UDP 握手正例：客户端同时上报 HEVC 媒体能力与强制 ChaCha 套件，
 /// 主机强制 ChaCha。两条能力必须各走各的字节，最终双方都必须是 ChaCha。
 #[test]
 fn handshake_hevc_and_forced_chacha_do_not_collide() {
@@ -103,7 +99,6 @@ fn handshake_hevc_and_forced_chacha_do_not_collide() {
     );
 }
 
-/// 真实 UDP 握手反例：客户端强制 ChaCha + HEVC，主机强制 AES。
 /// 绝不能因为 HEVC bit0 被误当成 AES 支持位而静默改选 AES。
 #[test]
 fn handshake_forced_chacha_is_rejected_by_forced_aes_host() {
@@ -134,8 +129,6 @@ fn handshake_forced_chacha_is_rejected_by_forced_aes_host() {
     );
 }
 
-/// 旧客户端兼容反例：HELLO 不含加密套件能力字节时按历史语义只支持 AES；
-/// 主机强制 ChaCha 必须拒绝，不能把缺失字节误判成「支持任何套件」。
 #[test]
 fn legacy_client_without_cipher_offer_cannot_use_forced_chacha_host() {
     assert_eq!(
@@ -153,7 +146,6 @@ fn legacy_client_without_cipher_offer_cannot_use_forced_chacha_host() {
     );
 }
 
-/// 客户端反例：旧主机只回 AES，而客户端只声明 ChaCha 时必须拒绝，
 /// 不能因为 ACK 可解密就把强制 ChaCha 静默降级成 AES。
 #[test]
 fn client_rejects_server_cipher_outside_declared_offer() {
@@ -172,7 +164,6 @@ fn client_rejects_server_cipher_outside_declared_offer() {
     ));
 }
 
-/// R5 正例：客户端请求的 HDR 模式随 HELLO 媒体字节下发，主机侧能原样读出。
 #[test]
 fn hdr_request_reaches_host_through_hello_media_byte() {
     let port = 49243;
@@ -197,7 +188,6 @@ fn hdr_request_reaches_host_through_hello_media_byte() {
     );
 }
 
-/// R5 反例：客户端请求「强制 SDR」→ 主机必须读到 Sdr（不得被当成 Auto）。
 #[test]
 fn client_hdr_sdr_request_is_not_silently_treated_as_auto() {
     let port = 49244;
@@ -216,7 +206,6 @@ fn client_hdr_sdr_request_is_not_silently_treated_as_auto() {
     );
 }
 
-/// R5 兼容反例：旧客户端不发请求位（媒体字节 bit1-2 = 0）→ 按 Auto（跟随源），
 /// 与接线前行为一致；且保留值不得静默折叠成 Auto。
 #[test]
 fn legacy_client_hdr_request_defaults_to_auto_and_reserved_is_unknown() {
@@ -230,7 +219,6 @@ fn legacy_client_hdr_request_defaults_to_auto_and_reserved_is_unknown() {
     assert_eq!(unpack_hdr_request(reserved), None);
 }
 
-/// ACK 算法字节解析兼容（v0.14.0 R5）：旧 ACK（无此字节）= AES；
 /// 未知位同样回落 AES，**不因此拒绝连接**（那会让新客户端连不上旧主机）。
 #[test]
 fn parse_ack_cipher_compat() {

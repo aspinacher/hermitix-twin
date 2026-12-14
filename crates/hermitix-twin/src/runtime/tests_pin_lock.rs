@@ -47,7 +47,6 @@ fn client_guard_behaviour() {
     assert!(g.lock_remaining(&"主机A".to_string(), t).is_none());
 }
 
-/// 正例：客户端侧计数与 runtime 接线使用同一策略常量（防止两套口径）。
 #[test]
 fn client_side_pin_guard_matches_runtime_policy() {
     assert_eq!(hermitix_core::PIN_MAX_FAILURES, 5);
@@ -55,7 +54,6 @@ fn client_side_pin_guard_matches_runtime_policy() {
     client_guard_behaviour();
 }
 
-/// 反例：锁定错误必须映射为**独立的**失败分类（RateLimited），
 /// 不得与 PinMismatch 混同——混同会让 UI 显示「再试一次」，
 /// 用户在冷却期内反复点，反而加速主机侧计数。
 #[test]
@@ -77,7 +75,6 @@ fn locked_failure_has_its_own_ui_classification() {
     assert_ne!(pin_kind, FailKind::RateLimited);
 }
 
-/// 正例：码错仍是「立刻可重试」的分类（限速只在第 5 次后介入）。
 #[test]
 fn pin_mismatch_stays_immediately_retryable() {
     let (kind, msg) = classify_failure_public(&HermitixError::PinMismatch);
@@ -85,7 +82,6 @@ fn pin_mismatch_stays_immediately_retryable() {
     assert!(msg.contains("重试"), "码错文案应指引立即重试，实际: {msg}");
 }
 
-/// 反例：锁定属确定性错误——会话循环不得把它当暂态错误自动重连
 /// （否则会在冷却期内无限重试，把「限速」变成「自动轰炸」）。
 #[test]
 fn locked_error_is_not_auto_retried() {
@@ -94,7 +90,6 @@ fn locked_error_is_not_auto_retried() {
     }));
 }
 
-/// 正例：到期后自动恢复（锁定窗口结束后计数归零、可重新尝试）。
 #[test]
 fn lock_expires_and_allows_retry_again() {
     let mut g = PinGuardRegistry::<String>::new();

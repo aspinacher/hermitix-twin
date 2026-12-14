@@ -11,7 +11,6 @@ pub(crate) fn sec_general(
     scroll: gtk4::ScrolledWindow,
     collectors: &mut Vec<SettingCollector>,
 ) -> (gtk4::Box, gtk4::Box) {
-    // ---- 常规分区（v0.3.7 重组：应用行为类项独立成节；v0.4.4 入卡）----
     let cfg = app.config.borrow();
     let (general_card, _general_head, general_box) = section_card(app, "sec.general");
     let single_check = CheckButton::new();
@@ -136,7 +135,6 @@ pub(crate) fn sec_general(
         });
     }
     general_box.append(&boot_start_check);
-    // 开机自启状态行（v0.9.6 修复回执可见性）：提权结果（成功/失败/超时）与
     // 当前真实系统态都落这行——不再依赖对话框临时 Label（对话框一销毁轮询
     // 链即断，结果永远到不了界面；`boot_start_status` 命名供递归查找回写）。
     let boot_start_status = Label::new(Some(&boot_start_status_text(&boot_status)));
@@ -144,7 +142,6 @@ pub(crate) fn sec_general(
     boot_start_status.set_xalign(0.0);
     boot_start_status.add_css_class("dim-label");
     general_box.append(&boot_start_status);
-    // v0.13.0 锁屏画面抓取（进程内直抓、无外部进程）：提权态即可看到主机
     // 本机锁屏/登录画面；授权只在首次启用时发生一次，之后不再弹窗。
     let secure_status = Label::new(Some(&secure_capture_status_text()));
     secure_status.set_widget_name("secure_capture_status");
@@ -163,7 +160,6 @@ pub(crate) fn sec_general(
         ));
         secure_btn.connect_clicked(move |b| {
             b.set_sensitive(false);
-            // v0.13.0：runas 自提权重启（无外部进程、无开机任务）。
             // 若本进程已提权（用户刚授权过重进），直接提示已就绪。
             if crate::winsession::is_elevated() {
                 app_helper.set_secure_status("本进程已具备抓取能力（提权态）——无需重复授权");
@@ -217,7 +213,6 @@ pub(crate) fn sec_general(
         });
     }
     general_box.append(&stats_check);
-    // 主题选择器（v0.4.8 颜色重构）：4 套主题 + 跟随系统。亮/暗两板均由
     // 系统亮度决定（GTK4 CSS 无 prefers-color-scheme，运行时探针窗口前景亮度）；
     // 「跟随系统」即默认品牌紫罗兰相。切换即时物化新色板并持久化。
     let theme_combo = ComboBoxText::new();
@@ -318,8 +313,6 @@ pub(crate) fn sec_general(
             app_lang.apply_language();
         });
     }
-    // 配对码自动轮换周期（v0.8.0 起可配置）：id 即秒数；0 = 关闭自动轮换
-    // （仅「刷新配对码」手动换码）。默认 60（v0.8.0 前的固定行为），档位经
     // core clamp_pin_refresh_secs 兜底（10s 下限防竞速、3600s 上限防形同不轮换）。
     // 切换即写配置并即时生效——host 轮换 ticker 每 tick 现读本字段，无需重启。
     let pin_combo = ComboBoxText::new();
@@ -374,7 +367,6 @@ pub(crate) fn sec_general(
     general_box.append(&pin_hint);
     *app.host_pointer_hint.borrow_mut() = Some(pin_hint.clone());
 
-    // R-22：本节采集闭包（单实例 / 最小化 / 托盘 / 配对码轮换周期）。
     collectors.push(std::boxed::Box::new({
         let single_check = single_check.clone();
         let close_check = close_check.clone();

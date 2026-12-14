@@ -1,12 +1,7 @@
-//! R-14：主机侧「已连接客户端」可见性（谁能看本机 + 一键撤销入口的数据源）。
-//!
 //! 重构前：主机只能靠状态行那句「已连接 xx」知道有人在看，**看不到是谁**、
-//! 也无法在设备页定位到「正在连着的那台」——撤销入口（机制 R-11 已就位）没有落点。
 //!
 //! 本文件锁死：
-//! - 正例：客户端连上 → 主机 UI 收到「已连接客户端」快照（指纹 + 名称）；
 //!   登记表登记/注销/快照语义正确（注销后为空）；
-//! - 反例：未知指纹不得被当成已连接；注销未登记的指纹返回 false（不假装删成功）。
 
 #[cfg(windows)]
 mod windows_only {
@@ -28,7 +23,6 @@ mod windows_only {
         }
     }
 
-    /// 正例（R-27 / 协议 §12）：只读观看者满 4 路 → 第 5 个被拒；控制器不受限。
     #[test]
     fn viewer_cap_rejects_fifth_viewer_but_allows_controller() {
         let _home = TestHome::new();
@@ -82,7 +76,6 @@ mod windows_only {
         assert!(gate(&ctrl_pk).is_none(), "控制器不受只读路数限制");
     }
 
-    /// 正例：登记表语义（登记 → 快照 → 注销 → 空）。
     #[test]
     fn host_clients_registry_tracks_connect_and_disconnect() {
         let clients: HostClients = Arc::new(Mutex::new(Default::default()));
@@ -109,7 +102,6 @@ mod windows_only {
         assert_eq!(snap[0].fingerprint, "fp-b");
     }
 
-    /// 反例：指纹不同的同名设备不得混淆（名称可仿冒，判定只认指纹）。
     #[test]
     fn same_name_different_fingerprint_stays_separate() {
         let clients: HostClients = Arc::new(Mutex::new(Default::default()));
@@ -126,7 +118,6 @@ mod windows_only {
         assert_eq!(snap[0].fingerprint, "fp-b", "只注销了 fp-a");
     }
 
-    /// 端到端（R-14 的核心证据）：客户端连上 → 主机 UI 收到「已连接客户端」快照。
     #[test]
     fn host_publishes_connected_client_to_ui() {
         use super::super::tests_b::{next_ui_pin, use_free_test_port};

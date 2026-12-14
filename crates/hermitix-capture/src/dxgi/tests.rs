@@ -78,7 +78,6 @@ fn empty_adapter_list_falls_back_to_zero() {
 
 #[test]
 fn virtual_suspect_with_output_switches_to_real_adapter() {
-    // 现场回归（v0.3.2 遗留漏洞）：向日葵 IDD 虚拟显示驱动也有桌面输出，
     // 输出级探测拦不住；被选中时仍会纯色。名称命中即让位给真实显卡。
     let list = vec![
         adapter_with_name(0, "IDD Multi-Monitor Driver Device 1", true, false),

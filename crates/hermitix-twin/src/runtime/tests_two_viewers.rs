@@ -1,12 +1,4 @@
-//! S5 前置验证：**两台客户端同时接入**时，双方都应收到画面帧 ✓。
 //!
-//! 为什么要这条用例 ✓：D-01 修复后主机支持多客户端 ✓ → 但此前**没有任何用例**
-//! 验证过「第二个客户端能收到帧」✓ —— 只验证过握手与输入仲裁 ✓。
-//! 多路推流的资源方案（共享采集/编码 ✓）必须建立在「多路确实都在推流」这一事实 ✓
-//! 之上 ✓ —— 否则会把「第二路根本没画面」误当成性能问题 ✓。
-//!
-//! 判据 ✓：两个客户端各自在 **10 秒内**收到至少一个可解密的视频帧 ✓
-//!（帧用各自会话密钥加密 ✓ → 必须用各自的 ctx 解 ✓）。
 
 #[cfg(windows)]
 mod windows_only {
@@ -17,10 +9,8 @@ mod windows_only {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// 隔离数据根 ✓。
     use super::super::tests_iso::TestHome;
 
-    /// 收集若干帧 ✓（解密后的载荷 ✓）——用于比对「同一份编码结果到了两端」✓。
     fn collect_frames(
         sock: &Arc<UdpSocket>,
         rx: &mut SecureFrameReceiver,
@@ -39,7 +29,6 @@ mod windows_only {
         out
     }
 
-    /// 等这个客户端收到第一帧 ✓（返回帧号 ✓）。
     fn wait_first_frame(
         sock: &Arc<UdpSocket>,
         rx: &mut SecureFrameReceiver,
@@ -56,7 +45,6 @@ mod windows_only {
         None
     }
 
-    /// 正例：两台客户端同时接入 → **双方都收到画面帧** ✓（多路推流真的在推 ✓）。
     #[test]
     fn two_clients_both_receive_video_frames() {
         let _home = TestHome::new();
@@ -90,7 +78,6 @@ mod windows_only {
         );
         let host_addr = format!("127.0.0.1:{test_port}");
 
-        // 客户端 A ✓。
         let sock_a = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("绑定 A 失败"));
         sock_a
             .set_read_timeout(Some(Duration::from_millis(300)))
@@ -102,7 +89,6 @@ mod windows_only {
             .expect("A 握手失败");
         let mut frame_rx_a = SecureFrameReceiver::detached(ctx_a.clone());
 
-        // 客户端 B ✓（A 的会话还活着时接入 ✓ —— 这正是 D-01 修复的产出 ✓）。
         let sock_b = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("绑定 B 失败"));
         sock_b
             .set_read_timeout(Some(Duration::from_millis(300)))
@@ -114,7 +100,6 @@ mod windows_only {
             .expect("B 握手失败");
         let mut frame_rx_b = SecureFrameReceiver::detached(ctx_b.clone());
 
-        // 双方都应收到画面 ✓。
         let deadline = Instant::now() + Duration::from_secs(15);
         let frame_a = wait_first_frame(&sock_a, &mut frame_rx_a, deadline);
         let frame_b = wait_first_frame(&sock_b, &mut frame_rx_b, deadline);
@@ -124,11 +109,6 @@ mod windows_only {
             "客户端 B 也必须收到画面帧（多路推流 ✓）——第二路没画面就不能谈共享编码 ✓"
         );
 
-        // S5.2b 验收：两端收到的应是**同一批编码结果** ✓（共享同一份编码 ✓）。
-        // 判据 = 两端帧集合有交集 ✓（同一份编码字节 ✓）；各自密钥不同 ✓ → 线上密文不同 ✓。
-        // 两端**并发**采集 ✓（顺序采集会让两端时间窗错开 ✓ → 交集可能为 0 ✓）。
-        // 产帧计数按**本机产帧池**统计 ✓（不用进程级全局计数 ✓ —— 全量套件里
-        // 别的用例也在产帧 ✓ → 全局计数会被污染 ✓ → 断言假失败 ✓）。
         let pool = host.producer_pool();
         let produced_before = pool.published_frames_total();
         let sock_b2 = sock_b.clone();
@@ -163,26 +143,16 @@ mod windows_only {
             frames_b.len(),
             shared
         );
-        // **共享的直接判据** = 帧交集 ✓（同一份编码字节 ✓）✓（上方已断言 ✓）。
-        // 这里再断言**只存在一个能力桶** ✓ → 两端确实走的是**同一条产帧管线** ✓。
         assert_eq!(
             pool.bucket_count(),
             1,
             "两端能力相同 ✓ → 应落在**同一个**产帧桶 ✓（共享同一份编码 ✓）"
         );
-        // 产帧/送达比只作**观测** ✓，不作断言 ✓：产帧速率 ≠ 送达速率 ✓（采集器收够即止 ✓）
-        // → 两个计数的时间窗**不一致** ✓ → 比值会随负载漂移 ✓ → 作断言必然假失败 ✓。
         let delivered = (frames_a.len() + frames_b.len()) as u64;
         eprintln!(
             "[S5 观测] 两路：产帧={produced_delta} 送达={delivered} 交集={shared}（仅观测 ✓ —— 窗口不同步 ✓）"
         );
     }
-    /// **上限四路** ✓（协议 §12 只读上限 4 ✓）：四路同时接入 ✓ → 四路都收到画面 ✓，
-    /// 且**产帧只发生一次** ✓（共享同一份编码 ✓）——送达 ≈ 4 × 产帧 ✓。
-    ///
-    /// 判据 ✓：① 四路各自收到可解密帧 ✓；② 采集窗口内**产帧数**显著少于**送达总数** ✓
-    ///（共享则 ≈ 1/4 ✓；若退化为「每路各自产帧」✓ → ≈ 1 ✗ → 本断言即失败 ✓）；
-    /// ③ A/B 两路的帧集合**有交集** ✓（同一份编码字节 ✓）。
     #[test]
     fn four_clients_share_one_producer() {
         let _home = TestHome::new();
@@ -215,7 +185,6 @@ mod windows_only {
         );
         let host_addr = format!("127.0.0.1:{test_port}");
 
-        // 四路客户端 ✓（第一路为控制端 ✓，其余为只读观看端 ✓ —— 上限 4 ✓）。
         let mut socks = Vec::new();
         let mut ctxs = Vec::new();
         for idx in 0..4 {
@@ -231,7 +200,6 @@ mod windows_only {
             ctxs.push(ctx);
         }
 
-        // 四路都应收到画面 ✓。
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut firsts = Vec::new();
         for (idx, sock) in socks.iter().enumerate() {
@@ -245,8 +213,6 @@ mod windows_only {
             );
         }
 
-        // 采集窗口 ✓：四路**并发**收集 ✓ → 统计产帧数与送达数 ✓。
-        // 同上 ✓：按本机产帧池统计 ✓（全量套件里全局计数会被别的用例污染 ✓）。
         let pool = host.producer_pool();
         let produced_before = pool.published_frames_total();
         let mut collectors = Vec::new();
@@ -270,7 +236,6 @@ mod windows_only {
             all.iter().all(|v| !v.is_empty()),
             "四路都应收到帧 ✓（共享产帧不得让某一路饿死 ✓）"
         );
-        // **共享的直接判据** = 帧交集占比 ✓（同一份编码字节 ✓）✓。
         let shared = all[0].iter().filter(|f| all[1].contains(f)).count();
         let min_side = all[0].len().min(all[1].len()).max(1);
         assert!(
@@ -280,18 +245,14 @@ mod windows_only {
             all[1].len(),
             shared
         );
-        // 只存在**一个**能力桶 ✓ → 四路确实走**同一条产帧管线** ✓（共享同一份编码 ✓）。
         assert_eq!(
             pool.bucket_count(),
             1,
             "四路能力相同 ✓ → 应落在**同一个**产帧桶 ✓（共享同一份编码 ✓）"
         );
-        // 产帧/送达比只作**观测** ✓（产帧速率 ≠ 送达速率 ✓ → 时间窗不同步 ✓ → 不可作断言 ✓）。
         eprintln!(
             "[S5 观测] 四路：产帧={produced_delta} 送达={delivered} 交集={shared}（仅观测 ✓ —— 窗口不同步 ✓）"
         );
-        // 每路码率 ✓（**网络按路计** ✓ —— 各会话密钥不同 ✓ → 密文各一份 ✓；
-        // 共享省的是「重复采集与编码」✓，不是上行带宽 ✓）。
         for (idx, v) in all.iter().enumerate() {
             let bytes: usize = v.iter().map(|f| f.len()).sum();
             eprintln!(

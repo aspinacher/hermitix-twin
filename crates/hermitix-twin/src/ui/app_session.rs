@@ -169,7 +169,6 @@ impl App {
         };
         // 口令已暂存到磁盘：本堆上的明文 String 自此不再被引用（参数按值传入，
         // 调用方在传参后无副本留存）。
-        // 结果文件路径父进程定、经命令行传子进程（v0.9.0 静默失效根因的修复）：
         // 父/子各自用本进程 pid 推路径永远对不上，父进程只会误报超时。
         let result_path = match autostart::staged_result_path() {
             Some(p) => p,
@@ -178,7 +177,6 @@ impl App {
                     "无法定位应用临时目录，结果回传路径未定",
                 ));
                 // **口令已暂存到磁盘** -> 这条提前 return 也必须删掉它
-                // （旧实现漏了 -> 明文口令文件会滞留 tmp/，「暂存明文不得比流程活得更久」
                 // 的契约在这条 path 上被破坏）。
                 let _ = std::fs::remove_file(&staged);
                 err.set_text(&tr!("err.tmp_dir"));
@@ -210,7 +208,6 @@ impl App {
     }
 
     /// 轮询提权子命令结果（1.2s 间隔，120 次 = 144s 上限后超时收尾）。
-    /// 轮询链**不依赖任何控件生命周期**（v0.9.0 缺陷：结果轮询挂在对话框
     /// 临时 Label 上，对话框一销毁 root() 即 None、轮询链当场断裂，
     /// 成功/失败结果都到不了界面）；落点 = 日志 + 设置页「boot_start_status」
     /// 状态行（存在时）+ 开关勾选态回写。
@@ -270,7 +267,6 @@ impl App {
         }
     }
 
-    /// v0.13.0 锁屏画面能力状态行（设置页「secure_capture_status」命名 Label）。
     pub(crate) fn set_secure_status(&self, text: &str) {
         if let Some(page) = self
             .stack
@@ -341,7 +337,6 @@ impl App {
     }
 
     pub(crate) fn stop_session(&self) {
-        // v0.5.4：会话唯一出口，真实会话标志置假（自动更新排队项据此放行）。
         self.session_active.set(false);
         // 按键映射 P4 组合工具条预提示：断开后复位主机能力位——下一主机
         // 可能支持全部组合，不复用上一会话的置灰（工具条按钮全恢复可点、
@@ -364,7 +359,6 @@ impl App {
         *self.advertiser.borrow_mut() = None;
         self.host_mode.set(false);
         self.hide_guide_card();
-        // v0.4.0：配对码自动轮换锚点复位——下轮共享从新码起算，绝不复用旧码。
         self.pin_refresh_anchor.set(None);
         // M4-E：显示模式区复位（断开后下拉禁用、状态行清空）。
         self.display_current.set(None);
@@ -377,7 +371,6 @@ impl App {
         self.watch_picture
             .set_content_fit(gtk4::ContentFit::Contain);
         self.mirror_hint.set_text("");
-        // v0.3.7 起：远程协助本机区复位（开关回落、识别码卡收起、状态行清空，
         // 配对码清空——停止共享后界面上不留可复用的旧码）。
         self.ra_host_switch.set_active(false);
         self.ra_host_code.set_visible(false);
@@ -397,11 +390,9 @@ impl App {
         self.set_connect_form_enabled(true);
         self.connect_spinner.stop();
         self.client_error.set_text("");
-        // v0.5.0 auto_apply：会话结束即消费排队项（下载时就绪但被推迟的更新）。
         self.apply_pending_update();
     }
 
-    /// v0.5.0 auto_apply 排队项消费：取走标志并应用已暂存的更新。
     /// 前置条件（无排队项/无暂存目录/无 auto_apply 开关）即静默返回；
     /// 进入 apply_update_now 前先清标志，防止其内部 stop_session 回调
     /// 递归再次触发（apply_update_now 失败路径会调 stop_session）。
@@ -437,7 +428,6 @@ impl App {
             refresh_devices(self);
         }
         if page == PAGE_RA {
-            // R-165 ✓：切回远程协助页时清掉上次遗留的连接错误/提示 ✗（与设置页清错误同口径 ✓）
             self.client_error.set_text("");
         }
         if page == PAGE_SET {
@@ -451,7 +441,6 @@ impl App {
     }
 
     /// 把侧边栏选中态同步到当前页（程序置位；回调借 nav_syncing 防重入）。
-    /// v0.4.0：导航三项 = 0 远程协助 / 1 设备 / 2 设置；观看中保持「远程协助」高亮
     /// （会话占满窗口，导航已在回调层拦截）。
     pub(crate) fn sync_nav_selection(&self) {
         let idx = match self.page.get() {
@@ -467,7 +456,6 @@ impl App {
     }
 
     /// 启动主机角色（远程协助页「共享本机屏幕」开关 / 设置页投屏共享开关）。
-    /// 推流统计落在远程协助页「本机」卡内（v0.4.0 起无独立主机页）。
     pub(crate) fn start_host(&self) {
         let tx = match self.tx.borrow().as_ref() {
             Some(t) => t.clone(),
@@ -479,7 +467,6 @@ impl App {
         let ip = local_ip()
             .map(|v| v.to_string())
             .unwrap_or_else(|| "127.0.0.1".into());
-        // 设备名兜底：用户手工把 config.json 改空（或历史配置为空）时，
         // 不能广播空名——对端列表会显示空白行。回退 hermitix-<pid> 与保存兜底一致。
         let device_name = {
             let name = self.config.borrow().device_name.trim().to_string();
@@ -500,7 +487,6 @@ impl App {
         match Advertiser::start(device.clone()) {
             Ok(adv) => {
                 *self.advertiser.borrow_mut() = Some(adv);
-                // v0.4.0：音频开关唯一事实源 = config.audio_enabled（原主机页
                 // 「共享系统声音」勾选随主机页移除，设置页/远程协助客户端侧同源）。
                 let audio_on = self.config.borrow().audio_enabled;
                 let video_settings = VideoSettings::from(&*self.config.borrow());
@@ -534,7 +520,6 @@ impl App {
                             format!("127.0.0.1:{}", consts::DEFAULT_PORT);
                         self.host_mode.set(true);
                         self.header_status.set_text(&tr!("status.host_waiting"));
-                        // v0.4.0：远程协助本机区同步展示（开关+识别码+配对码），
                         // 不强行跳页——用户留在远程协助页即可看到本机共享信息。
                         self.ra_host_switch.set_active(true);
                         self.ra_host_code.set_visible(true);
@@ -553,7 +538,6 @@ impl App {
                         dump_host_pin(&pin);
                         self.ra_host_status.set_text(&tr!("status.host_started"));
                         self.ra_host_stop.set_sensitive(true);
-                        // v0.4.0：配对码自动轮换锚点置零——从启动码起算 30s。
                         self.pin_refresh_anchor.set(Some(std::time::Instant::now()));
                     }
                     Err(e) => {
@@ -574,7 +558,6 @@ impl App {
         }
     }
 
-    /// v0.4.0「刷新配对码」：生成新 6 位码 → runtime 热写入（下一个客户端生效，
     /// 在途会话不受影响）→ 界面三处同步（本机配对码大字/状态行/日志），
     /// 重置自动轮换锚点。手动按钮与 30s ticker 共用本方法。
     pub(crate) fn refresh_host_pin(&self) {

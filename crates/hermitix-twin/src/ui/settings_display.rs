@@ -11,7 +11,6 @@ pub(crate) fn sec_display(
     scroll: gtk4::ScrolledWindow,
     collectors: &mut Vec<SettingCollector>,
 ) -> (gtk4::Box, gtk4::Box) {
-    // ---- 双端显示配置分区（v0.14.0，R1/R2/R4/R5）----
     // 本软件默认同时可作服务端与客户端（RoleMode::Dual），两方向各持一套显示
     // 配置、物理隔离在不同 JSON 键下，从根上避免参数互相覆盖。
     let cfg = app.config.borrow();
@@ -136,7 +135,6 @@ pub(crate) fn sec_display(
             match hermitix_capture::power::blank_screen_allowed(vdd, awake) {
                 hermitix_capture::power::BlankScreenVerdict::Allowed => {
                     hint_ref.set_css_classes(&["muted"]);
-                    // v0.20.0：条件满足≠没有副作用。VDD 以克隆拓扑镜像物理屏时，
                     // 关掉物理屏会让远程客户端一起黑（实测依据见交接文档 §27.5）。
                     // 如实告知，不把「能关」包装成「关了没事」。
                     hint_ref.set_text(
@@ -252,7 +250,6 @@ pub(crate) fn sec_display(
     client_screens_combo.set_active_id(Some(&screens_id));
     setting_row(&dual_box, "客户端显示屏幕", &client_screens_combo);
     block_scroll_warp(&client_screens_combo, &scroll);
-    // 客户端窗口模式（设计 §4.3，v0.44.0 补齐）。
     // 缺它时用户只能手动最大化/Alt+Enter——「设计有、实现零命中」的缺口。
     let client_window_combo = ComboBoxText::new();
     client_window_combo.append(Some("window"), &tr!("opt.disp.client_window.window"));
@@ -271,7 +268,6 @@ pub(crate) fn sec_display(
     }));
     setting_row(&dual_box, "客户端窗口模式", &client_window_combo);
     block_scroll_warp(&client_window_combo, &scroll);
-    // v0.34.0 多屏降级的如实告知（消除静默失败）。
     //
     // 现实：`resolve_capture_monitor` 把 Multiple/All 收敛成第一个有效索引，
     // 主机侧只认单块屏（SetCaptureMonitor 带一个 index）。所以用户选「多屏」
@@ -309,7 +305,6 @@ pub(crate) fn sec_display(
         });
     }
 
-    // R-22：本节采集闭包（双端显示配置：分辨率/帧率/HDR/关屏/屏幕选择/窗口模式）。
     collectors.push(std::boxed::Box::new({
         let host_res_combo = host_res_combo.clone();
         let host_fps_combo = host_fps_combo.clone();

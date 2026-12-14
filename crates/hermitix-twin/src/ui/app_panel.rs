@@ -54,7 +54,6 @@ impl App {
         // 分隔面板末端 Box 不会自动拉伸子部件：打开时必须让面板 vexpand
         // 吃掉分隔条划出的高度，否则底部会留一条空白带。
         self.log_panel.set_vexpand(visible);
-        // 折叠按钮标签与实际状态同步（v0.5.2 实测：切态后标签停在初始
         // 「显示日志 ▾」，展开态下按钮文字与面板状态自相矛盾）。
         self.log_toggle.set_label(&log_toggle_label(visible));
         if visible {
@@ -62,8 +61,6 @@ impl App {
             self.refresh_log_panel();
         } else {
             // 收起：GtkPaned 不会因子件隐藏而自动收缩窗格——sash 位置原样
-            // 保留时底部会留下一大片空白（v0.5.0 用户报障「日志栏无法正常
-            // 收起」的根因）。显式把 sash 压到底；末端窗格的新最小高度要
             // 等隐藏生效后的下一轮 layout 才刷新，故迟一拍重试收敛
             // （幂等：每次都钳到当前 max_position）。
             let app = self.clone();
@@ -92,8 +89,6 @@ impl App {
         self.set_log_area_visible(!self.log_area_visible.get());
     }
 
-    // ---- 沉浸模式（v0.3.5：全屏 / 无边框窗口）----
-
     /// 切换沉浸态：窗口形态 + 界面 chrome 同步收束/还原 + 状态播报。
     /// 中途态（从全屏到无边框）也走同一路径，避免两条切换路径行为漂移。
     pub(crate) fn set_immersive(self: &AppRef, mode: ImmersiveMode) {
@@ -103,9 +98,7 @@ impl App {
         }
         self.immersive.set(mode);
         match mode {
-            // v0.5.0 CSD 收口后：GtkWindow 层恒 decorated=FALSE（原生边框
             // 与系统按钮在建窗时一次性去掉，不再随沉浸态切换——否则自绘
-            // header 作为 titlebar 时会整体隐形，v0.4.9 教训）。header 已是
             // 内容区子件，无边框窗口 = maximize + chrome 隐藏
             // （header/状态栏 set_visible）。
             ImmersiveMode::Fullscreen => {
@@ -129,8 +122,6 @@ impl App {
         }
         let immersive = mode.is_immersive();
         self.header.set_visible(!immersive);
-        // v0.4.9：底部状态栏恒在（仅沉浸态隐藏）——折叠/展开按钮必须随时可达。
-        // 旧的「状态栏跟着日志区域整体隐藏」已移除（chrome_status_was_visible
         // 字段随之删除）：收起日志不等于收起状态栏。
         self.status_bar.set_visible(!immersive);
         self.watch_title_row.set_visible(!immersive);
@@ -165,7 +156,6 @@ impl App {
     /// —— 由 motion 控制器在沉浸态调用本方法重启计时）。
     pub(crate) fn schedule_immersive_hint_fade(self: &AppRef) {
         let app = self.clone();
-        // R-164 ✓：世代号防重入时旧计时器提前淡出新提示 ✗
         let serial = app.feedback_serial.get().wrapping_add(1);
         app.feedback_serial.set(serial);
         glib::timeout_add_local(Duration::from_secs(4), move || {
@@ -294,7 +284,6 @@ impl App {
     }
 
     /// 组合 Nack 的 3 秒非模态 toast（设计 4.7）：与状态行同一浮层上位，
-    /// 世代号守卫——连续多次提示只有最新计时器能隐藏，旧的提前失效，
     /// 防「新 toast 被旧计时器 1.5 秒就收掉」。
     pub(crate) fn show_combo_toast(self: &AppRef, text: &str) {
         if let Some(label) = self.combo_toast.borrow().as_ref() {
@@ -319,14 +308,11 @@ impl App {
 
     /// 连接成功进入观看页时，按设置应用「自动进入」模式（默认常规，不改变用户习惯）。
     ///
-    /// v0.44.0：来源从废弃的 `immersive_on_connect` 字符串改为设计 §4.3 的
     /// `client_display.window_mode`（唯一存储，旧键只做一次性迁移）。
     pub(crate) fn apply_window_mode_on_connect(self: &AppRef) {
         let want = immersive_from_window_mode(self.config.borrow().client_display.window_mode);
         self.set_immersive(want);
     }
-
-    // ---- M4-B 登录引导卡片（v0.3.6）----
 
     /// 弹出/刷新引导卡片：主机回报会话不可用（RDP 占用/锁屏安全桌面/未知）时，
     /// 把 L3「会话不可用」从纯色画面升级为「原因 + 可自助的恢复步骤」。
@@ -342,20 +328,17 @@ impl App {
         self.guide_steps.set_text(&steps);
         self.guide_card.set_visible(true);
         *self.guide_state.borrow_mut() = Some(state);
-        // v0.13.0：桌面不可见时进程内直抓一张安全桌面截图（未提权时
         // 抓取会失败，由引导步骤文字说明，不阻断启动/连接）。
         if matches!(
             state,
             HostSessionState::RdpRemote | HostSessionState::SecureDesktop
         ) {
             // 经既有消息泵回流（tx = runtime→UI 无界队列；与帧合并同一入口），
-            // 避免在 &self 上直接调 AppRef 方法（E0599 教训）。
             let tx = self.tx.borrow().clone();
             if let Some(tx) = tx {
                 let _ = std::thread::Builder::new()
                     .name("secure-shot".into())
                     .spawn(move || {
-                        // v0.13.0：进程内直抓（无外部进程）——线程里跑 GDI，避免卡 UI。
                         let dir = crate::secure_desktop::shot_dir();
                         let id = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -383,7 +366,6 @@ impl App {
 
     /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：
     /// 模式记录为全屏但窗口已不在全屏 → 回落到常规（chrome 一并还原）。
-    /// 与 set_immersive 同用 `&AppRef` 接收者（E0521 教训：闭包要克隆的是
     /// Rc 本体而非借用），调用方为消息泵里的 `app_msg: Rc<App>`。
     pub(crate) fn sync_immersive_from_window(self: &AppRef) {
         if self.immersive.get() != ImmersiveMode::Fullscreen {
@@ -442,7 +424,6 @@ impl App {
 
     /// 收起态：把分隔条压到底——末端窗格只剩状态栏一行（摘要 + 折叠按钮），
     /// 不给「面板已隐藏但 sash 位置没动」留下空白带。GtkPaned 不会因子件
-    /// set_visible(false) 自动收缩窗格（v0.5.0 用户报障根因）；max_position
     /// 由 GTK 按末端当前最小高度折算，正好压在底部。布局未完成返回 false
     /// 供调用方稍后重试。与打开态 snap 同理经 log_sash_guard 落位，
     /// position-notify 不会把收起位置当成面板高度持久化。
@@ -453,7 +434,6 @@ impl App {
         }
         // 收起后末端窗格只剩状态行：分隔条压到「总高 - 状态栏最小高度」。
         // 不用 GtkPaned:max_position——该属性默认 INT_MAX 且不按子件最小
-        // 高度折算，压到它会把状态行整个挤出可视区（v0.5.2 实测复现
         // 用户报障「显示日志按钮消失」）。
         let end_min = self.status_bar.measure(Orientation::Vertical, -1).0;
         if end_min <= 0 {

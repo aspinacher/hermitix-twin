@@ -1,5 +1,3 @@
-//! secure 测试续篇（按规则 22 拆出 ✓ —— 母件超 800 行 ✓）。
-
 use super::tests_helpers::paired_sessions;
 use super::*;
 use hermitix_core::HostCommandOutcome;
@@ -120,7 +118,6 @@ fn nack_stream_roundtrip_and_replay_rejected() {
     assert_eq!(input_rx.last_packet_seq(), Some(0));
 }
 
-/// 协议 §10：REKEY 请求/确认走**控制通道**（指令流）往返 ✓。
 #[test]
 fn rekey_control_messages_travel_over_command_stream() {
     let (host_ctx, client_ctx) = paired_sessions();
@@ -131,7 +128,6 @@ fn rekey_control_messages_travel_over_command_stream() {
     let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
     let mut buf = vec![0u8; 1024];
 
-    // 客户端 → 主机：REKEY 请求（stream=6 ✓）解出载荷 ✓。
     let payload_hex = "ab".repeat(44);
     let mut cmd_tx =
         SecureCommandSender::bind("127.0.0.1:0", client_ctx.clone(), CommandFlow::Command).unwrap();
@@ -148,7 +144,6 @@ fn rekey_control_messages_travel_over_command_stream() {
         "REKEY 请求必须原样到达主机"
     );
 
-    // 主机 → 客户端：REKEY 确认（stream=9 ✓）解出响应方新公钥与切换点 ✓。
     let ack = RekeyAck {
         new_pub: [3u8; 32],
         switch_at_seq: 4242,
@@ -170,9 +165,6 @@ fn rekey_control_messages_travel_over_command_stream() {
     );
 }
 
-/// 协议 §10：**主机发起**轮换时的双向往返 ✓（角色对称 ✓ —— C0 是双向流 ✓）。
-///
-/// 旧实现只支持「客户端发起」✓ → 主机的请求**发不出去** ✓ → 主机无法主动轮换 ✓。
 #[test]
 fn host_initiated_rekey_travels_over_result_stream() {
     let (host_ctx, client_ctx) = paired_sessions();
@@ -183,7 +175,6 @@ fn host_initiated_rekey_travels_over_result_stream() {
     let target = format!("127.0.0.1:{}", rx_sock.local_addr().unwrap().port());
     let mut buf = vec![0u8; 1024];
 
-    // 主机 → 客户端：REKEY 请求 ✓（Result 方向 ✓ = host → client ✓）。
     let payload_hex = "cd".repeat(44);
     let mut req_tx =
         SecureCommandSender::bind("127.0.0.1:0", host_ctx.clone(), CommandFlow::Result).unwrap();
@@ -202,7 +193,6 @@ fn host_initiated_rekey_travels_over_result_stream() {
         "主机的 REKEY 请求必须原样到达客户端 ✓"
     );
 
-    // 客户端 → 主机：REKEY 确认 ✓（Command 方向 ✓ = client → host ✓）。
     let ack = RekeyAck {
         new_pub: [5u8; 32],
         switch_at_seq: 777,
@@ -224,7 +214,6 @@ fn host_initiated_rekey_travels_over_result_stream() {
     }
 }
 
-/// 反例：方向用错 ✓ → 必须**明确拒绝** ✓（绝不静默发到错误方向 ✓）。
 #[test]
 fn rekey_send_rejects_wrong_direction() {
     let (host_ctx, client_ctx) = paired_sessions();
@@ -299,7 +288,6 @@ fn command_stream_roundtrip_and_replay_rejected() {
             "30 秒后断开"
         ))
     );
-    // R-17：标签与指令种类无关（具体结论看 detail）——「切换采集屏」也走这个标签，
     // 固定写「正在重启」会向客户端谎报主机要重启。
     assert_eq!(got.report().unwrap().outcome.label(), "主机已受理");
 

@@ -1,7 +1,3 @@
-//! 九套配色常量（按规则 22 从 theme.rs 拆出 ✓ —— 母件 782 行已近 800 红线 ✓）。
-//!
-//! 只搬**不动** ✓：常量值逐字保留 ✓（改配色 = 改这里 ✓ 不影响母件 ✓）✓。
-
 use super::Palette;
 
 pub(crate) const P_SAAS_LIGHT: Palette = Palette {

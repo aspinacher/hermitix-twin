@@ -69,7 +69,6 @@ mod tests {
     }
 
     // 按键映射 P3：旧 parse_keymap 已由 core `parse_binding_text` 取代（组合语法、
-    // 行号化错误、行内校验三合一）；等价性由 core keybinding 模块单测锁定，
     // 此处保留「设置页保存链路」级的旧式行为回归锚点（组合文本经渲染后重入）。
     #[test]
     fn keybinding_text_view_roundtrip_matches_legacy_semantics() {
@@ -143,7 +142,6 @@ mod tests {
             trusted_row_text(&with_user),
             "🔒 客厅台式机 · abc12345def · 互信 · 账号 aspinacher"
         );
-        // v0.4.3：Legacy 旧记录徽标可辨（快速通道资格一眼分明）。
         let mut legacy = base.clone();
         legacy.level = TrustLevel::Legacy;
         assert_eq!(
@@ -154,8 +152,6 @@ mod tests {
 
     #[test]
     fn trusted_list_signature_empty_differs_from_clear_and_nonempty() {
-        // v0.5.4 用户实证守卫：「剩余最后一条记录的时候删除不掉」——
-        // 删除路径把 trusted_sig 清空为 ""，而旧实现空列表签名也恰为 ""，
         // 相等 → rebuild 提前 return → 最后一条已删记录残留 UI。
         // 空态签名必须恒为 "0\n"：与 ""、与任何非空态互异。
         let online: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -364,13 +360,9 @@ mod tests {
         assert_eq!(clamp_log_height(4_000), LOG_HEIGHT_MAX as u32);
     }
 
-    /// v0.44.0 起只剩「沉浸判定 + 中文名」仍属 ImmersiveMode 自身行为。
     ///（配置串映射已随旧存储删除：字符串→模式只在 config.rs 的
-    /// migrate_immersive_on_connect 做一次，那边有正反案例单测覆盖。）
     #[test]
     fn immersive_mode_immersive_flag_and_label() {
-        // v0.44.0：from_config/to_config 已随旧存储一起删除（字符串映射现在只在
-        // config.rs 的 migrate_immersive_on_connect 里做一次，那边有正反案例单测）。
         // 这里只保留仍存活的行为：沉浸判定与中文名。
         assert!(!ImmersiveMode::Windowed.is_immersive());
         assert!(ImmersiveMode::Fullscreen.is_immersive());
@@ -379,7 +371,6 @@ mod tests {
         assert_eq!(ImmersiveMode::Borderless.label(), "无边框窗口");
     }
 
-    /// v0.3.5 快捷键语义：F11 常规↔全屏往返（无边框按 F11 先回常规，不是
     /// 死胡同——否则用户切到无边框后按 F11 无反应会以为快捷键失灵）；
     /// ESC 只在沉浸态本地消费（退出沉浸），常规态不占用（照常回传远端）。
     #[test]
@@ -614,7 +605,6 @@ mod tests {
         assert!(tip.contains("Win 修饰无法注入"), "{tip}");
     }
 
-    /// 正例（R-29）：Nack 带的稳定错误码必须呈现（码 + 登记名），用户可据此反馈。
     #[test]
     fn nack_toast_shows_stable_error_code_and_name() {
         let text = combo_toast_text("Ctrl+Alt+Del", "主机拒绝注入", 0xA002);
@@ -694,7 +684,6 @@ mod tests {
         assert!(summary.contains("第 3 行"), "{summary}");
         assert!(summary.contains("第 4 行"), "{summary}");
 
-        // 仅有 Nack 无在途：失败行仍要在超时收口时列出（不丢历史）。
         let (rows2, _) = summarize_probe_run(&nacked, &[], 4).expect("有 Nack 失败可报");
         assert_eq!(rows2, vec![1, 3], "仅 Nack 的两行 +1 排序");
         // 无 Nack 也无在途 → None。
@@ -703,7 +692,6 @@ mod tests {
 
     /// 配置级在途探针（row = None，如未连接时的占位）不入红字行号，
     /// 只由有行号的条目决定失败列表——避免出现「第 ? 行」幽灵行号。
-    /// 正例（R-29）：自检汇总必须带上 Nack 的稳定错误码（用户要看「为什么没生效」）。
     #[test]
     fn probe_summary_carries_nack_error_code() {
         let nacked = [(10_u32, 0_usize, 0xA002u16)];
@@ -756,7 +744,6 @@ mod tests {
         }
     }
 
-    /// M4-B 引导卡片文案（v0.3.6）：三种「不可用/未知」状态都必须有标题、
     /// 原因与至少三步恢复指引；Available 不引导（步骤留空，UI 不弹卡）。
     #[test]
     fn guide_content_covers_all_host_session_states() {

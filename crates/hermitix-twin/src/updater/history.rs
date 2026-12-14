@@ -1,9 +1,6 @@
-//! updater 的目录/历史/备份/staging/应用段（按规则 22 从 updater.rs 拆出）。
-
 use super::*;
-use crate::{tr, trf}; // R-181 ✓
+use crate::{tr, trf};
 
-/// 更新工作目录：`应用根/tmp/`（v0.3.2 起严禁 %TEMP%：下载 zip、staging、
 /// helper bat 全部落在应用自身目录，且与安装目录天然同分区，替换零跨卷代价）。
 pub fn download_dir() -> std::path::PathBuf {
     app_data_dir().join("tmp")
@@ -11,21 +8,6 @@ pub fn download_dir() -> std::path::PathBuf {
 
 /// 解压 zip 到目标目录（zip crate，deflate 即发布包实际压缩方式）。
 ///
-/// **为什么不能直接用 `archive.extract(dest)`** ✓（2026-12-11 安全整改 ✓）：
-/// `zip` 2.6.1 的 `extract()` 存在**已知路径穿越** ✓ ——
-/// - GHSA-2QF6-H4Q7-HXF8 ✓：条目名带盘符前缀（`C:` / `\\?\` ✓）会**逃出目标目录** ✓
-///   （Windows 上尤其 ✓：可写到任意绝对路径 ✗）✓；
-/// - CVE-2026-115908 ✓：词法符号链接校验绕过 → 任意文件写 ✗ ✓。
-///
-/// 纵深防御 ✓：虽然调用前已有 SHA-256 校验 ✓（攻击者需先替换发布产物 ✓）✓，
-/// 但「校验通过」只证明**内容来自发布方** ✓ 不证明**条目名无害** ✓ —— 一旦发布机
-/// 或 Gitee 附件被动手脚 ✗ 这一层就是最后防线 ✓ → 必须显式守 ✓。
-///
-/// 口径 ✓：① 取 `enclosed_name()`（已剔除非法与逃逸成分 ✓；`None` = 该条目不可信 ✓
-/// → **跳过并计入 skipped** ✓ 不写入 ✓）② 落盘前再判 `out.starts_with(dest)`（双保险 ✓）
-/// ③ **符号链接一律跳过** ✓（`is_symlink()` ✓ —— 本发布包不需要链接 ✓ 有链接即视为异常 ✓）
-/// ④ 目录条目只建目录 ✓ ⑤ 有任何被跳过的条目 → **返回错误** ✓（不放行一个可能被
-///  partial 解压的更新 ✗ —— 要么干净全解 ✓ 要么明确失败 ✓ 不留中间态 ✓）✓。
 pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<()> {
     use hermitix_core::HermitixError;
     use std::io::Read as _;
@@ -65,17 +47,14 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
             ))
         })?;
         let raw_name = entry.name().to_string();
-        // ① 符号链接一律不落地 ✓（防 CVE-2026-115908 那类「借链接写到别处」✓）✓。
         if entry.is_symlink() {
             skipped.push(trf!("uph.skipped_symlink", &[("n", &raw_name)]));
             continue;
         }
-        // ② enclosed_name 已剔除 `..` / 盘符 / 绝对路径等逃逸成分 ✓。
         let Some(rel) = entry.enclosed_name() else {
             skipped.push(trf!("uph.skipped_untrusted", &[("n", &raw_name)]));
             continue;
         };
-        // ③ 双保险：拼出来之后必须仍在目标目录内 ✓。
         let out = canon.join(rel);
         if !out.starts_with(&canon) {
             skipped.push(trf!("uph.skipped_escape", &[("n", &raw_name)]));
@@ -163,7 +142,6 @@ pub(crate) fn flatten_single_root(staging: &std::path::Path) -> Result<()> {
 pub const EXE_NAME: &str = "hermitix-twin.exe";
 
 /// 应用数据根目录：应用自身目录（exe 所在目录；`HERMITIX_DATA_DIR` 可覆盖）。
-/// v0.3.2 起由 `hermitix_core::paths` 统一解析——严禁 %LOCALAPPDATA% / %TEMP%。
 pub fn app_data_dir() -> std::path::PathBuf {
     hermitix_core::paths::app_data_dir()
 }
@@ -178,7 +156,6 @@ pub fn logs_dir() -> std::path::PathBuf {
     app_data_dir().join("logs")
 }
 
-/// 可追溯历史（每行一条 JSON；helper 事件在下次启动时由 Rust 归并到这里）。
 pub fn history_path() -> std::path::PathBuf {
     hermitix_core::paths::history_path()
 }
@@ -189,7 +166,6 @@ pub(crate) fn events_path() -> std::path::PathBuf {
     logs_dir().join("update-events.log")
 }
 
-/// 单个更新日志最大字节（超过即滚动），保留 3 个历史文件。
 pub(crate) const LOG_MAX_BYTES: u64 = 1024 * 1024;
 pub(crate) const LOG_KEEP: usize = 3;
 
@@ -230,7 +206,6 @@ pub(crate) fn rotate_logs(path: &std::path::Path) {
     }
 }
 
-/// 历史行（JSON Lines）：一笔应用尝试的结果，供事后审计（设计 5.3）。
 pub fn history_line(ts: u64, from: &str, to: &str, stage: &str, result: &str) -> String {
     format!(
         "{{\"ts\":{ts},\"from\":\"{from}\",\"to\":\"{to}\",\"stage\":\"{stage}\",\"result\":\"{result}\"}}"
@@ -276,7 +251,6 @@ pub fn reconcile_history(current: &str) -> Option<String> {
         let _ = std::fs::remove_file(&path);
         return None;
     }
-    // to = 本次运行版本；from = 历史里最后一次成功 replace 的版本（找不到记 unknown）。
     let previous = last_successful_target().unwrap_or_else(|| "unknown".into());
     let summary = summarize_events(&entries, current);
     {
@@ -370,7 +344,6 @@ pub fn prune_backups(keep: usize) -> Vec<String> {
     removed
 }
 
-/// 暂存区清理：删除旧的 staging 目录与已应用的 zip（保留正在使用的那份由调用方判断）。
 pub fn prune_staging() {
     let dir = download_dir().join("staging");
     if dir.exists() {
@@ -432,9 +405,7 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
     Ok(())
 }
 
-/// 安装目录内的用户数据项——更新替换时**绝不触碰**的物理实体（v0.5.0）。
 /// 用户数据与程序同处 exe 应用根目录：`config.json`（配置）/`trust.json`（互信）/
-/// `identity.key`（长期设备身份）+ `logs/`（更新与运行日志）/`backup/`（旧版备份）/
 /// `tmp/`（下载与暂存）。早期 helper 的替换步骤用 robocopy `/MIR` 镜像，
 /// 会把 staging 里不存在的这些文件一并**删除**——直接摧毁用户数据与配置，
 /// 正是「更新过程中保留用户数据和配置」要修的头号缺陷。目录名进 robocopy
@@ -518,7 +489,6 @@ exit /b 0
 /// 渲染最终 helper 脚本：把用户数据名单从 Rust 常量注入占位符（单一数据源，
 /// 测试与生产走同一条路径）。占位符必须全部清零（debug 断言兜底）。
 /// **必须归一化为 CRLF 行尾**：Rust 模板是 LF-only，而 cmd.exe 对 LF-only
-/// 批处理的 goto/label 跳转会跳飞（2026-12-01 e2e 实证：替换/备份/事件
 /// 全部静默丢失，只打印碎片命令错误）——写盘前统一 `\n` → `\r\n`。
 pub fn render_update_bat() -> String {
     let bat = UPDATE_BAT_TEMPLATE

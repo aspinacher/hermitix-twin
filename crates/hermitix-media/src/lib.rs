@@ -40,7 +40,6 @@ pub fn hevc_decode_available() -> bool {
 
 #[cfg(test)]
 mod com_no_panic_guard {
-    /// **COM 调用失败绝不 panic** 的源码级守护（2026-12-11 增设）。
     ///
     /// 为什么值得守：媒体线程一旦 panic，**整条串流就断**（采集/编码/解码都在这些
     /// 线程里 —— 用户看到的就是画面卡死）。COM 方法返回 HRESULT，失败是**常态**
@@ -49,7 +48,6 @@ mod com_no_panic_guard {
     /// 口径：扫本 crate 生产码（排除 tests）→ `.unwrap()` / `.expect(` 必须为 0；
     /// `if ... .is_err()` 这类显式分支必须 >= 1（证明我们真的在判，不是把错全吞了）。
     ///
-    /// 现状基线（2026-12-11 实测）：unwrap/expect = 0，显式失败分支 = 67。
     #[test]
     fn com_calls_never_panic_on_hresult_failure() {
         const SOURCES: [(&str, &str); 4] = [

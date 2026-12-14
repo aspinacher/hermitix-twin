@@ -1,5 +1,3 @@
-//! Hermitix Twin 同机回环集成测试套件（M2-T06：IT-01 ~ IT-13）。
-//!
 //! 两种干净模式（均为零外部依赖的真实 UDP 回环）：
 //! - 模式 A（纯协议层）：tx_sock = bind(:0)，rx_sock = bind(:0) 取端口 P，
 //!   send → recv → feed_packet。无需线程、无端口竞争。
@@ -92,7 +90,6 @@ fn it01_handshake_over_udp_matches_keys() {
 // ---------------------------------------------------------------- IT-02
 
 /// IT-02a：PIN 不一致 → **握手期即被校验往返拒绝**（PinMismatch），半可用会话不再出现。
-/// （2026-11-28 语义升级：旧版为「握手完成但首帧 AEAD 失败」，评审 B-1 修复后本用例同步。）
 #[test]
 fn it02_pin_mismatch_blocks_secure_channel() {
     // 端口在主线程绑定并**把 socket 移入宿主线程**——不在「探测→释放→再绑」之间
@@ -492,7 +489,6 @@ fn it09_fragment_reassembly_requires_all_chunks() {
 
 /// IT-10：信任状态机（New/Trusted）+ 指纹确定性 + 真实握手指据。
 ///
-/// v0.4.3 互信机制起：库键即指纹——「同库不同公钥」结构性不可达，
 /// 不再有 Changed 变体（旧 TOFU「指纹变更硬失败」的判定被移除：
 /// 不同指纹就是不同设备 = New，必须完整 PIN 配对；见
 /// docs/研发实施/设备互信机制设计.md §4.4）。

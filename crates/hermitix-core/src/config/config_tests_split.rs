@@ -1,5 +1,3 @@
-//! config 测试续篇（按规则 22 拆出 ✓ —— 母件超 800 行 ✓）。
-
 use super::super::config::migrate_immersive_on_connect;
 use super::super::*;
 
@@ -16,7 +14,6 @@ fn legacy_whitespace_is_tolerated() {
     );
 }
 
-/// 反例：迁移是幂等的——连搬两次结果一样（旧字段清了，第二次无动作）。
 #[test]
 fn migration_is_idempotent() {
     let mut cfg = Config {

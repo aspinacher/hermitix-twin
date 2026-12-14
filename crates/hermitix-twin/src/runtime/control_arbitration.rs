@@ -54,7 +54,6 @@ pub(crate) enum ControlDecision {
     Deny { controller: String },
 }
 
-/// 纯函数：按协议 §12 判定某对端能否取得控制权（单测覆盖）。
 pub(crate) fn decide_control(
     state: &mut ControlState,
     fingerprint: &str,
@@ -90,7 +89,6 @@ pub(crate) fn decide_control(
 }
 
 /// 发起接管请求（协议 §12）：已有**未过期**请求 → 不重复发起（返回 None）；
-/// 旧的已过期请求 → 清掉并以本次请求替换。
 pub(crate) fn request_takeover(
     state: &mut ControlState,
     fingerprint: &str,
@@ -131,8 +129,6 @@ pub(crate) fn resolve_takeover(
     Some(pending.fingerprint)
 }
 
-/// 测试复位口（仅测试构建 ✓）：控制权是进程级全局 ✓ → 用例之间必须复位 ✓，
-/// 否则「谁是控制器」会随用例执行顺序漂移 ✓（顺序依赖型偶发失败 ✓）。
 #[cfg(test)]
 pub(crate) fn reset_control_state_for_tests() {
     let mut guard = CONTROL_STATE
@@ -144,9 +140,6 @@ pub(crate) fn reset_control_state_for_tests() {
 
 /// 进程级共享的控制权状态。
 ///
-/// 为什么是全局单例：一台主机进程只服务一个主机身份（R-14 的已连接客户端表也是
-/// 进程级共享句柄 ✓），「当前控制器」天然是**主机级**而非会话级状态；用全局单例
-/// 免去给每条输入管线传参（传参会把它变成「每个会话一份」的伪状态 ✗）。
 static CONTROL_STATE: OnceLock<Mutex<ControlState>> = OnceLock::new();
 
 /// 主人确认接管请求（UI 调用）：`allow=true` → 控制权切给请求方。
@@ -156,7 +149,6 @@ pub(crate) fn confirm_takeover(allow: bool) -> Option<String> {
     resolve_takeover(&mut state, allow, Instant::now())
 }
 
-/// 取进程级控制权状态（输入线程按会话共用同一份 ✓）。
 pub(crate) fn shared() -> &'static Mutex<ControlState> {
     CONTROL_STATE.get_or_init(|| Mutex::new(ControlState::default()))
 }

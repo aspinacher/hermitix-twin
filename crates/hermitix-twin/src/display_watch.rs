@@ -9,7 +9,6 @@
 //!
 //! ## 职责切分
 //!
-//! - `classify_watch_event`：**纯函数决策核心**（不碰系统，正反案例全单测）；
 //! - `spawn_display_watch`：Win32 消息Only窗口线程，只把 WM_DISPLAYCHANGE /
 //!   WM_SETTINGCHANGE 转成 `WatchEvent` 丢进 channel（GTK4 不转发这些消息）；
 //! - 动作执行（RebindTextures/EscalateRecreate）由调用方（VDD 消费侧）接，
@@ -253,8 +252,6 @@ mod watch_tests {
         }
     }
 
-    // ---------- 正例 ----------
-
     #[test]
     fn size_change_rebinds() {
         let (a, s2) = classify_watch_event(
@@ -322,8 +319,6 @@ mod watch_tests {
         assert_eq!(a, WatchAction::ReapplyConfig);
     }
 
-    // ---------- 反例 ----------
-
     /// 没配过（configured=None）时绝不「重应用」——否则会把用户的手动选择改回去。
     #[test]
     fn no_config_never_reapplies() {
@@ -342,7 +337,6 @@ mod watch_tests {
         assert_eq!(a, WatchAction::Ignore);
     }
 
-    /// 反例：无事可做时不得产生动作（无谓切拓扑会闪屏）。
     #[test]
     fn nothing_changed_is_ignore() {
         let st = base();
@@ -357,7 +351,6 @@ mod watch_tests {
         assert_eq!(s2, st, "状态不得被无谓修改");
     }
 
-    /// 反例：升级动作后窗口关闭，不会每 tick 都升级（防刷屏/防重入）。
     #[test]
     fn escalate_does_not_repeat() {
         let (_, s1) = classify_watch_event(WatchEvent::ChannelLost, &base(), None, 0, None);

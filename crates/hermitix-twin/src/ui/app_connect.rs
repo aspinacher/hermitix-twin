@@ -1,13 +1,6 @@
-//! app_connect（按规则 22 从 `app_runtime.rs` 拆出：单文件 ≤800 行 ✓）。
-//!
-//! 连接流程一家 ✓：start_client / 消息分级 helper（R-154 ✓）/
-//! start_client_with_pin / connect_to_host / end_watch_session / on_failed ✓。
-//! `impl App` 方法改 pub(crate) 后由母文件调用（公开路径不变 ✓）。
-
 use super::*;
 impl App {
     /// 发起客户端连接（P3 → P4）。PIN 输入框留空且本机信任库认该主机为
-    /// Mutual 时走互信免 PIN 快速通道（v0.7.1 设备管理报障修复：协议层
     /// fast_path 不使用 PIN，权威判定在主机侧按长期公钥查库）。
     pub(crate) fn start_client(&self) {
         // 主机来自「远程协助他人」下拉：在线发现主机（id=地址）或静态主机
@@ -22,15 +15,6 @@ impl App {
         }
     }
 
-    /// 连接入口的**纯逻辑核心**（2026-12-13 交互重构阶段 1 ✓）：主机解析 + 校验 + 发起。
-    /// 错误以 `Err(人话)` 返回 ✓ 由调用方决定显示在哪 ✓（ra 页 client_error ✓ /
-    /// 设备页 dev_select_hint ✓ —— 连接一体化后**两页都能就地发起** ✓）✓。
-    /// 连接卡消息行（`client_error`）的**分级写入**（2026-12-13 R-154 ✓）。
-    /// 为什么要有这对 helper ✓：这个 Label 的 css 类决定**语义颜色** ✗ ——
-    /// 旧代码一律 `set_css_classes(&["error-text"])` ✓ 于是「免配对码直连中…」
-    /// 这种**进行中提示**也显示成红色 ✗（严重性误标 = 狼来了同族 ✗ 用户开始忽略红字 ✗）✓。
-    /// 分级口径 ✓：`notice` = 灰字常态提示（选中了谁 / 对方离线 / 进行中 ✓）✓；
-    /// `error` = 红字（真的连不上 / 输入不合法 ✓）✓。**分级必须显式** ✓ 不靠默认 ✗。
     pub(crate) fn set_connect_notice(&self, text: &str) {
         self.client_error.set_css_classes(&["muted"]);
         self.client_error.set_text(text);
@@ -42,20 +26,12 @@ impl App {
     }
 
     /// 连接表单（ra 页「连接」按钮 + 设备页内嵌 配对码输入/连接按钮）的**唯一启停入口**
-    /// （R-159 ✓）：三件必须同步 ✗ 裸 set_sensitive 散落调用会漏件 ✗
-    /// （R-151 修过一次 ✓ 本次审计仍发现多处不同步 ✗ —— 主机下线后按钮还能点 ✓
-    /// 点了才提示「请先选择一台主机」✗ 正是 R-155 同族 ✗）✓。
-    /// 守卫 connect_form_enable_must_have_single_entry 锁「裸调用只许在本函数体内」✓。
     pub(crate) fn set_connect_form_enabled(&self, on: bool) {
         self.connect_btn.set_sensitive(on);
         self.dev_connect_btn.set_sensitive(on);
         self.dev_pin_entry.set_sensitive(on);
     }
 
-    /// 设备页选中反馈行（dev_select_hint）的**分级写入**（R-160 ✓）
-    /// —— 与 ra 页 client_error 同口径 ✓：错误必须红字（error-text ✓）✗
-    /// 提示灰字（muted ✓）✗ 旧实现一律灰字 ✗ 用户分不清「已选主机」和「连接失败」✗
-    /// （R-154 狼来了同族 ✗）✓。守卫 dev_hint_error_must_be_red_text 锁裸 set_text 收口 ✓。
     pub(crate) fn set_dev_notice(&self, text: &str) {
         self.dev_select_hint.set_css_classes(&["muted"]);
         self.dev_select_hint.set_text(text);
@@ -95,7 +71,6 @@ impl App {
     }
 
     /// 连接主机的公共尾部：UI 态置起 → Runtime 启动客户端 → 失败分类。
-    /// `pin` 为空串 = 互信免 PIN 快速通道（v0.7.1 设备管理页直连复用）。
     /// `host_port`：目标握手端口——静态主机（F-DIS-003）携带自定义端口，
     /// 发现主机恒为 mDNS 报文端口（DeviceInfo.port，当前协议下即默认端口）。
     pub(crate) fn connect_to_host(
@@ -136,10 +111,8 @@ impl App {
                     Some(self.runtime.borrow().as_ref().unwrap().input_handle());
                 // 凭证/指令/输入回传的对端端口 = 本次连接的握手端口
                 // （静态主机可自定义端口；0 = 协议默认端口）——曾硬编码默认
-                // 端口导致自定义端口主机登录/输入全部不可达（v0.9.7 修复）。
                 let peer_port = crate::runtime::session_peer_port(host_port);
                 *self.input_target.borrow_mut() = format!("{host_addr}:{peer_port}");
-                // v0.14.0（R1 客户端多屏选择）：暂存「看主机哪块屏」的意图。
                 //
                 // **为什么暂存而不是立即发**：`start_client()` 返回时加密握手
                 // 可能尚未完成，`send_host_command` 必然返回「会话未建立」。
@@ -188,7 +161,6 @@ impl App {
     pub(crate) fn on_failed(&self, kind: FailKind, msg: &str) {
         self.set_connect_form_enabled(true);
         self.connect_spinner.stop();
-        // v0.14.0（R1）：连接失败时丢弃暂存的切屏意图——它属于这次连接，
         // 不该被下一次连接（可能是连别的机器）误发。
         *self.pending_monitor.borrow_mut() = None;
         if self.page.get() == PAGE_WATCH {
@@ -201,7 +173,6 @@ impl App {
         let prefix = match kind {
             FailKind::PinMismatch => "❌",
             FailKind::Timeout => "⏱",
-            // v0.4.3：互信失效/配对码轮换——图标语义是「重新走配对流程」而非报错。
             FailKind::RePair => "🔁",
             // F-DIS-004：限速锁定 = 「等一会儿」，不是「你错了」也不是「报错」。
             FailKind::RateLimited => "⏳",
@@ -209,8 +180,7 @@ impl App {
         };
         let text = format!("{prefix} {msg}");
         if self.connect_origin_page.get() == PAGE_DEV {
-            // R-152 ✓：设备页发起 → 就地报错、不跳页 ✗（R-147「0 次换页」承诺 ✓）✓
-            self.set_dev_error(&text); // R-160 ✓ 设备页失败必须红字 ✓
+            self.set_dev_error(&text);
         } else {
             self.set_connect_error(&text);
         }

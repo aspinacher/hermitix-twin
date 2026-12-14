@@ -13,7 +13,6 @@ pub(crate) fn sec_video(
     host_pointer: gtk4::Label,
     collectors: &mut Vec<SettingCollector>,
 ) {
-    // ---- 主机推流（视频）分区（v0.4.4 新增节标题：此前的采集/分辨率/帧率/
     //      画质/码率/GOP 设置都挂在「自动更新」节下无头排放，归属不清）----
     let cfg = app.config.borrow();
     let (video_card, _video_head, video_box) = section_card(app, "sec.video");
@@ -127,7 +126,6 @@ pub(crate) fn sec_video(
     if adapters.is_empty() {
         gpu_combo.append(Some("0"), &tr!("opt.video.gpu.0"));
     } else {
-        // 标注 + 默认选择（v0.3.2 输出级探测；v0.3.3 虚拟显示驱动识别）：
         // - 疑似虚拟显示驱动（向日葵 IDD 等——DXGI 经它回传纯色）显式标注，
         //   配置项不可信（虚拟嫌疑/无桌面输出/已被移除）时预设主屏所属真实
         //   显卡，退而求其次选首个可信有桌面输出的——后台 start_gpu_pipe
@@ -191,7 +189,6 @@ pub(crate) fn sec_video(
         });
     }
 
-    // v0.4.0.1：默认输出改为「原生分辨率」（原默认 1280 宽会把任何显示器
     // 降采样，是糊画面主因）；低带宽用户仍可显式选 1280 等比缩放档。
     let resolution_combo = ComboBoxText::new();
     for (id, label) in [
@@ -241,8 +238,6 @@ pub(crate) fn sec_video(
     }
     setting_row(&video_box, "输出分辨率", &resolution_combo);
     block_scroll_warp(&resolution_combo, &scroll);
-    // v0.7.1 远程画面模糊指引：输出分辨率低于本机显示器原生时提示——
-    // 降采样是「模糊」的最大单一根因（见 resolution_advisory 文档）。
     let res_hint = Label::new(None);
     res_hint.set_xalign(0.0);
     res_hint.set_wrap(true);
@@ -285,7 +280,6 @@ pub(crate) fn sec_video(
 
     let fps_combo = ComboBoxText::new();
     for (id, label) in [
-        // v0.4.0.1：默认帧率 20 → 30（跟手性；20 档保留给低配/省电选择）。
         ("15", "15 fps"),
         ("20", "20 fps"),
         ("30", tr!("opt.video.fps.30").as_str()),
@@ -356,7 +350,6 @@ pub(crate) fn sec_video(
         });
     }
 
-    // GOP 关键帧间隔（v0.4.2）：每帧 IDR 是旧默认（最稳但码率高），
     // 约 1 秒 GOP 在局域网丢包极少场景下是码率与劣化时长的平衡点。
     let keyframe_combo = ComboBoxText::new();
     for (id, label) in [
@@ -392,7 +385,6 @@ pub(crate) fn sec_video(
 
     form.append(&video_card);
 
-    // R-22：本节采集闭包（分辨率/帧率/码率/GOP/画质/后端/编解码/屏模/GPU/采集屏/音频/设备名）。
     collectors.push(std::boxed::Box::new({
         let resolution_combo = resolution_combo.clone();
         let width_entry = width_entry.clone();

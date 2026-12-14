@@ -2,7 +2,6 @@
 //!
 //! 用途：在 RDP/远程会话现场回答「DXGI Desktop Duplication 拿到的帧是不是
 //! 无效纯色」——该失效形态**不报错**：AcquireNextFrame 正常返回、staging
-//! 回读正常，但内容是单一颜色（现场症状：推流画面纯色背景、无任何错误日志）。
 //! 同一现场用 GDI（screenshots）路径做对照：GDI 在 RDP 会话通常可拿到真实桌面。
 //!
 //! 用法：`cargo run -p hermitix-capture --example content_probe`

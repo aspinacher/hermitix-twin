@@ -14,7 +14,6 @@ pub(crate) fn sec_cipher(
     general_box: gtk4::Box,
     collectors: &mut Vec<SettingCollector>,
 ) {
-    // ---- v0.14.0 加密算法（R5）----
     // 两端必须一致，否则解密必然失败。因此这里是「本端策略」：主机按它与对端
     // 能力位协商，客户端上报自己支持的位。无共同算法时连接被明确拒绝，
     // **绝不降级明文**——加密是安全边界。
@@ -42,7 +41,6 @@ pub(crate) fn sec_cipher(
     drop(cfg);
     form.append(&general_card);
 
-    // R-22：本节采集闭包（加密算法：只写配置，握手时由两端协商）。
     collectors.push(std::boxed::Box::new({
         let cipher_combo = cipher_combo.clone();
         move |cfg: &mut Config| {

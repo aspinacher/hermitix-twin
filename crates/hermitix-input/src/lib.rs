@@ -42,7 +42,6 @@ impl Injector {
                 self.inject_mouse_move(*nx, *ny)?;
             }
             InputEvent::MouseButton { button, down } => {
-                // v0.43.2：侧键 3/4 映射 enigo Back/Forward（enigo 0.6.1 有这两个
                 // 变体，SendInput 走 XBUTTON1/XBUTTON2）；仍不认识的号明确报错。
                 let btn = match button {
                     0 => Button::Left,
@@ -126,7 +125,6 @@ impl Injector {
 
     /// 归一化坐标 → 屏幕绝对坐标注入（MouseMove 与触摸移动共用）。
     ///
-    /// 多显示器修正（v0.7.1 鼠标漂移修复）：enigo 0.6.1 的 `move_mouse(Abs)`
     /// 按主显示器归一化且未置 MOUSEEVENTF_VIRTUALDESK（源码 TODO 实证），副屏
     /// 采集时归一化坐标会被错误映射到主屏 → 落点系统性偏移。Windows 上已指定
     /// 采集矩形时改走 SendInput(ABS|VIRTUALDESK)：先按采集矩形换算为虚拟桌面
@@ -306,7 +304,6 @@ mod win {
     }
 }
 
-/// 组合 → 有序注入操作序列（按键映射 P1 纯函数，单测锁定时序）：
 /// 修饰按固定序 CTRL→ALT→SHIFT→WIN 按下（Q1 跨平台稳定），逆序释放。
 /// - Tap：mods 按下 → key 按下+释放 → mods 逆序释放（原子序列）；
 /// - Down：mods 按下 + key 按下（修饰保持，供持钥语义）；
@@ -355,7 +352,6 @@ fn chord_ops(mods: Mods, key: Option<Key>, phase: Phase) -> Vec<KeyOp> {
 ///   此类组合**一律不预判**，权威反馈保留在 Nack 通道（设计 4.7）。
 /// - 本函数只探测**协议层可保证的事实**：协议字典里根本不存在的修饰键名，
 ///   主机在展开 Chord 序列时必然失败（Enigo/平台键盘布局无对应物理键）。
-/// - 未知键名属于导入期纯函数校验（`key_from_name` 双侧对拍单测已锁死），
 ///   不进运行时探测集——这里返回空集 = 无预置不支持。
 ///
 /// 返回掩码与协议 `Mods` 位序一致（bit0 CTRL / bit1 ALT / bit2 SHIFT / bit3 WIN）。
@@ -488,7 +484,6 @@ enum TouchPlan {
     Ignore,
 }
 
-/// 触摸→鼠标策略表（R3 P1，纯函数，单测覆盖）：
 /// - 首指 Down → 移动 + 左键按下（触摸点按/拖动 = 鼠标左键语义）；
 /// - 主指 Move → 移动；
 /// - 主指（最后一指）Up → 左键释放；

@@ -9,25 +9,13 @@
 //!
 //! 公开路径经母文件 `pub(super) use` 保持不变（调用方无需改路径）。
 
-/// 修正设备栈为 **UMDF 工作形态**（2026-12-14 同项目成功样例对照后改写 ✗）：
 ///
-/// - devnode `Service = WUDFRd` —— 反射器作为功能驱动（**本形态** ✓）
-/// - devnode **无 LowerFilters**（同 ZakoVDD 成功样例 ✓）
-///
-/// # 为什么改（三栈对照，都是本机/本项目实测 ✓）
-///
-/// 本机 hidbthle（蓝牙 HID）用 `mshidumdf` + devnode `LowerFilters=WUDFRd` —— ✓ 工作，
 /// 但它有真实 HID 传输在下面。我们是 ROOT 枚举纯 UMDF 设备，同项目的 **ZakoVDD**
 /// （同一套签名链、同为 ROOT UMDF、实测工作）的形态才是应对照的：
 /// `Service=WUDFRd`、**无 LowerFilters**、HID 传递驱动由 INF 的
-/// `AddService=mshidumdf` 段作为下层参与。旧方案（v0.16.20~24）抄了蓝牙 HID 形态，
-/// devnode 上出现 mshidumdf + WUDFRd 组合 → CM_PROB_FAILED_START 0x0a（真机实证 ✓）。
 ///
-/// # INF 结构性缺口（已知、靠本函数补 ✓）
 ///
 /// 随包 INF 缺 `[ZakoVMouse_Install.NT.hw]` 段（ZakoVDD 有 `[MyDevice_Install.NT.hw]`。
-/// 与 `HKR,,"DeviceGroupId"`）。改 INF 会让 CAT 签名失效（实测 0xE000024B ✗），
-/// 故本函数按注册表等价实现 ✓ 效果相同 ✓ 不影响签名 ✓。
 /// 返回一句人话说明（幂等，重复执行无副作用）。
 pub(super) fn fix_device_stack() -> String {
     #[cfg(windows)]
@@ -39,9 +27,6 @@ pub(super) fn fix_device_stack() -> String {
             HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_MULTI_SZ, REG_SZ,
         };
 
-        // v0.16.25 修 ✗：ENUM_KEY 也按**真实实例 ID**拼 ✓——
-        // 0000 只是历史编号 ✓ 设备被 remove 重建后是 0001 ✗ 硬编码改不到真设备 ✗。
-        // 枚举不到时整条栈修跳过（返回说明文案 ✓ 不静默失败 ✓）。
         let Some(real_id) = enumerate_devnode_instance() else {
             return "设备栈修正跳过：当前没有 vmouse 设备节点（可能尚未创建）".to_string();
         };
@@ -191,11 +176,8 @@ pub(super) fn fix_device_stack() -> String {
             let mut notes: Vec<String> = Vec::new();
 
             if let Some(h) = open(&enum_key, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0) {
-                // ① Service = mshidumdf（HID 传递驱动 ✓ v0.16.26 回归修正）。
                 //
-                // 回归记录：v0.16.25 照 ZakoVDD（IddCx 显示驱动）形态改成
                 // WUDFRd 服务 + 无 LowerFilters → 设备 OK 但 WUDFHost 不加载 DLL →
-                // HID 子设备 Unknown。而 v0.16.22 用本形态时端到端打通过
                 // （probe 在线/selftest OK/光标真实移动）。
                 // 架构依据（MS Creating WDF HID Minidrivers）：HID minidriver 是
                 // mshidumdf 之下的 lower filter——mshidumdf 当功能驱动（注册 HID 接口），
@@ -208,7 +190,6 @@ pub(super) fn fix_device_stack() -> String {
                 } else {
                     notes.push("设备栈：写 Service 失败（需管理员）".into());
                 }
-                // ② devnode LowerFilters = WUDFRd（反射器 ✓ 加载随包 UMDF DLL 的那层 ✓）。
                 //    必须挂 devnode（hidbthle 工作样例实测），不是类键。
                 let lf_now = read_multi(h, "LowerFilters");
                 if lf_now.as_deref() == Some(&["WUDFRd".to_string()][..]) {
@@ -230,13 +211,8 @@ pub(super) fn fix_device_stack() -> String {
                     }
                 }
 
-                // ③ devnode `Device Parameters\WUDF\DeviceGroupId` = ZakoVirtualMouseGroup ✓
-                //    （v0.16.25 参考同项目 ZakoVDD 成功形态补 ✓ **位置也对齐** ✗ 旧版写到
-                //     `0000\WUDF` 是错位置 ✓ 宿主只读 `Device Parameters\WUDF` ✓）✓。
                 //    缺这个键 → devnode 与 UMDF 服务绑不上 → WUDFHost 不加载 DLL →
-                //    子 PDO 不建 → HID 接口不激活 ✗（2026-12-14 证据链 ✓）。
                 //    随包 INF 缺 `[ZakoVMouse_Install.NT.hw]` 段（ZakoVDD 有）→
-                //    注册表等价补 ✓ 子键不存在则先建（RegCreateKeyExW ✓）。
                 {
                     use windows::Win32::System::Registry::RegCreateKeyExW;
                     let mut gh = HKEY::default();
@@ -334,8 +310,6 @@ pub(super) fn diagnose_device() -> String {
             CM_Get_DevNode_Status, CM_Locate_DevNodeW, CM_DEVNODE_STATUS_FLAGS,
             CM_LOCATE_DEVNODE_NORMAL, CM_PROB, CR_SUCCESS, DN_HAS_PROBLEM,
         };
-        // v0.16.25 修 ✗：实例 ID 也**不硬编码** ✓（0000 只是历史编号 ✓
-        // DICD_GENERATE_ID 会给下一个可用号 ✗）→ 枚举真实实例 ✓。
         let Some(real_id) = enumerate_devnode_instance() else {
             return String::new();
         };
@@ -354,7 +328,6 @@ pub(super) fn diagnose_device() -> String {
         }
         // 设备健康（无问题码）——那就不是「起不来」，而是驱动加载后没注册
         // HID 设备接口，客户端自然枚举不到。这是两件完全不同的事，
-        // 旧实现一律说成「请先安装驱动」，会把用户带偏（2026-12-13 真机）。
         if (status & DN_HAS_PROBLEM) == CM_DEVNODE_STATUS_FLAGS(0) {
             return "（设备已启动且状态正常，但驱动未注册 HID 设备接口——这是驱动实现缺失，重装/重启均无效）"
                 .to_string();
@@ -373,20 +346,9 @@ pub(super) fn diagnose_device() -> String {
     }
 }
 
-/// **枚举当前真实的 vmouse devnode 实例 ID**（v0.16.25 修 ✗）。
 ///
-/// 治什么 ✓：安装链里多处**硬编码** `ROOT\\ZAKOVIRTUALMOUSE\\0000` ✗ → 而
-/// `DICD_GENERATE_ID` 生成的是**下一个可用**实例 ID ✓（0000 曾被 remove 过就变
-/// 0001 ✗）→ 硬编码必 CONFIGRET(30) ✗（2026-12-14 真机实证：install 报
-/// 「重载设备失败：找不到设备 ROOT\\0000」✗）✓。
-///
-/// **不用 CM_Get_Device_ID_ListW** ✓（v0.16.25 二次修 ✗）：设备处于 Error 态
 /// （刚建 / DN_STARTED 未置位）时它带 PRESENT flag 返回 CR_SUCCESS 但**列表为空**
-/// ✓（PowerShell P/Invoke 实测 ✓）→ 枚举不到 ✓ 修栈/重载全跳过 ✗ devnode 卡 Error ✗。
 ///
-/// 改用**注册表枚举** ✓：`Enum\\ROOT\\ZAKOVIRTUALMOUSE\\<实例号>` 子键只要
-/// devnode 存在就在 ✓ 与设备状态无关 ✓（Error 也读得到 ✓）。实例号由
-/// DICD_GENERATE_ID 分配 ✓ 不硬编码 ✓（0000~0007 逐个试 ✓ 取第一个 ✓）。
 pub(super) fn enumerate_devnode_instance() -> Option<String> {
     #[cfg(windows)]
     {
@@ -396,9 +358,6 @@ pub(super) fn enumerate_devnode_instance() -> Option<String> {
             RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
         };
 
-        // v0.16.25 修 ✗（2026-12-14 真机实证 ✓）：`\\0` 是**反斜杠+数字0**（两个字 ✓）
-        // 不是 NUL ✓ → 路径 `...ZAKOVIRTUALMOUSE\0` RegOpenKey 必失败 ✗ 枚举恒 None ✗。
-        // NUL 结尾必须写**单反斜杠** `\0` ✓（Rust 字符串转义 ✓）。
         let parent: Vec<u16> = "SYSTEM\\CurrentControlSet\\Enum\\ROOT\\ZAKOVIRTUALMOUSE\0"
             .encode_utf16()
             .collect();
@@ -415,7 +374,6 @@ pub(super) fn enumerate_devnode_instance() -> Option<String> {
         if opened != ERROR_SUCCESS {
             return None;
         }
-        // 子键名即实例号（4 位十进制）—— 取第一个存在的 ✓。
         let mut found: Option<String> = None;
         for n in 0..8u32 {
             let name = format!("{n:04}");
@@ -437,19 +395,6 @@ pub(super) fn enumerate_devnode_instance() -> Option<String> {
     }
 }
 
-/// **把 UMDF 服务键的框架版本压到系统实际提供的档位**（v0.16.26 修 ✗）。
-///
-/// 治什么 ✓：随包 INF 声明 `UmdfLibraryVersion=2.15.0` → 安装后服务键
-/// `WdfMajorVersion=2 / WdfMinorVersion=15` ✓ 而本机（Win10 20H2）只提供
-/// **UMDF 2.0 主机框架**（`WUDFx02000.dll` ✓ 系统目录实测 ✓）→ 宿主按版本
-/// 找不到匹配框架 → **不加载驱动 DLL** → 子 PDO 不建 → HID 接口不激活 ✗
-/// （2026-12-14 证据链：WUDFHost 模块列表无 Zako ✓ pnputil 报 device not
-/// connected ✓）。
-///
-/// 为什么改注册表而不是 INF ✓：改 INF 会让 CAT 签名失效（实测 0xE000024B ✗）。
-/// 版本写 `2.0`（框架真实提供的档 ✓ 宿主一定认 ✓）。
-///
-/// 返回一句人话（幂等 ✓）。
 pub(super) fn fix_umdf_service_version() -> String {
     #[cfg(windows)]
     {
@@ -460,7 +405,6 @@ pub(super) fn fix_umdf_service_version() -> String {
             KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD,
         };
 
-        // 版本以 DWORD 写（框架服务键的实际类型 ✓ INF 的字符串只是安装期输入 ✓）。
         fn w(s: &str) -> Vec<u16> {
             s.encode_utf16().chain(std::iter::once(0)).collect()
         }
@@ -525,7 +469,6 @@ pub(super) fn fix_umdf_service_version() -> String {
         let major = unsafe { read_dword(hk, "WdfMajorVersion") };
         let minor = unsafe { read_dword(hk, "WdfMinorVersion") };
         let mut notes: Vec<String> = Vec::new();
-        // 目标：2.0（系统唯一提供的 UMDF 主机框架档 ✓）。
         if major == Some(2) && minor == Some(0) {
             notes.push("UMDF 框架版本：已是 2.0".into());
         } else {
@@ -550,15 +493,6 @@ pub(super) fn fix_umdf_service_version() -> String {
     }
 }
 
-/// **枚举当前所有 vmouse 的 HID 子设备实例 ID**（v0.16.26 新增 ✓）。
-///
-/// 为什么需要 ✓：真机实测（2026-12-14 ✓）每次重装都会**留下 2~3 个 Unknown
-/// 孤儿子设备**（`&0&0000` / `&1&0000` … ✗）—— 移除父 devnode 时 Windows 并不
-/// 级联删子 ✗ → 设备管理器里越堆越多 ✗ 且「零残留」名不副实 ✗。
-/// 口径：扫注册表 Enum\HID\ZAKOVIRTUALMOUSE 下的子键名（那正是实例后缀 ✓）。
-///
-/// 返回实例 ID 列表（如 `HID\ZAKOVIRTUALMOUSE\1&1a2a12ee&0&0000` ✓）；
-/// 系统里没有该设备时返回空 ✓。
 #[cfg(windows)]
 pub(crate) fn enumerate_child_instances() -> Vec<String> {
     use windows::core::PCWSTR;
@@ -566,8 +500,6 @@ pub(crate) fn enumerate_child_instances() -> Vec<String> {
     use windows::Win32::System::Registry::{
         RegCloseKey, RegEnumKeyW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
     };
-    // NUL 结尾必须写**单反斜杠** `\0` ✓（写成 `\\0` 就是反斜杠+字符0 ✗ 开的是一个
-    // 叫 0 的子键 ✗ 必然打开失败 ✗ —— v0.16.26 真机踩中 ✗ 与本文件 402 行同口径 ✓）。
     let parent: Vec<u16> = "SYSTEM\\CurrentControlSet\\Enum\\HID\\ZAKOVIRTUALMOUSE\0"
         .encode_utf16()
         .collect();
@@ -607,20 +539,11 @@ pub(crate) fn enumerate_child_instances() -> Vec<String> {
     Vec::new()
 }
 
-/// **清掉 vmouse 的全部设备节点**（父 devnode + 所有 HID 子设备 ✓ 幂等 ✓）。
-///
-/// 用途 ✓：① `uninstall` 的零残留第三段（此前只删 INF 包 + DLL ✗ devnode 与
-/// 子设备都留在系统里 ✗）；② `install` 前先清一遍 ✓ 避免孤儿累积 ✓。
-/// 返回一句人话（删了几个 ✓）。
 pub(crate) fn remove_all_vmouse_devices() -> String {
     #[cfg(windows)]
     {
         let mut removed = 0usize;
         let mut notes: Vec<String> = Vec::new();
-        // 先子后父 ✓（父在时子删不干净 ✗ 顺序要紧 ✓）。
-        // **失败也要记账** ✓（v0.16.26 补 ✗）：否则「已移除 1 个」分不清是
-        // 「只枚举到 1 个」还是「枚举到 6 个、5 个删失败」✗ —— 2026-12-14 真机
-        // 就栽在这：孤儿子设备没删掉，但文案看起来像成功的 ✓ 必须能看出来 ✗。
         for child in enumerate_child_instances() {
             let r = crate::vdd_control::remove_device(&child);
             if r.ok {

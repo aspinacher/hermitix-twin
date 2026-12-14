@@ -1,12 +1,8 @@
-//! R-13：协议 §12「家庭多人场景授权」的主机侧判定测试。
-//!
 //! 缺陷（重构前）：信任库里**没有权限位**，任何已配对设备都能向主机注入键鼠——
 //! 「只读观看」无法表达（台账 §12 记为「目标态未立项」）。
 //!
 //! 本文件锁死：
-//! - 正例：只读设备（仅 VIEW）发输入 → 主机**不注入**并回 Nack（权威反馈通道）；
 //!   授权变更**不必重连**即生效；
-//! - 反例：未知指纹 → 无任何权限（fail closed，不是默认放行）；
 //!   保活心跳不受 INPUT 权限约束（否则只读设备会被误判超时踢下线）。
 
 #[cfg(windows)]
@@ -21,7 +17,6 @@ mod windows_only {
     /// 隔离数据根（与 runtime/tests_iso.rs 共用同一把锁 + 同一份实现）。
     use super::super::tests_iso::TestHome;
 
-    /// 正例：权限位按信任库生效——只有 VIEW 的设备**不能**发输入。
     #[test]
     fn permission_gate_denies_input_without_input_bit() {
         let _home = TestHome::new();
@@ -45,7 +40,6 @@ mod windows_only {
         );
     }
 
-    /// 正例：授权变更**不必重连**即生效（收回 INPUT 后闸门立刻改判）。
     #[test]
     fn permission_change_takes_effect_without_reconnect() {
         let _home = TestHome::new();
@@ -72,7 +66,6 @@ mod windows_only {
         );
     }
 
-    /// 反例：未知指纹 → 无任何权限（fail closed）。
     #[test]
     fn unknown_peer_has_no_permissions() {
         let _home = TestHome::new();
@@ -84,7 +77,6 @@ mod windows_only {
         );
     }
 
-    /// 端到端（R-13 的核心证据）：只读设备发输入 → 主机**拒收**并回 Nack。
     ///
     /// 探针事件用 **零位移滚轮**（Scroll{dx:0,dy:0}）：即使闸门被拆掉，
     /// 注入也只是零位移（无真实副作用）——测试失败时不会乱动用户的鼠标。
@@ -197,7 +189,6 @@ mod windows_only {
             "回执要说清是权限问题：{}",
             nack.reason
         );
-        // R-18：回执同时携带**稳定错误码** PERMISSION_DENIED（0xA002，跨版本对齐）。
         assert_eq!(
             nack.code, 0xA002,
             "权限拒收必须带权威码 PERMISSION_DENIED（0xA002）"

@@ -4,12 +4,9 @@
 //! 公开路径经母文件 `pub(crate) use` re-export 不变（调用方无需改路径）。
 
 use super::*;
-/// 设备页（v0.4.0 重构）：主区 = 已完成认证互信的设备列表
 /// （TOFU 信任库 + 登录授权记录）；次级区 = 局域网在线主机（mDNS 发现）。
-/// **v0.7.1：互信（Mutual）设备点行即免配对码直连**（设备管理报障修复：记录
 /// 列表的设备不能远程及登录）——在线 + 本机信任库认该主机为 Mutual 时走协议
 /// 层快速通道（不使用 PIN，主机权威判定按长期公钥查库）；未在线/未互信保持
-/// 只选中 + 就地反馈、不跳转「远程协助」页（v0.5.4 用户报障的行为保留）。
 /// 矮窗口（或内容变高）时整页可滚动，避免互信列表/在线主机区溢出窗口外——
 /// 与远程协助页同构（外层 ScrolledWindow，内层列表各自有界）。
 pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
@@ -51,7 +48,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     head.append(&refresh_btn);
     page.append(&head);
 
-    // ---- 主区：互信设备（TOFU 信任库 + 授权记录）（v0.4.4：Frame → section_card）----
     let (trusted_card, _trusted_head, trusted_box) = section_card(app, "sec.trusted");
     let trusted_scroll = ScrolledWindow::new();
     trusted_scroll.set_child(Some(&app.trusted_list));
@@ -61,7 +57,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     page.append(&trusted_card);
     trusted_card.set_vexpand(true);
 
-    // ---- 次级区：局域网在线主机（mDNS 发现）（v0.4.4：Frame → section_card）----
     let (dev_card, _dev_head, dev_box) = section_card(app, "sec.online");
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&app.device_list));
@@ -74,11 +69,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         let app = app.clone();
         refresh_btn.connect_clicked(move |_| refresh_devices(&app));
     }
-    // ---- 阶段 1 连接一体化（2026-12-13 ✓ R-146 方案 A ✓）----
-    // 选中主机后**同页**输配对码并连接 ✓ 不再跨页去「远程协助」（旧文案明说
-    // 「前往…页」✗ 用户往返两页 ✗）✓。表单在两个列表的处理闭包**之前**创建 ✓
-    // （闭包要 move 克隆 ✓）✓；未选中主机时输入与按钮**不可用** ✓（与 ra 页
-    // connect_btn 同策略 ✓ 防对空选择误触 ✓ ✓）✓。
     let dev_pin_row = Box::new(Orientation::Horizontal, 8);
     let dev_pin_cap = Label::new(None);
     {
@@ -88,17 +78,15 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     dev_pin_cap.set_valign(Align::Center);
     dev_pin_cap.set_css_classes(&["muted"]);
     dev_pin_row.append(&dev_pin_cap);
-    // R-151 ✓：提升为 App 字段 ✓（三处清选中点要能禁用 ✓ 局部变量做不到 ✗）✓
     app.dev_pin_entry.set_max_length(6);
     app.dev_pin_entry.set_width_chars(10);
     app.dev_pin_entry.set_css_classes(&["pin-code"]);
     app.dev_pin_entry.set_placeholder_text(Some("——————"));
-    app.set_connect_form_enabled(false); // 构建期初始禁用（三件同步 ✓ R-159 ✓）
+    app.set_connect_form_enabled(false);
     dev_pin_row.append(&app.dev_pin_entry);
     app.dev_connect_btn.set_css_classes(&["suggested-action"]);
     dev_pin_row.append(&app.dev_connect_btn);
 
-    // 互信设备行点击：只选中主机 + 就地反馈，不跳转（v0.5.4 用户报障）——
     // 在线设备（发现列表按名匹配到地址）选中并点亮远程协助页连接按钮；
     // 未在线仅提示等对方开共享（无手动 IP 输入）。
     {
@@ -118,7 +106,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                         "tip.host_selected",
                         &[("name", &d.name.to_string()), ("addr", &d.addr.to_string())]
                     )));
-                    // v0.7.1 设备管理报障修复：在线 + 互信（Mutual）设备点行即
                     // 免配对码直连——协议层快速通道不使用 PIN；未在线/未互信
                     // 保持选中 + 指引（PIN 每个会话新生成，安全模型不变）。
                     if TrustStore::load().has_mutual_named(&d.name) {
@@ -149,8 +136,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
             }
         });
     }
-    // 在线主机列表选中 → 选中该主机并就地反馈，不跳页（v0.5.4）——
-    // 配对码在本页下方输入（阶段 1 连接一体化 ✓ 不再跨页 ✓）✓。
     {
         let app = app.clone();
         let list = app.device_list.clone();
@@ -173,7 +158,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
                         "tip.host_selected",
                         &[("name", &name.to_string()), ("addr", &addr.to_string())]
                     )));
-                    // v0.7.1：互信设备在远程协助页留空配对码即可直连（快速通道）。
                     let fast_hint = if TrustStore::load().has_mutual_named(&name) {
                         &tr!("notice.fast_hint")
                     } else {
@@ -191,7 +175,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
             }
         });
     }
-    // 设备页选中反馈行（v0.5.4）：吸底展示，两个列表的点击/选中共用。
     app.dev_select_hint.set_xalign(0.0);
     app.dev_select_hint.set_wrap(true);
     app.dev_select_hint.set_max_width_chars(72);
@@ -199,8 +182,6 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
     app.set_dev_notice(&tr!("notice.dev_hint_init"));
     page.append(&app.dev_select_hint);
     page.append(&dev_pin_row);
-    // 就地连接 ✓（2026-12-13 阶段 1 ✓）：走 app_runtime 的统一入口 ✓
-    // 错误显示在 dev_select_hint ✓（本页可见 ✓ 不依赖 ra 页的 client_error ✓）✓。
     {
         let app = app.clone();
         let dev_pin = app.dev_pin_entry.clone();
@@ -208,7 +189,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         dev_connect.connect_clicked(move |_| {
             let pin = dev_pin.text().trim().to_string();
             if let Err(msg) = app.start_client_with_pin(&pin) {
-                app.set_dev_error(&msg); // R-160 ✓ 错误红字 ✓
+                app.set_dev_error(&msg);
             }
         });
     }
@@ -218,7 +199,7 @@ pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
         dev_pin.clone().connect_activate(move |_| {
             let pin = dev_pin.text().trim().to_string();
             if let Err(msg) = app.start_client_with_pin(&pin) {
-                app.set_dev_error(&msg); // R-160 ✓ 错误红字 ✓
+                app.set_dev_error(&msg);
             }
         });
     }
@@ -252,7 +233,6 @@ pub(crate) fn device_list_signature(devices: &[DeviceInfo]) -> String {
     keyed.join(",")
 }
 
-/// 远程协助页「远程协助他人」下拉候选签名（纯函数，单测覆盖）：
 /// 在线主机（addr 键）+ 互信未在线设备（trusted:name 键）+ 静态主机
 /// （static:addr:port 键，F-DIS-003）的有序拼接。
 /// 刷新（每 3s）只在签名变化时重建下拉内容——避免弹窗开展中被抽换。
@@ -282,7 +262,6 @@ pub(crate) fn device_combo_signature(
     )
 }
 
-/// 「远程协助他人」发现状态行文案（纯函数，单测覆盖四态）：
 /// 发现失败 > 发现中（前两轮轮询内仍空，mDNS browse 需要时间）>
 /// 无可用主机 > 已发现 N 台（1 台单数文案）。failed 携带失败原因。
 pub(crate) fn ra_discovery_status(polls: u32, count: usize, failed: Option<&str>) -> String {
@@ -350,10 +329,8 @@ pub(crate) fn rebuild_ra_device_combo(
     });
     if keep.is_none() && had_prev {
         // 原选中的在线主机已消失：清陈旧选中并禁连接按钮（避免连到已下线地址）。
-        // R-151 ✓：内嵌表单同禁 ✓（与 connect_btn 同步 ✓ 状态单一来源 ✓）✓
         *app.selected_host.borrow_mut() = None;
         app.set_connect_form_enabled(false);
-        // R-165 ✓：清选中必须同步更新本页反馈行 ✗ 否则 hint 还显示「已选主机 X」✗
         app.set_dev_notice(&tr!("notice.host_offline"));
     }
     app.ra_device_combo.set_active_id(keep.as_deref());
@@ -376,9 +353,7 @@ pub(crate) fn refresh_devices(app: &App) {
             }
         }
     }
-    // v0.5.3：mDNS 发现保活——mdns-sd 监听流在首次解析后静默（对端
     // 主机记录恒定不变，A 记录缓存刷新不通知监听器），活主机 30s 即被
-    // 摘除判死（v0.5.2 实机：主机在线、网络有应答，但列表空白、无法
     // 重新连接）。每 REQUERY_EVERY_POLLS 个轮询周期重发浏览查询
     // （stop_browse 连带清缓存 + browse = 全新网络查询，见
     // Discoverer::requery docstring）。
@@ -395,8 +370,6 @@ pub(crate) fn refresh_devices(app: &App) {
         .and_then(|d| d.poll().ok())
         .unwrap_or_default();
     // 本机自发现过滤：Host 开启共享后本机的 mDNS 广播会被自己解析出来，
-    // 出现在「局域网内 N 台主机」里（用户反馈）。双判据剔除：当前广播 id
-    // 匹配，或条目地址落在本机地址集合（v0.5.2：重启后旧 pid 残留条目按
     // id 匹配不到，地址判据恒定成立）；对端主机/同机双实例不受影响。
     let self_id = app
         .advertiser
@@ -452,7 +425,6 @@ pub(crate) fn refresh_devices(app: &App) {
     if app.ra_disc_status.text().as_str() != disc_text.as_str() {
         app.ra_disc_status.set_text(&disc_text);
     }
-    // v0.4.0：互信设备列表与协助下拉随发现刷新一并重建（各自带签名防抖）。
     rebuild_trusted_list(app, &devices);
     rebuild_ra_device_combo(
         app,
@@ -483,9 +455,7 @@ pub(crate) fn refresh_devices(app: &App) {
         // 选中目标已消失：清掉引用，避免连接按钮连到已下线的设备。
         if selected_id.is_some() {
             *app.selected_host.borrow_mut() = None;
-            // R-159 ✓：三件同禁走唯一入口（R-151 此处漏 connect_btn ✗）
             app.set_connect_form_enabled(false);
-            // R-165 ✓：同步更新反馈行 ✗
             app.set_dev_notice(&tr!("notice.list_empty"));
         }
         return;
@@ -523,9 +493,7 @@ pub(crate) fn refresh_devices(app: &App) {
             }
             None => {
                 *app.selected_host.borrow_mut() = None;
-                // R-159 ✓：三件同禁走唯一入口（R-151 此处漏 connect_btn ✗）
                 app.set_connect_form_enabled(false);
-                // R-165 ✓：同步更新反馈行 ✗
                 app.set_dev_notice(&tr!("notice.host_gone"));
             }
         }

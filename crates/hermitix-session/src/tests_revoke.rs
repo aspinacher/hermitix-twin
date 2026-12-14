@@ -1,9 +1,5 @@
-//! 协议 §9 撤销墓碑的单元测试（R-24）。
-//!
 //! 锁死墓碑语义：
-//! - 正例：撤销 → 记录**保留** + 墓碑位/撤销时间落盘 + 免 PIN 快速通道失效 +
 //!   握手按「未知设备」要求完整 PIN 配对；重新配对成功后墓碑清除；
-//! - 反例：撤销不存在的记录 / 重复撤销 → 返回 false 且不改盘；
 //! - 持久化：重新加载信任库后墓碑仍在（撤销不只活在内存）。
 
 use super::*;
@@ -12,7 +8,6 @@ use super::*;
 ///
 /// **必须用 crate 级共享锁** `crate::TEST_DATA_DIR_LOCK`（与 identity.rs / trust.rs /
 /// tests_permissions.rs 同一把）：环境变量是**进程级**资源，两把互不知情的锁 =
-/// 一个测试的 Drop 把另一个测试的隔离当场拔掉（2026-12-08 R-6 的实证教训）。
 struct TestHome {
     data_dir: Option<std::ffi::OsString>,
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -53,7 +48,6 @@ fn device_key() -> [u8; 32] {
     key.public_bytes()
 }
 
-/// 正例：撤销 → 记录保留 + 墓碑落盘 + 快速通道失效 + 握手按未知设备。
 #[test]
 fn revoke_keeps_record_and_blocks_fast_path() {
     let _home = TestHome::new("keep");
@@ -84,7 +78,6 @@ fn revoke_keeps_record_and_blocks_fast_path() {
     );
 }
 
-/// 正例：撤销**持久化** —— 重新加载信任库后墓碑仍在（不只活在内存）。
 #[test]
 fn revoke_survives_reload() {
     let _home = TestHome::new("reload");
@@ -109,7 +102,6 @@ fn revoke_survives_reload() {
     );
 }
 
-/// R-26 / 协议 §9：撤销是**黏性**的——重新配对**不**清除墓碑；
 /// 只有主机主人显式「解除撤销」才恢复（设备可能已丢失、PIN 可能被旁人看到）。
 #[test]
 fn re_pair_does_not_clear_the_tombstone() {
@@ -152,7 +144,6 @@ fn re_pair_does_not_clear_the_tombstone() {
     assert_eq!(entry.1.revoked_at, 0, "墓碑时间必须一并清零");
 }
 
-/// 反例：撤销不存在的记录 → false 且不新建半条记录。
 #[test]
 fn revoke_unknown_fingerprint_is_a_no_op() {
     let _home = TestHome::new("unknown");
@@ -164,7 +155,6 @@ fn revoke_unknown_fingerprint_is_a_no_op() {
     assert!(store.entries().is_empty(), "不得凭空造出半条记录");
 }
 
-/// 反例：重复撤销 → 第二次 false（无改动不写盘）。
 #[test]
 fn revoke_twice_is_idempotent() {
     let _home = TestHome::new("twice");
@@ -181,7 +171,6 @@ fn revoke_twice_is_idempotent() {
     );
 }
 
-/// 反例：解除撤销不存在的记录 / 未撤销的记录 → false（不假装成功）。
 #[test]
 fn unrevoke_unknown_or_active_record_is_a_no_op() {
     let _home = TestHome::new("unrevoke-noop");
@@ -201,7 +190,6 @@ fn unrevoke_unknown_or_active_record_is_a_no_op() {
     );
 }
 
-/// 正例（R-26 / 协议 §9）：主机撤销门命中 → 握手在 ACK 之前被拒，
 /// 客户端收到 `TrustRevoked`（SEC 域 0x9002）而不是只看到一个超时。
 #[test]
 fn revoked_peer_is_rejected_before_ack() {
@@ -224,7 +212,6 @@ fn revoked_peer_is_rejected_before_ack() {
     let _ = responder.join();
 }
 
-/// 正例（R-31 / 协议 §12）：控制授权到期 → 权限降级为**只读 VIEW**（信任与快速通道不变）。
 #[test]
 fn expired_authorization_degrades_to_view_only() {
     let _home = TestHome::new("expiry");
@@ -258,7 +245,6 @@ fn expired_authorization_degrades_to_view_only() {
     );
 }
 
-/// 反例：到期时间未变化 / 记录不存在 → false（不假装改成功、不写盘）。
 #[test]
 fn set_expiry_is_idempotent_and_guards_unknown() {
     let _home = TestHome::new("expiry-noop");

@@ -3,7 +3,6 @@
 //! 用途：
 //!   - 配合 scripts/cabi_probe（C ABI 自检）验证 `connect` 成功路径与
 //!     Session 方法指针（session_id_hex/peer_addr/epoch）；
-//!   - 供 Android/iOS/鸿蒙原生壳联调：真机连本机 Host 做首次连通性验证。
 //!
 //! 用法：
 //!   cargo run -p hermitix-bindings --example handshake_host -- [端口] [PIN]

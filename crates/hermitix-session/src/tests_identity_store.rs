@@ -4,17 +4,10 @@
 //! 而三处设计文档都承诺「私钥仅存系统密钥环 / 永不落盘明文」。
 //!
 //! 本文件锁死：
-//! - 正例：Windows 下落盘内容是**受保护形式**（魔数 + DPAPI blob），不是明文；
-//!   旧版明文文件会被**就地迁移**（身份不变 → 互信不丢）；
-//! - 反例：密文损坏 / 解不开 → 按「换机语义」重建（不崩、不静默复用可疑字节）；
 //!   非受保护形式的 32 字节内容不得被误认成密文。
 
 use super::*;
 
-/// 反例（2026-12-12 修「身份私钥非原子写」✓）：identity.key 写坏 ⇒ 下次启动
-/// 按换机语义重建 ⇒ **全部互信设备失效、用户要逐一重新配对** ✗。
-/// 本测试锁**源码机制** ✓（可观测行为在集成测试里已覆盖：坏文件→重建 ✓）✓：
-/// `store_secret` 必须走 `.tmp` + `rename` ✓ —— 防回归成「先截断再写」✗ ✓。
 #[test]
 fn identity_write_must_be_atomic() {
     let src = include_str!("identity_store.rs");
@@ -27,7 +20,6 @@ fn identity_write_must_be_atomic() {
         "store_secret 必须原子写（.tmp + rename）✓ —— 非原子写在半途崩溃时会毁掉身份文件,
              进而让全部互信设备失效 ✗"
     );
-    // 过时注释也一并订正 ✓（它曾写着「生产路径不走这里」✗ 会误导后续改动 ✓）✓。
     assert!(
         !seg.contains("生产路径不走这里"),
         "store_secret 的注释不得再声称「生产路径不走这里」✗ —— 生产确实走这里 ✓"
@@ -52,7 +44,6 @@ fn with_isolated_dir<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// 正例：受保护形式与明文形式必须能**互相区分**（魔数口径）。
 #[test]
 fn protected_form_is_distinguishable_from_legacy_plaintext() {
     let plaintext = [0x5au8; identity_store::SECRET_LEN];
@@ -74,7 +65,6 @@ fn protected_form_is_distinguishable_from_legacy_plaintext() {
     assert_eq!(restored, plaintext, "保护往返必须还原出同一私钥");
 }
 
-/// 反例：32 字节明文（无魔数）按**旧版**解释；长度不对的一律「无法解释」。
 #[test]
 fn legacy_plaintext_is_read_but_wrong_length_is_rejected() {
     let legacy = [0x11u8; identity_store::SECRET_LEN];
@@ -93,7 +83,6 @@ fn legacy_plaintext_is_read_but_wrong_length_is_rejected() {
     );
 }
 
-/// 正例：旧版明文文件被**就地迁移**为受保护形式，且**身份不变**（互信不丢）。
 ///
 /// 这是本项最容易写错的一处：若迁移时重新生成密钥 → 公钥变 → 对端按「新设备」
 /// 要求重新 PIN 配对，等于把一次安全加固变成一次体验事故。
@@ -127,7 +116,6 @@ fn legacy_plaintext_file_is_migrated_without_changing_identity() {
     });
 }
 
-/// 反例：受保护内容损坏 → **按换机语义重建**，不崩溃、不静默复用可疑字节。
 #[test]
 fn corrupted_protected_blob_triggers_rebuild_not_crash() {
     with_isolated_dir(|| {
@@ -158,7 +146,6 @@ fn corrupted_protected_blob_triggers_rebuild_not_crash() {
     });
 }
 
-/// 正例：身份跨「落盘→读取→再落盘」稳定（重启不换密钥是互信的前提）。
 #[test]
 fn identity_survives_store_read_write_cycle() {
     with_isolated_dir(|| {
