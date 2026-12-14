@@ -4,6 +4,12 @@
 #   可重复执行：版本没变则跳过升版；制品已存在则跳过构建；未发布则继续发布。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# 硬约束：本脚本的所有重定向/日志一律落工作区内（.workbuddy/ 或 .localdata/）✓
+# 绝不再用 /tmp（MSYS 下 = D:/tmp = 工作区外 ✗）——那条是手工命令时代的坏习惯 ✗。
+case "$(pwd)" in
+  "$ROOT"*) ;;
+  *) echo "[FATAL] 必须在工作区内运行"; exit 1 ;;
+esac
 cd "$ROOT"
 export PATH=/d/SoftWare/Rust/cargo/bin:/c/Users/aspinacher/.dotnet/tools:/d/SoftWare/MSYS2/msys64/usr/bin:/d/SoftWare/Git/cmd:$PATH
 LOG="$ROOT/.workbuddy/release-one.log"
