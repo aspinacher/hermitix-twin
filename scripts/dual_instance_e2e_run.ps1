@@ -124,12 +124,28 @@ $pinFile = Join-Path $hostData "pin.txt"
 Remove-Item $pinFile -ErrorAction SilentlyContinue
 [void][DW]::SetForegroundWindow($hostWin)
 Start-Sleep -Milliseconds 500
-Click-Rel $hostWin 1082 596 "共享开关"
+# **坐标搜索**：不赌单一坐标 ✓ —— 主题/缩放/窗口尺寸变化都会让 GTK 控件位置飘 ✓
+#   以「点下去 3 秒内 pin.txt 出现」为命中判据 ✓ 命中即停 ✓（客观判据 ✓）✓。
+#   候选按经验位置居中展开（1082,596 是 1180x760 窗口、侧栏 208px 下的经验值 ✓）。
+# 候选网格（扁平数组 + 嵌套 foreach ✓ 数组的数组在 PS 里会被拍平语义绕乱 ✗ 踩过 ✗）。
+$swX = @(1082, 1040, 1124)
+$swY = @(596, 560, 640)
 $sharedOn = $false
-for ($i = 0; $i -lt 40; $i++) {
-    Start-Sleep -Milliseconds 500
-    if (Test-Path $pinFile) { $sharedOn = $true; break }
+$tried = 0
+$swTotal = $swX.Count * $swY.Count
+foreach ($sx in $swX) {
+    if ($sharedOn) { break }
+    foreach ($sy in $swY) {
+        if ($sharedOn) { break }
+        $tried = $tried + 1
+        Click-Rel $hostWin $sx $sy "共享开关(候选 $tried/$swTotal)"
+        for ($i = 0; $i -lt 6; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-Path $pinFile) { $sharedOn = $true; break }
+        }
+    }
 }
+if (-not $sharedOn) { Log "$tried 个候选坐标都没点上开关——需真机校准（见脚本头注释）" "WARN" }
 $pin = ""
 if ($sharedOn) {
     $pin = [System.IO.File]::ReadAllText($pinFile).Trim()
@@ -143,16 +159,26 @@ $connected = $false
 if ($sharedOn) {
     [void][DW]::SetForegroundWindow($clientWin)
     Start-Sleep -Milliseconds 600
-    Click-Rel $clientWin 300 470 "回环条目"
-    Start-Sleep -Milliseconds 800
-    [System.Windows.Forms.SendKeys]::SendWait($pin)
-    Start-Sleep -Milliseconds 300
-    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    # 同样走坐标搜索 + 日志关键字判成败 ✓（点错位置时连接关键字不会出现 ✓
+    #   会继续试下一个候选 ✓ 不假成功 ✓）。
+    $lpX = @(300, 360, 240)
+    $lpY = @(470, 430, 510)
     $clientLog = Join-Path $clientData "client.out.log"
-    for ($i = 0; $i -lt 60; $i++) {
-        Start-Sleep -Milliseconds 500
-        $c = Get-Content $clientLog -Raw -ErrorAction SilentlyContinue
-        if ($c -match "连接成功|握手成功|会话已建立|connected|Client connected") { $connected = $true; break }
+    foreach ($lx in $lpX) {
+        if ($connected) { break }
+        foreach ($ly in $lpY) {
+            if ($connected) { break }
+            Click-Rel $clientWin $lx $ly "回环条目($lx,$ly)"
+            Start-Sleep -Milliseconds 700
+            [System.Windows.Forms.SendKeys]::SendWait($pin)
+            Start-Sleep -Milliseconds 250
+            [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+            for ($i = 0; $i -lt 10; $i++) {
+                Start-Sleep -Milliseconds 500
+                $c = Get-Content $clientLog -Raw -ErrorAction SilentlyContinue
+                if ($c -match "连接成功|握手成功|会话已建立|connected|Client connected") { $connected = $true; break }
+            }
+        }
     }
 }
 $connDetail = "未观测到连接成功关键字"
