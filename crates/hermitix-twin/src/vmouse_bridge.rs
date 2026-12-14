@@ -168,7 +168,7 @@ impl VmouseBridge {
 /// 退出码：0 成功；1 设备不可用；2 用法错误。
 pub fn run_cli(args: &[String]) -> i32 {
     // 提权子进程回传通道：--result <path> 存在时把操作结果写回该文件。
-    // 为什么不用 stdout：父进程 ShellExecuteExW 拿不到子进程的标准输出。
+    // 父进程 ShellExecuteExW 拿不到子进程 stdout，结果只能走文件。
     let mut result_path: Option<String> = None;
     let mut filtered: Vec<&String> = Vec::new();
     let mut i = 0;
@@ -182,6 +182,13 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     }
     let args = filtered;
+    // 把操作结果写回提权父进程（未指定 --result 时是空操作）。
+    let write_result = |ok: bool, text: &str| {
+        if let Some(rp) = result_path.as_ref() {
+            let content = format!("{}\n{}", if ok { "1" } else { "0" }, text);
+            let _ = std::fs::write(rp, content);
+        }
+    };
     let Some(sub) = args.first() else {
         println!(
             "用法：hermitix-twin.exe vmouse <probe|info|selftest|install|uninstall> [--buttons]"
@@ -190,13 +197,6 @@ pub fn run_cli(args: &[String]) -> i32 {
         println!("                          加 --buttons 追加五键点压（会触发真实点击）");
         println!("  install / uninstall    装 / 卸驱动（SetupAPI + SetupCopyOEMInf，需管理员）");
         return 2;
-    };
-    // 把操作结果写回提权父进程（未指定 --result 时是空操作）。
-    let write_result = |ok: bool, text: &str| {
-        if let Some(rp) = result_path.as_ref() {
-            let content = format!("{}\n{}", if ok { "1" } else { "0" }, text);
-            let _ = std::fs::write(rp, content);
-        }
     };
     match sub.as_str() {
         "probe" => {
@@ -284,32 +284,51 @@ pub fn run_cli(args: &[String]) -> i32 {
             0
         }
         "install" => {
-            // 装/卸驱动必须提权。未提权时由**本程序自己**用 runas 重启自己，
-            // 不靠外部脚本或安装器——驱动能力完全由项目自身提供。
-            if !crate::vdd_control::is_elevated() {
-                return elevate_self();
-            }
-            let (text, ok) = install();
-            println!("{text}");
-            write_result(ok, &text);
-            if ok {
-                println!("安装完成。可用 `vmouse selftest` 验证。");
-                0
+            // 提权态：直接干活并把结果写回 --result（父进程要读它）。
+            // 未提权：run_elevated_op 用 runas 起自己、等子进程退出、读回结果
+
+            // （与 vdd 侧同口径；旧实现调 elevate_self 发完就返回，安装成败无从得知）。
+            if crate::vdd_control::is_elevated() {
+                let (text, ok) = install();
+                println!("{text}");
+                write_result(ok, &text);
+                if ok {
+                    println!("安装完成。可用 `vmouse selftest` 验证。");
+                    0
+                } else {
+                    1
+                }
             } else {
-                1
+                let (text, ok) = run_elevated_op("install");
+                println!("{text}");
+                write_result(ok, &text);
+                if ok {
+                    println!("安装完成。可用 `vmouse selftest` 验证。");
+                    0
+                } else {
+                    1
+                }
             }
         }
         "uninstall" => {
-            if !crate::vdd_control::is_elevated() {
-                return elevate_self();
-            }
-            let (text, ok) = uninstall();
-            println!("{text}");
-            write_result(ok, &text);
-            if ok {
-                0
+            if crate::vdd_control::is_elevated() {
+                let (text, ok) = uninstall();
+                println!("{text}");
+                write_result(ok, &text);
+                if ok {
+                    0
+                } else {
+                    1
+                }
             } else {
-                1
+                let (text, ok) = run_elevated_op("uninstall");
+                println!("{text}");
+                write_result(ok, &text);
+                if ok {
+                    0
+                } else {
+                    1
+                }
             }
         }
         other => {
@@ -389,63 +408,6 @@ pub fn uninstall() -> (String, bool) {
     #[cfg(not(windows))]
     {
         ("驱动卸载仅 Windows 可用".into(), false)
-    }
-}
-/// 以管理员身份重启自身（ShellExecuteExW + runas 动词）。
-///
-///
-/// 用户装了驱动却因未提权失败，是最容易流失的一步。程序自己提权重启，
-/// 用户只需要在弹出的 UAC 上点「是」——这一步无法由程序代做（Windows 安全边界）。
-///
-///
-/// 用户明确要求驱动能力由项目自身提供。`Start-Process -Verb RunAs` 之类
-/// 属于外部脚本路径，会让「装驱动」这件事分裂到 Rust 之外。
-///
-/// 返回：成功拉起提权进程后返回 0；失败返回 1（附人话原因）。
-#[cfg(windows)]
-fn elevate_self() -> i32 {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteExW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
-
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            println!("取自身路径失败：{e}");
-            return 1;
-        }
-    };
-
-    // 把当前参数原样带上（通常是 install / uninstall）。
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let param = HSTRING::from(args.join(" "));
-    let file = HSTRING::from(exe.as_os_str().to_string_lossy().to_string());
-
-    let mut info = windows::Win32::UI::Shell::SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<windows::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32,
-        lpFile: windows::core::PCWSTR(file.as_ptr()),
-        lpParameters: windows::core::PCWSTR(param.as_ptr()),
-        lpVerb: windows::core::w!("runas"),
-        fMask: windows::Win32::UI::Shell::SEE_MASK_NOASYNC,
-        lpDirectory: windows::core::PCWSTR::null(),
-        nShow: SW_SHOW.0,
-        ..Default::default()
-    };
-
-    let ok = unsafe { ShellExecuteExW(&mut info) };
-    if ok.is_ok() {
-        println!("已请求管理员权限，请在 UAC 弹窗点「是」；成功后本窗口可关闭。");
-        0
-    } else {
-        // 用户在 UAC 点了取消（ERROR_CANCELLED=1223）是最常见的一种。
-        let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
-        let why = if code == 1223 {
-            "用户取消了提权"
-        } else {
-            "提权请求失败"
-        };
-        println!("{why}（win32={code}）。");
-        1
     }
 }
 
