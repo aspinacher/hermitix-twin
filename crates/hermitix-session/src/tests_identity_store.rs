@@ -14,7 +14,11 @@ fn identity_write_must_be_atomic() {
     let at = src
         .find("pub fn store_secret(")
         .expect("identity_store.rs 应含 store_secret");
-    let seg = &src[at..(at + 1200).min(src.len())];
+    // 切片终点必须落在 UTF-8 字符边界：源码含中文注释，固定字节偏移可能
+    // 切进多字节字符内部（R203 全工作区门禁实证：fcb64f8 清注释移动偏移后
+    // 终点落在「式」字中间 panic）→ floor_char_boundary 回退到边界，守卫意图不变。
+    let end = src.floor_char_boundary((at + 1200).min(src.len()));
+    let seg = &src[at..end];
     assert!(
         seg.contains(".tmp") && seg.contains("rename"),
         "store_secret 必须原子写（.tmp + rename）✓ —— 非原子写在半途崩溃时会毁掉身份文件,
