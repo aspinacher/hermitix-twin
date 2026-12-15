@@ -260,8 +260,9 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
         .try_borrow()
         .map(|c| c.pin_refresh_secs)
         .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
+    // 一句话说明：对方在哪填码 + 轮换周期（与下方 pin_rotation_hint 同源，不重复叙述）。
     let note = Label::new(Some(&format!(
-        "对方打开 Hermitix Twin → 在「远程协助他人」选择本机、输入这 6 位配对码即可连接；配对码{}",
+        "对方在「远程协助他人」选本机、输入这 6 位码即可连接{}",
         pin_rotation_desc(pin_secs)
     )));
     note.set_css_classes(&["steps-hint"]);
@@ -327,14 +328,15 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     pick_row.append(&pick_cap);
     pick_row.append(&app.ra_device_combo);
     app.ra_device_combo.set_hexpand(true);
-    peer_box.append(&pick_row);
-
-    // 发现状态行：发现中 / 无可用主机 / 已发现 N 台 / 发现失败（纯函数出文案）。
-    app.ra_disc_status.set_wrap(true);
-    app.ra_disc_status.set_max_width_chars(56);
-    app.ra_disc_status.set_xalign(0.0);
+    // 发现状态与设备选择同一行（省一行垂直空间，首屏更能放下）：
+    // 发现中 / 无可用主机 / 已发现 N 台 / 发现失败（纯函数出文案）。
+    app.ra_disc_status
+        .set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    app.ra_disc_status.set_max_width_chars(28);
+    app.ra_disc_status.set_xalign(1.0);
     app.ra_disc_status.set_css_classes(&["muted"]);
-    peer_box.append(&app.ra_disc_status);
+    pick_row.append(&app.ra_disc_status);
+    peer_box.append(&pick_row);
 
     let input_row = Box::new(Orientation::Horizontal, 8);
     app.ra_pin_entry.set_max_length(6);
