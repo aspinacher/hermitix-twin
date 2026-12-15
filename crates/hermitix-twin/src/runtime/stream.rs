@@ -73,6 +73,9 @@ pub struct VideoSettings {
     pub fps: u32,
     pub quality: u8,
     pub bitrate_kbps: u32,
+    /// 采集来源：空 = 整屏（当前输入桌面，默认）；非空 = 只推标题含该关键字的窗口。
+    /// 找不到该窗口时落回整屏并如实告警（不静默给黑屏）。
+    pub capture_window: String,
     /// GOP 关键帧间隔（秒）：0 = 每帧 IDR，1（默认）= 约 1 秒，2 = 约 2 秒。
     /// 换算帧数 = 秒 × fps（keyframe_interval_frames）；JPEG 回退不适用。
     pub keyframe_secs: u32,
@@ -92,6 +95,7 @@ impl Default for VideoSettings {
             fps: consts::DEFAULT_FPS,
             quality: consts::DEFAULT_JPEG_QUALITY,
             bitrate_kbps: 0,
+            capture_window: String::new(),
             keyframe_secs: consts::DEFAULT_KEYFRAME_SECS,
         }
     }
@@ -111,6 +115,7 @@ impl From<&Config> for VideoSettings {
             fps: cfg.fps,
             quality: cfg.jpeg_quality,
             bitrate_kbps: cfg.bitrate_kbps,
+            capture_window: cfg.capture_window.clone(),
             keyframe_secs: cfg.keyframe_secs,
         }
     }

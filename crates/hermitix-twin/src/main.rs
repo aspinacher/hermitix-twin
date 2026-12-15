@@ -51,6 +51,8 @@ mod vdd_channel;
 mod vdd_control;
 mod vmouse_bridge;
 mod watch_wire;
+#[cfg(windows)]
+mod window_capture;
 mod winsession;
 
 use gtk4::prelude::*;

@@ -110,6 +110,21 @@ pub(crate) fn sec_video(
     setting_row(&video_box, "采集显示器（主机画面来源）", &monitor_combo);
     block_scroll_warp(&monitor_combo, &scroll);
 
+    // 采集来源：窗口（空 = 整屏）。配了就只推标题含该关键字的窗口；
+    // 窗口不存在时采集侧落回整屏并告警。
+    let win_entry = Entry::new();
+    win_entry.set_placeholder_text(Some(&tr!("ph.capture_window")));
+    win_entry.set_text(&cfg.capture_window);
+    setting_row(&video_box, &tr!("lbl.capture_window"), &win_entry);
+    let win_note = Label::new(None);
+    {
+        let n = win_note.clone();
+        app.tr_text(move || n.set_text(&tr!("hint.capture_window")));
+    }
+    win_note.set_css_classes(&["dim-label"]);
+    win_note.set_wrap(true);
+    video_box.append(&win_note);
+
     // R6 P1 联动：仅电脑屏幕 = 恒推主屏，「采集显示器」不生效（禁用防误配）；
     // 仅第二屏 = 由该下拉指定推流源。
     {
@@ -475,6 +490,7 @@ pub(crate) fn sec_video(
             cfg.screen_mode = screen_mode;
             cfg.gpu_adapter = gpu_adapter;
             cfg.capture_monitor = capture_monitor;
+            cfg.capture_window = win_entry.text().trim().to_string();
             cfg.stream_width = stream_width;
             cfg.stream_height = stream_height;
             cfg.fps = fps;

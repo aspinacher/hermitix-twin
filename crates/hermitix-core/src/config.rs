@@ -154,6 +154,10 @@ pub struct Config {
     /// 0 = 第一块，通常为主显示器）。主机推流源，越界时运行时回退第一块。
     #[serde(default)]
     pub capture_monitor: u32,
+    /// 采集来源：空 = 整屏（当前输入桌面，默认）；非空 = 只推标题含该关键字的窗口。
+    /// 窗口不存在时采集侧落回整屏并告警。
+    #[serde(default)]
+    pub capture_window: String,
     /// 低带宽场景仍可在设置页显式选择。
     #[serde(default = "default_stream_width")]
     pub stream_width: u32,
@@ -476,6 +480,7 @@ impl Default for Config {
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
             capture_monitor: 0,
+            capture_window: String::new(),
             stream_width: default_stream_width(),
             stream_height: 0,
             bitrate_kbps: 0,

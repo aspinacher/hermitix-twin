@@ -157,6 +157,20 @@ pub(crate) fn capture_cpu_frame(
         // 抓锁屏失败（未提权/会话隔离）→ 落回常规采集，如实推流。
     }
     let target = target_size_for(capturer.size().0, capturer.size().1, settings);
+    // 采集来源可配置：配了窗口标题就只推那个窗口（找不到则落回整屏并告警）。
+    #[cfg(windows)]
+    if !settings.capture_window.is_empty() {
+        let target_w = target_size_for(capturer.size().0, capturer.size().1, settings);
+        if let Some(fr) =
+            crate::window_capture::capture_window_frame_scaled(&settings.capture_window, target_w)
+        {
+            return Ok(fr);
+        }
+        tracing::warn!(
+            needle = %settings.capture_window,
+            "指定窗口未找到或抓取失败，本次落回整屏采集"
+        );
+    }
     let (bytes, w, h) = capturer.capture_rgba()?;
     if (w, h) == target {
         return Ok((bytes, w, h));

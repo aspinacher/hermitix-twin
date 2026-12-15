@@ -312,6 +312,7 @@ fn runtime_ui_messages_deliver_client_first_frame() {
         quality: 75,
         bitrate_kbps: 2000,
         keyframe_secs: 1,
+        capture_window: String::new(),
     });
     let (_, _, rw, rh) = next_ui_frame(
         &client_rx,
