@@ -37,6 +37,8 @@ die()  { printf '\033[31m[msi]\033[0m %s\n' "$*" >&2; exit 1; }
 [[ -f Cargo.toml ]] || die "必须在仓库根目录运行"
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Cargo.toml version 不是三段式: $VERSION"
+WXS="packaging/windows/hermitix.wxs"
+BUILD_LOG="$ROOT/.workbuddy/wix-build.log"
 BUNDLE="dist/hermitix-twin-$VERSION-win64"
 MSI="dist/hermitix-twin-v$VERSION-x64.msi"
 TAG="v$VERSION"
@@ -50,11 +52,24 @@ log "版本 $VERSION  bundle=$BUNDLE"
 bash scripts/gen_installer_wxs.sh "$BUNDLE" packaging/windows/hermitix.wxs
 
 # ---- 2. 构建 MSI（-ext 必须带 UI 扩展，否则报 WIX0200）------------------------
+# 2026-12-15 修 ✗：wix 以**只读**方式打开 wxs；若那一刻有别的进程（杀毒/IDE/git）
+# 占着句柄 → WIX0001「cannot access ... being used by another process」（栈里伪装成
+# XmlDownloadManager.GetStream 网络错 ✗ 实为文件锁 ✗）。对策：拷一份无锁副本再 build ✓。
 log "构建 MSI"
 rm -f "$MSI"
-# 注意 -ext WixToolset.UI.wixext：WixUI_InstallDir 提供「安装位置」选择对话框。
-wix build -ext WixToolset.UI.wixext packaging/windows/hermitix.wxs \
-  -o "$MSI" -arch x64
+WXS_TMP="${WXS}.build-copy"
+cp -f "$WXS" "$WXS_TMP" || die "wxs 拷贝失败"
+trap 'rm -f "$WXS_TMP"' EXIT
+ok=0
+for attempt in 1 2 3; do
+  rm -f "$MSI"
+  if wix build -ext WixToolset.UI.wixext "$WXS_TMP" -o "$MSI" -arch x64 >>"$BUILD_LOG" 2>&1; then ok=1; break; fi
+  log "wix build 第 $attempt 次失败，2s 后重试"
+  sleep 2
+done
+[ "$ok" = "1" ] || { tail -20 "$BUILD_LOG" >&2; die "MSI 构建三次均失败"; }
+rm -f "$WXS_TMP"
+trap - EXIT
 [[ -f $MSI ]] || die "MSI 未生成: $MSI"
 
 # ---- 3. wixpdb 生成即删（WiX 链接中间产物，MSI 之后无用途）--------------------
