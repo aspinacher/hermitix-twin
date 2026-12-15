@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.16.29",
-  "min_supported": "0.16.28",
-  "published_at": "2026-12-15T10:24:00+08:00",
+  "latest": "0.16.30",
+  "min_supported": "0.16.29",
+  "published_at": "2026-12-15T14:58:05+08:00",
   "channel": "stable",
-  "notes": "# v0.16.29 发布说明（2026-12-15）\n\n## 修正发布缺陷：一键修复入口回来了\n\n0.16.28 的 zip/MSI 漏掉了 `driver-fix-admin.bat`（bundle 被清理脚本重建后 bat 丢失）。\n本版把「bat 落进 bundle」变成 **bundle 脚本自己的职责**，并重新验证：\n\n- zip 解包可见 `driver-fix-admin.bat`；\n- MSI decompile 命中 1 处 `driver-fix-admin`（安装版同样带一键修复入口）。\n\n## 附带\n\n- 加固 gen_installer_wxs.sh 与 build_msi.sh：wxs 落盘位置改为写临时副本再构建，\n  规避文件锁（WIX0001）导致的构建失败；连续失败自动重试。\n- 其余功能与 0.16.28 完全一致（两个驱动横幅拆分、文案去啰嗦、驱动提权假失败修复）。\n\n## 质量门禁\n\n- cargo test 单线程 427 passed / 2 failed；clippy 0 warning；fmt exit 0\n- 剩余 2 个失败为多观看者收帧用例等帧超时（桌面冻结致产帧为 0），与本版无关。",
+  "notes": "# v0.16.30 发布说明（2026-12-15）\r\n\r\n## 修掉「装好了却说没装上」\r\n\r\n`vmouse install` 曾在 **0.2 秒**内返回，只打印一句「已请求管理员权限，请在 UAC\r\n弹窗点『是』」——而同一时刻 PnP 里设备是 OK 的、`vmouse probe` 也报在线。驱动装好了，\r\nCLI 却永远不知道。\r\n\r\n根因：安装命令的提权分支调用了一个「发完即返回」的实现——它没有向系统申请进程\r\n句柄，runas 发出去立刻返回，父进程既不等子进程干完、也不读子进程写回的结果文件；\r\n而项目里正确的实现（申请句柄 → 等待退出 → 读回结果）一直存在，只是从没被这条命令用上。\r\n\r\n**真机验收**：install 约 2 秒完成十步全过程（注册驱动包 → 创建设备节点 → 装驱动 →\r\nUMDF DLL → 框架版本 → 清理残留节点 → 设备栈 → DeviceGroupId → 重载设备），\r\n`--result` 正确落盘，退出码 0。\r\n\r\n## 运行模式可配：仅客户端 / 仅服务端 / 客户端+服务端\r\n\r\n此前 `Config.role` 只有定义和默认值，**应用层从不读取它**——无论配成什么，启动都\r\n无条件开共享，界面也没有入口。本版把这条链补齐：\r\n\r\n- 设置页新增「运行模式」下拉 + 一句说明；\r\n- 启动是否自动开共享改按 `role.can_host()` 判定；\r\n- 首屏跟随模式显隐：仅客户端隐藏「分享本机」卡，仅服务端隐藏「连接对端」卡；\r\n- 首屏顶部新增**模式徽章**，一眼看到当前角色，点「更改」直达设置。\r\n\r\n真机验证：仅客户端模式下无 Host 广播、不生成配对码；仅服务端与双角色正常开共享。\r\n\r\n## 采集来源可配：只推指定窗口\r\n\r\n设置页 → 视频与显示 →「采集窗口（标题关键字，留空推整屏）」。填窗口标题里任意几个字\r\n（如「记事本」）就只推那个窗口；窗口关闭时自动落回整屏并记日志，不会静默给黑屏。\r\n\r\n## 界面重设计\r\n\r\n- **首屏主次修正**：主动作「远程协助本机」置顶。旧顺序把「连接对端」挂在第一卡，\r\n  主动作被压到滚动线以下——这是「用起来别扭」的实体根因；\r\n- 配对码说明从三行长句压成一句；发现状态与设备选择合并同一行。\r\n\r\n## 修掉锁屏捕获的假失败\r\n\r\n`vdd info` 一直报「锁屏捕获: 未就绪（无法读取当前显示拓扑（QueryDisplayConfig 失败））」，\r\n与是否 RDP、是否提权都无关。挖出三重根因：\r\n\r\n1. `windows-rs` 的 `DISPLAYCONFIG_PATH_INFO` **只有 72 字节**，Windows 真实结构约 216 字节\r\n   （对照实测：用 216 字节直接调 API 可成功读取）；\r\n2. 用它分配的缓冲不足 → `QueryDisplayConfig` 返回 `ERROR_INVALID_PARAMETER(87)`；\r\n3. 错误码被 `return None` 吞掉、零诊断输出，所以半年没人发现。\r\n\r\n改为按需求数分配原始字节缓冲，并在两处失败点补 win32 错误码日志。\r\n\r\n**修后本机实测**：`锁屏捕获: 就绪（克隆拓扑：VDD 镜像物理屏，锁屏画面可被捕获）`。\r\n\r\n## 质量门禁\r\n\r\n- cargo test 单线程 429 passed / 0 failed；clippy 0 warning；fmt exit 0\r\n- 证据文档：docs/研发实施/UI验收-历史制品记录-v0.16.29-v0.16.30.md",
   "assets": [
     {
-      "name": "hermitix-twin-v0.16.29-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.29/hermitix-twin-v0.16.29-win64-portable.zip",
-      "sha256": "b222a9c8caabf82f1e2a5de2205fa2c419c6691b5b9e6e590da2f2fcb5e27c92",
-      "size_bytes": 27399216
+      "name": "hermitix-twin-v0.16.30-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.16.30/hermitix-twin-v0.16.30-win64-portable.zip",
+      "sha256": "224c7c93d585854baf2bf9c30ffd91ee78199132f1bb9ee8f4e1a3b4534ed3dd",
+      "size_bytes": 27406531
     }
   ]
 }
