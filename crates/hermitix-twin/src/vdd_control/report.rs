@@ -289,6 +289,21 @@ impl StartupCheck {
         }
     }
 
+    /// 显示驱动是否该提示「安装」。
+    ///
+    /// 用户口径（2026-12-15）：**已安装就不该提示安装，直接显示就绪**。
+    /// 只认真缺：包未注册，或注册了但控制接口没跑（需要 install 激活）。
+    /// 帧通道离线**不算缺**——它本来就要等开共享后才建立，
+    /// 拿它当「虚拟屏未就绪」提示安装，就是用户遇到的「明明装好了还让我装」。
+    pub fn needs_install_prompt(&self) -> bool {
+        self.display_missing() || self.display_needs_activate()
+    }
+
+    /// 虚拟鼠标是否该提示「安装」（设备不在才算缺）。
+    pub fn needs_mouse_prompt(&self) -> bool {
+        self.mouse_missing()
+    }
+
     /// 首屏是否需要提示（纯函数）。
     pub fn needs_prompt(&self) -> bool {
         (self.display_missing() && self.display_can_install)
@@ -450,3 +465,52 @@ pub const VMOUSE_CLASS_GUID: windows::core::GUID = windows::core::GUID::from_val
     0x11D0,
     [0xB6, 0xFE, 0x00, 0xA0, 0xC9, 0x0F, 0x57, 0xDA],
 ); // HIDClass
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    fn mk(
+        display_installed: bool,
+        control_ready: bool,
+        channel_online: bool,
+        mouse_installed: bool,
+    ) -> StartupCheck {
+        StartupCheck {
+            display_installed,
+            display_can_install: true,
+            display_channel_online: channel_online,
+            mouse_installed,
+            display_control_ready: control_ready,
+        }
+    }
+
+    /// 用户口径：驱动已装且控制接口在跑 → 绝不提示安装（哪怕帧通道离线）。
+    #[test]
+    fn installed_driver_must_not_prompt_install() {
+        // 帧通道离线（还没开共享）但驱动已装：这不是「缺驱动」。
+        let c = mk(true, true, false, true);
+        assert!(
+            !c.needs_install_prompt(),
+            "驱动已装+控制接口就绪却仍提示安装 ✗ —— 帧通道离线是开共享后才建的正常态"
+        );
+        assert!(!c.needs_mouse_prompt(), "鼠标在线却提示安装 ✗");
+    }
+
+    /// 真缺才提示：包未注册 / 注册了没在跑。
+    #[test]
+    fn genuinely_missing_must_prompt() {
+        assert!(
+            mk(false, false, false, true).needs_install_prompt(),
+            "包未注册应提示 ✗"
+        );
+        assert!(
+            mk(true, false, false, true).needs_install_prompt(),
+            "包在但控制接口没跑应提示（需 install 激活）✗"
+        );
+        assert!(
+            mk(true, true, true, false).needs_mouse_prompt(),
+            "鼠标设备不在应提示 ✗"
+        );
+    }
+}

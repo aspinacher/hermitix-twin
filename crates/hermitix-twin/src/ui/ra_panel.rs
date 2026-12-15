@@ -604,7 +604,7 @@ pub(crate) fn fill_driver_status(app: &AppRef) {
         app.driver_status_box.remove(&child);
     }
     let check = crate::vdd_control::StartupCheck::probe();
-    if check.mouse_missing() {
+    if check.needs_mouse_prompt() {
         app.driver_status_box.append(&driver_prompt_banner(
             app,
             "虚拟鼠标驱动未就绪",
@@ -616,7 +616,7 @@ pub(crate) fn fill_driver_status(app: &AppRef) {
         app.driver_status_box
             .append(&driver_ready_row(app, "虚拟鼠标驱动"));
     }
-    if check.display_missing() || check.display_needs_activate() {
+    if check.needs_install_prompt() {
         app.driver_status_box.append(&driver_prompt_banner(
             app,
             &check.prompt_title(),
