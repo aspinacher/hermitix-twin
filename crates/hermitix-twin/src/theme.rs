@@ -184,12 +184,12 @@ fn build_css(p: &Palette) -> String {
            color: {text_2}; }} \
          .watch-bar {{ background-color: {surface_2}; border-color: {border}; }} \
          .immersive-exit {{ background-color: {surface_3}; border-color: {border_strong}; }} \
-         .immersive-exit:hover {{ background-color: {brand_50}; border-color: {accent}; }} \
+         .immersive-exit:hover {{ background-color: {surface_3}; border-color: {border_strong}; }} \
          .combo-bar {{ background-color: {surface_3}; border-color: {border_strong}; \
            border-radius: 999px; padding: 6px; }} \
          .combo-buttons > button.combo-btn {{ padding: 4px 10px; min-height: 32px; \
            border-color: {border}; }} \
-         .combo-buttons > button.combo-btn:hover {{ background-color: {brand_50}; \
+         .combo-buttons > button.combo-btn:hover {{ background-color: {surface_3}; \
            border-color: {accent}; }} \
          .combo-status {{ padding: 2px 6px; }} \
          .combo-toast {{ padding: 6px 10px; border-radius: 999px; }} \
@@ -212,10 +212,10 @@ fn build_css(p: &Palette) -> String {
          .video-canvas {{ background-color: {canvas}; }} \
          button {{ background-color: {surface_3}; color: {text_1}; border-color: {border}; \
            background-image: none; }} \
-         button:hover {{ background-color: {brand_50}; border-color: {brand_200}; \
+         button:hover {{ background-color: {surface_3}; border-color: {border_strong}; \
            background-image: none; }} \
-         button:active {{ background-color: {brand_200}; background-image: none; }} \
-         button:checked {{ background-color: {brand_50}; background-image: none; }} \
+         button:active {{ background-color: {border}; background-image: none; }} \
+         button:checked {{ background-color: {surface_3}; background-image: none; }} \
          button:disabled, button:disabled > label {{ background-color: {surface_2}; \
            color: {text_dim}; background-image: none; }} \
          button.flat {{ background-color: transparent; border-color: transparent; \
@@ -268,7 +268,7 @@ fn build_css(p: &Palette) -> String {
          frame > border {{ border-color: {border}; }} \
          combobox button {{ background-color: {surface_2}; color: {text_1}; \
            border-color: {border}; background-image: none; box-shadow: none; }} \
-         combobox button:hover {{ background-color: {brand_50}; \
+         combobox button:hover {{ background-color: {surface_3}; \
            border-color: {brand_200}; background-image: none; }} \
          button.minimize, button.maximize, button.close {{ \
            background-color: transparent; color: {text_2}; border-color: transparent; \
