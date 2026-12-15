@@ -271,8 +271,9 @@ pub fn restore_topology(_snap: &TopologySnapshot) -> Result<(), String> {
 #[cfg(windows)]
 pub fn current_topology() -> Option<DisplayMode> {
     use windows::Win32::Devices::Display::{
-        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_TOPOLOGY_CLONE,
-        DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
+        GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND,
+        DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
         DISPLAYCONFIG_TOPOLOGY_INTERNAL, QDC_DATABASE_CURRENT,
     };
     use windows::Win32::Foundation::WIN32_ERROR;
@@ -282,18 +283,37 @@ pub fn current_topology() -> Option<DisplayMode> {
         if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes)
             != WIN32_ERROR(0)
         {
+            tracing::warn!(
+                err = ?windows::Win32::Foundation::GetLastError().0,
+                "当前显示拓扑探测：GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT) 失败"
+            );
             return None;
         }
         let mut topo = DISPLAYCONFIG_TOPOLOGY_ID(0);
+        // 只读拓扑 ID：path/mode 数组都必须为 null，且对应的元素计数必须为 0。
+        // （0.16.30 修 ✗ 之前把 BufferSizes 的真实需求数传进去又给 null 数组，
+        //  Windows 校验参数不一致直接返回 ERROR_INVALID_PARAMETER(87)→ 拓扑恒读不到，
+        //  锁屏捕获一路误报「未就绪」。）
+        // 按 BufferSizes 的需求数分配**原始字节**（不用 windows-rs 的结构体 Vec）。
+        // 根因：windows-rs 0.58 的 DISPLAYCONFIG_PATH_INFO 仅 72 字节，而 Windows 真实
+        // 结构约 216 字节 → 用它分配 Vec 时缓冲不足，QueryDisplayConfig 直接返回
+        // ERROR_INVALID_PARAMETER(87)（PowerShell 用 216/条实测可通过 ✓）。
+        // 我们只取 topology 字段，path/mode 内容不读，故按字节分配最稳。
+        let mut path_buf = vec![0u8; (paths as usize) * 256];
+        let mut mode_buf = vec![0u8; (modes as usize) * 128];
         let rc = QueryDisplayConfig(
             QDC_DATABASE_CURRENT,
             &mut paths,
-            std::ptr::null_mut(),
+            path_buf.as_mut_ptr() as *mut DISPLAYCONFIG_PATH_INFO,
             &mut modes,
-            std::ptr::null_mut(),
+            mode_buf.as_mut_ptr() as *mut DISPLAYCONFIG_MODE_INFO,
             Some(&mut topo),
         );
         if rc != WIN32_ERROR(0) {
+            tracing::warn!(
+                rc = rc.0,
+                "当前显示拓扑探测：QueryDisplayConfig(QDC_DATABASE_CURRENT) 失败"
+            );
             return None;
         }
         // 拓扑常量是 windows-rs 的 tuple struct，不能直接放进模式匹配（会被当成新绑定，
