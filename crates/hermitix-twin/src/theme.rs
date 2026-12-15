@@ -176,8 +176,8 @@ fn build_css(p: &Palette) -> String {
          list.nav-sidebar {{ background-color: {bg_subtle}; border-right-color: {border}; }} \
          list.nav-sidebar > row {{ border-left-color: transparent; }} \
          list.nav-sidebar > row:hover {{ background-color: {surface_2}; }} \
-         list.nav-sidebar > row:selected {{ background-color: {brand_50}; \
-           color: {text_1}; border-left-color: {brand_200}; }} \
+         list.nav-sidebar > row:selected {{ background-color: {surface_2}; \
+           color: {text_1}; border-left-color: {brand_500}; border-left-width: 3px; }} \
          list.nav-sidebar > row label, list.nav-sidebar > row:selected label {{ \
            color: {text_1}; }} \
          list.nav-sidebar > row image, list.nav-sidebar > row:selected image {{ \
@@ -202,6 +202,8 @@ fn build_css(p: &Palette) -> String {
          .destructive-action {{ background-color: {danger_fg}; color: {destructive_fg}; \
            background-image: none; border-color: transparent; box-shadow: none; }} \
          .destructive-action:hover {{ background-color: {danger_hover}; background-image: none; }} \
+         .btn-danger-quiet {{ background-color: transparent; color: {danger_fg}; border: 1px solid {danger_fg}; background-image: none; box-shadow: none; }} \
+         .btn-danger-quiet:hover {{ background-color: {surface_3}; border-color: {danger_hover}; color: {danger_hover}; }} \
          .destructive-action:active {{ background-color: {danger_hover}; background-image: none; }} \
          .destructive-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
            background-image: none; }} \

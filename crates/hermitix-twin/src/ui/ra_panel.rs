@@ -282,7 +282,10 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     code_btn_row.append(&app.ra_host_refresh_pin);
     app.ra_host_copy_pin.set_css_classes(&["flat"]);
     code_btn_row.append(&app.ra_host_copy_pin);
-    app.ra_host_stop.set_css_classes(&["destructive-action"]);
+    // quiet 档：破坏性语义用红字细边表达，与刷新/复制同为 flat 一档，
+    // 不再用大红实心块抢视觉（用户反馈配色/观感问题）。
+    app.ra_host_stop
+        .set_css_classes(&["flat", "btn-danger-quiet"]);
     code_btn_row.append(&app.ra_host_stop);
     code_box.append(&code_btn_row);
     // 协议 §12：接管请求提示（默认隐藏；收到请求时由 app_runtime 显示，5s 超时自动拒绝）。
