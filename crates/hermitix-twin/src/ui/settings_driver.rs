@@ -81,20 +81,24 @@ fn driver_card_body(
 
     let buttons = Box::new(Orientation::Horizontal, 6);
     buttons.set_valign(Align::Center);
-    for &(label, op) in ops {
-        let btn = Button::with_label(label);
+    for &(label_key, op) in ops {
+        // ops 首参是词条键（i18n 收口）：按钮文案构建期按当前语言解析一次
+        //（P1 口径：静态文案随构建期语言；热切换登记见 tr_text）。
+        let label = tr!(label_key);
+        let btn = Button::with_label(&label);
         buttons.append(&btn);
         let result_ref = Label::new(None);
         let status_ref = status.clone();
         let kind: &str = op;
         // Rc 所有权进闭包；引用被 move 进 connect_clicked 会 escape ✗
         let app_outer = app.clone();
+        let label_run = label.clone();
         btn.connect_clicked(move |btn| {
             if !btn.is_sensitive() {
                 return;
             }
             btn.set_sensitive(false);
-            result_ref.set_text(&trf!("driver.running", &[("label", label)]));
+            result_ref.set_text(&trf!("driver.running", &[("label", &label_run)]));
             let (tx, rx) = async_channel::unbounded::<(String, bool, String)>();
             std::thread::spawn(move || {
                 let outcome = if let Some(sub) = kind.strip_prefix("vmouse:") {
@@ -109,13 +113,14 @@ fn driver_card_body(
             let btn_ref = btn.clone();
             let status_in = status_ref.clone();
             let app_for_driver = app_outer.clone();
+            let label_res = label_run.clone();
             glib::spawn_future_local(async move {
                 if let Ok((text, ok, pane_status)) = rx.recv().await {
                     let mark = result_mark(&text, ok);
                     result_in.set_text(&trf!(
                         "driver.result",
                         &[
-                            ("label", label),
+                            ("label", label_res.as_str()),
                             ("mark", &mark),
                             ("text", &text.to_string())
                         ]
@@ -180,9 +185,9 @@ pub(crate) fn sec_driver(app: &AppRef, form: gtk4::Box) {
         app,
         "pane.display_note",
         &[
-            ("一键安装", "install_display"),
-            ("一键修复", "reinstall_display"),
-            ("一键卸载", "uninstall"),
+            ("btn.install", "install_display"),
+            ("driver.op.reinstall", "reinstall_display"),
+            ("driver.op.uninstall", "uninstall"),
         ],
         display_status,
         crate::vdd_control::self_heal_display,
@@ -194,8 +199,8 @@ pub(crate) fn sec_driver(app: &AppRef, form: gtk4::Box) {
         app,
         "pane.mouse_note",
         &[
-            ("一键安装", "vmouse:install"),
-            ("一键卸载", "vmouse:uninstall"),
+            ("btn.install", "vmouse:install"),
+            ("driver.op.uninstall", "vmouse:uninstall"),
         ],
         crate::vmouse_bridge::probe_summary,
         crate::vmouse_bridge::self_heal_mouse,

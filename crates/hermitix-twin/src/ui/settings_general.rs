@@ -69,16 +69,14 @@ pub(crate) fn sec_general(
             if let Ok(mut cfg) = app_login.config.try_borrow_mut() {
                 cfg.keep_display_awake = c.is_active();
                 if cfg.save().is_err() {
-                    logsink::push_ui(LogLevel::Warn, "保存保持登录状态开关失败");
+                    logsink::push_ui(LogLevel::Warn, &tr!("log.keep_login_save_failed"));
                 } else {
-                    logsink::push_ui(
-                        LogLevel::Info,
-                        if c.is_active() {
-                            "已开启保持登录状态：下次开启共享时不锁屏/不息屏/不启动屏保"
-                        } else {
-                            "已关闭保持登录状态：被控端按本机电源/屏保策略运行"
-                        },
-                    );
+                    let note = if c.is_active() {
+                        tr!("log.keep_login_on")
+                    } else {
+                        tr!("log.keep_login_off")
+                    };
+                    logsink::push_ui(LogLevel::Info, &note);
                 }
             }
         });
@@ -98,7 +96,7 @@ pub(crate) fn sec_general(
             if let Ok(mut cfg) = app_reboot.config.try_borrow_mut() {
                 cfg.allow_reboot_host = c.is_active();
                 if cfg.save().is_err() {
-                    logsink::push_ui(LogLevel::Warn, "保存重启主机开关失败");
+                    logsink::push_ui(LogLevel::Warn, &tr!("log.reboot_save_failed"));
                 }
             }
             // 立即生效：观看页按钮显隐同步（会话内开关即时可见）。
@@ -170,7 +168,7 @@ pub(crate) fn sec_general(
             match crate::autostart::elevate_apply("") {
                 Ok(()) => {
                     app_helper.set_secure_status(&tr!("status.secure_grant_started"));
-                    logsink::push_ui(LogLevel::Info, "锁屏抓取授权已发起，等待 UAC 确认");
+                    logsink::push_ui(LogLevel::Info, &tr!("log.secure_grant_awaiting"));
                     // 授权成功后提权副本会启动；本进程交由用户关闭（不强制退出，
                     // 避免用户还没点允许就丢了界面）。
                 }
@@ -207,7 +205,7 @@ pub(crate) fn sec_general(
             if let Ok(mut cfg) = app_stats.config.try_borrow_mut() {
                 cfg.show_stats = show;
                 if cfg.save().is_err() {
-                    logsink::push_ui(LogLevel::Warn, "保存统计显示开关失败");
+                    logsink::push_ui(LogLevel::Warn, &tr!("log.stats_save_failed"));
                 }
             }
         });
@@ -254,7 +252,7 @@ pub(crate) fn sec_general(
             if let Ok(mut cfg) = app_theme.config.try_borrow_mut() {
                 cfg.theme = choice;
                 if cfg.save().is_err() {
-                    logsink::push_ui(LogLevel::Warn, "保存主题设置失败");
+                    logsink::push_ui(LogLevel::Warn, &tr!("log.theme_save_failed"));
                 }
             }
             theme::apply_theme(&app_theme.win, choice);
@@ -308,7 +306,7 @@ pub(crate) fn sec_general(
             if let Ok(mut cfg) = app_lang.config.try_borrow_mut() {
                 cfg.language = lang.code().to_string();
                 if cfg.save().is_err() {
-                    logsink::push_ui(LogLevel::Warn, "保存语言设置失败");
+                    logsink::push_ui(LogLevel::Warn, &tr!("err.language_save_failed"));
                 }
             }
             app_lang.apply_language();
@@ -346,7 +344,7 @@ pub(crate) fn sec_general(
                 if cfg.pin_refresh_secs != secs {
                     cfg.pin_refresh_secs = secs;
                     if cfg.save().is_err() {
-                        logsink::push_ui(LogLevel::Warn, "保存配对码轮换周期失败");
+                        logsink::push_ui(LogLevel::Warn, &tr!("log.pin_rotation_save_failed"));
                     }
                 }
             }

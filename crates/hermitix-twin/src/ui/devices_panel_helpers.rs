@@ -28,6 +28,19 @@ pub(crate) fn perm_bits_text(bits: u8) -> String {
     }
 }
 
+/// 信任等级 → 当前语言展示（UI 侧单点映射，与 perm_bits_text 同口径族）：
+/// session crate 是纯协议库不进词条表，TrustLevel::label() 恒中文
+///（en 环境漏中文）；zh 映射与 label() 逐字节一致。不改 session crate。
+/// 缺陷轮 3 ①：自 diagnostics.rs 上收至此——诊断弹窗与互信设备行（keys.rs
+/// trusted_row_text）共用同一映射。
+pub(crate) fn trust_level_label(level: hermitix_session::TrustLevel) -> String {
+    match level {
+        hermitix_session::TrustLevel::Mutual => tr!("perm.level.mutual"),
+        hermitix_session::TrustLevel::Credential => tr!("perm.level.credential"),
+        hermitix_session::TrustLevel::Legacy => tr!("perm.level.legacy"),
+    }
+}
+
 /// name|fingerprint|user|level|online。内容或在线态任一变化签名即变，
 /// `rebuild_trusted_list` 据此跳过整表重建（3s 发现刷新防抖）。
 ///
@@ -221,13 +234,21 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                                 ));
                                 logsink::push_ui(
                                     LogLevel::Info,
-                                    &format!(
-                                        "授权变更：{dev_name} · {bit_label} → {}",
-                                        if enabled {
-                                            tr!("word.allowed")
-                                        } else {
-                                            tr!("word.closed")
-                                        }
+                                    &trf!(
+                                        "log.perm_changed",
+                                        &[
+                                            ("dev", &dev_name.to_string()),
+                                            ("bit", &bit_label.to_string()),
+                                            (
+                                                "state",
+                                                &if enabled {
+                                                    tr!("word.allowed")
+                                                } else {
+                                                    tr!("word.closed")
+                                                }
+                                                .to_string()
+                                            ),
+                                        ]
                                     ),
                                 );
                                 *app.trust_cache.borrow_mut() = None;
@@ -316,7 +337,10 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     if cleared {
                         app.header_status
                             .set_text(&trf!("notice.unrevoked", &[("dev", &dev_name.to_string())]));
-                        logsink::push_ui(LogLevel::Info, &format!("已解除撤销：{dev_name}"));
+                        logsink::push_ui(
+                            LogLevel::Info,
+                            &trf!("log.unrevoked", &[("dev", &dev_name.to_string())]),
+                        );
                     } else {
                         app.header_status.set_text(&trf!(
                             "notice.unrevoke_not_found",
@@ -340,7 +364,10 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                     crate::trust_actions::RevokeOutcome::Revoked => {
                         app.header_status
                             .set_text(&trf!("notice.revoked", &[("dev", &dev_name.to_string())]));
-                        logsink::push_ui(LogLevel::Info, &format!("互信设备已撤销：{dev_name}"));
+                        logsink::push_ui(
+                            LogLevel::Info,
+                            &trf!("log.revoked", &[("dev", &dev_name.to_string())]),
+                        );
                     }
                     crate::trust_actions::RevokeOutcome::AlreadyRevoked => {
                         app.header_status.set_text(&trf!(

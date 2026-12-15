@@ -27,17 +27,19 @@ impl InstallOutcome {
         }
     }
     /// 常见 Win32 错误码的人话补充（5=拒绝访问/未提权最常见）。
-    pub(crate) fn hint_for(code: u32) -> &'static str {
+    /// 缺陷轮 3 ⑤：文案入 vi.hint.* 词条（detail 经结果文件直达用户可见横幅；
+    /// en 直译跟随）。未知码仍返回空串——不编造提示（install_tests 守卫）。
+    pub(crate) fn hint_for(code: u32) -> String {
         match code {
-            5 => "（未取得管理员权限，请以管理员身份运行）",
-            2 => "（文件不存在）",
-            50 => "（此请求在当前系统上不受支持）",
-            87 => "（参数错误）",
-            0xE000_0247 => "（驱动包加入驱动存储失败：多为签名/目录校验不过；请查看 %WINDIR%\\INF\\setupapi.dev.log）",
-            0xE000_023D => "（该驱动包仍被设备占用：请先停止共享或断开会话；仍无效请重启后再卸）",
-            0x800B_0109 => "（根证书不受信任：需确认证书已导入本机 localMachine 的 Root 库）",
-            0xE000_0205 => "（未能启用 SeLoadDriverPrivilege；请以管理员身份运行）",
-            _ => "",
+            5 => tr!("vi.hint.no_admin"),
+            2 => tr!("vi.hint.file_not_found"),
+            50 => tr!("vi.hint.unsupported"),
+            87 => tr!("vi.hint.bad_param"),
+            0xE000_0247 => tr!("vi.hint.pkg_store_fail"),
+            0xE000_023D => tr!("vi.hint.pkg_busy"),
+            0x800B_0109 => tr!("vi.hint.root_cert"),
+            0xE000_0205 => tr!("vi.hint.load_priv"),
+            _ => String::new(),
         }
     }
 }
@@ -78,7 +80,7 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
                         .trim_end_matches('\0')
                         .to_string();
                     Ok(if name.is_empty() {
-                        "（未知）".into()
+                        tr!("vi.unknown")
                     } else {
                         name
                     })
@@ -122,7 +124,7 @@ pub fn register_driver_package(inf_path: &str) -> InstallOutcome {
                     &[
                         ("c", &cert_note),
                         ("code", &format!("{:#010x}", code)),
-                        ("hint", InstallOutcome::hint_for(code))
+                        ("hint", &InstallOutcome::hint_for(code))
                     ]
                 ),
                 code,
@@ -394,25 +396,16 @@ pub fn wait_control_interface_ready(timeout: std::time::Duration) -> (bool, Stri
         if ok2 {
             return (
                 true,
-                format!(
-                    "控制接口已就绪（首轮未起，已自动重载设备后恢复；第 {} 次探测 ✓）",
-                    tried2
-                ),
+                trf!("vi.ctrl_ready_recovered", &[("n", &tried2.to_string())]),
             );
         }
 
-        (
-            false,
-            format!(
-                "控制接口迟迟未就绪（驱动包与设备节点都在，但驱动没在跑）；已尝试自动重载设备：{}——建议重启机器后再试",
-                restarted.detail
-            ),
-        )
+        (false, trf!("vi.ctrl_stuck", &[("d", &restarted.detail)]))
     }
     #[cfg(not(windows))]
     {
         let _ = timeout;
-        (false, "控制接口仅 Windows 可用".into())
+        (false, tr!("vi.ctrl_non_win"))
     }
 }
 
@@ -464,7 +457,10 @@ pub fn restart_device(hardware_id: &str) -> InstallOutcome {
         }
         if r != CR_SUCCESS {
             return InstallOutcome::fail(
-                format!("找不到设备 {hardware_id}（CM_Locate_DevNode 返回 {r:?}）"),
+                trf!(
+                    "vi.restart_locate_fail",
+                    &[("id", hardware_id), ("r", &format!("{r:?}"))]
+                ),
                 1,
             );
         }
@@ -477,20 +473,26 @@ pub fn restart_device(hardware_id: &str) -> InstallOutcome {
         };
         let d = CM_Disable_DevNode(dev, 0);
         if d != CR_SUCCESS {
-            return InstallOutcome::fail(format!("禁用设备失败（{d:?}）"), 1);
+            return InstallOutcome::fail(
+                trf!("vi.restart_disable_fail", &[("d", &format!("{d:?}"))]),
+                1,
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let e = CM_Enable_DevNode(dev, 0);
         if e != CR_SUCCESS {
-            return InstallOutcome::fail(format!("启用设备失败（{e:?}）"), 1);
+            return InstallOutcome::fail(
+                trf!("vi.restart_enable_fail", &[("e", &format!("{e:?}"))]),
+                1,
+            );
         }
-        InstallOutcome::ok(format!("已重载设备 {hardware_id}（禁用→启用）"))
+        InstallOutcome::ok(trf!("vi.restart_ok", &[("id", hardware_id)]))
     }
 }
 
 #[cfg(not(windows))]
 pub fn restart_device(_hardware_id: &str) -> InstallOutcome {
-    InstallOutcome::fail("设备重载仅 Windows 可用".into(), 2)
+    InstallOutcome::fail(tr!("vi.restart_non_win"), 2)
 }
 
 ///
@@ -603,11 +605,11 @@ pub fn install_device_with(
         match r {
             Ok(()) if devnode_exists(hardware_id) => {
                 let done = if reboot.as_bool() {
-                    "设备驱动更新完成（需重启后完全生效）"
+                    tr!("vi.update_done_reboot")
                 } else {
-                    "设备驱动安装完成"
+                    tr!("vi.install_done")
                 };
-                InstallOutcome::ok(done.into())
+                InstallOutcome::ok(done)
             }
             _ => {
                 // 最常见失败：根枚举设备节点还不存在（UpdateDriver 只更新
@@ -628,21 +630,18 @@ pub fn install_device_with(
                         match r2 {
                             Ok(()) => {
                                 let need_reboot = rb2.as_bool();
-                                InstallOutcome::ok(format!(
-                                    "已创建根设备节点并安装驱动{}",
-                                    if need_reboot {
-                                        "（需重启后完全生效）"
-                                    } else {
-                                        ""
-                                    }
-                                ))
+                                InstallOutcome::ok(if need_reboot {
+                                    tr!("vi.created_installed_reboot")
+                                } else {
+                                    tr!("vi.created_installed")
+                                })
                             }
                             Err(e) => {
                                 let code = e.code().0 as u32;
                                 InstallOutcome::fail(
-                                    format!(
-                                        "已创建设备节点，但驱动绑定失败{}",
-                                        InstallOutcome::hint_for(code),
+                                    trf!(
+                                        "vi.bind_fail",
+                                        &[("hint", &InstallOutcome::hint_for(code))]
                                     ),
                                     code,
                                 )

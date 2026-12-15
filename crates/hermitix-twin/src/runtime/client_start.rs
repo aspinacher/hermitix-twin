@@ -1,7 +1,7 @@
 //! runtime 的 start_client（按规则 22 拆出；仍是 Runtime 的方法）。
 
 use super::*;
-use crate::trf;
+use crate::{tr, trf};
 
 impl crate::runtime::Runtime {
     #[allow(clippy::too_many_arguments)]
@@ -33,8 +33,7 @@ impl crate::runtime::Runtime {
         let pin = if pin.trim().is_empty() && want_fast {
             String::new()
         } else {
-            normalize_pin6(pin)
-                .ok_or_else(|| HermitixError::Protocol("配对码必须是 6 位数字".into()))?
+            normalize_pin6(pin).ok_or_else(|| HermitixError::Protocol(tr!("rt.pin_invalid")))?
         };
         // F-DIS-004：客户端侧限速登记表（按目标主机名计数）。
         //
@@ -130,9 +129,13 @@ impl crate::runtime::Runtime {
                             new = %target,
                             "R-8：主机地址已更新，按发现结果重连"
                         );
-                        let _ = tx.send_blocking(UiMessage::Status(format!(
-                            "主机 {name} 地址已更新（{} → {target}），按新地址重连",
-                            hs_target.borrow()
+                        let _ = tx.send_blocking(UiMessage::Status(trf!(
+                            "rt.host_addr_updated",
+                            &[
+                                ("name", &name),
+                                ("old", &hs_target.borrow()),
+                                ("new", &target)
+                            ]
                         )));
                         hs_target.replace(target.clone());
                     }
@@ -156,10 +159,7 @@ impl crate::runtime::Runtime {
                         // 撤销互信或配对码已轮换——给「重新配对」的明确指引，
                         // 而非歧义的「配对码不匹配」。
                         Err(HermitixError::PinMismatch) if want_fast => {
-                            return Err(HermitixError::TrustRevoked(
-                                "对方已取消互信或配对码已更新，请让主机重新分享配对码后重新配对"
-                                    .into(),
-                            ));
+                            return Err(HermitixError::TrustRevoked(tr!("rt.trust_revoked_hint")));
                         }
                         // F-DIS-004：码错 → 登记一次失败；达到阈值即进入冷却。
                         // 主机回报「已锁定」时以其剩余秒数为准（权威），本地对齐。
@@ -228,21 +228,23 @@ impl crate::runtime::Runtime {
                             if let Some(sig) = store.key_changed_signal(&name, &ctx.peer_pubkey) {
                                 let _ = tx.send_blocking(UiMessage::Status(sig));
                             }
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "首次连接，已与 {name} 建立互信，后续重连免配对码"
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "rt.first_connect_mutual",
+                                &[("name", &name)]
                             )));
                         }
                         TrustCheck::Trusted if outcome.fast_path => {
                             store.touch_verified(&ctx.peer_pubkey)?;
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "互信设备 {name} 直连成功（免配对码）"
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "rt.mutual_direct_ok",
+                                &[("name", &name)]
                             )));
                         }
                         TrustCheck::Trusted => {
                             store.mark_mutual(&ctx.peer_pubkey, &name)?;
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "已互信设备 {name}（指纹 {}），配对校验通过",
-                                &fp[..8]
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "rt.trusted_pair_ok",
+                                &[("name", &name), ("fp", &fp[..8])]
                             )));
                         }
                     }
@@ -261,9 +263,12 @@ impl crate::runtime::Runtime {
                             if !retryable {
                                 break Err(e);
                             }
-                            let _ = tx_recv.send_blocking(UiMessage::Status(format!(
-                                "第 {attempt} 次连接失败（{}）；1.5 秒后自动重试…",
-                                e.describe_with_code()
+                            let _ = tx_recv.send_blocking(UiMessage::Status(trf!(
+                                "rt.connect_retry",
+                                &[
+                                    ("attempt", &attempt.to_string()),
+                                    ("e", &e.describe_with_code())
+                                ]
                             )));
                             std::thread::sleep(Duration::from_millis(1500 * u64::from(attempt)));
                         }
@@ -284,15 +289,16 @@ impl crate::runtime::Runtime {
                         // 锁屏/未知）时，用户需在引导卡内完成凭证登录后画面才恢复
                         // ——首帧宽限放宽（有界），避免登录完成前会话就被拆掉。
                         let host_guidance = host_state.needs_guidance();
-                        let _ = tx_recv.send_blocking(UiMessage::Secured(format!(
-                            "已连接 {host}，会话 {}",
-                            hex4(ctx.session_id)
+                        let _ = tx_recv.send_blocking(UiMessage::Secured(trf!(
+                            "rt.secured_host",
+                            &[("host", &host), ("sid", &hex4(ctx.session_id))]
                         )));
                         // 引导卡片本身由 connect_once 发出的 HostState 驱动。
                         if host_state.needs_guidance() {
-                            let _ = tx_recv.send_blocking(UiMessage::Status(format!(
-                                "主机会话状态：{}",
-                                host_state.reason()
+                            // reason() 是 session crate 契约串（R-4，tests_a 钉死）——原样透传不键化。
+                            let _ = tx_recv.send_blocking(UiMessage::Status(trf!(
+                                "rt.host_session_state",
+                                &[("r", host_state.reason())]
                             )));
                         }
 
@@ -322,8 +328,9 @@ impl crate::runtime::Runtime {
                         *input_target_for_client
                             .lock()
                             .unwrap_or_else(|e| e.into_inner()) = format!("{}:{}", host, port);
-                        let _ = tx_recv.send_blocking(UiMessage::Status(format!(
-                            "输入回传已就绪 → {host}:{port}"
+                        let _ = tx_recv.send_blocking(UiMessage::Status(trf!(
+                            "rt.input_ready_target",
+                            &[("host", &host), ("port", &port.to_string())]
                         )));
 
                         // 音频播放线程（常驻；开关由 audio_on 热门控，关闭期间写静音保时钟连续）。
@@ -410,10 +417,9 @@ impl crate::runtime::Runtime {
                                     {
                                         match crate::runtime::request_rotation(&ch, &target) {
                                             Ok(()) => {
-                                                let _ = tx_k.send_blocking(UiMessage::Status(
-                                                    "已按协议触发会话密钥轮换，等待对端确认…"
-                                                        .into(),
-                                                ));
+                                                let _ = tx_k.send_blocking(UiMessage::Status(tr!(
+                                                    "rt.key_rotation_triggered"
+                                                )));
                                             }
                                             Err(e) => {
                                                 tracing::warn!("§10：自动触发密钥轮换失败: {e}");
@@ -509,10 +515,15 @@ impl crate::runtime::Runtime {
                                 // 确定性错误 / 首帧前失败：不自动重连。
                                 break Err(e);
                             }
-                            let _ = tx_recv.send_blocking(UiMessage::Status(format!(
-                                "重连失败（{}）；{} 秒后自动重试…",
-                                e.describe_with_code(),
-                                reconnect_backoff(reconnect_attempt).as_secs()
+                            let _ = tx_recv.send_blocking(UiMessage::Status(trf!(
+                                "rt.reconnect_retry",
+                                &[
+                                    ("e", &e.describe_with_code()),
+                                    (
+                                        "s",
+                                        &reconnect_backoff(reconnect_attempt).as_secs().to_string()
+                                    )
+                                ]
                             )));
                             continue;
                         }
@@ -526,7 +537,15 @@ impl crate::runtime::Runtime {
                             .unwrap_or_else(|e| e.into_inner())
                             .clone();
                         if let Some(sock) = close_socket.as_ref() {
-                            notify_host_session_close(sock, &close_ctx, &address, "客户端结束会话");
+                            // 该理由串对端仅嵌入 status.client_left 模板展示（无机器解析，
+                            // 非协议契约串）：与 io.disp_switched 等同族跨端展示串，键化
+                            // （zh 逐字节不变，en 英文）。
+                            notify_host_session_close(
+                                sock,
+                                &close_ctx,
+                                &address,
+                                &tr!("rt.session_close_reason"),
+                            );
                         }
                     }
                     // 会话线程已结束：立即释放输入句柄（keepalive 线程据此退出），

@@ -46,10 +46,7 @@ pub(crate) fn sec_save(
                     // 立刻说出来，不让用户以为改掉了。
                     let effective = runtime.port_mode();
                     if effective != port_mode_now {
-                        logsink::push_ui(
-                            LogLevel::Warn,
-                            "端口模式设置未生效（runtime 与配置不一致），下次启动共享时生效",
-                        );
+                        logsink::push_ui(LogLevel::Warn, &tr!("log.port_mode_ineffective"));
                     }
                 }
                 let video = VideoSettings::from(&*app.config.borrow());
@@ -59,7 +56,7 @@ pub(crate) fn sec_save(
                 }
                 // 托盘形态按新开关即时启停（关托盘时顺带把隐藏的窗口放回可见）。
                 app.reconfigure_tray();
-                logsink::push_ui(LogLevel::Info, "设置已保存（活动会话内热生效）");
+                logsink::push_ui(LogLevel::Info, &tr!("log.settings_saved"));
                 // 运行模式改动即时反映到首屏（藏/显对应卡片）。
                 crate::ui::apply_role_visibility(&app);
                 app.client_audio

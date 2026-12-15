@@ -157,12 +157,24 @@ fn acceptance_checklist_matches_source() {
     let ui = include_str!("settings_driver.rs");
     let checklist = include_str!("../../../../docs/交付成果/v0.16.23-真机验收操作清单.md");
     let q = char::from(34);
-    let buttons = ["一键安装", "一键修复", "一键卸载"];
-    for b in buttons {
-        let as_button = format!("({q}{b}{q}, {q}");
+    // i18n 收口（修复轮 2 批次 E）：按钮文案外置词条键——源码须有 (词条键, op)
+    // 元组形态；另验 zh 词条值 = 按钮文案、清单仍引用文案（用户照单点）。
+    let buttons = [
+        ("btn.install", "一键安装"),
+        ("driver.op.reinstall", "一键修复"),
+        ("driver.op.uninstall", "一键卸载"),
+    ];
+    crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
+    for (key, b) in buttons {
+        let as_key = format!("({q}{key}{q}, {q}");
         assert!(
-            has_code(ui, &as_button),
-            "源码无**按钮** {b} ✓（要 (文案, op) 元组形态 ✓ 注释提及不算 ✓）"
+            has_code(ui, &as_key),
+            "源码无**按钮**词条 {key} ✓（要 (词条键, op) 元组形态 ✓ 注释提及不算 ✓）"
+        );
+        assert_eq!(
+            crate::tr!(key),
+            b,
+            "词条 {key} 的 zh 值必须是按钮文案 {b} ✓"
         );
         assert!(
             checklist.contains(b),

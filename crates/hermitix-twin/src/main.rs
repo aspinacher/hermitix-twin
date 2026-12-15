@@ -68,6 +68,15 @@ fn main() -> glib::ExitCode {
     // 本 exe 的 `--autostart-apply <mode> <pw-path> [account] [domain]`，
     // 干完活即退出（绝不建窗，避免出现第二个 UI 实例）。
     let argv: Vec<String> = std::env::args().collect();
+    // i18n 前置（缺陷轮 3 ⑨）：下方各 CLI 分支与其派生的提权子进程（一键安装链 /
+    // 开机自启提权 apply 的实际执行体）在主流 i18n::init 之前就 exit——子进程里
+    // tr!/trf! 渲染的 vd.*/vi.*/boot.* 等词条恒按 thread_local 默认 zh-CN 回落，
+    // en 用户看到中文横幅/结果。Config::load 是纯本地读（无副作用、不依赖
+    // tracing/GTK/旧文件迁移；缺文件回落默认语言并兜底 legacy 路径），在此调用安全。
+    // 语言来自配置文件（应用目录 config.json）而非 LANG 环境变量：提权子进程以同一
+    // 用户上下文跑同一 exe、读同一份配置，无需传参。i18n::init 幂等（set_lang 同值
+    // + 覆盖表 OnceLock），主流程稍后再 init 一次无副作用。
+    i18n::init(&Config::load().language);
     // 提权子命令协议（autostart::build_apply_param 生成）：
     // `--autostart-apply <mode> "<pw-path>" "<result-path>" [account] [domain]`。
     // 结果文件路径由父进程生成并经此传入——父/子不得各自用 pid 推路径

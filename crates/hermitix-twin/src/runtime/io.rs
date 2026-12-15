@@ -45,9 +45,14 @@ pub(crate) fn run_host_input(
     let vmouse_warned = std::sync::atomic::AtomicBool::new(false);
     let vmouse = match crate::vmouse_bridge::VmouseBridge::open() {
         Ok(b) => {
-            let _ = tx.send_blocking(UiMessage::Status(format!(
-                "鼠标注入：{}（已启用）",
-                crate::vmouse_bridge::MouseBackend::VirtualHid.label()
+            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                "rt.mouse_inject_hid",
+                &[(
+                    "t",
+                    crate::vmouse_bridge::MouseBackend::VirtualHid
+                        .label()
+                        .as_str()
+                )]
             )));
             Some(b)
         }
@@ -56,7 +61,12 @@ pub(crate) fn run_host_input(
             let _ = tx.send_blocking(UiMessage::Status(trf!(
                 "io.mouse_inject",
                 &[
-                    ("t", crate::vmouse_bridge::MouseBackend::SendInput.label()),
+                    (
+                        "t",
+                        crate::vmouse_bridge::MouseBackend::SendInput
+                            .label()
+                            .as_str()
+                    ),
                     ("r", &reason.to_string())
                 ]
             )));
@@ -69,8 +79,14 @@ pub(crate) fn run_host_input(
     }
     injector.set_capture_rect(monitor_rect);
     if let Some((x, y, w, h)) = monitor_rect {
-        let _ = tx.send_blocking(UiMessage::Status(format!(
-            "输入映射基准：采集显示器矩形 ({x}, {y}) {w}×{h}"
+        let _ = tx.send_blocking(UiMessage::Status(trf!(
+            "rt.input_map_base",
+            &[
+                ("x", &x.to_string()),
+                ("y", &y.to_string()),
+                ("w", &w.to_string()),
+                ("h", &h.to_string())
+            ]
         )));
     }
     let _ = tx.send_blocking(UiMessage::Status(tr!("status.input_ready")));
@@ -107,9 +123,7 @@ pub(crate) fn run_host_input(
         {
             match crate::runtime::request_rotation_from_host(&cmd_result_tx, peer) {
                 Ok(()) => {
-                    let _ = tx.send_blocking(UiMessage::Status(
-                        "已按协议触发会话密钥轮换，等待对端确认…".into(),
-                    ));
+                    let _ = tx.send_blocking(UiMessage::Status(tr!("rt.key_rotation_triggered")));
                 }
                 Err(e) => {
                     tracing::warn!("§10：主机自动触发密钥轮换失败: {e}");
@@ -122,9 +136,14 @@ pub(crate) fn run_host_input(
             if let DisplayPacket::Mode(mode) = pkt {
                 // 动作，无 ADMIN 位 → 拒绝执行并回执说明原因（不静默、不执行）。
                 if !permission_gate.allows_admin() {
-                    let detail = format!(
-                        "该设备未获授管理权限（当前权限：{}），显示模式切换已被拒绝",
-                        permission_gate.current().describe_zh()
+                    // 权限位经 UI 侧单点映射 perm_bits_text（perm.* 词条同族）：session crate
+                    // 是纯协议库，describe_zh 恒中文；zh 结果逐字一致，en 给英文权限名。
+                    let detail = trf!(
+                        "rt.perm_denied_disp",
+                        &[(
+                            "perm",
+                            &crate::ui::perm_bits_text(permission_gate.current().bits())
+                        )]
                     );
                     let report = DisplayReport {
                         mode,
@@ -135,30 +154,34 @@ pub(crate) fn run_host_input(
                     let _ = tx.send_blocking(UiMessage::Status(detail));
                     let _ = tx.send_blocking(UiMessage::DisplayReport(report.clone()));
                     if let Err(e) = disp_result_tx.send_report(&report, peer) {
-                        let _ = tx
-                            .send_blocking(UiMessage::Error(format!("显示模式回执发送失败: {e}")));
+                        let _ = tx.send_blocking(UiMessage::Error(trf!(
+                            "io.ack_send_fail",
+                            &[("e", &e.to_string())]
+                        )));
                     }
                     continue;
                 }
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "收到显示模式切换请求：{} —— 执行中…",
-                    mode.label()
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.disp_req_received",
+                    &[("m", mode.label())]
                 )));
                 let report = crate::display::apply_display_mode(mode);
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "显示模式切换{}：{}",
-                    if report.applied {
-                        "成功"
-                    } else {
-                        "未应用"
-                    },
-                    report.detail
+                let result_word = if report.applied {
+                    tr!("word.applied")
+                } else {
+                    tr!("word.not_applied")
+                };
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.disp_switch_result",
+                    &[("result", &result_word), ("detail", &report.detail)]
                 )));
                 // 主机侧留痕 + 回执客户端。
                 let _ = tx.send_blocking(UiMessage::DisplayReport(report.clone()));
                 if let Err(e) = disp_result_tx.send_report(&report, peer) {
-                    let _ =
-                        tx.send_blocking(UiMessage::Error(format!("显示模式回执发送失败: {e}")));
+                    let _ = tx.send_blocking(UiMessage::Error(trf!(
+                        "io.ack_send_fail",
+                        &[("e", &e.to_string())]
+                    )));
                 }
             }
             continue; // 显示模式包不算输入事件
@@ -168,9 +191,14 @@ pub(crate) fn run_host_input(
             last_seen.store(now_millis(), Ordering::Relaxed);
             // 无 ADMIN 位 → 拒绝执行并回执说明原因（绝不执行后再解释）。
             if !permission_gate.allows_admin() {
-                let detail = format!(
-                    "该设备未获授管理权限（当前权限：{}），主机指令已被拒绝",
-                    permission_gate.current().describe_zh()
+                // 权限位经 UI 侧单点映射 perm_bits_text（perm.* 词条同族）：session crate
+                // 是纯协议库，describe_zh 恒中文；zh 结果逐字一致，en 给英文权限名。
+                let detail = trf!(
+                    "rt.perm_denied_cmd",
+                    &[(
+                        "perm",
+                        &crate::ui::perm_bits_text(permission_gate.current().bits())
+                    )]
                 );
                 let report = HostCommandReport::with_code(
                     HostCommandOutcome::Unsupported,
@@ -256,13 +284,11 @@ pub(crate) fn run_host_input(
                 }
                 Some(HostCommand::Reboot) => {
                     tracing::info!(peer = %peer, "R3：收到一键重启指令");
-                    let _ = tx.send_blocking(UiMessage::Status(
-                        "收到主机重启指令——先回执后执行（会话将断开，客户端自动重连）".into(),
-                    ));
+                    let _ = tx.send_blocking(UiMessage::Status(tr!("rt.reboot_cmd_received")));
                     // 回执先行：重启一旦执行进程即退出，再无发送机会。
                     let accepted = HostCommandReport::new(
                         HostCommandOutcome::Accepted,
-                        "被控端正在重启（几秒后断开，将自动重连）",
+                        tr!("rt.reboot_ack_detail"),
                     );
                     {
                         let mut sender = cmd_result_tx
@@ -375,9 +401,7 @@ pub(crate) fn run_host_input(
                             }
                             disp_rx.switch_to(pending.new_epoch, pending.new_input_key, grace);
                             disp_result_tx.switch_to(pending.new_epoch, pending.new_av_key, grace);
-                            let _ = tx.send_blocking(UiMessage::Status(
-                                "已确认密钥轮换请求，会话密钥已切换".into(),
-                            ));
+                            let _ = tx.send_blocking(UiMessage::Status(tr!("rt.rekey_confirmed")));
                         }
                         hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
                             tracing::warn!("§10：拒绝轮换请求（{reason}）");
@@ -410,8 +434,9 @@ pub(crate) fn run_host_input(
                                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
                             }
                             tracing::info!("R1：客户端请求采集显示器 → {index}");
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "已按客户端请求切换采集显示器：{index}"
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "rt.disp_switch_client_req",
+                                &[("i", &index.to_string())]
                             )));
                             HostCommandReport::new(
                                 HostCommandOutcome::Accepted,
@@ -419,9 +444,12 @@ pub(crate) fn run_host_input(
                             )
                         }
                         Ok(monitors) => {
-                            let msg = format!(
-                                "客户端请求的显示器 {index} 不存在（本机共 {} 块），已忽略",
-                                monitors.len()
+                            let msg = trf!(
+                                "rt.disp_index_missing",
+                                &[
+                                    ("i", &index.to_string()),
+                                    ("n", &monitors.len().to_string())
+                                ]
                             );
                             tracing::warn!("R1：{msg}");
                             let _ = tx.send_blocking(UiMessage::Status(msg.clone()));
@@ -474,9 +502,14 @@ pub(crate) fn run_host_input(
                     // 节流：首条立即回，之后每秒最多一条（客户端立刻知情，又不至于刷屏）。
                     if last_denied_nack.elapsed() >= Duration::from_secs(1) {
                         last_denied_nack = std::time::Instant::now();
-                        let reason = format!(
-                            "该设备未获授输入权限（当前权限：{}），已拒收输入事件",
-                            permission_gate.current().describe_zh()
+                        // 权限位经 UI 侧单点映射 perm_bits_text（perm.* 词条同族）：session crate
+                        // 是纯协议库，describe_zh 恒中文；zh 结果逐字一致，en 给英文权限名。
+                        let reason = trf!(
+                            "rt.perm_denied_input",
+                            &[(
+                                "perm",
+                                &crate::ui::perm_bits_text(permission_gate.current().bits())
+                            )]
                         );
                         if let Some(seq) = receiver.last_packet_seq() {
                             let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
@@ -486,8 +519,9 @@ pub(crate) fn run_host_input(
                                 &reason,
                                 peer,
                             ) {
-                                let _ = tx.send_blocking(UiMessage::Error(format!(
-                                    "输入回执发送失败: {ne}"
+                                let _ = tx.send_blocking(UiMessage::Error(trf!(
+                                    "io.input_ack_fail",
+                                    &[("e", &ne.to_string())]
                                 )));
                             }
                         }
@@ -530,9 +564,8 @@ pub(crate) fn run_host_input(
                     denied_input_events += 1;
                     if last_denied_nack.elapsed() >= Duration::from_secs(1) {
                         last_denied_nack = std::time::Instant::now();
-                        let reason = format!(
-                            "主机正由另一台设备控制（协议 §12 默认单控制者；控制权指纹 {controller}）；已请求主人确认接管，5 秒内未确认则拒绝"
-                        );
+                        let reason =
+                            trf!("rt.control_held_by_other", &[("c", controller.as_str())]);
                         if let Some(seq) = receiver.last_packet_seq() {
                             let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
                             if let Err(ne) = sender.send_nack_with_code(
@@ -543,8 +576,9 @@ pub(crate) fn run_host_input(
                                 &reason,
                                 peer,
                             ) {
-                                let _ = tx.send_blocking(UiMessage::Error(format!(
-                                    "输入回执发送失败: {ne}"
+                                let _ = tx.send_blocking(UiMessage::Error(trf!(
+                                    "io.input_ack_fail",
+                                    &[("e", &ne.to_string())]
                                 )));
                             }
                         }
@@ -557,9 +591,7 @@ pub(crate) fn run_host_input(
             if let Some(vm) = vmouse.as_ref() {
                 if !vm.is_available() {
                     if !vmouse_warned.swap(true, Ordering::Relaxed) {
-                        let _ = tx.send_blocking(UiMessage::Status(
-                            "虚拟鼠标已失效，鼠标回退 SendInput（raw input 游戏可能不收）".into(),
-                        ));
+                        let _ = tx.send_blocking(UiMessage::Status(tr!("rt.vmouse_dead_fallback")));
                     }
                 } else {
                     vmouse_warned.store(false, Ordering::Relaxed);
@@ -637,23 +669,26 @@ pub(crate) fn run_host_audio(
         }
         if !denied_notified {
             denied_notified = true;
-            let _ = tx.send_blocking(UiMessage::Status(format!(
-                "客户端未获授音频权限（当前权限：{}），主机不采集也不发送音频",
-                gate.current().describe_zh()
+            // 权限位经 UI 侧单点映射 perm_bits_text（perm.* 词条同族）：session crate
+            // 是纯协议库，describe_zh 恒中文；zh 结果逐字一致，en 给英文权限名。
+            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                "rt.audio_perm_denied",
+                &[("perm", &crate::ui::perm_bits_text(gate.current().bits()))]
             )));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     if denied_notified {
-        let _ = tx.send_blocking(UiMessage::Status(
-            "客户端已获授音频权限——开始采集并发送音频".into(),
-        ));
+        let _ = tx.send_blocking(UiMessage::Status(tr!("rt.audio_perm_granted_start")));
     }
     let mut capturer = AudioCapturer::new()?;
     let fmt = capturer.device_format();
-    let _ = tx.send_blocking(UiMessage::AudioStatus(format!(
-        "音频采集中（loopback {}Hz {}ch，48k 立体声 i16/10ms）",
-        fmt.sample_rate, fmt.channels
+    let _ = tx.send_blocking(UiMessage::AudioStatus(trf!(
+        "status.audio_capturing",
+        &[
+            ("r", &fmt.sample_rate.to_string()),
+            ("c", &fmt.channels.to_string())
+        ]
     )));
     let session_id = ctx.session_id;
     let mut sender = SecureAudioSender::shared(socket, ctx);
@@ -669,9 +704,11 @@ pub(crate) fn run_host_audio(
         if !admission {
             if user_on && !denied_notified {
                 denied_notified = true;
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "客户端音频权限已被收回（当前权限：{}），主机停止发送音频",
-                    gate.current().describe_zh()
+                // 权限位经 UI 侧单点映射 perm_bits_text（perm.* 词条同族）：session crate
+                // 是纯协议库，describe_zh 恒中文；zh 结果逐字一致，en 给英文权限名。
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.audio_perm_revoked",
+                    &[("perm", &crate::ui::perm_bits_text(gate.current().bits()))]
                 )));
             }
             let _ = capturer.read_frame();
@@ -680,9 +717,7 @@ pub(crate) fn run_host_audio(
         }
         if denied_notified {
             denied_notified = false;
-            let _ = tx.send_blocking(UiMessage::Status(
-                "客户端已获授音频权限——恢复发送音频".into(),
-            ));
+            let _ = tx.send_blocking(UiMessage::Status(tr!("rt.audio_perm_granted_resume")));
         }
         match capturer.read_frame() {
             Ok(Some(frame)) => {
@@ -733,7 +768,7 @@ pub(crate) fn run_client_audio(
         let frame = {
             let mut jb = jitter
                 .lock()
-                .map_err(|_| HermitixError::Protocol("音频抖动缓冲锁被污染".into()))?;
+                .map_err(|_| HermitixError::Protocol(tr!("rt.audio_jitter_lock_poisoned")))?;
             jb.set_prefill_frames(jitter_frames.load(Ordering::Relaxed) as usize);
             if !audio_on.load(Ordering::Relaxed) {
                 None

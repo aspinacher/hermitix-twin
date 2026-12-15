@@ -49,15 +49,17 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                     // 属诚实性缺陷(规则 6)。现在: 回退成败分别措辞。
                     let fb = set_topology(SAFE_FALLBACK);
                     let detail = match fb {
-                        Ok(()) => format!(
-                            "「{}」切换后未生效——已安全回退为「{}」。",
-                            mode.label(),
-                            SAFE_FALLBACK.label()
+                        Ok(()) => trf!(
+                            "disp.fallback_ok",
+                            &[("m", mode.label()), ("fb", SAFE_FALLBACK.label())]
                         ),
-                        Err(code) => format!(
-                            "「{}」切换后未生效，且安全回退为「{}」也未生效（错误码 {code}）——请手动到 Windows 显示设置调整。",
-                            mode.label(),
-                            SAFE_FALLBACK.label()
+                        Err(code) => trf!(
+                            "disp.fallback_fail",
+                            &[
+                                ("m", mode.label()),
+                                ("fb", SAFE_FALLBACK.label()),
+                                ("code", &code.to_string())
+                            ]
                         ),
                     };
                     DisplayReport {
@@ -72,15 +74,22 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                 // 3) 系统拒绝：不动配置并回报（SetDisplayConfig 失败通常整体不生效，
                 let fb = set_topology(SAFE_FALLBACK);
                 let detail = match fb {
-                    Ok(()) => format!(
-                        "系统拒绝切换为「{}」（错误码 {code}）——已回退为「{}」，显示保持不变。",
-                        mode.label(),
-                        SAFE_FALLBACK.label()
+                    Ok(()) => trf!(
+                        "disp.reject_fallback_ok",
+                        &[
+                            ("m", mode.label()),
+                            ("code", &code.to_string()),
+                            ("fb", SAFE_FALLBACK.label())
+                        ]
                     ),
-                    Err(fb_code) => format!(
-                        "系统拒绝切换为「{}」（错误码 {code}），且回退为「{}」也未生效（错误码 {fb_code}）——请手动到 Windows 显示设置调整。",
-                        mode.label(),
-                        SAFE_FALLBACK.label()
+                    Err(fb_code) => trf!(
+                        "disp.reject_fallback_fail",
+                        &[
+                            ("m", mode.label()),
+                            ("code", &code.to_string()),
+                            ("fb", SAFE_FALLBACK.label()),
+                            ("fb_code", &fb_code.to_string())
+                        ]
                     ),
                 };
                 DisplayReport {

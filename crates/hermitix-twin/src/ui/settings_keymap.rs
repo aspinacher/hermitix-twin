@@ -47,8 +47,10 @@ pub(crate) fn sec_keymap(
     }
     src_slot.set_css_classes(&["muted"]);
     dst_slot.set_css_classes(&["muted"]);
-    install_combo_recorder(app, &record_src_btn, &src_slot, "录制源组合");
-    install_combo_recorder(app, &record_dst_btn, &dst_slot, "录制目标组合");
+    // 槽位 idle 文案走词条（同 settings_game.rs 先例）：录制按钮标签与
+    // 槽位提示同源 btn.record_*，切语言时两处保持一致。
+    install_combo_recorder(app, &record_src_btn, &src_slot, &tr!("btn.record_src"));
+    install_combo_recorder(app, &record_dst_btn, &dst_slot, &tr!("btn.record_dst"));
     // 生效键表：列出全部可映射键（协议键名 + 中文展示名双列），点击插入目标。
     let keylist_btn = Button::new();
     {

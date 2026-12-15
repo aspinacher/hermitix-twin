@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::runtime::router::SessionRouter;
-use crate::trf;
+use crate::{tr, trf};
 
 pub(crate) struct HostSessionParams {
     pub(crate) stop_cap: Arc<AtomicBool>,
@@ -66,9 +66,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
                 while !st.load(Ordering::Relaxed) && !sess.load(Ordering::Relaxed) {
                     let revoked = rev.lock().unwrap_or_else(|e| e.into_inner()).contains(&fp);
                     if revoked {
-                        let _ = tx_rev.send_blocking(UiMessage::Status(
-                            "对端互信已撤销——正在断开当前会话".into(),
-                        ));
+                        let _ = tx_rev.send_blocking(UiMessage::Status(tr!("hs.trust_revoked")));
                         sess.store(true, Ordering::Relaxed);
                         break;
                     }
@@ -214,10 +212,9 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
             }
             let mut ticker = HostTicker::new(String::new(), Box::new(String::new))
                 .with_producer(bus_send.clone());
-            while !stop_send.load(Ordering::Relaxed)
-                && !sess_stop_send.load(Ordering::Relaxed)
-            {
-                let frame = match frame_rx.recv_timeout(Duration::from_millis(DISPATCH_TIMEOUT_MS)) {
+            while !stop_send.load(Ordering::Relaxed) && !sess_stop_send.load(Ordering::Relaxed) {
+                let frame = match frame_rx.recv_timeout(Duration::from_millis(DISPATCH_TIMEOUT_MS))
+                {
                     Ok(f) => f,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -228,8 +225,9 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
                         ticker.tick(frame.len(), chunk_n, fid, &tx_send);
                     }
                     Err(e) => {
-                        let _ = tx_send.send_blocking(UiMessage::Error(format!(
-                            "发送视频分片失败（目标 {peer_send}）：{e}——本会话结束，客户端将自动重连或报错"
+                        let _ = tx_send.send_blocking(UiMessage::Error(trf!(
+                            "hs.send_fail",
+                            &[("p", &peer_send.to_string()), ("e", &e.to_string())]
                         )));
                         sess_stop_send.store(true, Ordering::Relaxed);
                         break;
@@ -244,9 +242,7 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
             break Ok(());
         }
         if now_millis().saturating_sub(last_seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
-            let _ = tx_cap.send_blocking(UiMessage::Status(
-                "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
-            ));
+            let _ = tx_cap.send_blocking(UiMessage::Status(tr!("rt.peer_stale_end")));
             break Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -286,13 +282,12 @@ pub(crate) fn run_host_session(p: HostSessionParams) -> Result<()> {
         let _ = tx_cap.send_blocking(UiMessage::HostClients(host_clients_snapshot(&host_clients)));
     }
     if let Err(e) = r {
-        let _ = tx_cap.send_blocking(UiMessage::Error(format!(
-            "会话异常结束（{e}）——等待下一个客户端连接…"
+        let _ = tx_cap.send_blocking(UiMessage::Error(trf!(
+            "hs.session_abnormal",
+            &[("e", &e.to_string())]
         )));
     } else {
-        let _ = tx_cap.send_blocking(UiMessage::Status(
-            "客户端断开，会话结束——等待下一个客户端连接…".into(),
-        ));
+        let _ = tx_cap.send_blocking(UiMessage::Status(tr!("hs.client_left")));
     }
     let _ = tx_cap.send_blocking(UiMessage::Phase(Phase::HostWaiting));
     Ok(())

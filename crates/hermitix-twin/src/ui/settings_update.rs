@@ -18,17 +18,17 @@ pub(crate) fn sec_update(
     let cfg = app.config.borrow();
     let (update_card, _update_head, update_box) = section_card(app, "sec.update");
     let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
-    setting_row(&update_box, "当前版本", &current_label);
+    setting_row(&update_box, &tr!("lbl.current_version"), &current_label);
     let latest_label = Label::new(None);
     {
         let l = latest_label.clone();
         app.tr_text(move || l.set_text(&tr!("lbl.not_checked")));
     }
-    setting_row(&update_box, "最新版本", &latest_label);
+    setting_row(&update_box, &tr!("lbl.latest_version"), &latest_label);
     let last_check_label = Label::new(Some(&describe_last_check(
         app.last_check.load(Ordering::SeqCst),
     )));
-    setting_row(&update_box, "上次检查", &last_check_label);
+    setting_row(&update_box, &tr!("lbl.last_check"), &last_check_label);
     let interval_combo = ComboBoxText::new();
     // id 即分钟数：0 = 仅手动；1 分钟为下限档；默认 360（6 小时）。
     for (id, label) in [
@@ -51,7 +51,7 @@ pub(crate) fn sec_update(
             interval_combo.set_active_id(Some("360"));
         }
     }
-    setting_row(&update_box, "检查周期", &interval_combo);
+    setting_row(&update_box, &tr!("lbl.check_interval"), &interval_combo);
     block_scroll_warp(&interval_combo, &scroll);
     let auto_dl_check = CheckButton::new();
     {

@@ -48,7 +48,10 @@ impl App {
         // 持久化：设置页点击是低频操作，同步落盘（失败仅记日志，不阻断交互）。
         self.config.borrow_mut().log_area_visible = visible;
         if let Err(e) = self.config.borrow().save() {
-            logsink::push_ui(LogLevel::Warn, &format!("保存日志区域状态失败：{e}"));
+            logsink::push_ui(
+                LogLevel::Warn,
+                &trf!("log.log_area_save_failed", &[("e", &e.to_string())]),
+            );
         }
         self.log_panel.set_visible(visible);
         // 分隔面板末端 Box 不会自动拉伸子部件：打开时必须让面板 vexpand
@@ -74,14 +77,13 @@ impl App {
                 }
             });
         }
-        logsink::push_ui(
-            LogLevel::Info,
-            if visible {
-                "日志区域已打开（拖动上方分隔条可调高度）"
-            } else {
-                "日志区域已收起（点状态栏「显示日志」可再次展开）"
-            },
-        );
+        // 分支串先落局部变量再取引用：if/else 作实参时 tr! 临时量会被提前释放（E0716）。
+        let log_area_note = if visible {
+            tr!("log.log_area_open")
+        } else {
+            tr!("log.log_area_close")
+        };
+        logsink::push_ui(LogLevel::Info, &log_area_note);
     }
 
     /// 设置页「显示日志区域」开关与收起按钮共用的开关。
@@ -252,7 +254,11 @@ impl App {
                     item.label.to_string(),
                     std::time::Instant::now(),
                 ));
-                logsink::push_ui(LogLevel::Info, &format!("组合工具条已发送：{}", item.label));
+                // item.label = 协议键名（Alt+Tab 等，术语豁免）；只键化外壳。
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &trf!("log.combo_sent", &[("l", item.label)]),
+                );
             }
             other => {
                 let msg = match other {
@@ -357,7 +363,11 @@ impl App {
                     });
             }
         }
-        logsink::push_ui(LogLevel::Warn, &format!("主机桌面引导：{title} — {reason}"));
+        // title 已键化（guide.*）；reason 为 session crate 契约串（接受残留，另行登记）。
+        logsink::push_ui(
+            LogLevel::Warn,
+            &trf!("log.guide", &[("t", &title), ("r", &reason)]),
+        );
     }
 
     /// 收起引导卡片（用户「知道了」、真实帧恢复、断开/停会话时调用）。

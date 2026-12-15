@@ -12,11 +12,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     // 接入）由用户在此手工登记；登记后进入「连接」页下拉（📌 标注），
     // 连接链路与发现主机完全同构（信任判定恒按长期公钥，与地址无关）。
     let (static_card, _static_head, static_box) = section_card(app, "sec.static");
-    let static_hint = Label::new(Some(
-        "自动发现不到的主机（跨网段、AP 隔离、或经 Tailscale/WireGuard 等隧道接入）在此手工登记，\
-登记后出现在「连接」页下拉（📌 标注）。\n地址填 IP 或域名，可带 :端口（缺省 48010）；\
-对端需与本机网络可达（跨网段请自备隧道，本应用不自建中继）。",
-    ));
+    let static_hint = Label::new(Some(&tr!("hint.static_hosts")));
     static_hint.set_xalign(0.0);
     static_hint.set_wrap(true);
     static_hint.set_max_width_chars(56);
@@ -96,7 +92,10 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
                 del.connect_clicked(move |_| {
                     app_del.config.borrow_mut().remove_static_host(&addr, port);
                     if let Err(e) = app_del.config.borrow().save() {
-                        logsink::push_ui(LogLevel::Warn, &format!("保存静态主机删除失败：{e}"));
+                        logsink::push_ui(
+                            LogLevel::Warn,
+                            &trf!("log.static_del_save_failed", &[("e", &e.to_string())]),
+                        );
                     }
                     rebuild_static_ui(&app_del, list_del.clone(), error_del.clone());
                 });
@@ -172,9 +171,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
             let b = diag_btn.clone();
             app.tr_text(move || b.set_label(&tr!("btn.diag")));
         }
-        diag_btn.set_tooltip_text(Some(
-            "自检版本 / 本机 IP / 端口 / 防火墙 / mDNS（网络发现）",
-        ));
+        diag_btn.set_tooltip_text(Some(&tr!("tip.diag")));
         diag_btn.connect_clicked(move |_| open_diagnostics(&app_diag));
         misc_row.append(&diag_btn);
     }
@@ -242,9 +239,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
         immersive_row.prepend(&immersive_label);
     }
     misc_box.append(&immersive_row);
-    let misc_hint = Label::new(Some(
-        "会话中沉浸模式可用 F11（常规↔全屏往返）/ ESC（全屏态退出）快捷键；诊断报告可复制回贴用于报障。",
-    ));
+    let misc_hint = Label::new(Some(&tr!("hint.immersive_keys")));
     misc_hint.set_xalign(0.0);
     misc_hint.set_wrap(true);
     misc_hint.set_max_width_chars(56);

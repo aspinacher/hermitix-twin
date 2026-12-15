@@ -111,22 +111,26 @@ pub(crate) fn trust_overview_lines(
         &[("n", &entries.len().to_string())]
     ));
     for (fingerprint, device) in entries {
+        // 墓碑/信任等级 → 当前语言词条（映射见 trust_level_label；不改 session crate）。
         let state = if device.revoked {
-            "已撤销".to_string()
+            tr!("diag.revoked")
         } else {
-            device.level.label().to_string()
+            trust_level_label(device.level)
         };
-        lines.push(format!(
-            "  · {} · {} · 权限：{}",
-            if device.name.trim().is_empty() {
-                fingerprint
-            } else {
-                &device.name
-            },
-            state,
-            // 权限位按当前语言展示：复用 devices_panel_helpers 的词条映射（与设备面板同口径），
-            // zh 拼接结果与原 describe_zh 逐字节一致。
-            perm_bits_text(device.permissions)
+        let name: &str = if device.name.trim().is_empty() {
+            fingerprint
+        } else {
+            &device.name
+        };
+        lines.push(trf!(
+            "diag.trust_row",
+            &[
+                ("name", name),
+                ("state", &state),
+                // 权限位按当前语言展示：复用 devices_panel_helpers 的词条映射（与设备面板同口径），
+                // zh 拼接结果与原 describe_zh 逐字节一致。
+                ("perm", &perm_bits_text(device.permissions)),
+            ]
         ));
     }
     let viewers = clients
@@ -137,10 +141,13 @@ pub(crate) fn trust_overview_lines(
                 .allows_input()
         })
         .count();
-    lines.push(format!(
-        "已连接客户端 {} 个（只读观看者 {viewers}/{} 路）",
-        clients.len(),
-        crate::runtime::MAX_VIEWERS
+    lines.push(trf!(
+        "diag.clients_connected",
+        &[
+            ("n", &clients.len().to_string()),
+            ("viewers", &viewers.to_string()),
+            ("max", &crate::runtime::MAX_VIEWERS.to_string()),
+        ]
     ));
     lines
 }
@@ -153,37 +160,42 @@ pub(crate) fn run_diagnostics(
     clients: &[crate::runtime::HostClientInfo],
 ) {
     let mut lines = Vec::new();
-    lines.push(format!(
-        "✓ 版本 {}（协议 v1 · 端口 {}）",
-        env!("CARGO_PKG_VERSION"),
-        consts::DEFAULT_PORT
+    lines.push(trf!(
+        "diag.version_line",
+        &[
+            ("version", env!("CARGO_PKG_VERSION")),
+            ("port", &consts::DEFAULT_PORT.to_string()),
+        ]
     ));
     match hermitix_discovery::local_ip() {
         Some(ip) => lines.push(trf!("diag.lan_ip", &[("ip", &ip.to_string())])),
-        None => lines.push("✗ 获取本机 IP 失败（未接入网络？）".to_string()),
+        None => lines.push(tr!("diag.ip_failed")),
     }
     match std::net::UdpSocket::bind(("0.0.0.0", consts::DEFAULT_PORT)) {
         Ok(sock) => {
             drop(sock);
-            lines.push(format!(
-                "✓ UDP {} 端口可绑定（无端口冲突）",
-                consts::DEFAULT_PORT
+            lines.push(trf!(
+                "diag.port_bindable",
+                &[("port", &consts::DEFAULT_PORT.to_string())]
             ));
         }
-        Err(e) => lines.push(format!(
-            "⚠ UDP {} 被占用（{e}）——可能已有主机实例在运行（同机测试请用客户端连 127.0.0.1）",
-            consts::DEFAULT_PORT
+        Err(e) => lines.push(trf!(
+            "diag.port_busy",
+            &[
+                ("port", &consts::DEFAULT_PORT.to_string()),
+                ("e", &e.to_string()),
+            ]
         )),
     }
     match Discoverer::start() {
-        Ok(_) => lines.push("✓ 进程内 mDNS 服务正常".to_string()),
+        Ok(_) => lines.push(tr!("diag.mdns_ok")),
         Err(e) => lines.push(trf!("diag.mdns_failed_line", &[("e", &e.to_string())])),
     }
     if firewall_rule_present(exe_path) {
-        lines.push("✓ 防火墙已放行本应用".to_string());
+        lines.push(tr!("diag.fw_allowed"));
         allow_btn.set_visible(false);
     } else {
-        lines.push("✗ 防火墙未放行本应用——跨机连接会被拦截（本机回环不受影响）".to_string());
+        lines.push(tr!("diag.fw_blocked"));
         allow_btn.set_visible(true);
     }
     lines.extend(trust_overview_lines(
@@ -274,7 +286,9 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
                 match rt.as_ref() {
                     Some(rt) => rt.request_key_rotation(&target),
                     None => Err(hermitix_core::HermitixError::Protocol(
-                        "会话未就绪，无法轮换密钥".into(),
+                        // 该错误经 diag.rotate_failed 的 {e} 直达用户：按当前语言取词条
+                        //（zh 与原字面量逐字节一致）。
+                        tr!("diag.session_not_ready"),
                     )),
                 }
             };

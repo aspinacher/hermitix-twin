@@ -24,7 +24,7 @@ pub(crate) fn sec_watch(
     jitter_scale.set_width_request(220);
     jitter_scale.set_draw_value(true);
     jitter_row.append(&jitter_scale);
-    setting_row(&watch_box, "音频起播缓冲（ms）", &jitter_row);
+    setting_row(&watch_box, &tr!("lbl.audio_jitter_buffer"), &jitter_row);
     block_scroll_warp(&jitter_row, &scroll);
     let jitter_val = Label::new(None);
     // 主机自动发现：v0.5 起选设备的唯一来源（无手动输入兜底），恒开不再可关——

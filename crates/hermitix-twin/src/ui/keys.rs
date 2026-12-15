@@ -736,11 +736,13 @@ pub(crate) struct TrustedEntry {
 /// Legacy 行由调用方另加灰显样式（`legacy-row`），不进本纯函数。
 /// 在线态由调用方在行内另起一行标注（随发现刷新变化，不进本纯函数）。
 pub(crate) fn trusted_row_text(entry: &TrustedEntry) -> String {
+    // 信任等级 → 当前语言展示（缺陷轮 3 ①：上收至 devices_panel_helpers 与
+    // diagnostics 共用；session crate 的 label() 恒中文，en 环境漏中文）。
     let mut text = format!(
         "🔒 {} · {} · {}",
         entry.name,
         entry.fingerprint,
-        entry.level.label()
+        trust_level_label(entry.level)
     );
     if let Some(user) = &entry.user {
         text.push_str(&trf!("cred.account", &[("user", &user.to_string())]));

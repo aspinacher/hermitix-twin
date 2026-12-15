@@ -25,7 +25,7 @@ pub(crate) fn sec_vdd(
     vdd_combo.set_active_id(Some(
         crate::vdd_backend::VddBackendKind::parse(&cfg.vdd_backend).as_str(),
     ));
-    setting_row(&dual_box, "虚拟显示后端", &vdd_combo);
+    setting_row(&dual_box, &tr!("lbl.vdd_backend"), &vdd_combo);
     block_scroll_warp(&vdd_combo, &scroll);
     let lock_label = Label::new(None);
     lock_label.set_xalign(0.0);
@@ -80,9 +80,7 @@ pub(crate) fn sec_vdd(
     vdd_warn.set_xalign(0.0);
     vdd_warn.set_wrap(true);
     vdd_warn.set_css_classes(&["muted"]);
-    vdd_warn.set_text(
-        "切换后端只影响下次启动共享；不热切换驱动（那需要 PnP + 管理员权限，且必然黑屏一下）。锁屏画面仅 ZakoVDD 支持。"
-    );
+    vdd_warn.set_text(&tr!("set.vdd_hint"));
     dual_box.append(&vdd_warn);
 
     collectors.push(std::boxed::Box::new({

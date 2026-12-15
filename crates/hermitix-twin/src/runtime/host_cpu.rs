@@ -1,7 +1,7 @@
 //! runtime 的host_cpu段（按规则 22 从 runtime.rs 拆出）。
 
 use super::*;
-use crate::trf;
+use crate::{tr, trf};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn host_cpu_loop(
@@ -45,9 +45,9 @@ pub(crate) fn host_cpu_loop(
                         .map(|p| p.display_count)
                         .unwrap_or(0);
                     tracing::info!("VDD 后端 {kind:?} 在线（monitor {monitor}，{n} 块虚拟屏）：锁屏/RDP 下直接读驱动共享纹理");
-                    let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "VDD 后端 {} 在线：锁屏画面将由驱动直接提供（monitor {monitor}）",
-                        kind.label()
+                    let _ = tx.send_blocking(UiMessage::Status(trf!(
+                        "hc.vdd_online",
+                        &[("k", kind.label()), ("m", &monitor.to_string())]
                     )));
                     // 设计 §六.2：VDD 在线即启动运行期拓扑监听（拓扑漂移自动重应用、
                     // 通道消失有 8s 重试窗口、超时给出可操作提示）。
@@ -62,9 +62,9 @@ pub(crate) fn host_cpu_loop(
                 tracing::info!(
                     "VDD 后端 {kind:?} 可用，但不支持锁屏画面捕获；锁屏期间走普通采集路径"
                 );
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "{}：不支持锁屏画面捕获（DXGI 无法复制安全桌面）",
-                    kind.label()
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "hc.vdd_no_lock_capture",
+                    &[("k", kind.label())]
                 )));
                 None
             }
@@ -75,9 +75,7 @@ pub(crate) fn host_cpu_loop(
     // 设置变更走 Reconfigure 重建本循环，与 effective_monitor 同生命周期）。
     let mirror_on = settings.screen_mode == ScreenMode::Mirror && gates.protocol_v2;
     if mirror_on {
-        let _ = tx.send_blocking(UiMessage::Status(
-            "复制模式已开启：客户端将收到镜像标记并铺满画面".into(),
-        ));
+        let _ = tx.send_blocking(UiMessage::Status(tr!("hc.mirror_on")));
     }
     // R4：按档位选择编码器；强制硬编不可用 → 提示一次并回落 JPEG（失败回退矩阵）。
     let mut encoder = match select_encoder(
@@ -88,8 +86,9 @@ pub(crate) fn host_cpu_loop(
     ) {
         Ok(enc) => enc,
         Err(e) => {
-            let _ = tx.send_blocking(UiMessage::Status(format!(
-                "所选编码器不可用（{e}），本会话回落 JPEG 兼容编码"
+            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                "hc.encoder_unavailable",
+                &[("e", &e.to_string())]
             )));
             Box::new(hermitix_media::encoder::JpegEncoder::new(settings.quality))
         }
@@ -113,13 +112,15 @@ pub(crate) fn host_cpu_loop(
     bus.set_producer_info(&encoder.name(), &(hdr_detect)());
     let mut last_hdr_refresh = Instant::now();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
-    let _ = tx.send_blocking(UiMessage::Status(format!(
-        "加密捕获开始: {}x{}，编码器 {}（能力: {}；会话环境: {}）",
-        capturer.size().0,
-        capturer.size().1,
-        encoder.name(),
-        caps,
-        crate::winsession::session_kind()
+    let _ = tx.send_blocking(UiMessage::Status(trf!(
+        "hc.capture_start",
+        &[
+            ("w", &capturer.size().0.to_string()),
+            ("h", &capturer.size().1.to_string()),
+            ("e", &encoder.name()),
+            ("c", &caps),
+            ("s", &crate::winsession::session_kind())
+        ]
     )));
     // 纯色桌面识别（远程会话「无错误失效」形态）：连续纯色 ≥2s 才提示一次，
     // 画面恢复即复位；仅提示不阻断（画面如实推流，主机侧可查日志区域确认）。
@@ -132,16 +133,12 @@ pub(crate) fn host_cpu_loop(
     let mut gpu_probe_gap = Duration::from_secs(2);
     while !stop.load(Ordering::Relaxed) && !session_stop.load(Ordering::Relaxed) {
         if settings_changed(&video_settings, &settings) {
-            let _ = tx.send_blocking(UiMessage::Status(
-                "视频设置已变化，正在重建采集/编码管线（客户端保持连接）".into(),
-            ));
+            let _ = tx.send_blocking(UiMessage::Status(tr!("hc.rebuild")));
             return Ok(CaptureFlow::Reconfigure);
         }
         if let Some(seen) = &last_seen {
             if now_millis().saturating_sub(seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
-                let _ = tx.send_blocking(UiMessage::Status(
-                    "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
-                ));
+                let _ = tx.send_blocking(UiMessage::Status(tr!("rt.peer_stale_end")));
                 return Ok(CaptureFlow::Stop);
             }
         }
@@ -151,9 +148,7 @@ pub(crate) fn host_cpu_loop(
             #[cfg(not(windows))]
             let gpu_back = false;
             if gpu_back {
-                let _ = tx.send_blocking(UiMessage::Status(
-                    "GPU 环境已恢复（会话/驱动回到可用状态），切回 GPU 管线".into(),
-                ));
+                let _ = tx.send_blocking(UiMessage::Status(tr!("hc.gpu_recovered")));
                 return Ok(CaptureFlow::Reconfigure);
             }
             gpu_probe_gap = (gpu_probe_gap * 2).min(Duration::from_secs(30));
@@ -176,15 +171,13 @@ pub(crate) fn host_cpu_loop(
             if !uniform_alerted && uniform_desktop_alert(since.elapsed().as_millis() as u64) {
                 uniform_alerted = true;
                 let hint = if vdd_active {
-                    "采集源为虚拟显示器（VDD）：持续纯色多为驱动侧没有持续出帧，"
+                    tr!("hc.uniform_hint_vdd")
                 } else {
-                    "采集源为物理显示器（GDI）：多为远程客户端最小化/冻屏、屏幕关闭或 RDP 合成器只输出纯色，"
+                    tr!("hc.uniform_hint_gdi")
                 };
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "主机桌面已持续 2 秒为纯色画面（当前会话：{}；{}）——画面如实推流，恢复主机桌面显示即正常"
-                    ,
-                    crate::winsession::session_kind(),
-                    hint
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "hc.uniform_alert",
+                    &[("s", &crate::winsession::session_kind()), ("h", &hint)]
                 )));
                 // 单帧纯色不告警（2s 阈值天然过滤），但留痕：锁屏期间偶发单帧纯黑
                 // 在日志里能看到，否则事后无从判断是否发生过。
@@ -210,7 +203,7 @@ pub(crate) fn host_cpu_loop(
         if encoded.is_err() || stalled {
             let reason = match &encoded {
                 Err(e) => trf!("hc.encode_fail", &[("e", &e.to_string())]),
-                Ok(_) => "连续 2 秒未产出视频帧".into(),
+                Ok(_) => tr!("hc.no_frames_2s"),
             };
             let _ = tx.send_blocking(UiMessage::Status(trf!(
                 "hc.encoder_fallback",

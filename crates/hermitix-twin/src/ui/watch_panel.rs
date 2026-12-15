@@ -371,7 +371,10 @@ pub(crate) fn write_window_size(app: &App) {
     cfg.window_width = w as u32;
     cfg.window_height = h as u32;
     if let Err(e) = cfg.save() {
-        logsink::push_ui(LogLevel::Warn, &format!("保存窗口尺寸失败：{e}"));
+        logsink::push_ui(
+            LogLevel::Warn,
+            &trf!("log.window_size_save_failed", &[("e", &e.to_string())]),
+        );
     }
 }
 
@@ -379,7 +382,10 @@ pub(crate) fn write_log_panel_height(app: &App) {
     let height = app.log_height.get();
     app.config.borrow_mut().log_panel_height = height;
     if let Err(e) = app.config.borrow().save() {
-        logsink::push_ui(LogLevel::Warn, &format!("保存日志面板高度失败：{e}"));
+        logsink::push_ui(
+            LogLevel::Warn,
+            &trf!("log.log_height_save_failed", &[("e", &e.to_string())]),
+        );
     }
 }
 

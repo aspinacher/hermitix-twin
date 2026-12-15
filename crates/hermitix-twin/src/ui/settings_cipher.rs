@@ -28,15 +28,13 @@ pub(crate) fn sec_cipher(
         hermitix_core::CipherChoice::Aes256Gcm => "aes",
         hermitix_core::CipherChoice::ChaCha20Poly1305 => "chacha",
     }));
-    setting_row(&general_box, "加密算法", &cipher_combo);
+    setting_row(&general_box, &tr!("lbl.cipher_algorithm"), &cipher_combo);
     block_scroll_warp(&cipher_combo, &scroll);
     let cipher_hint = Label::new(None);
     cipher_hint.set_xalign(0.0);
     cipher_hint.set_wrap(true);
     cipher_hint.set_css_classes(&["muted"]);
-    cipher_hint.set_text(
-    "自动档在本机有 AES 硬件加速时选 AES-256-GCM（更快），否则 ChaCha20-Poly1305。强制档若对端不支持会拒绝连接，不会悄悄换成别的算法，也不会降级成不加密。"
-);
+    cipher_hint.set_text(&tr!("set.cipher_hint"));
     general_box.append(&cipher_hint);
     drop(cfg);
     form.append(&general_card);

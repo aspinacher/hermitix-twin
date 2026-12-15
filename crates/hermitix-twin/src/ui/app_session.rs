@@ -39,12 +39,15 @@ impl App {
             Some(rt) => match rt.send_host_command(HostCommand::Reboot, &target) {
                 Ok(()) => {
                     self.watch_stats.set_text(&tr!("status.reboot_sent"));
-                    logsink::push_ui(LogLevel::Info, "已发送一键重启指令（等待主机回执）");
+                    logsink::push_ui(LogLevel::Info, &tr!("log.reboot_sent"));
                 }
                 Err(e) => {
                     self.watch_stats
                         .set_text(&trf!("status.reboot_failed", &[("e", &e.to_string())]));
-                    logsink::push_ui(LogLevel::Warn, &format!("重启指令发送失败: {e}"));
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        &trf!("log.reboot_send_failed", &[("e", &e.to_string())]),
+                    );
                 }
             },
             None => {
@@ -173,9 +176,11 @@ impl App {
         let result_path = match autostart::staged_result_path() {
             Some(p) => p,
             None => {
-                self.show_boot_start_error(&autostart::BootStartError::new(
-                    "无法定位应用临时目录，结果回传路径未定",
-                ));
+                // 日志侧文案走词条（err.boot_tmp_dir）：en 环境日志面板不漏中文；
+                // UI 状态行另走 err.tmp_dir（下方，已词条化）。
+                self.show_boot_start_error(&autostart::BootStartError::new(tr!(
+                    "err.boot_tmp_dir"
+                )));
                 // **口令已暂存到磁盘** -> 这条提前 return 也必须删掉它
                 // 的契约在这条 path 上被破坏）。
                 let _ = std::fs::remove_file(&staged);
@@ -203,7 +208,7 @@ impl App {
             );
             return;
         }
-        logsink::push_ui(LogLevel::Info, "开机自启：已发起管理员授权，等待结果…");
+        logsink::push_ui(LogLevel::Info, &tr!("boot.elev_awaiting"));
         self.poll_boot_start_result(result_path, 0);
     }
 
@@ -232,13 +237,10 @@ impl App {
                 autostart::clear_staged_password();
                 if let Some(msg) = outcome.strip_prefix("ERR:") {
                     self.set_boot_start_status(msg);
-                    logsink::push_ui(LogLevel::Warn, &format!("开机自启未开启：{msg}"));
+                    logsink::push_ui(LogLevel::Warn, &trf!("err.autostart_off", &[("e", msg)]));
                 } else {
                     self.set_boot_start_status(&tr!("status.autostart_on"));
-                    logsink::push_ui(
-                        LogLevel::Info,
-                        "开机自启已开启：开机计划任务 + Windows 自动登录均已生效",
-                    );
+                    logsink::push_ui(LogLevel::Info, &tr!("boot.on_applied"));
                     self.reflect_boot_start_switch(true);
                 }
             }
@@ -311,7 +313,7 @@ impl App {
                     );
                     return;
                 }
-                logsink::push_ui(LogLevel::Info, "开机自启：已发起管理员授权，等待结果…");
+                logsink::push_ui(LogLevel::Info, &tr!("boot.elev_awaiting"));
                 app_w.poll_boot_start_result(result_path, 0);
             }
         });
@@ -320,7 +322,12 @@ impl App {
 
     /// 提权子命令返回的错误统一播报（状态行 + 日志）。
     pub(crate) fn show_boot_start_error(&self, e: &autostart::BootStartError) {
-        logsink::push_ui(LogLevel::Warn, &format!("开机自启失败：{}", e.user_message));
+        // 日志前缀走词条（err.autostart_enable_failed，与 err.autostart_disable_failed
+        // 同口径）：en 环境随当前语言；{e} 段来自 BootStartError（boot.* 族已词条化）。
+        logsink::push_ui(
+            LogLevel::Warn,
+            &trf!("err.autostart_enable_failed", &[("e", &e.user_message)]),
+        );
     }
 
     /// 开关状态同步：设置页开关勾选状态随系统实际状态翻转（开启成功=true，
@@ -586,7 +593,7 @@ impl App {
         }
         let Some(new_pin) = random_pin6().ok() else {
             self.ra_host_status.set_text(&tr!("status.pin_rng_failed"));
-            logsink::push_ui(LogLevel::Error, "刷新配对码失败：系统随机数源不可用");
+            logsink::push_ui(LogLevel::Error, &tr!("err.pin_rng_unavailable"));
             return;
         };
         // runtime 侧写入（无活动会话/异常时仅界面刷新，不影响使用）。
@@ -603,9 +610,6 @@ impl App {
             "status.pin_refreshed",
             &[("pin", &new_pin.to_string())]
         ));
-        logsink::push_ui(
-            LogLevel::Info,
-            "配对码已刷新（手动/自动轮换；在途会话不受影响）",
-        );
+        logsink::push_ui(LogLevel::Info, &tr!("log.pin_refreshed"));
     }
 }

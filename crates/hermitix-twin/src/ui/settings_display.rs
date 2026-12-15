@@ -50,7 +50,7 @@ pub(crate) fn sec_display(
         }
     };
     host_res_combo.set_active_id(Some(host_res_id));
-    setting_row(&dual_box, "服务端分辨率", &host_res_combo);
+    setting_row(&dual_box, &tr!("lbl.host_resolution"), &host_res_combo);
     block_scroll_warp(&host_res_combo, &scroll);
 
     // 服务端帧率
@@ -72,7 +72,7 @@ pub(crate) fn sec_display(
         );
         host_fps_combo.set_active_id(Some(&host_fps_id));
     }
-    setting_row(&dual_box, "服务端帧率", &host_fps_combo);
+    setting_row(&dual_box, &tr!("lbl.host_fps"), &host_fps_combo);
     block_scroll_warp(&host_fps_combo, &scroll);
 
     // 服务端 HDR
@@ -85,7 +85,7 @@ pub(crate) fn sec_display(
         hermitix_core::HdrMode::Sdr => "sdr",
         hermitix_core::HdrMode::Hdr => "hdr",
     }));
-    setting_row(&dual_box, "服务端 HDR", &host_hdr_combo);
+    setting_row(&dual_box, &tr!("lbl.host_hdr"), &host_hdr_combo);
     block_scroll_warp(&host_hdr_combo, &scroll);
 
     // 服务端关屏
@@ -112,10 +112,10 @@ pub(crate) fn sec_display(
         let blank_hint = Label::new(None);
         blank_hint.set_xalign(0.0);
         blank_hint.set_wrap(true);
-        let idle_text = "仅在采集源为虚拟显示器（VDD）时可用；与「保持屏幕常亮」互斥";
+        let idle_text = tr!("disp.blank_idle");
         if blank_hint_text.is_empty() {
             blank_hint.set_css_classes(&["muted"]);
-            blank_hint.set_text(idle_text);
+            blank_hint.set_text(&idle_text);
         } else {
             blank_hint.set_css_classes(&["error-text"]);
             blank_hint.set_text(&blank_hint_text);
@@ -127,7 +127,7 @@ pub(crate) fn sec_display(
         host_blank_check.connect_toggled(move |c| {
             if !c.is_active() {
                 hint_ref.set_css_classes(&["muted"]);
-                hint_ref.set_text(idle_text);
+                hint_ref.set_text(&idle_text);
                 return;
             }
             let vdd = crate::vdd_channel::VddChannel::probe().is_some();
@@ -137,9 +137,7 @@ pub(crate) fn sec_display(
                     hint_ref.set_css_classes(&["muted"]);
                     // 关掉物理屏会让远程客户端一起黑（实测依据见交接文档 §27.5）。
                     // 如实告知，不把「能关」包装成「关了没事」。
-                    hint_ref.set_text(
-                        "已满足关屏条件（采集源为虚拟显示器）。注意：若 VDD 以克隆拓扑镜像物理屏，关屏会让远程画面一起变黑——锁屏期间尤其明显。"
-                    );
+                    hint_ref.set_text(&tr!("disp.blank_ok"));
                 }
                 hermitix_capture::power::BlankScreenVerdict::Rejected(reason) => {
                     hint_ref.set_css_classes(&["error-text"]);
@@ -181,7 +179,7 @@ pub(crate) fn sec_display(
         }
     };
     client_res_combo.set_active_id(Some(client_res_id));
-    setting_row(&dual_box, "客户端分辨率", &client_res_combo);
+    setting_row(&dual_box, &tr!("lbl.client_resolution"), &client_res_combo);
     block_scroll_warp(&client_res_combo, &scroll);
 
     let client_fps_combo = ComboBoxText::new();
@@ -200,7 +198,7 @@ pub(crate) fn sec_display(
         );
         client_fps_combo.set_active_id(Some(&client_fps_id));
     }
-    setting_row(&dual_box, "客户端帧率", &client_fps_combo);
+    setting_row(&dual_box, &tr!("lbl.client_fps"), &client_fps_combo);
     block_scroll_warp(&client_fps_combo, &scroll);
 
     let client_hdr_combo = ComboBoxText::new();
@@ -212,7 +210,7 @@ pub(crate) fn sec_display(
         hermitix_core::HdrMode::Sdr => "sdr",
         hermitix_core::HdrMode::Hdr => "hdr",
     }));
-    setting_row(&dual_box, "客户端 HDR", &client_hdr_combo);
+    setting_row(&dual_box, &tr!("lbl.client_hdr"), &client_hdr_combo);
     block_scroll_warp(&client_hdr_combo, &scroll);
 
     // 客户端屏幕选择（可多选是本侧独有能力；服务端恒单屏）。
@@ -248,7 +246,7 @@ pub(crate) fn sec_display(
         client_screens_combo.append(Some(&id), &label);
     }
     client_screens_combo.set_active_id(Some(&screens_id));
-    setting_row(&dual_box, "客户端显示屏幕", &client_screens_combo);
+    setting_row(&dual_box, &tr!("lbl.client_screens"), &client_screens_combo);
     block_scroll_warp(&client_screens_combo, &scroll);
     // 缺它时用户只能手动最大化/Alt+Enter——「设计有、实现零命中」的缺口。
     let client_window_combo = ComboBoxText::new();
@@ -266,7 +264,11 @@ pub(crate) fn sec_display(
         hermitix_core::WindowMode::Borderless => "borderless",
         hermitix_core::WindowMode::Window => "window",
     }));
-    setting_row(&dual_box, "客户端窗口模式", &client_window_combo);
+    setting_row(
+        &dual_box,
+        &tr!("lbl.client_window_mode"),
+        &client_window_combo,
+    );
     block_scroll_warp(&client_window_combo, &scroll);
     //
     // 现实：`resolve_capture_monitor` 把 Multiple/All 收敛成第一个有效索引，
@@ -282,13 +284,12 @@ pub(crate) fn sec_display(
     screens_hint.set_css_classes(&["muted"]);
     {
         let text = match &cfg.client_display.profile.screens {
-            hermitix_core::ScreenSelection::Multiple(_) |
-            hermitix_core::ScreenSelection::All => {
-                "当前为多屏选择：受分期实现限制，实际只推流所选的第一块屏幕，其余屏幕不会出现在画面里。"
+            hermitix_core::ScreenSelection::Multiple(_) | hermitix_core::ScreenSelection::All => {
+                tr!("disp.screens_multi")
             }
-            _ => "选择客户端希望观看的主机屏幕。多屏并行推流为后续分期能力。",
+            _ => tr!("disp.screens_single"),
         };
-        screens_hint.set_text(text);
+        screens_hint.set_text(&text);
     }
     dual_box.append(&screens_hint);
     // 联动：用户当场改下拉框时，提示必须跟着变——否则只反映打开页面时的旧值。
@@ -296,12 +297,10 @@ pub(crate) fn sec_display(
         let hint_ref = screens_hint.clone();
         client_screens_combo.connect_changed(move |c| {
             let text = match c.active_id().as_deref() {
-                Some(id) if id.starts_with("multi") || id == "all" => {
-                    "当前为多屏选择：受分期实现限制，实际只推流所选的第一块屏幕，其余屏幕不会出现在画面里。"
-                }
-                _ => "选择客户端希望观看的主机屏幕。多屏并行推流为后续分期能力。",
+                Some(id) if id.starts_with("multi") || id == "all" => tr!("disp.screens_multi"),
+                _ => tr!("disp.screens_single"),
             };
-            hint_ref.set_text(text);
+            hint_ref.set_text(&text);
         });
     }
 

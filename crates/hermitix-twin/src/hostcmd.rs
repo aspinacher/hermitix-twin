@@ -10,6 +10,7 @@
 //! 那是设置页配置驱动的应用层行为，口令明文进 LSA Secret 需独立开关
 //! 与强告知，见设计文档 §9.5。
 
+use crate::tr;
 use hermitix_core::{HostCommand, HostCommandOutcome, HostCommandReport};
 
 /// 执行主机指令并产出回执。当前集合只有 [`HostCommand::Reboot`]。
@@ -22,27 +23,27 @@ pub fn execute(cmd: HostCommand) -> HostCommandReport {
         // 调用方把非系统类指令误投入本模块，返回 Unsupported 而非崩掉。
         HostCommand::SetCaptureMonitor { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
-            "切换采集显示器由会话层处理，不经过系统指令通道",
+            tr!("hostcmd.unsupported_capture_monitor"),
         ),
         HostCommand::Rekey { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
-            "密钥轮换请求需由会话控制流程处理，尚未在本动作通道执行",
+            tr!("hostcmd.unsupported_rekey"),
         ),
         HostCommand::RekeyAck { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
-            "密钥轮换确认需由会话控制流程处理，尚未在本动作通道执行",
+            tr!("hostcmd.unsupported_rekey_ack"),
         ),
         HostCommand::SessionClose { .. } => HostCommandReport::new(
             HostCommandOutcome::Unsupported,
-            "会话关闭通知需由会话控制流程处理，尚未在本动作通道执行",
+            tr!("hostcmd.unsupported_session_close"),
         ),
         HostCommand::Reboot => {
             if reboot_machine() {
-                HostCommandReport::new(HostCommandOutcome::Accepted, "被控端正在重启")
+                HostCommandReport::new(HostCommandOutcome::Accepted, tr!("hostcmd.reboot_accepted"))
             } else {
                 HostCommandReport::new(
                     HostCommandOutcome::Unsupported,
-                    "重启指令执行失败，请在被控端手动重启",
+                    tr!("hostcmd.reboot_failed"),
                 )
             }
         }

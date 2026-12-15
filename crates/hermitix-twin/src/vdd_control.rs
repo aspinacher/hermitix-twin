@@ -85,11 +85,9 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
             // 如实说明；客户端连入时由运行时的 display 模块按实际会话处理。
             let online = crate::vdd_channel::VddChannel::probe().is_some();
             let detail = if online {
-                "CREATEMONITOR 已下发且帧通道在线（虚拟屏已就绪）".to_string()
+                tr!("vd.created_online")
             } else {
-                format!(
-                    "CREATEMONITOR 已下发（回执：{reply}）；当前会话枚举不到虚拟屏 GDI 名（常见于 RDP/远程会话或虚拟屏已存在），跳过设主屏/克隆；虚拟屏由驱动侧维护，客户端连接后按实际会话生效"
-                )
+                trf!("vd.created_partial", &[("reply", &reply)])
             };
             println!("{detail}");
             return (InstallOutcome::ok(detail), online);
@@ -132,7 +130,7 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
                 }
             }
         } else {
-            res_note = "分辨率保持驱动默认（客户端与主机均未显式设置）".into();
+            res_note = tr!("vd.res_implicit_default");
         }
 
         // 5) 克隆到物理屏（锁屏捕获前提：VDD 必须镜像物理屏）。
@@ -154,13 +152,14 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
 
         // 7) 汇总。
         let online = crate::vdd_channel::VddChannel::probe().is_some();
-        let detail = format!(
-            "自动配置完成：虚拟屏 {vdd_gdi} 已设为主屏并克隆到物理屏，{res_note}，帧通道{}。",
-            if online {
-                "在线"
-            } else {
-                "暂未在线（可稍后用 vmouse/vdd driver 复核）"
-            }
+        let chan_note = if online {
+            tr!("vd.chan_online")
+        } else {
+            tr!("vd.chan_offline")
+        };
+        let detail = trf!(
+            "vd.auto_done",
+            &[("gdi", &vdd_gdi), ("note", &res_note), ("chan", &chan_note),]
         );
         (InstallOutcome::ok(detail), online)
     }
@@ -217,16 +216,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 窗口报「控制接口不存在」→ 用户越点「一键安装」越坏。
                 // 真正需要换包时用 reinstall（显式先卸后装）。
                 if control_interface_present() && probe_driver().package_registered {
-                    return (
-                        "显示器驱动已安装且控制接口在线——跳过重装（如需换包请用「重装」）".into(),
-                        true,
-                    );
+                    return (tr!("vd.skip_already_installed"), true);
                 }
                 let Some(inf) = bundled_inf_path() else {
-                    return (
-                        "找不到随包分发的 ZakoVDD.inf——无法自包含安装。".into(),
-                        false,
-                    );
+                    return (tr!("vd.no_bundled_inf"), false);
                 };
                 // 旧逻辑 install_is_upgrade → unregister_all_copies 会**卸掉当前设备
                 // 同一条 install_all 链的第 ③ 步 config「控制接口不存在」→ 用户看到
@@ -244,7 +237,10 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                         false,
                     );
                 }
-                (format!("{}；{}", r1.detail, r2.detail), true)
+                (
+                    trf!("vd.install_done", &[("a", &r1.detail), ("b", &r2.detail)]),
+                    true,
+                )
             }
             "reinstall" => {
                 if !is_elevated() {
@@ -253,10 +249,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 // 先卸；卸不动不阻断（本来就没装也要能装上）。
                 let u = unregister_driver_package("");
                 let Some(inf) = bundled_inf_path() else {
-                    return (
-                        "找不到随包分发的 ZakoVDD.inf——无法自包含安装。".into(),
-                        false,
-                    );
+                    return (tr!("vd.no_bundled_inf"), false);
                 };
                 let r1 = register_driver_package(&inf.display().to_string());
                 if !r1.ok {
@@ -272,16 +265,19 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                         false,
                     );
                 }
-                (format!("{}；{}；{}", u.detail, r1.detail, r2.detail), true)
+                (
+                    trf!(
+                        "vd.reinstall_done",
+                        &[("a", &u.detail), ("b", &r1.detail), ("c", &r2.detail)]
+                    ),
+                    true,
+                )
             }
             // 恢复 auto_configure 之前记录的拓扑（设计 §6.3 的「结束恢复」）。
             "restore" => {
                 let snap_path = hermitix_core::paths::topology_snapshot_path();
                 let Ok(text) = std::fs::read_to_string(&snap_path) else {
-                    return (
-                        "没有可恢复的拓扑快照（未做过自动配置，或快照已删）".into(),
-                        true,
-                    );
+                    return (tr!("vd.no_snapshot"), true);
                 };
                 let Ok(snap) = serde_json::from_str::<crate::display::TopologySnapshot>(&text)
                 else {
@@ -339,31 +335,21 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                 }
                 let copies = store_copies_in(std::path::Path::new(DRIVER_STORE), "ZakoVDD");
                 if copies.is_empty() {
-                    return (
-                        format!(
-                            "{}\n（卡在第 ①b 步：驱动存储里没有 ZakoVDD 副本）",
-                            steps.join("\n")
-                        ),
-                        false,
-                    );
+                    return (trf!("vd.stuck_store", &[("s", &steps.join("\n"))]), false);
                 }
                 let dirs: Vec<&str> = copies.iter().map(|c| c.dir_name.as_str()).collect();
-                steps.push(format!(
-                    "①b store 核对：{} 个副本 {}",
-                    copies.len(),
-                    dirs.join("、")
+                steps.push(trf!(
+                    "vd.step_store",
+                    &[
+                        ("n", &copies.len().to_string()),
+                        ("dirs", &dirs.join(&tr!("vd.dir_sep"))),
+                    ]
                 ));
                 let (ready, wdetail) =
                     wait_control_interface_ready(std::time::Duration::from_secs(20));
                 steps.push(trf!("vd.step_ctrl", &[("d", &wdetail)]));
                 if !ready {
-                    return (
-                        format!(
-                            "{}\n（卡在第 ② 步：接口没就绪就没有后续 ✓）",
-                            steps.join("\n")
-                        ),
-                        false,
-                    );
+                    return (trf!("vd.stuck_ctrl", &[("s", &steps.join("\n"))]), false);
                 }
                 let b = run_driver_op("config");
                 steps.push(trf!("vd.step_monitor", &[("d", &b.0)]));
@@ -381,10 +367,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                         steps.push(trf!("vd.step_frames", &[("s", &slots.to_string())]));
                     }
                     None => {
-                        steps.push(
-                            "③b 帧通道：未在线（正常——帧通道在开启共享后才建立；不影响驱动安装）"
-                                .to_string(),
-                        );
+                        steps.push(tr!("vd.step_frames_offline"));
                     }
                 }
                 if op != "install_all" {
@@ -406,8 +389,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
                     steps.push(
                         // （Status=OK / CM_PROB_NONE，WUDFHost 也加载了 DLL），
                         // 生效」会误导用户去重启，而重启并不会改变结果。
-                        "⑥ 汇总：显示器驱动已就绪（虚拟屏已建成）。虚拟鼠标驱动已安装且设备已启动，但驱动未注册 HID 设备接口，暂不可用（需上游驱动补 WdfDeviceCreateDeviceInterface，重装/重启均无效）。"
-                            .to_string(),
+                        tr!("vd.summary6_mouse_hid"),
                     );
                     (steps.join("\n"), true)
                 }
@@ -433,7 +415,9 @@ pub fn self_heal_display() -> String {
     if ok && after.control_ready {
         after.summary()
     } else {
-        format!("自动修复未完成：{text}")
+        // 复检失败串用户可见（设置页驱动卡状态行）：词条化，{text} 段已随
+        // run_driver_op_elevated 键化。
+        trf!("vd.heal_incomplete", &[("text", &text)])
     }
 }
 

@@ -29,12 +29,9 @@ impl App {
             if tray.is_none() {
                 *tray = TrayHandle::start(tx);
                 if tray.is_some() {
-                    logsink::push_ui(LogLevel::Info, "托盘图标已启用：关闭按钮将最小化到通知区域");
+                    logsink::push_ui(LogLevel::Info, &tr!("log.tray_on"));
                 } else {
-                    logsink::push_ui(
-                        LogLevel::Warn,
-                        "托盘图标启动失败，关闭按钮退化为最小化到任务栏",
-                    );
+                    logsink::push_ui(LogLevel::Warn, &tr!("log.tray_fail"));
                 }
             }
         } else if tray.is_some() {
@@ -205,7 +202,11 @@ impl App {
             UiMessage::Phase(Phase::StreamingHost { client }) => {
                 self.session_active.set(true);
                 self.sync_session_chip();
-                logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
+                // 日志面板与状态栏同文案：复用既有键，避免重复词条。
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &trf!("status.host_streaming", &[("client", client.as_str())]),
+                );
                 self.header_status.set_text(&trf!(
                     "status.host_streaming",
                     &[("client", client.as_str())]
@@ -218,7 +219,7 @@ impl App {
             }
             UiMessage::Phase(Phase::Watching) => {
                 self.session_active.set(true);
-                logsink::push_ui(LogLevel::Info, "客户端 · 进入观看页");
+                logsink::push_ui(LogLevel::Info, &tr!("log.watch_enter"));
                 self.header_status.set_text(&tr!("status.client_watching"));
                 self.watch_title.set_text(&tr!("status.watching"));
                 self.watch_stats
@@ -232,7 +233,7 @@ impl App {
                 // 客户端断开、主机回到等待态：无真实对端流量，会话标志置假
                 self.session_active.set(false);
                 self.sync_session_chip();
-                logsink::push_ui(LogLevel::Warn, "主机 · 客户端断开，等待重连");
+                logsink::push_ui(LogLevel::Warn, &tr!("log.host_client_left"));
                 self.header_status.set_text(&tr!("status.host_waiting"));
                 self.ra_host_status
                     .set_text(&tr!("status.host_waiting_next"));
@@ -292,16 +293,15 @@ impl App {
                 // （bit0 = WIN 修饰不可注入）。据此把 Win 系组合置灰——
                 // 用户点不到注定被拒的组合，而不是发了再收 Nack toast。
                 // OS 级吞键不在此预判（无副作用实测不可行），Nack 兜底不变。
+                // 能力位措辞独立成键：外层模板 + 两个分支片段（zh 渲染逐字节不变）。
+                let caps_note = if caps & ACK_INPUT_CAP_FLAG_NO_WIN != 0 {
+                    tr!("log.caps_no_win")
+                } else {
+                    tr!("log.caps_ok")
+                };
                 logsink::push_ui(
                     LogLevel::Info,
-                    &format!(
-                        "主机输入能力回报：Win 修饰{}",
-                        if caps & ACK_INPUT_CAP_FLAG_NO_WIN != 0 {
-                            "不可注入（Win 系组合已置灰）"
-                        } else {
-                            "可注入"
-                        }
-                    ),
+                    &trf!("log.input_caps", &[("s", &caps_note)]),
                 );
                 self.apply_combo_host_caps(caps);
             }
@@ -346,14 +346,13 @@ impl App {
                     String::new()
                 };
                 self.mirror_hint.set_text(&mirror_text);
-                logsink::push_ui(
-                    LogLevel::Info,
-                    if mirror {
-                        "主机处于复制显示模式：客户端画面铺满"
-                    } else {
-                        "主机已退出复制显示模式：画面恢复等比显示"
-                    },
-                );
+                // 同 app_panel：分支串先落局部变量（E0716 规避）。
+                let mirror_note = if mirror {
+                    tr!("log.mirror_on")
+                } else {
+                    tr!("log.mirror_off")
+                };
+                logsink::push_ui(LogLevel::Info, &mirror_note);
             }
             UiMessage::SecureShot(path) => {
                 // 文件不在（抓取失败/未提权）→ 卡片内**如实说明**，不留空白。
@@ -361,7 +360,7 @@ impl App {
                 if file.query_exists(None::<&gio::Cancellable>) {
                     self.guide_screen.set_file(Some(&file));
                     self.guide_screen.set_visible(true);
-                    logsink::push_ui(LogLevel::Info, "已获取主机当前画面（锁屏/登录界面）");
+                    logsink::push_ui(LogLevel::Info, &tr!("log.secure_shot"));
                 } else {
                     self.set_secure_status(&tr!("status.secure_unavailable"));
                 }
@@ -396,7 +395,7 @@ impl App {
             }
             UiMessage::Failed(kind, m) => {
                 self.session_active.set(false);
-                logsink::push_ui(LogLevel::Error, &format!("连接失败：{m}"));
+                logsink::push_ui(LogLevel::Error, &trf!("log.connect_failed", &[("m", &m)]));
                 self.on_failed(kind, &m)
             }
             // ra_host_status 的「已连接 xx」会话摘要（stats 标签已同源展示）。
@@ -414,7 +413,7 @@ impl App {
                 }
             }
             UiMessage::Secured(s) => {
-                logsink::push_ui(LogLevel::Info, &format!("加密通道已建立（{s}）"));
+                logsink::push_ui(LogLevel::Info, &trf!("log.secured", &[("s", &s)]));
                 // R203 功能点测试：stdout 可见的会话建立标记（调试构建 fmt 层
                 // 输出到 stdout；同机双实例 e2e 阶段 3 以此为客观成功判据，
                 // 不靠「我以为点到了」）。主机/客户端进程各自标记本侧。
@@ -426,10 +425,7 @@ impl App {
                     let status =
                         crate::game_mode::install(crate::game_mode::default_blocked_list(), &combo);
                     if status.installed {
-                        logsink::push_ui(
-                            LogLevel::Info,
-                            "游戏模式已启用：Win 键与系统组合键已屏蔽",
-                        );
+                        logsink::push_ui(LogLevel::Info, &tr!("log.game_on"));
                     } else {
                         logsink::push_ui(
                             LogLevel::Warn,
@@ -474,9 +470,13 @@ impl App {
             }
             UiMessage::Stats(s) => {
                 let text = if s.host {
-                    format!(
-                        "↑ {:.0} fps · {:.1} Mbps · {} 片/s",
-                        s.fps, s.mbps, s.chunks
+                    trf!(
+                        "st.host_stats",
+                        &[
+                            ("fps", &format!("{:.0}", s.fps)),
+                            ("mbps", &format!("{:.1}", s.mbps)),
+                            ("chunks", &s.chunks.to_string())
+                        ]
                     )
                 } else {
                     let audio = if s.audio_ms > 0 || s.underruns > 0 {
@@ -498,9 +498,15 @@ impl App {
                     } else {
                         format!(" · {}", s.hdr)
                     };
-                    format!(
-                        "↓ {:.0} fps · {:.1} Mbps · 丢 {}{}{}",
-                        s.fps, s.mbps, s.lost, audio, hdr_live
+                    trf!(
+                        "st.watch_stats",
+                        &[
+                            ("fps", &format!("{:.0}", s.fps)),
+                            ("mbps", &format!("{:.1}", s.mbps)),
+                            ("lost", &s.lost.to_string()),
+                            ("audio", &audio),
+                            ("hdr", &hdr_live)
+                        ]
                     )
                 };
                 if s.host {
@@ -522,7 +528,12 @@ impl App {
                 .watch_audio_info
                 .set_text(&trf!("status.audio_buffer", &[("ms", &ms.to_string())])),
             UiMessage::Update(phase) => {
-                logsink::push_ui(LogLevel::Info, &format!("更新：{}", phase.describe()));
+                // describe() 已全键化（upd.*），此前缀键只包「更新：」外壳。
+                let phase_desc = phase.describe();
+                logsink::push_ui(
+                    LogLevel::Info,
+                    &trf!("log.update_phase", &[("p", &phase_desc)]),
+                );
                 // 缓存「最新版本」供设置页「最新版本」行与下载按钮联动。
                 if let Some(v) = updater::phase_known_latest(&phase) {
                     *self.latest_known.borrow_mut() = Some(v);
@@ -555,7 +566,10 @@ impl App {
                 self.last_check.store(ts, Ordering::SeqCst);
                 self.config.borrow_mut().last_update_check = ts;
                 if let Err(e) = self.config.borrow().save() {
-                    logsink::push_ui(LogLevel::Warn, &format!("保存「上次检查时间」失败：{e}"));
+                    logsink::push_ui(
+                        LogLevel::Warn,
+                        &trf!("log.last_check_save_failed", &[("e", &e.to_string())]),
+                    );
                 }
             }
             UiMessage::Error(e) => {

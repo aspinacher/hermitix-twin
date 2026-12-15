@@ -1,7 +1,7 @@
 //! runtime 的 client_frames 段（按规则 22 拆出）。
 
 use super::*;
-use crate::tr;
+use crate::{tr, trf};
 
 /// R1：HDR 桌面实况文案（探测结果 + 实际编码链档位 → 设置页「HDR 桌面」行）。
 /// `hdr_chain` = 当前管线是否 HDR 链（HEVC Main10）：HDR 桌面但链为 SDR
@@ -152,9 +152,7 @@ pub(crate) fn run_client_frames(
     socket
         .set_read_timeout(Some(Duration::from_millis(DISPATCH_TIMEOUT_MS)))
         .map_err(|e| HermitixError::Network(e.to_string()))?;
-    let _ = tx.send_blocking(UiMessage::Status(
-        "加密 Client 已监听（单端口 48010）".into(),
-    ));
+    let _ = tx.send_blocking(UiMessage::Status(tr!("cf.client_listening")));
     let mut buf = vec![0u8; 65535];
     let mut last_stat = Instant::now();
     let mut frames = 0u64;
@@ -185,9 +183,7 @@ pub(crate) fn run_client_frames(
         // 上层按永久错误处理 → **不自动重连/重配**（撤销若被自动重连抵消 = 没撤销）。
         if let Some(watch) = revocation.as_ref() {
             if watch.is_revoked() {
-                let _ = tx.send_blocking(UiMessage::Status(
-                    "互信已撤销——正在断开当前会话（不会自动重连）".into(),
-                ));
+                let _ = tx.send_blocking(UiMessage::Status(tr!("cf.trust_revoked_status")));
                 return Err(HermitixError::TrustRevoked(
                     "对方互信已被撤销，当前会话已断开；如需继续请手动重新连接并配对".into(),
                 ));
@@ -259,9 +255,8 @@ pub(crate) fn run_client_frames(
                             if !crate::runtime::initiated_matches(&initiated, epoch, switch_at_seq)
                             {
                                 tracing::warn!("§10：轮换确认与已发起记录不一致（拒绝切换）");
-                                let _ = tx.send_blocking(UiMessage::Status(
-                                    "密钥轮换确认与请求不一致，已拒绝切换".into(),
-                                ));
+                                let _ =
+                                    tx.send_blocking(UiMessage::Status(tr!("cf.rekey_mismatch")));
                                 continue;
                             }
                             let keys =
@@ -456,9 +451,7 @@ pub(crate) fn run_client_frames(
             let (kind, data) = match unpack_payload(&payload) {
                 Some(v) => v,
                 None => {
-                    let _ = tx.send_blocking(UiMessage::Error(
-                        "视频载荷格式非法（缺 MediaKind 标签）".into(),
-                    ));
+                    let _ = tx.send_blocking(UiMessage::Error(tr!("cf.payload_invalid")));
                     continue;
                 }
             };
@@ -494,9 +487,9 @@ pub(crate) fn run_client_frames(
                             // MS H.264 MFT 热改输入/输出类型后可能持续 NEED_MORE_INPUT。
                             // 先释放旧 MFT，再创建新实例；socket、握手和输入线程均保持。
                             h264_dec = None;
-                            let _ = tx.send_blocking(UiMessage::Status(format!(
-                                "H.264 分辨率变化 {:?} → {size:?}，正在重建解码器",
-                                old,
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "cf.h264_resolution_change",
+                                &[("old", &format!("{old:?}")), ("size", &format!("{size:?}"))]
                             )));
                         }
                     }
@@ -516,9 +509,9 @@ pub(crate) fn run_client_frames(
                 // 首帧时上报解码器（编码器指示，统计面板常驻信息）。
                 if !decoder_named {
                     decoder_named = true;
-                    let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "加密 Client 接收中（解码器 {}）",
-                        dec.name()
+                    let _ = tx.send_blocking(UiMessage::Status(trf!(
+                        "cf.client_receiving",
+                        &[("d", &dec.name())]
                     )));
                 }
                 decode_inputs += 1;
@@ -529,9 +522,7 @@ pub(crate) fn run_client_frames(
                         // ——能力位与帧元数据只是声明，画面真到呈现端才算数。
                         if hdr_now && !hdr_reported {
                             hdr_reported = true;
-                            let _ = tx.send_blocking(UiMessage::Status(
-                                "HDR 10bit 流已接入（PQ 色调映射至 SDR 呈现）".into(),
-                            ));
+                            let _ = tx.send_blocking(UiMessage::Status(tr!("cf.hdr_connected")));
                         }
                         // frame_id 跳变 = 丢帧（分片丢失/解密失败/超时清除）。
                         if let Some(p) = prev_fid {
@@ -586,9 +577,9 @@ pub(crate) fn run_client_frames(
                     }
                     Err(e) => {
                         decode_errors += 1;
-                        let _ = tx.send_blocking(UiMessage::Error(format!(
-                            "{} 解码失败: {e}",
-                            kind.label()
+                        let _ = tx.send_blocking(UiMessage::Error(trf!(
+                            "cf.decode_failed",
+                            &[("k", kind.label()), ("e", &e.to_string())]
                         )));
                     }
                 }

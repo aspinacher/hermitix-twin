@@ -27,19 +27,17 @@ pub fn unregister_all_copies(inf_basename: &str) -> InstallOutcome {
         }
     }
     if failed.is_empty() {
-        InstallOutcome::ok(format!(
-            "已卸载全部 {} 个副本：{}",
-            done.len(),
-            done.join("、")
+        InstallOutcome::ok(trf!(
+            "vu.all_copies_removed",
+            &[("n", &done.len().to_string()), ("d", &done.join("、"))]
         ))
     } else if done.is_empty() {
         InstallOutcome::fail(trf!("vu.all_fail", &[("f", &failed.join("；"))]), 1)
     } else {
         InstallOutcome::fail(
-            format!(
-                "部分副本卸载失败（已卸 {} 个）：{}",
-                done.len(),
-                failed.join("；")
+            trf!(
+                "vu.partial_fail",
+                &[("n", &done.len().to_string()), ("f", &failed.join("；"))]
             ),
             1,
         )
@@ -142,15 +140,15 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
 #[cfg(windows)]
 fn classify_uninstall_result(succeeded: bool, code: u32, name: &str) -> InstallOutcome {
     if succeeded {
-        return InstallOutcome::ok(format!("已从驱动存储卸载：{name}"));
+        return InstallOutcome::ok(trf!("vu.uninstalled", &[("n", name)]));
     }
     if code == 2 {
-        return InstallOutcome::ok(format!("驱动包已不在（无需卸载）：{name}"));
+        return InstallOutcome::ok(trf!("vu.pkg_absent", &[("n", name)]));
     }
     InstallOutcome::fail(
         trf!(
             "vu.uninstall_fail",
-            &[("h", InstallOutcome::hint_for(code))]
+            &[("h", &InstallOutcome::hint_for(code))]
         ),
         code,
     )
@@ -173,7 +171,7 @@ pub fn remove_device(instance_id: &str) -> InstallOutcome {
         .chain(std::iter::once(0))
         .collect();
     let Ok(set) = (unsafe { SetupDiCreateDeviceInfoList(None, None) }) else {
-        return InstallOutcome::fail("创建 DeviceInfoList 失败".into(), 1);
+        return InstallOutcome::fail(tr!("vu.devinfo_list_fail"), 1);
     };
     let mut info = SP_DEVINFO_DATA {
         cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
@@ -184,7 +182,7 @@ pub fn remove_device(instance_id: &str) -> InstallOutcome {
     if open_ok.is_err() {
         let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
         // 设备不在：调用方要的就是「干净起点」，按幂等成功处理。
-        return InstallOutcome::ok(format!("设备不在（无需移除）：{instance_id}"));
+        return InstallOutcome::ok(trf!("vu.dev_absent", &[("id", instance_id)]));
     }
     let params = SP_REMOVEDEVICE_PARAMS {
         ClassInstallHeader: SP_CLASSINSTALL_HEADER {
@@ -209,16 +207,16 @@ pub fn remove_device(instance_id: &str) -> InstallOutcome {
     };
     let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
     if removed {
-        InstallOutcome::ok(format!("已移除旧设备节点：{instance_id}"))
+        InstallOutcome::ok(trf!("vu.dev_removed", &[("id", instance_id)]))
     } else {
-        InstallOutcome::fail(format!("移除设备节点失败：{instance_id}"), 1)
+        InstallOutcome::fail(trf!("vu.dev_remove_fail", &[("id", instance_id)]), 1)
     }
 }
 
 #[cfg(not(windows))]
 pub fn remove_device(instance_id: &str) -> InstallOutcome {
     let _ = instance_id;
-    InstallOutcome::ok("非 Windows 平台：无设备可移除".into())
+    InstallOutcome::ok(tr!("vu.remove_non_win"))
 }
 
 #[cfg(test)]

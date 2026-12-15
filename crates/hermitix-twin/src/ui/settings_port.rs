@@ -25,15 +25,13 @@ pub(crate) fn sec_port(
         hermitix_core::PortMode::Auto => "auto",
         hermitix_core::PortMode::Fixed => "fixed",
     }));
-    setting_row(&general_box, "端口模式", &port_mode_combo);
+    setting_row(&general_box, &tr!("lbl.port_mode"), &port_mode_combo);
     block_scroll_warp(&port_mode_combo, &scroll);
     let port_hint = Label::new(None);
     port_hint.set_xalign(0.0);
     port_hint.set_wrap(true);
     port_hint.set_css_classes(&["muted"]);
-    port_hint.set_text(
-    "自动模式下若宣告端口被占用会改听其他端口，并自动重新广播；已互信的客户端会通过局域网发现自动跟上，无需重新配对。"
-);
+    port_hint.set_text(&tr!("set.port_hint"));
     general_box.append(&port_hint);
 
     collectors.push(std::boxed::Box::new({

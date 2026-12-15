@@ -138,7 +138,7 @@ impl App {
         if crate::game_mode::is_active() {
             let status = crate::game_mode::uninstall();
             if status.installed {
-                logsink::push_ui(LogLevel::Info, "游戏模式已关闭，按键隔离解除");
+                logsink::push_ui(LogLevel::Info, &tr!("log.game_mode_off"));
             }
         }
         if let Some(mut rt) = self.runtime.borrow_mut().take() {

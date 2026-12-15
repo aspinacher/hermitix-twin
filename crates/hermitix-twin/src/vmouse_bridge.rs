@@ -24,10 +24,12 @@ pub enum MouseBackend {
 }
 
 impl MouseBackend {
-    pub fn label(&self) -> &'static str {
+    /// 后端展示名（用户可见：runtime/io.rs 状态栏消息经此取名）。
+    /// 键化后返回 String（tr! 产物）；调用点仅 io.rs 两处，波及面已核。
+    pub fn label(&self) -> String {
         match self {
-            Self::VirtualHid => "虚拟鼠标 HID（游戏兼容）",
-            Self::SendInput => "SendInput（常规应用可用，raw input 游戏可能不收）",
+            Self::VirtualHid => tr!("vm.backend_hid"),
+            Self::SendInput => tr!("vm.backend_sendinput"),
         }
     }
 }
@@ -64,7 +66,7 @@ pub fn norm_to_delta(
 pub fn explain_open_error(e: hermitix_vmouse_client::VmouseError) -> String {
     use hermitix_vmouse_client::VmouseError as E;
     match e {
-        E::NotFound => "未找到虚拟鼠标设备（VID 1ACE / PID 0002）".into(),
+        E::NotFound => tr!("vm.not_found"),
         other => trf!("vm.open_fail", &[("o", &other.to_string())]),
     }
 }
@@ -89,7 +91,7 @@ impl VmouseBridge {
         match Self::open() {
             Ok(b) => {
                 drop(b);
-                (true, "虚拟鼠标 HID 设备在线".into())
+                (true, tr!("vm.online"))
             }
             Err(e) => {
                 //
@@ -407,7 +409,7 @@ pub fn uninstall() -> (String, bool) {
     }
     #[cfg(not(windows))]
     {
-        ("驱动卸载仅 Windows 可用".into(), false)
+        (tr!("vm.uninstall_non_win"), false)
     }
 }
 
@@ -457,18 +459,18 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
     if unsafe { ShellExecuteExW(&mut info) }.is_err() {
         let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
         let why = if code == 1223 {
-            "用户在 UAC 点了否，未执行"
+            tr!("vm.uac_denied")
         } else {
-            "提权请求失败"
+            tr!("vm.elevate_fail")
         };
         return (
-            trf!("vm.op_fail_code", &[("w", why), ("c", &code.to_string())]),
+            trf!("vm.op_fail_code", &[("w", &why), ("c", &code.to_string())]),
             false,
         );
     }
     // 等提权子进程完成（注册包 + 装设备 + 设备枚举，慢时数十秒）.
     if info.hProcess.is_invalid() {
-        return ("提权进程句柄无效".into(), false);
+        return (tr!("vm.bad_process_handle"), false);
     }
     let wait =
         unsafe { windows::Win32::System::Threading::WaitForSingleObject(info.hProcess, 180_000) };
@@ -484,28 +486,20 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
             let mut it = content.splitn(2, '\n');
             let ok = it.next().unwrap_or("0").trim() == "1";
             let text = it.next().unwrap_or("");
-            return (
-                format!("{text}\n（提权进程超过 180 秒未退出，以上为它已回传的结果；建议用 vmouse probe 复核）"),
-                ok,
-            );
+            return (trf!("vm.timeout_with_result", &[("t", text)]), ok);
         }
-        return (
-            "提权进程 180 秒未退出且未回传结果，可稍后用 vmouse probe 复核".into(),
-            false,
-        );
+        return (tr!("vm.timeout_no_result"), false);
     }
     match std::fs::read_to_string(&result_path) {
         Ok(content) => {
             let _ = std::fs::remove_file(&result_path);
             let mut it = content.splitn(2, '\n');
             let ok = it.next().unwrap_or("0").trim() == "1";
-            let text = it.next().unwrap_or("(子进程未回传结果)").to_string();
+            let no_result = tr!("vm.no_result_returned");
+            let text = it.next().unwrap_or(&no_result).to_string();
             (text, ok)
         }
-        Err(_) => (
-            "提权进程已完成，但未回传结果（可能被安全软件拦截临时文件）".into(),
-            false,
-        ),
+        Err(_) => (tr!("vm.result_read_fail"), false),
     }
 }
 
@@ -517,7 +511,7 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
 pub fn probe_summary() -> String {
     let (online, why) = VmouseBridge::probe_reason();
     if online {
-        "虚拟鼠标驱动：已就绪（游戏内 HID raw input 可见）".to_string()
+        tr!("vm.ready")
     } else {
         trf!("vm.mouse_note", &[("w", &why.to_string())])
     }
@@ -535,15 +529,15 @@ pub fn self_heal_mouse() -> String {
         return probe_summary();
     }
     if ok {
-        format!("设备已启动，但驱动未注册 HID 设备接口，暂不可用（上游驱动缺陷，重装/重启均无效）——{why2}")
+        trf!("vm.heal_no_hid", &[("w", &why2.to_string())])
     } else {
-        format!("自动修复失败：{text}")
+        trf!("vm.heal_fail", &[("t", &text)])
     }
 }
 
 #[cfg(not(windows))]
 pub fn self_heal_mouse() -> String {
-    "虚拟鼠标驱动仅 Windows 可用".into()
+    tr!("vm.heal_non_win")
 }
 
 /// 归一化 → 增量：按屏幕尺寸换算，且方向符号必须保留。
@@ -631,4 +625,4 @@ mod side_button_mask_tests {
         assert_eq!(button_mask_for(255), 0);
     }
 }
-use crate::trf;
+use crate::{tr, trf};

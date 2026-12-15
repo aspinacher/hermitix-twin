@@ -107,8 +107,8 @@ impl Runtime {
     /// （正在推流的客户端继续用旧码直到断开；下一个客户端必须用新码）。
     /// 非法值（非 6 位数字）拒绝写入，UI 按钮入口已由 random_pin6 保证合法。
     pub fn set_host_pin(&self, pin: &str) -> Result<()> {
-        let normalized = normalize_pin6(pin)
-            .ok_or_else(|| HermitixError::Protocol("配对码必须是 6 位数字".into()))?;
+        let normalized =
+            normalize_pin6(pin).ok_or_else(|| HermitixError::Protocol(tr!("rt.pin_invalid")))?;
         *self.host_pin.lock().unwrap_or_else(|e| e.into_inner()) = normalized;
         Ok(())
     }
@@ -127,7 +127,7 @@ impl Runtime {
         let mut guard = self
             .input_handle
             .lock()
-            .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
+            .map_err(|_| HermitixError::Protocol(tr!("rt.input_lock_poisoned")))?;
         match guard.as_mut() {
             Some(sender) => sender.send(&event, target),
             None => Err(HermitixError::Protocol(tr!("rt.no_handshake"))),
@@ -140,7 +140,7 @@ impl Runtime {
         let mut guard = self
             .input_handle
             .lock()
-            .map_err(|_| HermitixError::Protocol("输入句柄锁被污染".into()))?;
+            .map_err(|_| HermitixError::Protocol(tr!("rt.input_lock_poisoned")))?;
         match guard.as_mut() {
             Some(sender) => sender.send_tracked(&event, target),
             None => Err(HermitixError::Protocol(tr!("rt.no_handshake"))),
@@ -154,12 +154,10 @@ impl Runtime {
         let mut guard = self
             .display_handle
             .lock()
-            .map_err(|_| HermitixError::Protocol("显示模式句柄锁被污染".into()))?;
+            .map_err(|_| HermitixError::Protocol(tr!("rt.display_lock_poisoned")))?;
         match guard.as_mut() {
             Some(sender) => sender.send_mode(mode, target),
-            None => Err(HermitixError::Protocol(
-                "会话未建立，显示模式通道不可用——请先连接主机".into(),
-            )),
+            None => Err(HermitixError::Protocol(tr!("rt.display_no_session"))),
         }
     }
 
@@ -179,12 +177,10 @@ impl Runtime {
         let mut guard = self
             .command_handle
             .lock()
-            .map_err(|_| HermitixError::Protocol("主机指令句柄锁被污染".into()))?;
+            .map_err(|_| HermitixError::Protocol(tr!("hostcmd.lock_poisoned")))?;
         match guard.as_mut() {
             Some(sender) => sender.send_command(&cmd, target),
-            None => Err(HermitixError::Protocol(
-                "会话未建立，主机指令通道不可用——请先连接主机".into(),
-            )),
+            None => Err(HermitixError::Protocol(tr!("hostcmd.no_session"))),
         }
     }
 
@@ -260,14 +256,13 @@ impl Runtime {
                 let result = (|| -> Result<()> {
                     let router = Arc::new(SessionRouter::new());
 
-
                     let _pump = HostPacketPump::start(socket.clone(), router.clone());
                     // 会话环境自检（本地控制台 / RDP / 锁屏/安全桌面）：桌面复制与
                     // 输入注入的可用性完全取决于此，先落一句人话，失败时不必猜。
                     tracing::info!("运行环境：{}", crate::winsession::session_kind());
-                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                        "运行环境：{}（桌面复制与键鼠注入可用性取决于此）",
-                        crate::winsession::session_kind()
+                    let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                        "rt.session_env",
+                        &[("k", &crate::winsession::session_kind())]
                     )));
                     // 把本机 PIN 交给 UI 展示。
                     let _ = tx_cap.send_blocking(UiMessage::Pin(pin.clone()));
@@ -291,12 +286,14 @@ impl Runtime {
                     // 这是关屏的硬前提——若推的是物理屏，关掉它连画面都没了。
                     let vdd_active = crate::vdd_channel::VddChannel::probe().is_some();
                     let blank_ok = if Config::load().host_display.blank_screen {
-                        match hermitix_capture::power::blank_screen_allowed(vdd_active, keep_awake) {
+                        match hermitix_capture::power::blank_screen_allowed(vdd_active, keep_awake)
+                        {
                             hermitix_capture::power::BlankScreenVerdict::Allowed => true,
                             hermitix_capture::power::BlankScreenVerdict::Rejected(reason) => {
                                 tracing::warn!("已请求关屏但未生效：{reason}");
-                                let _ = tx_cap.send_blocking(UiMessage::Status(
-                                    trf!("rt.screen_off_fail", &[("r", &reason.to_string())]
+                                let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                                    "rt.screen_off_fail",
+                                    &[("r", &reason.to_string())]
                                 )));
                                 false
                             }
@@ -327,18 +324,15 @@ impl Runtime {
                         if stop_cap.load(Ordering::Relaxed) {
                             return Ok(());
                         }
-                        let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                            "主机 {} 等待客户端握手（监听 {} 端口）…",
-                            device.name, listen_port
+                        let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                            "rt.waiting_handshake",
+                            &[("n", &device.name), ("p", &listen_port.to_string())]
                         )));
 
                         // 重建（M4-A 的会话状态探针一并重装）——UI 刷新/自动轮换后，
                         // 下一个客户端即时用上新码；在途会话用旧码直到断开，不受影响。
                         // 快速通道时，按长期公钥查信任库，确认互信才免 PIN。
-                        let pin_now = host_pin
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
+                        let pin_now = host_pin.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         // 加密策略随配置读取（与 pin 同周期，用户改设置对下一个
                         // 客户端即时生效；在途会话不打断）。
                         let host_cfg = Config::load();
@@ -348,22 +342,20 @@ impl Runtime {
                         let pin_guard = std::sync::Arc::new(std::sync::Mutex::new(
                             hermitix_core::PinGuardRegistry::<std::net::IpAddr>::new(),
                         ));
-                        let responder = HandshakeResponder::with_identity(
-                            identity.clone(),
-                            &pin_now,
-                        )?
-                        .with_state_probe(crate::winsession::host_session_state)
-                        // 按键映射 P4 组合工具条预提示：ACK 尾字节回报主机输入
-                        // 能力位，客户端据此在按钮发出前置灰不支持组合（Nack
-                        // 保留为运行期兜底）。
-                        .with_input_caps_probe(host_input_caps_bits)
-                        // 与对端能力位协商；无交集则明确拒绝连接，绝不降级明文。
-                        .with_cipher_choice(host_cfg.cipher_choice)
-                        .with_trust_gate(host_peer_is_mutual)
-                        .with_revocation_gate(host_peer_is_revoked)
-                        .with_admission_gate(viewer_cap_gate(host_clients.clone()))
-                        // F-DIS-004：注入 PIN 限速登记表（按对端 IP 计数）。
-                        .with_pin_guard(pin_guard.clone());
+                        let responder =
+                            HandshakeResponder::with_identity(identity.clone(), &pin_now)?
+                                .with_state_probe(crate::winsession::host_session_state)
+                                // 按键映射 P4 组合工具条预提示：ACK 尾字节回报主机输入
+                                // 能力位，客户端据此在按钮发出前置灰不支持组合（Nack
+                                // 保留为运行期兜底）。
+                                .with_input_caps_probe(host_input_caps_bits)
+                                // 与对端能力位协商；无交集则明确拒绝连接，绝不降级明文。
+                                .with_cipher_choice(host_cfg.cipher_choice)
+                                .with_trust_gate(host_peer_is_mutual)
+                                .with_revocation_gate(host_peer_is_revoked)
+                                .with_admission_gate(viewer_cap_gate(host_clients.clone()))
+                                // F-DIS-004：注入 PIN 限速登记表（按对端 IP 计数）。
+                                .with_pin_guard(pin_guard.clone());
 
                         // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
                         let (ctx, peer, client_name) = loop {
@@ -378,24 +370,29 @@ impl Runtime {
                                     continue; // 残留包（旧会话尾巴）
                                 }
                                 Err(HermitixError::PinMismatch) => {
-                                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                                        "有客户端提交的配对码未被接受，已拒绝（继续等待）——注意本机配对码每 {} 秒轮换一次，对方可能用了过期码",
-                                        hermitix_core::config::PIN_REFRESH_DEFAULT_SECS
+                                    let secs =
+                                        hermitix_core::config::PIN_REFRESH_DEFAULT_SECS.to_string();
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                                        "rt.pin_rejected",
+                                        &[("s", &secs)]
                                     )));
                                     continue;
                                 }
                                 // F-DIS-004：来源已被限速锁定 → 如实告知剩余秒数。
                                 Err(HermitixError::PinLocked { retry_after_secs }) => {
-                                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                                        "客户端配对码错误次数过多，已限速锁定（{retry_after_secs} 秒后可再试）"
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                                        "rt.pin_rate_limited",
+                                        &[("s", &retry_after_secs.to_string())]
                                     )));
                                     continue;
                                 }
                                 Err(HermitixError::Protocol(m))
-                                    if m.contains("主机拒绝连接") || m.contains("加密算法协商失败") =>
+                                    if m.contains("主机拒绝连接")
+                                        || m.contains("加密算法协商失败") =>
                                 {
-                                    let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                                        "{m}（该客户端已被拒绝，主机继续服务 ✓）"
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                                        "rt.client_rejected",
+                                        &[("m", &m)]
                                     )));
                                     continue;
                                 }
@@ -403,9 +400,9 @@ impl Runtime {
                                 Err(HermitixError::Protocol(m))
                                     if m.contains("信任模式校验失败") =>
                                 {
-                                    let _ = tx_cap.send_blocking(UiMessage::Status(
-                                        "有客户端互信令牌校验失败，已拒绝（继续等待）".into(),
-                                    ));
+                                    let _ = tx_cap.send_blocking(UiMessage::Status(tr!(
+                                        "rt.trust_token_rejected"
+                                    )));
                                     continue;
                                 }
                                 Err(HermitixError::Network(m)) if is_timeout_message(&m) => {
@@ -424,20 +421,19 @@ impl Runtime {
                             }
                         };
 
-                        let _ = tx_cap.send_blocking(UiMessage::Secured(format!(
-                            "与 {} 握手完成，会话 {}",
-                            peer,
-                            hex4(ctx.session_id)
+                        let _ = tx_cap.send_blocking(UiMessage::Secured(trf!(
+                            "rt.handshake_done",
+                            &[("p", &peer), ("s", &hex4(ctx.session_id))]
                         )));
                         // 覆盖 PIN 首配与快速通道 refresh 两条路径）——主机侧从此记住
                         // 该客户端公钥，下次其 HELLO 声明快速通道即可放行。
                         if let Err(e) = host_mark_peer_mutual(&ctx.peer_pubkey, &client_name) {
-                            let _ = tx_cap.send_blocking(UiMessage::Status(format!(
-                                "互信记录写入失败（{e}），本会话仍可用，重启后需重新配对"
+                            let _ = tx_cap.send_blocking(UiMessage::Status(trf!(
+                                "rt.mutual_write_failed",
+                                &[("e", &e.to_string())]
                             )));
                         }
-                        let client_fp =
-                            hermitix_session::TrustStore::fingerprint(&ctx.peer_pubkey);
+                        let client_fp = hermitix_session::TrustStore::fingerprint(&ctx.peer_pubkey);
                         host_clients_register(
                             &host_clients,
                             HostClientInfo {
@@ -459,9 +455,13 @@ impl Runtime {
                         // SetThreadExecutionState 只会刷新执行态标志，但屏保
                         // 原值会被第二次读到的「已禁用」态覆盖，退出恢复失效。
 
-                        let peer_addr: std::net::SocketAddr = peer.parse::<std::net::SocketAddr>().map_err(|e| {
-                            HermitixError::Protocol(trf!("rt.bad_peer", &[("p", &peer.to_string()), ("e", &e.to_string())]))
-                        })?;
+                        let peer_addr: std::net::SocketAddr =
+                            peer.parse::<std::net::SocketAddr>().map_err(|e| {
+                                HermitixError::Protocol(trf!(
+                                    "rt.bad_peer",
+                                    &[("p", &peer.to_string()), ("e", &e.to_string())]
+                                ))
+                            })?;
                         let (session_tx, session_rx) =
                             std::sync::mpsc::sync_channel(SESSION_QUEUE_LIMIT);
                         router.register(peer_addr, session_tx.clone());
@@ -497,8 +497,9 @@ impl Runtime {
                             .name("host-session".into())
                             .spawn(move || {
                                 if let Err(e) = run_host_session(session_params) {
-                                    let _ = tx_session_err.send_blocking(UiMessage::Error(format!(
-                                        "会话线程退出: {e}"
+                                    let _ = tx_session_err.send_blocking(UiMessage::Error(trf!(
+                                        "rt.session_thread_exit",
+                                        &[("e", &e.to_string())]
                                     )));
                                 }
                             })
@@ -510,7 +511,10 @@ impl Runtime {
                     }
                 })();
                 if let Err(e) = result {
-                    let _ = tx_cap.send_blocking(UiMessage::Error(trf!("rt.host_thread_exit", &[("e", &e.to_string())])));
+                    let _ = tx_cap.send_blocking(UiMessage::Error(trf!(
+                        "rt.host_thread_exit",
+                        &[("e", &e.to_string())]
+                    )));
                 }
             })
             .map_err(|e| HermitixError::Network(e.to_string()))?;

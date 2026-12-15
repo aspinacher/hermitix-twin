@@ -491,27 +491,23 @@ pub(crate) fn resolve_effective_monitor(
     match settings.screen_mode {
         ScreenMode::PrimaryOnly => {
             if settings.monitor_index != 0 {
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "显示模式为「仅电脑屏幕」：恒推主显示器（忽略采集显示器选择 #{k}）",
-                    k = settings.monitor_index
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.monitor_primary_only",
+                    &[("k", &settings.monitor_index.to_string())]
                 )));
             }
             0
         }
         ScreenMode::SecondaryOnly => {
             if settings.monitor_index == 0 {
-                let _ = tx.send_blocking(UiMessage::Status(
-                    "显示模式为「仅第二屏」：采集显示器当前为主屏，本会话按主屏推流——推副屏请到设置页选择".into(),
-                ));
+                let _ = tx.send_blocking(UiMessage::Status(tr!("rt.monitor_secondary_fallback")));
             }
             settings.monitor_index
         }
         // R6 P2（v0.11）复制：采集恒为主屏（与仅电脑屏幕同源），差别在
         // FrameMeta 标记 mirror 语义 + 客户端铺满映射（见 needs_frame_meta）。
         ScreenMode::Mirror => {
-            let _ = tx.send_blocking(UiMessage::Status(
-                "显示模式为「复制」：镜像主显示器内容推流（客户端画面铺满）".into(),
-            ));
+            let _ = tx.send_blocking(UiMessage::Status(tr!("rt.monitor_mirror")));
             0
         }
     }
@@ -565,9 +561,7 @@ pub(crate) fn run_host_capture(
         if settings.capture_backend == CaptureBackend::Gpu
             && settings.video_encoder == VideoEncoderChoice::JpegSw
         {
-            let _ = tx.send_blocking(UiMessage::Status(
-                "编码器为「强制 JPEG 软编」：GPU 管线（DXGI + H.264 硬编）不适用，本会话走 CPU(GDI) 采集——需要 GPU 管线请把编码器改回「自动」或「强制 H.264 硬编」".into(),
-            ));
+            let _ = tx.send_blocking(UiMessage::Status(tr!("rt.jpegsw_cpu_only")));
         }
         #[cfg(windows)]
         if settings.capture_backend == CaptureBackend::Gpu
@@ -589,9 +583,9 @@ pub(crate) fn run_host_capture(
                 )
                 .reason(),
             ) {
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "客户端请求 HDR 流，但本会话按 SDR 推流（{}）——源桌面非 HDR 时无法提供 HDR10",
-                    reason.label()
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.hdr_sdr_fallback",
+                    &[("r", reason.label())]
                 )));
             }
             // 远程会话（RDP 等）下 DXGI Desktop Duplication 不可用：现场实测两种形态
@@ -600,9 +594,9 @@ pub(crate) fn run_host_capture(
             // 处置：远程会话一律走 CPU(GDI)——GDI BitBlt 拿的是会话桌面位图，
             // 客户端恢复显示后画面即恢复；回到本地控制台会话再自动/手动回 GPU。
             if crate::winsession::is_remote_session() {
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "检测到远程会话（{}）：DXGI 桌面复制在 RDP 下不可用（初始化失败或输出纯色无效帧），本次主机改用 CPU(GDI) 采集——回到本地控制台会话后再保存设置即可恢复 GPU 管线",
-                    crate::winsession::session_kind()
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.remote_session_cpu",
+                    &[("k", &crate::winsession::session_kind())]
                 )));
                 tracing::info!(
                     "远程会话：GPU(DXGI) 采集不可用，主机改用 CPU(GDI) —— {}",
@@ -665,9 +659,12 @@ pub(crate) fn run_host_capture(
             // 管线即自然续推；宽限有界（与客户端 needs_guidance 首帧宽限同源），
             // 超限照旧终断。网络/协议类错误不宽限——重试不会变好。
             Err(e) if capture_failure_retryable(&e, capture_entered.elapsed()) => {
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "主机暂时无法截屏（{e}）——将在 {} 秒内保持连接等待桌面恢复（桌面交还/会话恢复后自动继续推流）",
-                    CAPTURE_GRACE.as_secs()
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.capture_grace_wait",
+                    &[
+                        ("e", &e.to_string()),
+                        ("s", &CAPTURE_GRACE.as_secs().to_string())
+                    ]
                 )));
                 std::thread::sleep(Duration::from_secs(1));
                 continue;

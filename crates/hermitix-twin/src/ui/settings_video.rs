@@ -20,7 +20,7 @@ pub(crate) fn sec_video(
 
     let name_entry = Entry::new();
     name_entry.set_text(&cfg.device_name);
-    setting_row(&video_box, "设备名（局域网内对方可见的名称）", &name_entry);
+    setting_row(&video_box, &tr!("lbl.device_name"), &name_entry);
 
     let backend_combo = ComboBoxText::new();
     backend_combo.append(Some("cpu"), &tr!("opt.video.backend.cpu"));
@@ -29,7 +29,7 @@ pub(crate) fn sec_video(
         hermitix_core::CaptureBackend::Cpu => "cpu",
         hermitix_core::CaptureBackend::Gpu => "gpu",
     }));
-    setting_row(&video_box, "采集后端", &backend_combo);
+    setting_row(&video_box, &tr!("lbl.capture_backend"), &backend_combo);
     block_scroll_warp(&backend_combo, &scroll);
 
     // R4（v0.6）：编码器/解码器档位。默认 Auto = v0.5.x 及以前的探测-回退链；
@@ -44,7 +44,7 @@ pub(crate) fn sec_video(
         hermitix_core::VideoEncoderChoice::H264Hw => "h264hw",
         hermitix_core::VideoEncoderChoice::JpegSw => "jpegsw",
     }));
-    setting_row(&video_box, "视频编码器", &enc_combo);
+    setting_row(&video_box, &tr!("lbl.video_encoder"), &enc_combo);
     block_scroll_warp(&enc_combo, &scroll);
 
     let dec_combo = ComboBoxText::new();
@@ -56,7 +56,7 @@ pub(crate) fn sec_video(
         hermitix_core::VideoDecoderChoice::H264Hw => "h264hw",
         hermitix_core::VideoDecoderChoice::Jpeg => "jpeg",
     }));
-    setting_row(&video_box, "视频解码器", &dec_combo);
+    setting_row(&video_box, &tr!("lbl.video_decoder"), &dec_combo);
     block_scroll_warp(&dec_combo, &scroll);
 
     // R4：「当前生效编码器」实况——推流中随每秒统计由运行时上报刷新，
@@ -65,14 +65,18 @@ pub(crate) fn sec_video(
     app.effective_encoder.set_css_classes(&["muted"]);
     app.effective_encoder
         .set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    setting_row(&video_box, "当前生效编码器", &app.effective_encoder);
+    setting_row(
+        &video_box,
+        &tr!("lbl.effective_encoder"),
+        &app.effective_encoder,
+    );
 
     // R1 P1（v0.7）：「HDR 桌面」实况——推流中随每秒统计由运行时每秒重探
     // 上报刷新（探测含编码链现状注记）；停止共享后回落提示文案。
     app.hdr_state.set_text(&tr!("status.not_streaming"));
     app.hdr_state.set_css_classes(&["muted"]);
     app.hdr_state.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    setting_row(&video_box, "HDR 桌面", &app.hdr_state);
+    setting_row(&video_box, &tr!("lbl.hdr_desktop"), &app.hdr_state);
 
     // R6 P1（v0.6）：显示模式——应用内推流语义（不改被控端系统显示拓扑）。
     // 仅电脑屏幕 = 恒推主显示器；仅第二屏 = 推下方「采集显示器」所选屏；
@@ -89,7 +93,7 @@ pub(crate) fn sec_video(
         hermitix_core::ScreenMode::SecondaryOnly => "secondary_only",
         hermitix_core::ScreenMode::Mirror => "mirror",
     }));
-    setting_row(&video_box, "显示模式（推流源）", &mode_combo);
+    setting_row(&video_box, &tr!("lbl.display_mode"), &mode_combo);
     block_scroll_warp(&mode_combo, &scroll);
 
     let monitor_combo = ComboBoxText::new();
@@ -107,7 +111,7 @@ pub(crate) fn sec_video(
     if monitor_combo.active().is_none() {
         monitor_combo.set_active(Some(0));
     }
-    setting_row(&video_box, "采集显示器（主机画面来源）", &monitor_combo);
+    setting_row(&video_box, &tr!("lbl.capture_monitor"), &monitor_combo);
     block_scroll_warp(&monitor_combo, &scroll);
 
     // 采集来源：窗口（空 = 整屏）。配了就只推标题含该关键字的窗口；
@@ -194,7 +198,7 @@ pub(crate) fn sec_video(
     if gpu_combo.active().is_none() {
         gpu_combo.set_active(Some(0));
     }
-    setting_row(&video_box, "显卡（GPU 后端）", &gpu_combo);
+    setting_row(&video_box, &tr!("lbl.gpu_backend"), &gpu_combo);
     block_scroll_warp(&gpu_combo, &scroll);
     gpu_combo.set_sensitive(cfg.capture_backend == hermitix_core::CaptureBackend::Gpu);
     {
@@ -243,7 +247,7 @@ pub(crate) fn sec_video(
     custom_resolution.append(&width_entry);
     custom_resolution.append(&gtk4::Label::new(Some("×")));
     custom_resolution.append(&height_entry);
-    setting_row(&video_box, "自定义宽 × 高", &custom_resolution);
+    setting_row(&video_box, &tr!("lbl.custom_wh"), &custom_resolution);
     custom_resolution.set_visible(known_resolution.is_none());
     {
         let custom_resolution = custom_resolution.clone();
@@ -251,7 +255,7 @@ pub(crate) fn sec_video(
             custom_resolution.set_visible(combo.active_id().as_deref() == Some("custom"));
         });
     }
-    setting_row(&video_box, "输出分辨率", &resolution_combo);
+    setting_row(&video_box, &tr!("lbl.output_resolution"), &resolution_combo);
     block_scroll_warp(&resolution_combo, &scroll);
     let res_hint = Label::new(None);
     res_hint.set_xalign(0.0);
@@ -312,12 +316,12 @@ pub(crate) fn sec_video(
         120 => "120",
         _ => "custom",
     }));
-    setting_row(&video_box, "目标帧率", &fps_combo);
+    setting_row(&video_box, &tr!("lbl.target_fps"), &fps_combo);
     block_scroll_warp(&fps_combo, &scroll);
     let fps_entry = Entry::new();
     fps_entry.set_placeholder_text(Some("1–240"));
     fps_entry.set_text(&cfg.fps.to_string());
-    setting_row(&video_box, "自定义帧率", &fps_entry);
+    setting_row(&video_box, &tr!("lbl.custom_fps"), &fps_entry);
     fps_entry.set_visible(fps_combo.active_id().as_deref() == Some("custom"));
     {
         let fps_entry = fps_entry.clone();
@@ -329,7 +333,7 @@ pub(crate) fn sec_video(
     let quality_scale = Scale::with_range(Orientation::Horizontal, 1.0, 100.0, 1.0);
     quality_scale.set_value(cfg.jpeg_quality.clamp(1, 100) as f64);
     quality_scale.set_draw_value(true);
-    setting_row(&video_box, "画质（1–100）", &quality_scale);
+    setting_row(&video_box, &tr!("lbl.quality"), &quality_scale);
     block_scroll_warp(&quality_scale, &scroll);
 
     let bitrate_combo = ComboBoxText::new();
@@ -351,12 +355,12 @@ pub(crate) fn sec_video(
         20000 => "20000",
         _ => "custom",
     }));
-    setting_row(&video_box, "H.264 码率", &bitrate_combo);
+    setting_row(&video_box, &tr!("lbl.h264_bitrate"), &bitrate_combo);
     block_scroll_warp(&bitrate_combo, &scroll);
     let bitrate_entry = Entry::new();
     bitrate_entry.set_placeholder_text(Some("500–100000 kbps"));
     bitrate_entry.set_text(&cfg.bitrate_kbps.to_string());
-    setting_row(&video_box, "自定义码率（kbps）", &bitrate_entry);
+    setting_row(&video_box, &tr!("lbl.custom_bitrate"), &bitrate_entry);
     bitrate_entry.set_visible(bitrate_combo.active_id().as_deref() == Some("custom"));
     {
         let bitrate_entry = bitrate_entry.clone();
@@ -382,11 +386,8 @@ pub(crate) fn sec_video(
         3 => "3",
         _ => "1",
     }));
-    keyframe_combo.set_tooltip_text(Some(
-        "H.264 关键帧间隔（按当前帧率换算）：间隔内丢包劣化最多持续该时长；\
-         JPEG 回退逐帧独立编码，此项不生效",
-    ));
-    setting_row(&video_box, "关键帧间隔（GOP）", &keyframe_combo);
+    keyframe_combo.set_tooltip_text(Some(&tr!("tip.keyframe_interval")));
+    setting_row(&video_box, &tr!("lbl.keyframe_interval"), &keyframe_combo);
     block_scroll_warp(&keyframe_combo, &scroll);
 
     // 推流端音频：与「播放音频」同一开关（主机是否把本机声音一并推流）。
@@ -426,31 +427,44 @@ pub(crate) fn sec_video(
                 Some("1440p") => (2560, 1440),
                 Some("native") => (0, 0),
                 Some("custom") => (
-                    parse_bounded_number(&width_entry.text(), "自定义宽度", 2, 7680)?,
-                    parse_bounded_number(&height_entry.text(), "自定义高度", 2, 4320)?,
+                    parse_bounded_number(
+                        &width_entry.text(),
+                        &tr!("opt.video.resolution.custom_width"),
+                        2,
+                        7680,
+                    )?,
+                    parse_bounded_number(
+                        &height_entry.text(),
+                        &tr!("opt.video.resolution.custom_height"),
+                        2,
+                        4320,
+                    )?,
                 ),
                 _ => return Err(tr!("val.need_res")),
             };
             let fps = match fps_combo.active_id().as_deref() {
-                Some("custom") => parse_bounded_number(&fps_entry.text(), "自定义帧率", 1, 240)?,
-                Some(value) => value
-                    .parse::<u32>()
-                    .map_err(|_| "帧率档位无效".to_string())?,
+                Some("custom") => {
+                    parse_bounded_number(&fps_entry.text(), &tr!("opt.video.fps.custom"), 1, 240)?
+                }
+                Some(value) => value.parse::<u32>().map_err(|_| tr!("val.fps_invalid"))?,
                 None => return Err(tr!("val.need_fps")),
             };
             let bitrate_kbps = match bitrate_combo.active_id().as_deref() {
-                Some("custom") => {
-                    parse_bounded_number(&bitrate_entry.text(), "自定义码率", 500, 100000)?
-                }
+                Some("custom") => parse_bounded_number(
+                    &bitrate_entry.text(),
+                    &tr!("opt.video.bitrate.custom"),
+                    500,
+                    100000,
+                )?,
                 Some(value) => value
                     .parse::<u32>()
-                    .map_err(|_| "码率档位无效".to_string())?,
+                    .map_err(|_| tr!("val.bitrate_invalid"))?,
                 None => return Err(tr!("val.need_bitrate")),
             };
             let keyframe_secs = match keyframe_combo.active_id().as_deref() {
                 Some(value) => value
                     .parse::<u32>()
-                    .map_err(|_| "关键帧档位无效".to_string())?,
+                    .map_err(|_| tr!("val.keyframe_invalid"))?,
                 None => return Err(tr!("val.need_keyframe")),
             };
             let gpu_adapter = gpu_combo

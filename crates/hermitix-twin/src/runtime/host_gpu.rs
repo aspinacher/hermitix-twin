@@ -1,6 +1,7 @@
 //! runtime 的 host_gpu 段（按规则 22 拆出）。
 
 use super::*;
+use crate::{tr, trf};
 
 /// GPU Host 管线（Windows，Tier1/Tier2）：DXGI 捕获器 + VideoProcessor 转换器 +
 /// MF 编码器（SDR=H.264/NV12，HDR=HEVC Main10/P010，R1 v0.7）。
@@ -227,23 +228,29 @@ pub(crate) fn host_gpu_loop(
     let mut last_hdr_refresh = Instant::now();
     let caps = hermitix_media::encoder_capabilities().join(" / ");
     let path = if pipe.texture {
-        "GPU 纹理直送"
+        tr!("rt.gpu_path_texture")
     } else {
-        "GPU VP 转换 + NV12 回读"
+        tr!("rt.gpu_path_vp")
     };
-    let _ = tx.send_blocking(UiMessage::Status(format!(
-        "加密捕获开始: {}x{}，{}，编码器 {}（显卡 #{}，能力: {}；会话环境: {}）{}",
-        pipe.out_size.0,
-        pipe.out_size.1,
-        path,
-        pipe.encoder.name(),
-        pipe.adapter_index,
-        caps,
-        crate::winsession::session_kind(),
-        pipe.switch_note
-            .as_deref()
-            .map(|n| format!("——{n}"))
-            .unwrap_or_default()
+    let _ = tx.send_blocking(UiMessage::Status(trf!(
+        "rt.capture_start_gpu",
+        &[
+            ("w", &pipe.out_size.0.to_string()),
+            ("h", &pipe.out_size.1.to_string()),
+            ("p", &path),
+            ("e", &pipe.encoder.name()),
+            ("a", &pipe.adapter_index.to_string()),
+            ("c", &caps),
+            ("s", &crate::winsession::session_kind()),
+            (
+                "n",
+                &pipe
+                    .switch_note
+                    .as_deref()
+                    .map(|n| trf!("rt.capture_start_note", &[("n", n)]))
+                    .unwrap_or_default()
+            )
+        ]
     )));
     let mut frames_since_encode: u64 = 0;
     let mut last_encode_out = Instant::now();
@@ -271,9 +278,7 @@ pub(crate) fn host_gpu_loop(
             )));
         }
         if settings_changed(&video_settings, &settings) {
-            let _ = tx.send_blocking(UiMessage::Status(
-                "视频设置已变化，正在重建 GPU 管线（客户端保持连接）".into(),
-            ));
+            let _ = tx.send_blocking(UiMessage::Status(tr!("rt.gpu_rebuild")));
             return Ok(CaptureFlow::Reconfigure);
         }
         // ① 内容链（VP→NV12→BGRA，即 Tier2 编码实际喂的像素）：权威信号；
@@ -328,13 +333,17 @@ pub(crate) fn host_gpu_loop(
                 if !uniform_alerted && uniform_desktop_alert(uniform_ms) {
                     uniform_alerted = true;
                     let cause = if chain == Some(true) && raw == Some(false) {
-                        "GPU 转换链（VideoProcessor→NV12）输出纯色——转换器异常（如 VP 源矩形空渲染），推给客户端的画面无效"
+                        tr!("rt.uniform_cause_chain")
                     } else {
-                        "所选显卡/输出可能未接到真实桌面（虚拟显示驱动常见），或桌面处于锁屏/冻屏"
+                        tr!("rt.uniform_cause_desktop")
                     };
-                    let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "GPU 采集画面已持续 2 秒为纯色（显卡 #{} 输出 {}）——{cause}；请检查设置页「显卡/显示器」选择，画面本身在如实推流",
-                        pipe.adapter_index, pipe.output_index
+                    let _ = tx.send_blocking(UiMessage::Status(trf!(
+                        "rt.uniform_alert_2s",
+                        &[
+                            ("a", &pipe.adapter_index.to_string()),
+                            ("o", &pipe.output_index.to_string()),
+                            ("c", &cause)
+                        ]
                     )));
                 }
                 // 交回外层换下一个候选（避免把无效画面一路推完整个会话）。
@@ -355,9 +364,13 @@ pub(crate) fn host_gpu_loop(
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .push(pipe.adapter_index);
-                        let _ = tx.send_blocking(UiMessage::Status(format!(
-                            "GPU 采集画面持续 8 秒为纯色（显卡 #{} 输出 {}）——试采证据判定该适配器未产出真实桌面（虚拟显示驱动/输出未激活常见），已禁选并自动切换到显卡 #{}",
-                            pipe.adapter_index, pipe.output_index, next_adapter
+                        let _ = tx.send_blocking(UiMessage::Status(trf!(
+                            "rt.uniform_switch_8s",
+                            &[
+                                ("a", &pipe.adapter_index.to_string()),
+                                ("o", &pipe.output_index.to_string()),
+                                ("n", &next_adapter.to_string())
+                            ]
                         )));
                         tracing::info!(
                             "GPU 运行期自动改选: #{} 连续 8s 纯色 → 禁选，改试 #{}",
@@ -369,9 +382,12 @@ pub(crate) fn host_gpu_loop(
                     // 无剩余候选：维持告警，不回灌死循环；文案提示已全部试过。
                     if !uniform_alerted {
                         uniform_alerted = true;
-                        let _ = tx.send_blocking(UiMessage::Status(format!(
-                            "GPU 采集画面持续为纯色（显卡 #{} 输出 {}）——全部候选适配器均已试采验证或纯色，当前会话不再自动改选；若正在进行向日葵/ToDesk 等远控，请结束远控会话后重试",
-                            pipe.adapter_index, pipe.output_index
+                        let _ = tx.send_blocking(UiMessage::Status(trf!(
+                            "rt.uniform_all_tried",
+                            &[
+                                ("a", &pipe.adapter_index.to_string()),
+                                ("o", &pipe.output_index.to_string())
+                            ]
                         )));
                     }
                 }
@@ -389,9 +405,7 @@ pub(crate) fn host_gpu_loop(
         }
         if let Some(seen) = &last_seen {
             if now_millis().saturating_sub(seen.load(Ordering::Relaxed)) > PEER_STALE_MS {
-                let _ = tx.send_blocking(UiMessage::Status(
-                    "客户端超时未活动，本会话结束——等待重连或新客户端…".into(),
-                ));
+                let _ = tx.send_blocking(UiMessage::Status(tr!("rt.peer_stale_end")));
                 return Ok(CaptureFlow::Stop);
             }
         }
@@ -407,9 +421,7 @@ pub(crate) fn host_gpu_loop(
                 // 桌面静止（正常语义，非故障）：降频轮询省 CPU，仅提示一次。
                 if !idle_hint_sent && last_texture_seen.elapsed() >= Duration::from_secs(2) {
                     idle_hint_sent = true;
-                    let _ = tx.send_blocking(UiMessage::Status(
-                        "桌面静止，GPU 管线待机（不触发回退；画面变化即恢复推流）".into(),
-                    ));
+                    let _ = tx.send_blocking(UiMessage::Status(tr!("rt.gpu_idle_standby")));
                 }
                 // 观看端（尤其新接入）会黑屏等到画面变化。借 CPU(GDI BitBlt)
                 // 补发当前桌面一帧，随后继续 GPU 待机——只补发不常采。
@@ -490,9 +502,9 @@ pub(crate) fn host_gpu_loop(
         // 不变，不触发重建。
         let frame_format = desktop_texture_format(&tex);
         if frame_format != pipe.in_format {
-            let _ = tx.send_blocking(UiMessage::Status(format!(
-                "桌面 HDR 模式变化（{} → 编码链重协商），GPU 管线重建（客户端保持连接）",
-                if pipe.hdr { "HDR" } else { "SDR" }
+            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                "rt.hdr_mode_change_rebuild",
+                &[("m", if pipe.hdr { "HDR" } else { "SDR" })]
             )));
             pipe.dx.release_frame();
             return Ok(CaptureFlow::Reconfigure);
@@ -514,8 +526,9 @@ pub(crate) fn host_gpu_loop(
                 pipe.conv = Some(c);
                 pipe.in_size = cur;
                 pipe.out_size = out;
-                let _ = tx.send_blocking(UiMessage::Status(format!(
-                    "分辨率变化 → GPU 管线重建（输入 {cur:?} → 输出 {out:?}）"
+                let _ = tx.send_blocking(UiMessage::Status(trf!(
+                    "rt.resolution_rebuild",
+                    &[("cur", &format!("{cur:?}")), ("out", &format!("{out:?}"))]
                 )));
             }
         }
@@ -532,8 +545,9 @@ pub(crate) fn host_gpu_loop(
             match pipe.encoder.encode_texture(converted, tw, th) {
                 Ok(m) => m,
                 Err(e) => {
-                    let _ = tx.send_blocking(UiMessage::Status(format!(
-                        "GPU 纹理编码失败，降级读回编码（{e}）"
+                    let _ = tx.send_blocking(UiMessage::Status(trf!(
+                        "rt.texture_encode_fallback",
+                        &[("e", &e.to_string())]
                     )));
                     pipe.texture = false;
                     tier2_encode(&mut pipe, tw, th)?

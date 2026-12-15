@@ -394,7 +394,10 @@ impl App {
         self.set_probe_status(&summary);
         *self.probe_run.borrow_mut() = None;
         if !rows.is_empty() {
-            logsink::push_ui(LogLevel::Warn, &format!("按键映射自检未生效：{summary}"));
+            logsink::push_ui(
+                LogLevel::Warn,
+                &trf!("log.probe_failed", &[("s", &summary)]),
+            );
         }
     }
 
@@ -408,7 +411,7 @@ impl App {
             let text = combo_toast_text(&item_label, reason, code);
             self.set_combo_status(&text);
             self.show_combo_toast(&text);
-            logsink::push_ui(LogLevel::Warn, &format!("组合工具条拒绝：{text}"));
+            logsink::push_ui(LogLevel::Warn, &trf!("log.combo_rejected", &[("t", &text)]));
             return;
         }
         let hit = self.probe_run.borrow_mut().as_mut().and_then(|run| {

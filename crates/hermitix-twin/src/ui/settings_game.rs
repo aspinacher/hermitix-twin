@@ -33,14 +33,18 @@ pub(crate) fn sec_game(
     let gm_exit_slot = Label::new(None);
     {
         let text = app.game_exit_combo.borrow().clone();
+        // 默认值提示走词条；let 绑定保证临时 String 活过 set_text 调用（E0716）。
+        let default_text = tr!("lbl.game_exit_default");
         gm_exit_slot.set_text(if text.trim().is_empty() {
-            "ctrl+alt+shift+q（默认）"
+            &default_text
         } else {
             &text
         });
     }
     gm_exit_slot.set_css_classes(&["muted"]);
-    install_combo_recorder(app, &gm_record_btn, &gm_exit_slot, "录制退出组合");
+    // idle_label = 录制结束/取消后按钮恢复文案——与按钮主标签同用 btn.record_exit 词条
+    // （P1 口径：动态文本不登记热切换，语言切换后由重建/重启刷新）。
+    install_combo_recorder(app, &gm_record_btn, &gm_exit_slot, &tr!("btn.record_exit"));
     let gm_row = Box::new(Orientation::Horizontal, 8);
     gm_row.append(&gm_record_btn);
     gm_row.append(&gm_exit_slot);
@@ -49,9 +53,7 @@ pub(crate) fn sec_game(
     gm_hint.set_xalign(0.0);
     gm_hint.set_wrap(true);
     gm_hint.set_css_classes(&["muted"]);
-    gm_hint.set_text(
-        "钩子为全局键盘钩：若安装失败（被安全软件拦截等），会话仍可继续，但按键不会隔离——状态行会明确告知。Ctrl+Alt+Del 是系统安全关注键，用户态钩子收不到也不拦截。"
-    );
+    gm_hint.set_text(&tr!("hint.game_mode_hook"));
     watch_box.append(&gm_hint);
     // 开关联动：把意图写进 AppRef，会话建立时由 runtime 读取并安装钩子。
     {
@@ -78,7 +80,7 @@ pub(crate) fn sec_game(
             // 用户按了退出组合键：结束观看会话。
             // end_watch_session 内部会 uninstall 钩子（幂等），
             // 所以不必在此重复卸——重复卸只会多写一次日志。
-            logsink::push_ui(LogLevel::Info, "已按下退出组合键，结束本次观看会话");
+            logsink::push_ui(LogLevel::Info, &tr!("log.game_exit"));
             app_exit.end_watch_session();
             if app_exit.page.get() == PAGE_WATCH {
                 app_exit.page.set(PAGE_CONNECT);

@@ -57,18 +57,21 @@ pub(crate) fn open_url(url: &str) {
     if let Err(e) =
         gtk4::gio::AppInfo::launch_default_for_uri(url, None::<&gtk4::gio::AppLaunchContext>)
     {
-        logsink::push_ui(LogLevel::Warn, &format!("打开链接失败（{url}）：{e}"));
+        logsink::push_ui(
+            LogLevel::Warn,
+            &trf!("log.open_link_fail", &[("url", url), ("e", &e.to_string())]),
+        );
     }
 }
 
 /// 「上次检查」文案：epoch 秒 → 本地无关的相对时长（尚未引入时区/日历依赖）。
 pub(crate) fn describe_last_check(ts: u64) -> String {
     if ts == 0 {
-        return "从未检查".into();
+        return tr!("time.never_checked");
     }
     let elapsed = updater::unix_now().saturating_sub(ts);
     if elapsed < 90 {
-        "刚刚".into()
+        tr!("time.just_now")
     } else if elapsed < 3600 {
         trf!("time.minutes_ago", &[("n", &(elapsed / 60).to_string())])
     } else if elapsed < 86_400 {
@@ -177,9 +180,14 @@ pub(crate) fn resolution_advisory(
     }
     let native_area = u64::from(native.0) * u64::from(native.1);
     if u64::from(w) * u64::from(h) < native_area {
-        Some(format!(
-            "当前输出 {w}×{h} 低于显示器原生 {}×{}——画面发糊通常源于降采样；局域网可改回「原生分辨率」，观看时按 F11 全屏/沉浸更佳",
-            native.0, native.1
+        Some(trf!(
+            "hint.res_downscale",
+            &[
+                ("w", &w.to_string()),
+                ("h", &h.to_string()),
+                ("nw", &native.0.to_string()),
+                ("nh", &native.1.to_string())
+            ]
         ))
     } else {
         None

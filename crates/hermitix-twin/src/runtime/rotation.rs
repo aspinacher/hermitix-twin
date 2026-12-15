@@ -2,7 +2,7 @@
 //!
 //!
 
-use crate::trf;
+use crate::{tr, trf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -106,9 +106,9 @@ pub(crate) fn request_rotation(
     target: &str,
 ) -> Result<(), hermitix_core::HermitixError> {
     if initiated_rotation_present() {
-        return Err(hermitix_core::HermitixError::Protocol(
-            "已有待确认的密钥轮换，请等待对端确认".into(),
-        ));
+        return Err(hermitix_core::HermitixError::Protocol(tr!(
+            "rot.pending_exists"
+        )));
     }
     let own = hermitix_crypto::IdentityKeypair::generate().map_err(|e| {
         hermitix_core::HermitixError::Protocol(trf!("rot.tmp_id_fail", &[("e", &e.to_string())]))
@@ -117,9 +117,7 @@ pub(crate) fn request_rotation(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
-        .ok_or_else(|| {
-            hermitix_core::HermitixError::Protocol("会话未就绪，无法发起密钥轮换".into())
-        })?;
+        .ok_or_else(|| hermitix_core::HermitixError::Protocol(tr!("rot.no_session")))?;
     let new_epoch = sender.epoch().wrapping_add(1);
     let switch_at_seq = sender.seq().wrapping_add(1);
     let payload = hermitix_transport::secure::rekey::RekeyPayload {
@@ -143,9 +141,9 @@ pub(crate) fn request_rotation_from_host(
     target: &str,
 ) -> Result<(), hermitix_core::HermitixError> {
     if initiated_rotation_present() {
-        return Err(hermitix_core::HermitixError::Protocol(
-            "已有待确认的密钥轮换，请等待对端确认".into(),
-        ));
+        return Err(hermitix_core::HermitixError::Protocol(tr!(
+            "rot.pending_exists"
+        )));
     }
     let own = hermitix_crypto::IdentityKeypair::generate().map_err(|e| {
         hermitix_core::HermitixError::Protocol(trf!("rot.tmp_id_fail", &[("e", &e.to_string())]))

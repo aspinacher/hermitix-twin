@@ -5,6 +5,7 @@
 //! 公开路径经 `vmouse_bridge` 的 re-export 不变。
 
 use super::*;
+use crate::tr;
 
 use super::install_fix::remove_all_vmouse_devices;
 
@@ -18,10 +19,8 @@ pub fn install() -> (String, bool) {
     #[cfg(windows)]
     {
         let Some(inf) = bundled_vmouse_inf() else {
-            return (
-                "找不到随包分发的 ZakoVirtualMouse.inf——无法自包含安装".into(),
-                false,
-            );
+            // 缺陷轮 3 ⑥：该串经 install() 返回值 → 结果文件 → 父进程横幅，用户可见。
+            return (tr!("vm.no_bundled_inf"), false);
         };
         // 旧逻辑会卸掉当前设备正在使用的 published name，导致设备失联
         // 本身幂等；换包请用显式重装。
@@ -73,7 +72,7 @@ pub fn install() -> (String, bool) {
             }
         }
 
-        let mut restart_note = "重载设备跳过（找不到 vmouse devnode）".to_string();
+        let mut restart_note = tr!("vm.restart_skipped");
         for _ in 0..3 {
             let Some(real_id) = enumerate_devnode_instance() else {
                 std::thread::sleep(std::time::Duration::from_millis(800));
@@ -81,11 +80,11 @@ pub fn install() -> (String, bool) {
             };
             match crate::vdd_control::restart_device(&real_id) {
                 o if o.ok => {
-                    restart_note = format!("已重载设备 {}（新配置生效）", real_id);
+                    restart_note = trf!("vm.restarted", &[("id", &real_id)]);
                     break;
                 }
                 o => {
-                    restart_note = format!("重载设备 {} 失败（{}）", real_id, o.detail);
+                    restart_note = trf!("vm.restart_fail", &[("id", &real_id), ("d", &o.detail)]);
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(800));
@@ -101,6 +100,6 @@ pub fn install() -> (String, bool) {
     }
     #[cfg(not(windows))]
     {
-        ("驱动安装仅 Windows 可用".into(), false)
+        (tr!("vm.install_non_win"), false)
     }
 }
