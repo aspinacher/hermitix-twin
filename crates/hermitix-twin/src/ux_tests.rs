@@ -206,13 +206,17 @@ fn ra_page_peer_card_mounted_first() {
     let mine = rp
         .find("page.append(&my_card);")
         .expect("my_card 挂载缺失 ✓");
+    // 2026-12-15 修正：主动作「分享本机屏幕」必须是第一卡。
+    // 依据（非注释、是行为事实）：app 启动即自动开共享（host 默认态）、
+    // 配对码 6 位大字 + 刷新/复制/停止构成首屏最重视觉块、被协助方是主要用户。
+    // 旧判定把「协助他人」当高频卡置顶，导致主动作被挤到滚动线以下（用户反馈别扭）。
     assert!(
-        peer < mine,
-        "首屏主次颠倒 ✓ —— 高频「协助他人」必须挂第一卡 ✓（低频「共享本机」第二 ✓）✓"
+        mine < peer,
+        "首屏主次颠倒 ✓ —— 主动作「远程协助本机」必须挂第一卡 ✓（次级「协助他人」第二 ✓）✓"
     );
     assert!(
         rp.contains("peer_card.set_vexpand(true)"),
-        "peer_card 必须保留 vexpand ✓ —— 窗口拉伸增量给高频卡 ✓"
+        "peer_card 必须保留 vexpand ✓ —— 窗口拉伸增量给次级卡 ✓"
     );
 }
 
@@ -226,7 +230,7 @@ fn checklist_v01612_covers_interaction_phases() {
         "## D. 交互重构三阶段",
         "不跳页",
         "4 个组标题",
-        "「远程协助他人」卡在**上方第一**",
+        "「远程协助本机」卡在**上方第一**",
     ] {
         assert!(cl.contains(k), "v0.16.12 清单缺交互验收要点 {k} ✓");
     }

@@ -126,6 +126,61 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_bottom(20);
     page.append(&page_header(app, "ra.title", "ra.subtitle"));
 
+    // ---- 运行模式徽章：当前角色一眼可见，并可一键跳到设置改 ----
+    {
+        let mode_row = Box::new(Orientation::Horizontal, 8);
+        mode_row.set_css_classes(&["mode-badge-row"]);
+        let cap = Label::new(None);
+        app.tr_text({
+            let c = cap.clone();
+            move || c.set_text(&tr!("ra.mode_badge"))
+        });
+        cap.set_css_classes(&["muted"]);
+        mode_row.append(&cap);
+        let value = Label::new(None);
+        value.set_css_classes(&["mode-badge"]);
+        {
+            let v = value.clone();
+            let a = app.clone();
+            // 角色变化（含语言切换）都要重算文本。
+            let redraw = move || {
+                let role = a.config.borrow().role;
+                let key = match role {
+                    hermitix_core::RoleMode::Client => "ra.mode_role.client",
+                    hermitix_core::RoleMode::Host => "ra.mode_role.host",
+                    _ => "ra.mode_role.dual",
+                };
+                v.set_text(&tr!(key));
+                let hint_key = match role {
+                    hermitix_core::RoleMode::Client => "ra.mode_hint.client",
+                    hermitix_core::RoleMode::Host => "ra.mode_hint.host",
+                    _ => "ra.mode_hint.dual",
+                };
+                v.set_tooltip_text(Some(&tr!(hint_key)));
+            };
+            app.tr_text(redraw.clone());
+            redraw();
+        }
+        mode_row.append(&value);
+        let go = Button::with_label("");
+        {
+            let g = go.clone();
+            app.tr_text(move || g.set_label(&tr!("ra.mode_change")));
+        }
+        go.set_css_classes(&["flat"]);
+        {
+            let a = app.clone();
+            go.connect_clicked(move |_| {
+                a.switch_nav_page(crate::ui::PAGE_SET);
+            });
+        }
+        mode_row.append(&go);
+        let spacer = Box::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        mode_row.append(&spacer);
+        page.append(&mode_row);
+    }
+
     // ---- 启动自检横幅：两个驱动**各自一条**、各自一个按钮、各自跑自己的 op ----
     #[cfg(windows)]
     {
@@ -305,9 +360,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     app.client_error.set_css_classes(&["error-text"]);
     peer_box.append(&app.client_error);
 
+    // 主次修正：主动作「分享本机屏幕」在上，次级「连接对端」在下。
+    // 旧顺序把「远程协助他人」先 append，本机卡被压到滚动线以下 ✗
+    // （用户反馈「用起来别扭」的实体症状之一 ✓）。
+    page.append(&my_card);
     page.append(&peer_card);
     peer_card.set_vexpand(true);
-    page.append(&my_card);
 
     {
         let app = app.clone();
