@@ -35,6 +35,11 @@ pub(crate) struct App {
     /// （设置页只放导航提示，不再放第二个开关）。会话级、不持久化——重启后默认仍是观看端。
     host_mode: Cell<bool>,
 
+    /// 运行模式可见性锚点：首屏「分享本机」卡（仅客户端模式隐藏）。
+    ra_share_card: RefCell<Option<Box>>,
+    /// 运行模式可见性锚点：首屏「连接对端」卡（仅服务端模式隐藏）。
+    ra_peer_card: RefCell<Option<Box>>,
+
     /// 卡片容器（Overlay 顶层，默认隐藏）。
     guide_card: Box,
     /// 卡片标题（「主机桌面当前不可用」等）。
@@ -609,6 +614,7 @@ fn build_settings_page(app: &AppRef) -> Box {
 
     let (save, form, error_label, scroll) = sec_header(app, outer.clone());
     settings_group_header(&form, "① 通用 · 更新与主机");
+    sec_role(app, form.clone(), scroll.clone(), &mut collectors);
     sec_update(app, form.clone(), scroll.clone(), &mut collectors);
     let host_pointer = sec_share(app);
     sec_static(app, form.clone());
@@ -663,6 +669,8 @@ mod settings_share;
 pub(crate) use self::settings_share::*;
 mod settings_video;
 pub(crate) use self::settings_video::*;
+mod settings_role;
+pub(crate) use self::settings_role::*;
 mod settings_display;
 pub(crate) use self::settings_display::*;
 mod settings_vdd;

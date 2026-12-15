@@ -154,6 +154,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     }
 
     let (my_card, my_head, my_box) = section_card(app, "sec.my");
+    // 运行模式可见性锚点（供 apply_role_visibility 切换）。
+    app.ra_share_card.replace(Some(my_card.clone()));
     // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，
     let sw_cap = Label::new(None);
     app.tr_text({
@@ -253,6 +255,7 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
 
     //      且误触造成「开共享像跳设备页」的困惑），头右侧只留设备计数。----
     let (peer_card, peer_head, peer_box) = section_card(app, "sec.peer");
+    app.ra_peer_card.replace(Some(peer_card.clone()));
     // 同源，侧边栏「设备」行即入口；按钮误触还造成「开共享像跳页」的困惑）。
     peer_head.append(&app.ra_dev_count);
 
@@ -502,4 +505,23 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.into()
+}
+
+/// 按运行模式切换首屏两张卡的可见性，并同步 mode_hint 文案。
+/// 客户端模式：本机不被任何人连接 → 隐藏「分享本机」。
+/// 服务端模式：不主动连接别人 → 隐藏「连接对端」。
+pub(crate) fn apply_role_visibility(app: &AppRef) {
+    let role = app.config.borrow().role;
+    let show_share = role.can_host();
+    let show_peer = role.can_client();
+    if let Some(c) = app.ra_share_card.borrow().as_ref() {
+        gtk4::prelude::WidgetExt::set_visible(c, show_share);
+    }
+    if let Some(c) = app.ra_peer_card.borrow().as_ref() {
+        gtk4::prelude::WidgetExt::set_visible(c, show_peer);
+    }
+    // 关闭的卡对应开关也要关掉，避免「隐藏但仍开着共享」。
+    if !show_share && app.ra_host_switch.is_active() {
+        app.ra_host_switch.set_active(false);
+    }
 }

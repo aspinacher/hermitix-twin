@@ -60,6 +60,8 @@ pub(crate) fn sec_save(
                 // 托盘形态按新开关即时启停（关托盘时顺带把隐藏的窗口放回可见）。
                 app.reconfigure_tray();
                 logsink::push_ui(LogLevel::Info, "设置已保存（活动会话内热生效）");
+                // 运行模式改动即时反映到首屏（藏/显对应卡片）。
+                crate::ui::apply_role_visibility(&app);
                 app.client_audio
                     .set_active(app.config.borrow().audio_enabled);
                 // 周期改动即时生效（停旧线程起新线程）。

@@ -131,6 +131,9 @@ pub fn build(app: &Application, config: Config) {
         ra_host_copy_ip: Button::new(),
         ra_host_refresh_pin: Button::new(),
         ra_host_stop: Button::new(),
+        // 运行模式可见性：仅客户端隐藏「分享本机」、仅服务端隐藏「连接对端」。
+        ra_share_card: RefCell::new(None),
+        ra_peer_card: RefCell::new(None),
         // 协议 §12：接管请求提示（默认隐藏，收到请求时显示）。
         takeover_box: Box::new(Orientation::Vertical, 6),
         takeover_label: Label::new(None),
@@ -670,10 +673,16 @@ pub fn build(app: &Application, config: Config) {
     suppress_native_frame(&win);
     // 启动主机（与用户手动打开完全同一入口——广告/配对码/识别码/状态行同步），
     // 幂等由 set_active 仅在状态变化时触发 notify 保证；之后每次启动均默认共享。
+    // 运行模式决定是否自动开共享：仅客户端（RoleMode::Client）永远不起主机；
+    // 仅服务端/双角色保持原行为（启动即默认共享）。
     {
         let app_host = app.clone();
         glib::idle_add_local(move || {
-            app_host.ra_host_switch.set_active(true);
+            if app_host.config.borrow().role.can_host() {
+                app_host.ra_host_switch.set_active(true);
+            }
+            // 首屏卡片按运行模式显隐（仅客户端藏「分享」、仅服务端藏「连接」）。
+            crate::ui::apply_role_visibility(&app_host);
             glib::ControlFlow::Break
         });
     }
