@@ -155,6 +155,15 @@ cp packaging/windows/LICENSE.txt "$OUT/"
 cp packaging/windows/THIRD-PARTY.txt "$OUT/"
 cp README.md "$OUT/README.txt"
 
+# 一键修复入口（v0.16.28 修 ✗）：以前靠 release_one.sh 手工 cp → bundle 被清理脚本
+# 重建后 bat 丢失、zip/MSI 里没有它 ✗ 用户拿不到自救入口 ✗。改为 bundle 自己负责 ✓
+if [ -f .workbuddy/driver-fix-admin.bat ]; then
+  cp .workbuddy/driver-fix-admin.bat "$OUT/" || { echo "[bat] 复制失败" >&2; exit 1; }
+  echo "[bat] driver-fix-admin.bat 已随包"
+else
+  echo "[bat] 警告：.workbuddy/driver-fix-admin.bat 不存在，本包不含一键修复入口" >&2
+fi
+
 # ---- 汇总 ----
 COUNT=$(find "$OUT" -type f | wc -l)
 SIZE=$(du -sh "$OUT" | cut -f1)
