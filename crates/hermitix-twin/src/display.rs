@@ -621,3 +621,20 @@ mod topology_snapshot_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// 本机实探：枚举到几块屏、主屏是谁、拓扑是什么。
+    #[test]
+    #[ignore = "本机探查用"]
+    fn live_enumerate_displays() {
+        let all = enumerate_displays();
+        let names: Vec<String> = all.iter().map(|d| d.name.clone()).collect();
+        let primary = all.iter().find(|d| d.primary).map(|d| d.name.clone());
+        println!("枚举到 {} 块屏: {:?}", all.len(), names);
+        println!("主屏: {:?}", primary);
+        println!("当前拓扑: {:?}", current_topology());
+    }
+}
