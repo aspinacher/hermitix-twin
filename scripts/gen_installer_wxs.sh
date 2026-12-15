@@ -19,10 +19,21 @@ trap 'rm -f "$TMP_OUT"' EXIT
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 [[ -d $BUNDLE ]] || { echo "bundle 不存在: $BUNDLE（先跑 scripts/make_windows_bundle.sh）" >&2; exit 1; }
 
-new_guid() { # 32 hex 位（$RANDOM 15bit 组合），纯 bash 无外部依赖
-    local hex="" i
-    for i in 1 2 3 4 5 6 7 8; do hex+=$(printf '%04x' $((RANDOM & 0xFFFF))); done
-    echo "${hex:0:8}-${hex:8:4}-${hex:12:4}-${hex:16:4}-${hex:20:12}" | tr 'a-f' 'A-F'
+new_guid() { # 32 hex 位；全走 bash 内建（printf -v / $RANDOM / 大小写转换），零 fork。
+    # 旧版每次调用 8 次 $(printf) + 1 次 tr = 9 次 fork；912 个组件共约 8200 次，
+    # 单次 MSI 构建实测被拖到 516 秒。改内建后 GUID 形态不变、无子进程。
+    local p1 p2 p3 p4 p5 p6 p7 p8
+    printf -v p1 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p2 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p3 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p4 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p5 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p6 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p7 '%04x' $((RANDOM & 0xFFFF))
+    printf -v p8 '%04x' $((RANDOM & 0xFFFF))
+    local hex="$p1$p2$p3$p4$p5$p6$p7$p8"
+    hex=${hex^^}
+    echo "${hex:0:8}-${hex:8:4}-${hex:12:4}-${hex:16:4}-${hex:20:12}"
 }
 
 # UpgradeCode：固定存证（保证同一产品的升级链稳定）
@@ -57,10 +68,11 @@ dir_id() { # <相对目录（无 ./ 前缀）> → 稳定 WiX 目录 Id
         "lib/gdk-pixbuf-2.0") echo "PIXBUF_DIR";;
         "lib/gdk-pixbuf-2.0/2.10.0") echo "PIXBUF_VER_DIR";;
         "lib/gdk-pixbuf-2.0/2.10.0/loaders") echo "PIXBUF_LOADERS_DIR";;
-        *) echo "DIR_$(echo "$1" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z')";;
+        *) local up="${1^^}"; echo "DIR_${up//[^A-Z0-9]/_}";;
     esac
 }
-san_id() { echo "$1" | tr -c 'A-Za-z0-9' '_' | tr 'a-z' 'A-Z'; }
+# san_id：零 fork（旧版每次 3 次 tr，910 组件 × 2 调用 ≈ 5500 次 fork）。
+san_id() { local up="${1^^}"; echo "${up//[^A-Z0-9]/_}"; }
 
 # 递归发射目录树（在 bundle 内按 depth-first）
 emit_dirs() {
@@ -68,7 +80,7 @@ emit_dirs() {
     while IFS= read -r sub; do
         [[ -z $sub ]] && continue
         local id name
-        name=$(basename "$sub")
+        name="${sub##*/}"
         id=$(dir_id "$sub")
         echo "          <Directory Id=\"$id\" Name=\"$name\">"
         emit_dirs "$sub"
