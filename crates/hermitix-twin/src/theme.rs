@@ -169,7 +169,7 @@ fn build_css(p: &Palette) -> String {
          .bar-driver-chip {{ background-color: {surface_2}; border: 1px solid {success_fg}; border-radius: 10px; padding: 2px 8px; }} \
          .bar-driver-dot {{ color: {success_fg}; font-size: 7px; }} \
          .bar-driver-label {{ color: {success_fg}; font-size: 11px; font-weight: 600; }} \
-         list.nav-sidebar {{ min-width: 208px; max-width: 240px; }} \
+         list.nav-sidebar {{ min-width: 208px; }} \
          button, button.text-button, button.pill, .combo-buttons > button.combo-btn {{ \
            min-height: 32px; }} \
          button {{ min-width: 24px; }} \

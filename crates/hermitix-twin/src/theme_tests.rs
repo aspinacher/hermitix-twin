@@ -4,8 +4,8 @@ use crate::theme::build_css_for_test;
 fn layout_red_lines_are_in_generated_css() {
     let css = build_css_for_test();
     assert!(
-        css.contains("list.nav-sidebar { min-width: 208px; max-width: 240px; }"),
-        "侧栏必须定宽 208~240px ✓ —— 旧实现零宽度治理 ✗ 内容区占比不可证 ✗ ✓）"
+        css.contains("list.nav-sidebar { min-width: 208px; }"),
+        "侧栏必须保留 min-width: 208px 下限 ✓ —— 旧实现零宽度治理 ✗ 内容区占比不可证 ✗ ✓；上限不走 CSS（GTK4 不支持 max-width ✓ 侧栏自然宽度约 208~215px ✓）✓"
     );
     assert!(
         css.contains("min-height: 32px;") && css.contains("min-width: 24px;"),
