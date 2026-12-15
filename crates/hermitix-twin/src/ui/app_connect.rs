@@ -148,7 +148,9 @@ impl App {
     }
 
     pub(crate) fn on_failed(&self, kind: FailKind, msg: &str) {
-        self.set_connect_form_enabled(true);
+        // 连接按钮恢复口径 = 是否有选中主机（与 build_connect_page 同口径——
+        // 从未选过 peer 的用户保持禁用；R203 低-4）。
+        self.set_connect_form_enabled(self.selected_host.borrow().is_some());
         self.connect_spinner.stop();
         // 不该被下一次连接（可能是连别的机器）误发。
         *self.pending_monitor.borrow_mut() = None;

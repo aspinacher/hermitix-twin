@@ -124,7 +124,8 @@ pub(crate) struct App {
     nav_list: ListBox,
     /// 侧栏底部「回到观看」chip：会话进行中且不在观看页时显示（R203 解锁切页）。
     watch_return_btn: Button,
-    /// 程序侧同步导航选中态时为真：屏蔽 row_selected 回调防重入。
+    /// 程序侧同步导航选中态时为真：屏蔽导航回调防重入的兜底
+    /// （回调已改 row-activated；程序 select_row 不触发 activated，守卫保留兜底）。
     nav_syncing: Cell<bool>,
     /// 程序侧恢复设备列表选中态时为真：屏蔽 row_selected 的跳页/预填副作用。
     dev_syncing: Cell<bool>,
@@ -534,27 +535,6 @@ pub fn guide_content(state: HostSessionState) -> (String, String, String) {
             tr!("guide.steps_unknown"),
         ),
     }
-}
-
-/// 双机等同自动化取码通道（**仅调试构建**）：显式设置 `HT_DUMP_PIN` 环境变量
-/// 时把主机当前生效配对码写到数据目录 `pin.txt`（`HERMITIX_DATA_DIR` 治理下，
-/// 绝不落系统盘/用户目录）。正式发布构建经 `cfg(debug_assertions)` 整体剔除——
-/// 配对码不落盘是口令纪律，release 二进制中不存在此代码路径；同机双实例 e2e
-/// 走 debug 构建（见 scripts/dual_instance_e2e.ps1）。失败仅记日志，不阻断
-/// 开共享流程（e2e 缺此文件时报错可读）。
-#[cfg(debug_assertions)]
-#[cfg(debug_assertions)]
-
-/// 「本机回环」条目只用于同机双实例测试（**仅调试构建**）：显式设置
-/// 用户实机反馈正式列表里出现「本机回环（同机测试）」即本机条目，被当作
-/// 本机过滤失效）。正式发布构建恒 false，release 二进制无此入口。
-#[cfg(debug_assertions)]
-
-/// 正式发布构建：回环条目入口整体剔除，恒 false（编译期内联，零开销）。
-#[cfg(not(debug_assertions))]
-#[inline]
-fn loopback_entry_visible() -> bool {
-    false
 }
 
 // 按键映射 P3：键名合法性（`valid_key_name`）与文本解析（`parse_binding_text`）

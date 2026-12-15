@@ -146,18 +146,37 @@ pub(crate) fn rebuild_ra_device_combo(
     app.conn_empty_hint.set_visible(rows == 0);
     // 恢复原选中（还在候选里）；无有效原选中时置空（连接按钮保持不可点，
     // 用户需要显式从发现列表选一台——流程零配置但不隐式自动连接）。
+    // 存在性复查（R203 中-2）：以前只查 trusted:/static: 前缀不查存在——
+    // 互信记录被撤销/设置页删除静态主机后，旧 id 已无对应行但前缀仍匹配，
+    // 会把不存在的 id 交给 set_active_id，selected_host 却仍指向已删地址。
     let keep = prev_selected.filter(|id| {
-        id.starts_with(COMBO_TRUSTED_PREFIX)
-            || id.starts_with(COMBO_STATIC_PREFIX)
-            || devices.iter().any(|d| &d.addr == id)
+        if let Some(name) = id.strip_prefix(COMBO_TRUSTED_PREFIX) {
+            trusted.iter().any(|t| t.name == name)
+        } else if id.starts_with(COMBO_STATIC_PREFIX) {
+            statics
+                .iter()
+                .any(|h| static_combo_id(&h.addr, h.port) == *id)
+        } else {
+            devices.iter().any(|d| &d.addr == id)
+        }
     });
     if keep.is_none() && had_prev {
-        // 原选中的在线主机已消失：清陈旧选中并禁连接按钮（避免连到已下线地址）。
+        // 原选中的主机已消失（下线/被删）：清陈旧选中并禁连接按钮
+        // （避免连到已下线地址）。
         *app.selected_host.borrow_mut() = None;
         app.set_connect_form_enabled(false);
         app.set_connect_notice(&tr!("notice.host_offline"));
     }
     app.ra_device_combo.set_active_id(keep.as_deref());
+    // 回读校验（R203 中-2）：set_active_id 对不在候选里的 id 行为随版本而异
+    // （忽略/置空），不能当「选中已生效」的依据；曾有选中而回读为空 =
+    // 原选中确实消失——按「原选中已消失」处理，绝不留 selected_host
+    // 指向已删地址（点连接必超时）。
+    if had_prev && app.ra_device_combo.active_id().is_none() {
+        *app.selected_host.borrow_mut() = None;
+        app.set_connect_form_enabled(false);
+        app.set_connect_notice(&tr!("notice.host_offline"));
+    }
     app.dev_syncing.set(false);
 }
 

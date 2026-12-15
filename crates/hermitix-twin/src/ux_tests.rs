@@ -239,7 +239,9 @@ fn connect_failure_stays_visible() {
     let on_failed = &rt[rt.find("fn on_failed").unwrap_or(0)..];
     let on_failed = &on_failed[..on_failed.find("\n    }").unwrap_or(on_failed.len())];
     assert!(
-        on_failed.contains("self.set_connect_form_enabled(true)"), // R-159 ✓ 同恢走唯一入口 ✓
+        // R203 低-4：恢复口径 = 是否有选中主机（选中才恢复；从未选中保持禁用）
+        // —— needle 与 app_connect.rs on_failed 新表达式同步（原 needle 钉死旧口径）。
+        on_failed.contains("self.set_connect_form_enabled(self.selected_host.borrow().is_some())"),
         "失败后未恢复连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
     );
     assert!(

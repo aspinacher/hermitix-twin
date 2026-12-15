@@ -276,11 +276,16 @@ pub(crate) fn build_sidebar(app: &AppRef) -> Box {
     ));
     {
         let app = app.clone();
-        nav.connect_row_selected(move |_, row| {
+        // 用 row-activated 而非 row-selected（R203 低-6）：row-selected 只在选中
+        // **变化**时发——观看页上点 chip 回来不清导航选中，再点已选中的行
+        // 选中不变 → 回调不触发 → 切不过去（死点击）。row-activated 每次用户
+        // 点击都触发（GTK4 源码：click → select_and_activate → activate，不查
+        // 是否已选中）；程序化 select_row（sync_nav_selection）不触发 activated
+        // → 无递归，nav_syncing 守卫保留兜底。
+        nav.connect_row_activated(move |_, row| {
             if app.nav_syncing.get() {
                 return;
             }
-            let Some(row) = row else { return };
             // 会话不锁页（R203）：照常切换，会话后台继续；chip 负责回到观看。
             let name = row.widget_name();
             if name.is_empty() {
@@ -365,9 +370,24 @@ pub(crate) fn dump_host_pin_to(path: &std::path::Path, pin: &str) {
     }
 }
 
+/// 「本机回环」条目只用于同机双实例测试（**仅调试构建**）：显式设置
+/// HT_SHOW_LOOPBACK 环境变量时显示（v0.5.2 收紧：debug 构建默认不再显示——
+/// 用户实机反馈正式列表里出现「本机回环（同机测试）」即本机条目，被当作
+/// 本机过滤失效）。正式发布构建恒 false，release 二进制无此入口（e2e 脚本
+/// 头明文契约；R203 低-5：此版本原先无 cfg 门，release 设 HT_SHOW_LOOPBACK
+/// 仍会注入条目——现编译期剔除）。
+#[cfg(debug_assertions)]
 pub(crate) fn loopback_entry_visible() -> bool {
     static SHOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SHOW.get_or_init(|| std::env::var_os("HT_SHOW_LOOPBACK").is_some())
+}
+
+/// 正式发布构建：回环条目入口整体剔除，恒 false（编译期内联，零开销）。
+/// 与上条 debug 版同名同签名按 cfg 二选一——调用方（devices_panel.rs）无需条件编译。
+#[cfg(not(debug_assertions))]
+#[inline]
+pub(crate) fn loopback_entry_visible() -> bool {
+    false
 }
 
 /// 不要翻滚配置项的值」）：ComboBoxText/Scale 会捕获滚轮并改选中项/值

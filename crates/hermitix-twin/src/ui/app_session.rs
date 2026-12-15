@@ -388,7 +388,10 @@ impl App {
         self.sync_nav_selection();
         self.sync_session_chip();
         self.header_status.set_text(&tr!("status.ready"));
-        self.set_connect_form_enabled(true);
+        // 表单启用口径 = 是否选中了主机（与 build_connect_page 同口径）——
+        // 纯主机用户从未选过 peer 时按钮/输入框不应可点；原先无条件 true
+        // 与连接页「未选中主机不可点」口径矛盾（R203 低-4）。
+        self.set_connect_form_enabled(self.selected_host.borrow().is_some());
         self.connect_spinner.stop();
         self.client_error.set_text("");
         self.apply_pending_update();
@@ -514,22 +517,15 @@ impl App {
                         // 非宣告端口。若广播仍宣告旧端口，客户端会连到无人监听的
                         // 端口，已互信设备也得重新配对。这里把实际端口重新广播出去。
                         let actual = runtime.host_actual_port();
-                        if actual != 0 && actual != device.port {
+                        // fell_back：自动端口退避确实发生（actual 才是真实监听端口）。
+                        let fell_back = actual != 0 && actual != device.port;
+                        if fell_back {
                             let mut adv = self.advertiser.borrow_mut();
                             if let Some(advertiser) = adv.as_mut() {
                                 if let Err(e) = advertiser.update_port(actual) {
                                     tracing::warn!("重新广播主机端口失败: {e}");
                                 }
                             }
-                            // 展示地址同步改为实际端口，避免用户照旧端口连不上。
-                            self.ra_host_ident.set_text(&trf!(
-                                "status.host_ident",
-                                &[
-                                    ("device", device_name.as_str()),
-                                    ("ip", ip.as_str()),
-                                    ("port", &actual.to_string())
-                                ]
-                            ));
                         }
                         *self.runtime.borrow_mut() = Some(runtime);
                         *self.input_handle.borrow_mut() =
@@ -541,12 +537,17 @@ impl App {
                         // 不强行跳页——用户留在分享本机页即可看到本机共享信息。
                         self.ra_host_switch.set_active(true);
                         self.ra_host_code.set_visible(true);
+                        // 识别码必须显示**实际监听端口**：端口退避时 actual ≠ config.port，
+                        // 显示旧端口会让用户照识别码手连必失败（mDNS 发现不受影响——
+                        // 它走重新广播的 actual）。只在此处置一次：原先退避分支单独
+                        // 置一次、这里又无条件用旧端口覆盖回去（R203 中-1）。
+                        let display_port = if fell_back { actual } else { device.port };
                         self.ra_host_ident.set_text(&trf!(
                             "status.host_ident",
                             &[
                                 ("device", device_name.as_str()),
                                 ("ip", ip.as_str()),
-                                ("port", &self.config.borrow().port.to_string())
+                                ("port", &display_port.to_string())
                             ]
                         ));
                         self.ra_host_pin.set_text(&pin);
