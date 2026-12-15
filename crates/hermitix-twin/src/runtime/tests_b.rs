@@ -701,3 +701,36 @@ fn client_close_notifies_host_immediately() {
         "客户端关闭后主机必须立即感知 ✓（不得只靠 8 s 存活超时 ✓）"
     );
 }
+
+#[cfg(windows)]
+#[test]
+/// R6 回归（2026-12-16 缺陷轮）：首选端口被占退避时，host_actual_port() 必须在
+/// start_host 返回后立即有效（绑定已从线程内移到同步段）。原先 spawn 后立即读
+/// 几乎必然得 0 → UI「重新广播实际端口」从不触发 → mDNS 仍宣告旧端口，发现到
+/// 的客户端全部连不上（双实例测试实证：host 角色退避到 48011 而广播仍是 48010）。
+fn host_actual_port_is_valid_immediately_after_fallback() {
+    let _home = TestHome::new();
+    let (_port_guard, port) = use_free_test_port();
+    // 占用 port 且不释放 → 主机 bind_udp_port(port, Auto) 必然退避到别的端口。
+    let _occupier = std::net::UdpSocket::bind(format!("0.0.0.0:{port}")).expect("占用测试端口失败");
+    // 宣告端口 = 0 → Auto 模式；host_listen_port 走 HT_TEST_PORT 钩子（= port）。
+    let device = DeviceInfo {
+        id: "r6-host".into(),
+        name: "r6-host".into(),
+        addr: "127.0.0.1".into(),
+        port: 0,
+        caps: String::new(),
+        last_seen: 0,
+    };
+    let (host_tx, _host_rx) = async_channel::unbounded();
+    let mut host = Runtime::new();
+    host.start_host(host_tx, device, VideoSettings::default(), "135790", false)
+        .expect("start_host 应成功（端口被占自动退避）");
+    // 核心断言：返回后实际端口立即可读（同步绑定修复点），且不是被占的首选端口。
+    let actual = host.host_actual_port();
+    assert_ne!(
+        actual, 0,
+        "host_actual_port 必须在 start_host 返回后立即有效（R6 回归：重广播端口靠它）"
+    );
+    assert_ne!(actual, port, "必须已退避到别的端口，而非被占用的那个");
+}

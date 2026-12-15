@@ -219,43 +219,45 @@ impl Runtime {
         let session_handles = self.session_handles.clone();
         let host_clients = self.host_clients.clone();
         let producer_pool = self.producer_pool.clone();
+        // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
+        // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
+        // 自定义端口下「宣告 X 却听 48010」，对端全部连不上。
+        // 默认端口（48010）时保留测试钩子（HT_TEST_PORT：本机 48010
+        // 被 Sunshine 等占用时 e2e/集成测试仍可跑空闲端口）。
+        //
+        // 探测与使用之间**不释放 socket**，消除生产环境同源的 TOCTOU
+        // （全量回归曾因该竞态间歇失败，见 docs/需求细化/需求文档-
+        // 端口策略按既有语义推导：宣告为默认端口/0 → Auto（自动退避）；
+        // 自定义端口 → Fixed（被占用则明确报错，绝不静默换端口）。
+        //
+        // R6 缺陷修复（2026-12-16 缺陷轮）：绑定必须在 start_host 返回前同步完成。
+        // 原先绑定在线程内做、UI 在 spawn 后立即读 host_actual_port() 几乎必然得 0，
+        // 「重新广播实际端口」从不触发：首选端口被占（如 Sunshine）时 mDNS 仍宣告
+        // 旧端口，发现到的客户端全部连不上（双实例测试实证：client 的 host 角色
+        // 退避到 48011 而广播仍是 48010，端口更新日志从未出现）。同步绑定后
+        // host_actual_port() 在返回时即有效，app_session 的重广播分支按设计工作。
+        let preferred = host_listen_port(device.port);
+        let port_mode = effective_port_mode(port_mode, device.port);
+        let bound = hermitix_transport::portpick::bind_udp_port(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            preferred,
+            port_mode,
+        )?;
+        let listen_port = bound.actual_port;
+        if bound.fell_back {
+            tracing::warn!(
+                "首选端口 {preferred} 不可用，已退避到 {listen_port}；已互信客户端需通过发现广播获取新端口"
+            );
+        }
+        // 落实际端口供 UI 重新广播（R6：互信设备免重配对）。
+        host_actual.store(listen_port as u32, Ordering::Relaxed);
+        let socket = Arc::new(bound.socket);
+        tune_udp_buffers(socket.as_ref());
         let h = std::thread::Builder::new()
             .name("host-capture".into())
             .spawn(move || {
                 // 会话循环：一个主机进程服务先后多个客户端——客户端断开/超时后
                 let result = (|| -> Result<()> {
-                    // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
-                    // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
-                    // 自定义端口下「宣告 X 却听 48010」，对端全部连不上。
-                    // 默认端口（48010）时保留测试钩子（HT_TEST_PORT：本机 48010
-                    // 被 Sunshine 等占用时 e2e/集成测试仍可跑空闲端口）。
-                    // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
-                    // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
-                    // 自定义端口下「宣告 X 却听 48010」，对端全部连不上。
-                    // 默认端口（48010）时保留测试钩子（HT_TEST_PORT：本机 48010
-                    // 被 Sunshine 等占用时 e2e/集成测试仍可跑空闲端口）。
-                    //
-                    // 探测与使用之间**不释放 socket**，消除生产环境同源的 TOCTOU
-                    // （全量回归曾因该竞态间歇失败，见 docs/需求细化/需求文档-
-                    // 端口策略按既有语义推导：宣告为默认端口/0 → Auto（自动退避）；
-                    // 自定义端口 → Fixed（被占用则明确报错，绝不静默换端口）。
-                    let preferred = host_listen_port(device.port);
-                    let port_mode = effective_port_mode(port_mode, device.port);
-                    let bound = hermitix_transport::portpick::bind_udp_port(
-                        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-                        preferred,
-                        port_mode,
-                    )?;
-                    let listen_port = bound.actual_port;
-                    if bound.fell_back {
-                        tracing::warn!(
-                            "首选端口 {preferred} 不可用，已退避到 {listen_port}；已互信客户端需通过发现广播获取新端口"
-                        );
-                    }
-                    // 落实际端口供 UI 重新广播（R6：互信设备免重配对）。
-                    host_actual.store(listen_port as u32, Ordering::Relaxed);
-                    let socket = Arc::new(bound.socket);
-                    tune_udp_buffers(socket.as_ref());
                     let router = Arc::new(SessionRouter::new());
 
 
