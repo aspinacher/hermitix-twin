@@ -2,12 +2,6 @@
 
 > 本件是 [UI验收清单.md](./UI验收清单.md) 的专题件（规则 23：母件 >8K 先读索引）。
 > 收录 v0.16.20 ~ v0.16.28 的制品段（本轮段随发版追加，最新在上）。
-
-## 本轮制品记录（v0.16.29，2026-12-15 · 修正发布缺陷：bat 随包）
-
-- 版本要点：0.16.28 的 zip/MSI 漏 driver-fix-admin.bat（bundle 重建后 bat 丢失 ✗）；本版把「bat 落进 bundle」变成 make_windows_bundle.sh 自身职责 ✓，重新验证 zip 与 MSI 均含该入口 ✓。另 build_msi.sh 加固：wxs 写临时副本再 build（规避文件锁 WIX0001）+ 三次重试 + 自检 NUL=0 且 File 数等于 bundle 文件数。
-- 验收点：解包 zip 与 decompile MSI 均应命中 driver-fix-admin（真机：MSI 内命中 1 处 ✓、exe 1 处 ✓、UpgradeCode 保持 ✓）；驱动 probe 在线、vdd available=true displays=1 ✓；selftest 五键全过 ✓。
-
 ## 本轮制品记录（v0.16.28，2026-12-14 · 基建版：发版一键化 + 磁盘治理 + 产物落位）
 
 - 版本要点：① scripts/release_one.sh 一键发布（升版→门禁→构建→ProductCode 回读→发布→记录→推送→自动清理，幂等）；② workspace_cleanup.sh 清 debug 缓存与旧制品（实测一次释放 87.98 GiB：90.46→2.48 GiB）并挂进发版末尾；③ 越界产物归位（D:\ht_* 6 个目录 + D:/tmp 3 个 cargo 日志），E2E 脚本默认目录改到工作区内，release_one.sh 加落盘位置硬约束；④ driver-fix-admin.bat 落 bundle 顺序加固存在性自检。
