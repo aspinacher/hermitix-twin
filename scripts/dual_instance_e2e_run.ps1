@@ -96,8 +96,11 @@ function Start-Role([string]$dataDir, [bool]$isHost, [string]$outLog, [string]$e
     $env:HT_SHOW_LOOPBACK = "1"
     $env:HERMITIX_DATA_DIR = $dataDir
     if ($isHost) { $env:HT_DUMP_PIN = "1" } else { Remove-Item Env:HT_DUMP_PIN -ErrorAction SilentlyContinue }
-    return Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru
-        -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    # 注意：Start-Process 调用必须单行——`-PassThru` 后换行会终结语句，
+    # 后续 -RedirectStandardOutput 行变死代码（return 之后）或独立报错，
+    # 重定向静默失效（2026-12-16 缺陷轮实证：out.log 永不生成）。
+    $p = Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    return $p
 }
 
 function Click-At([int]$x, [int]$y, [string]$label) {
@@ -137,8 +140,9 @@ foreach ($d in @($hostData, $clientData)) {
 }
 Get-Process hermitix-twin -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 600
-$alive = Get-Process hermitix-twin -ErrorAction SilentlyContinue
-Check "进程环境干净" ($alive -eq $null) ""
+# 数组安全：($x -eq $null) 对数组实参返回空数组，Check 的 bool 参数会转换崩溃（缺陷轮实证）。
+$alive = @(Get-Process hermitix-twin -ErrorAction SilentlyContinue)
+Check "进程环境干净" ($alive.Count -eq 0) ""
 # 先删旧 pin.txt（必须在起实例之前）：app 启动即自动开共享 1~2 秒落盘配对码。
 $pinFile = Join-Path $hostData "pin.txt"
 Remove-Item $pinFile -ErrorAction SilentlyContinue
@@ -222,7 +226,7 @@ Check "Client 经本机回环连接成功（trust.json 判据）" $connected $co
 
 Log "=== 阶段 3b 观看中切页 + 回到观看 chip（P1，像素判据）===" "INFO"
 # 会话存活时：nav 第 3 行(104,200)=设备页 → 侧栏底部出现「回到观看」chip →
-# 点 chip(104,680) 回观看页。切页像素差实证 3.5万~5.5万；背景噪音 <1500。
+# 点 chip 回观看页（位置见下注）。切页/回观看像素差实证 1.6万~3.5万；设备页自身活动噪音 ~3.5千。
 $chipOk = $false
 $backOk = $false
 if ($connected -and [IntPtr]::Zero -ne $clientWin) {
@@ -235,12 +239,21 @@ if ($connected -and [IntPtr]::Zero -ne $clientWin) {
     [DW]::Diff((Join-Path $shotDir "p0.png"), (Join-Path $shotDir "p1.png"))
     $chipOk = [DW]::lastCount -gt 5000
     Log ("切页像素差=" + [DW]::lastCount) "INFO"
-    Click-Rel $clientWin 104 680 "回到观看 chip"
-    Start-Sleep -Milliseconds 900
-    [DW]::Shot($clientWin, (Join-Path $shotDir "p2.png"))
-    [DW]::Diff((Join-Path $shotDir "p1.png"), (Join-Path $shotDir "p2.png"))
-    $backOk = [DW]::lastCount -gt 5000
-    Log ("回观看像素差=" + [DW]::lastCount) "INFO"
+    # chip 位置鲁棒性：侧栏底部（chip 位置）随状态栏日志行数上下漂移（缺陷轮实证：
+    # 单点 (104,680) 曾连续两轮未中，像素差 ~3550=设备页自身噪音）。多候选位依次试、
+    # 取最大像素差；误点只产生噪音级差，不会误过（阈值 5000）。每候选 1100ms 也覆盖
+    # chip 出现的时序竞态。
+    $backDiff = 0
+    foreach ($cy in @(680, 664, 696, 648)) {
+        Click-Rel $clientWin 104 $cy "回到观看 chip($cy)"
+        Start-Sleep -Milliseconds 1100
+        $p2 = Join-Path $shotDir ("p2_" + $cy + ".png")
+        [DW]::Shot($clientWin, $p2)
+        [DW]::Diff((Join-Path $shotDir "p1.png"), $p2)
+        if ([DW]::lastCount -gt $backDiff) { $backDiff = [DW]::lastCount }
+    }
+    $backOk = $backDiff -gt 5000
+    Log ("回观看像素差(max)=" + $backDiff) "INFO"
 }
 Check "观看中切页生效（nav 设备页）" $chipOk ""
 Check "回到观看 chip 生效" $backOk ""
@@ -260,10 +273,16 @@ Check "键鼠回传自检通过（零副作用档）" $stOk ""
 
 Log "=== 阶段 5 收尾 ===" "INFO"
 if (-not $KeepRunning) {
-    Get-Process hermitix-twin -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 400
-    $left = Get-Process hermitix-twin -ErrorAction SilentlyContinue
-    Check "进程已清理" ($left -eq $null) ""
+    # 数组安全 + 重试：Stop-Process 异步，400ms 未必够所有线程退出；
+    # 原 ($left -eq $null) 对数组实参返回空数组 → Check bool 转换崩溃（缺陷轮实证）。
+    $left = @()
+    for ($i = 0; $i -lt 15; $i++) {
+        Get-Process hermitix-twin -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Milliseconds 300
+        $left = @(Get-Process hermitix-twin -ErrorAction SilentlyContinue)
+        if ($left.Count -eq 0) { break }
+    }
+    Check "进程已清理" ($left.Count -eq 0) ""
 } else {
     Log "KeepRunning：现场已保留" "WARN"
 }
