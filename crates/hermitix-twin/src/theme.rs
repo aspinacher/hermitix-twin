@@ -166,10 +166,9 @@ fn build_css(p: &Palette) -> String {
          entry text placeholder, entry > text > placeholder {{ opacity: 0.55; }} \
          .section-card {{ background-color: {surface_2}; border-color: {border}; }} \
          .guide-card {{ background-color: {surface_3}; border-color: {border_strong}; }} \
-         .driver-ready-row {{ margin-top: 2px; margin-bottom: 2px; }} \
-         .driver-ready-chip {{ background-color: {surface_2}; border: 1px solid {success_fg}; border-radius: 14px; padding: 4px 12px; }} \
-         .driver-ready-dot {{ color: {success_fg}; font-size: 9px; }} \
-         .driver-ready-label {{ color: {success_fg}; font-size: 12px; font-weight: 600; }} \
+         .bar-driver-chip {{ background-color: {surface_2}; border: 1px solid {success_fg}; border-radius: 10px; padding: 2px 8px; }} \
+         .bar-driver-dot {{ color: {success_fg}; font-size: 7px; }} \
+         .bar-driver-label {{ color: {success_fg}; font-size: 11px; font-weight: 600; }} \
          list.nav-sidebar {{ min-width: 208px; max-width: 240px; }} \
          button, button.text-button, button.pill, .combo-buttons > button.combo-btn {{ \
            min-height: 32px; }} \

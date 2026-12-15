@@ -40,8 +40,8 @@ pub(crate) struct App {
     /// 运行模式可见性锚点：首屏「连接对端」卡（仅服务端模式隐藏）。
     ra_peer_card: RefCell<Option<Box>>,
 
-    /// 首屏驱动状态容器（就绪胶囊 / 安装横幅）；装·卸·重装后清空重填。
-    driver_status_box: Box,
+    /// 驱动状态容器（装在底部状态栏里，不占主内容区）。
+    driver_status_bar: Box,
 
     /// 卡片容器（Overlay 顶层，默认隐藏）。
     guide_card: Box,

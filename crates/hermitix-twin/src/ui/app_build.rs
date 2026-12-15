@@ -134,7 +134,7 @@ pub fn build(app: &Application, config: Config) {
         // 运行模式可见性：仅客户端隐藏「分享本机」、仅服务端隐藏「连接对端」。
         ra_share_card: RefCell::new(None),
         ra_peer_card: RefCell::new(None),
-        driver_status_box: Box::new(Orientation::Vertical, 8),
+        driver_status_bar: Box::new(Orientation::Horizontal, 6),
         // 协议 §12：接管请求提示（默认隐藏，收到请求时显示）。
         takeover_box: Box::new(Orientation::Vertical, 6),
         takeover_label: Label::new(None),
@@ -340,6 +340,10 @@ pub fn build(app: &Application, config: Config) {
     app.session_role_status.set_css_classes(&["dim-label"]);
     app.session_role_status.set_text(&session_role_hint());
     status_row.append(&app.session_role_status);
+    // 驱动状态胶囊挂状态栏（用户：不要占页面最中间）。
+    app.driver_status_bar.set_valign(Align::Center);
+    app.driver_status_bar.set_visible(true);
+    status_row.append(&app.driver_status_bar.clone());
     app.log_status.set_css_classes(&["bar-status"]);
     app.log_status.set_hexpand(true);
     app.log_status.set_xalign(0.0);

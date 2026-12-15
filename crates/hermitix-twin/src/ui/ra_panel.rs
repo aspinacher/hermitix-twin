@@ -19,24 +19,21 @@ use super::*;
 /// 用户要求：已安装就不该提示安装，首屏只放一个状态胶囊显示「已就绪」；
 /// 重装/卸载入口放在设置页，不占首屏。
 fn driver_ready_row(app: &AppRef, name: &str) -> gtk4::Widget {
-    let row = Box::new(Orientation::Horizontal, 8);
-    row.set_css_classes(&["driver-ready-row"]);
-    // 状态胶囊
-    let chip = Box::new(Orientation::Horizontal, 6);
-    chip.set_css_classes(&["driver-ready-chip"]);
+    // 状态栏用：紧凑胶囊，不要外层容器（用户：屏幕空间别浪费）。
+    let chip = Box::new(Orientation::Horizontal, 5);
+    chip.set_css_classes(&["bar-driver-chip"]);
+    chip.set_tooltip_text(Some(name));
     let dot = Label::new(Some("●"));
-    dot.set_css_classes(&["driver-ready-dot"]);
+    dot.set_css_classes(&["bar-driver-dot"]);
     chip.append(&dot);
     let label = Label::new(None);
     {
         let l = label.clone();
-        let n = name.to_string();
-        app.tr_text(move || l.set_text(&format!("{} {}", n, tr!("driver.ready"))));
+        app.tr_text(move || l.set_text(&tr!("driver.ready")));
     }
-    label.set_css_classes(&["driver-ready-label"]);
+    label.set_css_classes(&["bar-driver-label"]);
     chip.append(&label);
-    row.append(&chip);
-    row.into()
+    chip.into()
 }
 #[cfg(windows)]
 fn driver_prompt_banner(
@@ -204,9 +201,6 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
         mode_row.append(&spacer);
         page.append(&mode_row);
     }
-
-    // 驱动状态容器（就绪胶囊 / 安装横幅都在它里面；装卸后清空重填）。
-    page.append(&app.driver_status_box.clone());
 
     // ---- 启动自检横幅：两个驱动**各自一条**、各自一个按钮、各自跑自己的 op ----
     #[cfg(windows)]
@@ -600,12 +594,12 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
 #[cfg(windows)]
 pub(crate) fn fill_driver_status(app: &AppRef) {
     // 清空重填（装卸动作后要能反映新状态）。
-    while let Some(child) = app.driver_status_box.first_child() {
-        app.driver_status_box.remove(&child);
+    while let Some(child) = app.driver_status_bar.first_child() {
+        app.driver_status_bar.remove(&child);
     }
     let check = crate::vdd_control::StartupCheck::probe();
     if check.needs_mouse_prompt() {
-        app.driver_status_box.append(&driver_prompt_banner(
+        app.driver_status_bar.append(&driver_prompt_banner(
             app,
             "虚拟鼠标驱动未就绪",
             "游戏内键鼠操作无法送达主机",
@@ -613,11 +607,11 @@ pub(crate) fn fill_driver_status(app: &AppRef) {
             "vmouse:install",
         ));
     } else {
-        app.driver_status_box
+        app.driver_status_bar
             .append(&driver_ready_row(app, "虚拟鼠标驱动"));
     }
     if check.needs_install_prompt() {
-        app.driver_status_box.append(&driver_prompt_banner(
+        app.driver_status_bar.append(&driver_prompt_banner(
             app,
             &check.prompt_title(),
             &check.prompt_body(),
@@ -625,7 +619,7 @@ pub(crate) fn fill_driver_status(app: &AppRef) {
             "install_display",
         ));
     } else {
-        app.driver_status_box
+        app.driver_status_bar
             .append(&driver_ready_row(app, "虚拟显示器驱动"));
     }
 }
