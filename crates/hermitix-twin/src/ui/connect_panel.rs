@@ -43,7 +43,7 @@ pub(crate) fn build_connect_page(app: &AppRef) -> gtk4::Widget {
     }
 
     // ---- 连接卡：候选池（唯一入口）+ 配对码表单 ----
-    let (_card, _head, content) = section_card(app, "sec.connect");
+    let (card, _head, content) = section_card(app, "sec.connect");
     // 候选池行：设备下拉（在线主机 + 互信未在线 + 静态主机；rebuild_ra_device_combo 重建）。
     let pick_row = Box::new(Orientation::Horizontal, 8);
     let pick_cap = Label::new(None);
@@ -97,7 +97,9 @@ pub(crate) fn build_connect_page(app: &AppRef) -> gtk4::Widget {
     input_row.append(&opt_spacer);
     input_row.append(&app.client_audio);
     content.append(&input_row);
-    page.append(&content);
+    // 挂 card（不是 content）：content 已是 card 的子件，二次 append 会触发
+    // gtk_box_append 父断言（GTK4 一个 widget 只能有一个 parent）✗
+    page.append(&card);
 
     // ---- 接线（每个闭包各自克隆 owned App：'static 要求 + Rc 非 Copy）----
     {

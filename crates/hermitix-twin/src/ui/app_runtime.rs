@@ -415,6 +415,10 @@ impl App {
             }
             UiMessage::Secured(s) => {
                 logsink::push_ui(LogLevel::Info, &format!("加密通道已建立（{s}）"));
+                // R203 功能点测试：stdout 可见的会话建立标记（调试构建 fmt 层
+                // 输出到 stdout；同机双实例 e2e 阶段 3 以此为客观成功判据，
+                // 不靠「我以为点到了」）。主机/客户端进程各自标记本侧。
+                tracing::info!("会话已建立：{s}");
                 // 过早装钩子会连本机自己的按键一起吞掉（用户无法操作本机）。
                 // 用户态钩子收不到也不拦截 Ctrl+Alt+Del（系统安全关注键）。
                 if self.game_mode_on.get() {
