@@ -124,7 +124,9 @@ pub(crate) fn trust_overview_lines(
                 &device.name
             },
             state,
-            hermitix_session::PermissionBits::new(device.permissions).describe_zh()
+            // 权限位按当前语言展示：复用 devices_panel_helpers 的词条映射（与设备面板同口径），
+            // zh 拼接结果与原 describe_zh 逐字节一致。
+            perm_bits_text(device.permissions)
         ));
     }
     let viewers = clients

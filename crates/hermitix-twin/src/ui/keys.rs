@@ -84,11 +84,11 @@ pub(crate) fn pin_refresh_due(anchor_elapsed: std::time::Duration, secs: u64) ->
 /// `secs = 0` = 已关闭自动轮换；否则按锚点已过时间算剩余秒（向上取整）。
 pub(crate) fn pin_next_rotation_text(secs: u64, elapsed: std::time::Duration) -> String {
     if secs == 0 {
-        return "配对码不会自动更换（可随时手动刷新）".to_string();
+        return tr!("pin.rotation_off_next");
     }
     let remaining = secs.saturating_sub(elapsed.as_secs());
     if remaining == 0 {
-        "配对码即将自动更换…".to_string()
+        tr!("pin.rotation_soon")
     } else {
         trf!("pin.rotation_in", &[("s", &remaining.to_string())])
     }
@@ -98,7 +98,7 @@ pub(crate) fn pin_next_rotation_text(secs: u64, elapsed: std::time::Duration) ->
 /// 档位语义与在途影响（改档只影响下一次到期，已展示码不变）。
 pub(crate) fn pin_hint_text(secs: u64) -> String {
     if secs == 0 {
-        "已关闭自动轮换：配对码固定不变，仅可在「分享本机」页点「刷新配对码」手动更换。".to_string()
+        tr!("pin.rotation_off_hint")
     } else {
         trf!("pin.rotation_desc", &[("s", &secs.to_string())])
     }
@@ -108,7 +108,7 @@ pub(crate) fn pin_hint_text(secs: u64) -> String {
 /// 秒值本身即用户所见档位，格式统一「每 N 秒自动刷新」。
 pub(crate) fn pin_rotation_desc(secs: u64) -> String {
     if secs == 0 {
-        "不会自动刷新（可随时手动刷新）".to_string()
+        tr!("pin.rotation_off_desc")
     } else {
         trf!("pin.rotation_short", &[("s", &secs.to_string())])
     }
@@ -168,12 +168,13 @@ impl ImmersiveMode {
         !matches!(self, ImmersiveMode::Windowed)
     }
 
-    /// 模式 → 菜单/提示用中文名。
-    pub fn label(self) -> &'static str {
+    /// 模式 → 菜单/提示用名称（词条化：随语言切换；zh 输出与旧字面量逐字一致，
+    /// en 不再漏中文——低-7 A）。
+    pub fn label(self) -> String {
         match self {
-            ImmersiveMode::Windowed => "常规窗口",
-            ImmersiveMode::Fullscreen => "全屏",
-            ImmersiveMode::Borderless => "无边框窗口",
+            ImmersiveMode::Windowed => tr!("immersive.mode.windowed"),
+            ImmersiveMode::Fullscreen => tr!("immersive.mode.fullscreen"),
+            ImmersiveMode::Borderless => tr!("immersive.mode.borderless"),
         }
     }
 }
@@ -480,8 +481,9 @@ pub(crate) fn build_key_table_popover(
 pub(crate) struct ComboToolbarItem {
     /// 按钮展示文本（也是无障碍名称）。
     pub label: &'static str,
-    /// 组合说明（tooltip；给键盘用户明确「将发送什么」）。
-    pub hint: &'static str,
+    /// 组合说明 tooltip 的**词条键**（给键盘用户明确「将发送什么」）。
+    /// 展示文本经 tr! 解析——原中文字面量直接上 tooltip，en 环境漏中文（低-7 B）。
+    pub hint_key: &'static str,
     /// 修饰位掩码组合（协议侧 `InputEvent::Chord.mods`）。
     pub mods: hermitix_core::Mods,
     /// 主键（协议键名；None = 纯修饰组合，主机以裸修饰序列执行）。
@@ -494,49 +496,49 @@ pub(crate) struct ComboToolbarItem {
 pub(crate) const COMBO_TOOLBAR_ITEMS: &[ComboToolbarItem] = &[
     ComboToolbarItem {
         label: "Alt+Tab",
-        hint: "切换对端程序窗口（本机 Alt+Tab 被系统吞，无法透传）",
+        hint_key: "combo.hint.alt_tab",
         mods: hermitix_core::Mods::ALT,
         key: Some("tab"),
     },
     ComboToolbarItem {
         label: "Alt+F4",
-        hint: "关闭对端当前窗口",
+        hint_key: "combo.hint.alt_f4",
         mods: hermitix_core::Mods::ALT,
         key: Some("f4"),
     },
     ComboToolbarItem {
         label: "Ctrl+Alt+Del",
-        hint: "对端安全桌面（Ctrl+Alt+Del，本机被系统吞）",
+        hint_key: "combo.hint.ctrl_alt_del",
         mods: hermitix_core::Mods::CTRL.union(hermitix_core::Mods::ALT),
         key: Some("delete"),
     },
     ComboToolbarItem {
         label: "Ctrl+Shift+Esc",
-        hint: "打开对端任务管理器",
+        hint_key: "combo.hint.ctrl_shift_esc",
         mods: hermitix_core::Mods::CTRL.union(hermitix_core::Mods::SHIFT),
         key: Some("esc"),
     },
     ComboToolbarItem {
         label: "Win+D",
-        hint: "显示/隐藏对端桌面",
+        hint_key: "combo.hint.win_d",
         mods: hermitix_core::Mods::WIN,
         key: Some("d"),
     },
     ComboToolbarItem {
         label: "Win+L",
-        hint: "锁定对端会话",
+        hint_key: "combo.hint.win_l",
         mods: hermitix_core::Mods::WIN,
         key: Some("l"),
     },
     ComboToolbarItem {
         label: "Win+Tab",
-        hint: "对端任务视图",
+        hint_key: "combo.hint.win_tab",
         mods: hermitix_core::Mods::WIN,
         key: Some("tab"),
     },
     ComboToolbarItem {
         label: "PrtSc",
-        hint: "对端全屏截图（PrtSc 本机被系统吞，无法透传）",
+        hint_key: "combo.hint.prtsc",
         mods: hermitix_core::Mods::NONE,
         key: Some("printscreen"),
     },
@@ -552,12 +554,13 @@ pub(crate) fn combo_event_for(item: &ComboToolbarItem) -> hermitix_core::InputEv
     }
 }
 
-/// 成功确认、空目标（未连接）引导三种语义统一出口。
-pub(crate) fn combo_send_status(sent: bool) -> &'static str {
+/// 成功确认、空目标（未连接）引导两种语义统一出口（词条化：en 不再漏中文，
+/// zh 输出与旧字面量逐字一致——低-7 C）。
+pub(crate) fn combo_send_status(sent: bool) -> String {
     if sent {
-        "已发送组合"
+        tr!("combo.sent")
     } else {
-        "未连接到主机，无法发送组合"
+        tr!("combo.no_session")
     }
 }
 
@@ -585,10 +588,11 @@ pub(crate) fn combo_toast_text(label: &str, reason: &str, code: u16) -> String {
     let base = if reason.trim().is_empty() {
         trf!("combo.nack_status", &[("label", label)])
     } else {
-        format!("{label}：{reason}")
+        trf!("combo.reason_line", &[("label", label), ("reason", reason)])
     };
     match error_code_suffix(code) {
-        Some(suffix) => format!("{base}（{suffix}）"),
+        // 错误码包裹走词条：en 用半角括号+前导空格（zh 原样保留全角）。
+        Some(suffix) => format!("{base}{}", trf!("combo.code_wrap", &[("s", &suffix)])),
         None => base,
     }
 }
@@ -608,7 +612,7 @@ pub(crate) fn error_code_suffix(code: u16) -> Option<String> {
 /// 无映射可检 → 引导先添加。
 pub fn probe_result_text(total: usize, failed_rows: &[usize], reason: Option<&str>) -> String {
     if total == 0 {
-        return "当前没有可自检的按键映射——请先在上方添加映射后保存。".into();
+        return tr!("probe.no_mappings");
     }
     if failed_rows.is_empty() {
         return trf!("probe.all_ok", &[("n", &total.to_string())]);
@@ -617,12 +621,13 @@ pub fn probe_result_text(total: usize, failed_rows: &[usize], reason: Option<&st
         .iter()
         .map(|r| trf!("keymap.row_n", &[("r", &r.to_string())]))
         .collect();
+    let sep = tr!("probe.row_sep");
     match reason {
         Some(r) => trf!(
             "probe.some_failed",
-            &[("rows", &rows.join("、")), ("reason", r)]
+            &[("rows", &rows.join(&sep)), ("reason", r)]
         ),
-        None => trf!("probe.some_failed_noreason", &[("rows", &rows.join("、"))]),
+        None => trf!("probe.some_failed_noreason", &[("rows", &rows.join(&sep))]),
     }
 }
 
@@ -648,12 +653,13 @@ pub fn summarize_probe_run(
         // 全部为配置级在途（row = None，如未连接的占位）：无行号可报。
         return None;
     }
+    // 低-7 I：裸码直入模板——probe.some_failed 双表模板自带括号（zh 全角/
+    // en ASCII），此处再预包一层曾致 zh 输出双重全角括号（（…））。
     let code_suffix = nacked
         .iter()
         .map(|(_, _, code)| *code)
         .find(|code| *code != 0)
-        .and_then(error_code_suffix)
-        .map(|s| format!("（{s}）"));
+        .and_then(error_code_suffix);
     let summary = probe_result_text(total, &rows, code_suffix.as_deref());
     Some((rows, summary))
 }

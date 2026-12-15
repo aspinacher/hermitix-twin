@@ -97,6 +97,7 @@ pub fn build(app: &Application, config: Config) {
         guide_capture: Button::new(),
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
+        host_pair_note: RefCell::new(None),
         pin_rotation_hint: Label::new(None),
         mirror_fill: std::cell::Cell::new(false),
         mirror_hint: Label::new(None),
@@ -163,6 +164,8 @@ pub fn build(app: &Application, config: Config) {
         combo_toast: RefCell::new(None),
         combo_toast_serial: Cell::new(0),
         feedback_serial: Cell::new(0),
+        // 接管超时专用世代号（与 feedback_serial 分离，理由见 ui.rs 字段注释）。
+        takeover_serial: Cell::new(0),
         combo_btn_widgets: RefCell::new(Vec::new()),
         combo_host_caps: Cell::new(0),
 
@@ -606,6 +609,15 @@ pub fn build(app: &Application, config: Config) {
                 app_pin
                     .pin_rotation_hint
                     .set_text(&pin_next_rotation_text(last_secs, anchor.elapsed()));
+            }
+            // 分享本机页配对码说明行（host.pair_note 的 {desc}）按当前周期同步
+            // （低-7 H）：tr_text 闭包持构建期快照，语言切换会把它写回旧值——
+            // 这里逐 tick 以现值纠正（文案未变不重设，避免无谓重排）。
+            if let Some(note) = app_pin.host_pair_note.borrow().as_ref() {
+                let pair_note = trf!("host.pair_note", &[("desc", &pin_rotation_desc(last_secs))]);
+                if note.text() != pair_note {
+                    note.set_text(&pair_note);
+                }
             }
             // 周期变更不追溯：锚点恒为「最后一次手动/自动刷新」，改档位只
             // 影响下一次到期判定（不会立刻换码，也不会少算已过时间）。

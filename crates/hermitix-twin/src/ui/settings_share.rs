@@ -10,15 +10,23 @@ pub(crate) fn sec_share(app: &AppRef) -> gtk4::Label {
     // 主机模式开关/配对码/刷新只在远程协助页「远程协助本机」区出现：
     // 共享是会话动作而非持久配置，两处各放一个开关会让状态源不一致。
     // 此处仅保留导航级提示。
+    // 轮换周期取构建期快照（与 host_panel 说明行同因：响应化另列独立事项）。
     let pointer_secs = app
         .config
         .try_borrow()
         .map(|c| c.pin_refresh_secs)
         .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
-    let host_pointer = Label::new(Some(&format!(
-        "共享本机屏幕：请前往「分享本机」页开启（配对码{}）。",
-        pin_rotation_desc(pointer_secs)
-    )));
+    let host_pointer = Label::new(None);
+    // 走 tr_text 登记：文案随语言热切换（登记即设值，构建期也生效）。
+    app.tr_text({
+        let l = host_pointer.clone();
+        move || {
+            l.set_text(&trf!(
+                "hint.share_pointer",
+                &[("desc", &pin_rotation_desc(pointer_secs))]
+            ))
+        }
+    });
     host_pointer.set_xalign(0.0);
     host_pointer.set_wrap(true);
     host_pointer.set_max_width_chars(56);

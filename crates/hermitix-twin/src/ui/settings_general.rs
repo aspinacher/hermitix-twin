@@ -153,31 +153,31 @@ pub(crate) fn sec_general(
         let secure_btn = Button::new();
         {
             let b = secure_btn.clone();
-            app.tr_text(move || b.set_label(&tr!("btn.secure_capture")));
+            // 标签与 tooltip 一并登记（静态 chrome，语言切换热重设）。
+            app.tr_text(move || {
+                b.set_label(&tr!("btn.secure_capture"));
+                b.set_tooltip_text(Some(&tr!("tip.secure_capture")));
+            });
         }
-        secure_btn.set_tooltip_text(Some(
-            "授权后：RDP 占用/锁屏时可直接看到主机本机画面；全程只授权这一次，之后不再弹窗",
-        ));
         secure_btn.connect_clicked(move |b| {
             b.set_sensitive(false);
             // 若本进程已提权（用户刚授权过重进），直接提示已就绪。
             if crate::winsession::is_elevated() {
-                app_helper.set_secure_status("本进程已具备抓取能力（提权态）——无需重复授权");
+                app_helper.set_secure_status(&tr!("status.secure_already_elevated"));
                 b.set_sensitive(true);
                 return;
             }
             match crate::autostart::elevate_apply("") {
                 Ok(()) => {
-                    app_helper
-                        .set_secure_status("已发起授权——授权完成后本应用将以管理员身份重新打开");
+                    app_helper.set_secure_status(&tr!("status.secure_grant_started"));
                     logsink::push_ui(LogLevel::Info, "锁屏抓取授权已发起，等待 UAC 确认");
                     // 授权成功后提权副本会启动；本进程交由用户关闭（不强制退出，
                     // 避免用户还没点允许就丢了界面）。
                 }
                 Err(e) => {
-                    app_helper.set_secure_status(&format!(
-                        "授权未完成（{}）——锁屏画面将不可用",
-                        e.user_message
+                    app_helper.set_secure_status(&trf!(
+                        "status.secure_grant_incomplete",
+                        &[("e", &e.user_message)]
                     ));
                     logsink::push_ui(
                         LogLevel::Warn,
@@ -232,10 +232,11 @@ pub(crate) fn sec_general(
     if theme_combo.active().is_none() {
         theme_combo.set_active_id(Some("auto"));
     }
-    theme_combo.set_tooltip_text(Some(
-        "界面配色主题；亮/暗板跟随系统亮度自动切换，切换后即时生效",
-    ));
-    setting_row(&general_box, "主题", &theme_combo);
+    {
+        let c = theme_combo.clone();
+        app.tr_text(move || c.set_tooltip_text(Some(&tr!("tip.theme"))));
+    }
+    setting_row(&general_box, &tr!("lbl.theme"), &theme_combo);
     block_scroll_warp(&theme_combo, &scroll);
     {
         // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
@@ -353,9 +354,17 @@ pub(crate) fn sec_general(
             if let Some(hint) = app_pin_cfg.host_pointer_hint.borrow_mut().take() {
                 hint.set_text(&pin_hint_text(secs));
             }
+            // 分享本机页配对码说明行的 {desc} 同步刷新（低-7 H：原构建期快照
+            // 在改档后不更新；host_pair_note 与 host_pointer_hint 同款槽位）。
+            if let Some(note) = app_pin_cfg.host_pair_note.borrow().as_ref() {
+                note.set_text(&trf!(
+                    "host.pair_note",
+                    &[("desc", &pin_rotation_desc(secs))]
+                ));
+            }
         });
     }
-    setting_row(&general_box, "配对码轮换周期", &pin_combo);
+    setting_row(&general_box, &tr!("lbl.pin_rotation"), &pin_combo);
     let pin_hint = Label::new(None);
     pin_hint.set_xalign(0.0);
     pin_hint.set_wrap(true);

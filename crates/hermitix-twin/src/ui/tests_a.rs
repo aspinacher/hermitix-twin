@@ -326,12 +326,17 @@ mod tests {
     ///（配置串映射已随旧存储删除：字符串→模式只在 config.rs 的
     #[test]
     fn immersive_mode_immersive_flag_and_label() {
-        // 这里只保留仍存活的行为：沉浸判定与中文名。
+        // 沉浸判定 + 模式名（词条化，低-7 A）：zh 输出与旧字面量逐字一致，
+        // en 按词条返回（原中文返回值 en 环境漏中文）。
         assert!(!ImmersiveMode::Windowed.is_immersive());
         assert!(ImmersiveMode::Fullscreen.is_immersive());
         assert!(ImmersiveMode::Borderless.is_immersive());
         assert_eq!(ImmersiveMode::Fullscreen.label(), "全屏");
         assert_eq!(ImmersiveMode::Borderless.label(), "无边框窗口");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert_eq!(ImmersiveMode::Windowed.label(), "Windowed");
+        assert_eq!(ImmersiveMode::Fullscreen.label(), "Fullscreen");
+        crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
     }
 
     /// 死胡同——否则用户切到无边框后按 F11 无反应会以为快捷键失灵）；
@@ -468,7 +473,14 @@ mod tests {
         assert_eq!(COMBO_TOOLBAR_ITEMS.len(), 8, "设计 4.1 固定集八项");
         for item in COMBO_TOOLBAR_ITEMS {
             assert!(!item.label.is_empty(), "项缺 label");
-            assert!(!item.hint.is_empty(), "{} 缺 hint", item.label);
+            assert!(!item.hint_key.is_empty(), "{} 缺 hint 键", item.label);
+            // hint 键必须在权威表可解析（缺词条时 tr! 回落键名原文——断言钉死）。
+            assert_ne!(
+                crate::i18n::tr(item.hint_key),
+                item.hint_key,
+                "{} hint 键缺词条",
+                item.label
+            );
             let Some(key) = item.key else {
                 panic!("{} 缺主键", item.label);
             };
@@ -519,6 +531,23 @@ mod tests {
     fn combo_send_status_distinguishes_sent_and_offline() {
         assert_eq!(combo_send_status(true), "已发送组合");
         assert!(combo_send_status(false).contains("未连接"));
+        // 词条化（低-7 C）：en 按词条返回，不再漏中文。
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert_eq!(combo_send_status(true), "Combo sent");
+        assert!(combo_send_status(false).contains("Not connected"));
+        crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
+    }
+
+    /// 权限位展示按语言（低-7 G）：zh 与 describe_zh 逐字一致；en 走英文词条。
+    #[test]
+    fn perm_bits_text_follows_language() {
+        let bits = hermitix_session::PermissionBits::VIEW | hermitix_session::PermissionBits::INPUT;
+        assert_eq!(perm_bits_text(bits), "观看、键鼠输入");
+        assert_eq!(perm_bits_text(0), "无");
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert_eq!(perm_bits_text(bits), "View, Keyboard/mouse input");
+        assert_eq!(perm_bits_text(0), "None");
+        crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
     }
 
     /// 组合工具条预提示（按键映射 P4）：主机 ACK 尾字节声明 WIN 修饰不可
@@ -666,6 +695,11 @@ mod tests {
         assert!(
             summary.contains("PERMISSION_DENIED"),
             "汇总必须带登记名：{summary}"
+        );
+        // 低-7 I：括号由模板自带——zh 汇总不得再出现双重全角括号。
+        assert!(
+            summary.contains("（0xA002") && !summary.contains("（（"),
+            "汇总不得双重括号：{summary}"
         );
     }
     #[test]

@@ -141,7 +141,8 @@ impl App {
         }
         if let Some(tx) = self.tx.borrow().as_ref() {
             let note = if immersive {
-                trf!("status.immersive_entered", &[("mode", mode.label())])
+                // label() 词条化后返回 String（低-7 A）：借用临时值作 trf! 参数。
+                trf!("status.immersive_entered", &[("mode", &mode.label())])
             } else {
                 tr!("status.immersive_exited")
             };
@@ -202,10 +203,10 @@ impl App {
             };
             if combo_item_blocked_by_host(caps, item) {
                 b.set_sensitive(false);
-                b.set_tooltip_text(Some(&combo_blocked_tooltip(item.hint)));
+                b.set_tooltip_text(Some(&combo_blocked_tooltip(&tr!(item.hint_key))));
             } else {
                 b.set_sensitive(true);
-                b.set_tooltip_text(Some(item.hint));
+                b.set_tooltip_text(Some(&tr!(item.hint_key)));
             }
         }
     }
@@ -218,8 +219,9 @@ impl App {
     /// 先经本判定，不静默丢弃也不装作发送。
     pub(crate) fn send_combo(self: &AppRef, item: &ComboToolbarItem) {
         if !self.session_active.get() {
-            self.set_combo_status(combo_send_status(false));
-            logsink::push_ui(LogLevel::Warn, combo_send_status(false));
+            // combo_send_status 词条化后返回 String（低-7 C）：按 &str 消费点取借用。
+            self.set_combo_status(&combo_send_status(false));
+            logsink::push_ui(LogLevel::Warn, &combo_send_status(false));
             return;
         }
         if combo_item_blocked_by_host(self.combo_host_caps.get(), item) {
@@ -244,7 +246,7 @@ impl App {
             .transpose();
         match sent {
             Ok(Some(seq)) => {
-                self.set_combo_status(combo_send_status(true));
+                self.set_combo_status(&combo_send_status(true));
                 self.combo_sent.borrow_mut().push((
                     seq,
                     item.label.to_string(),
@@ -255,7 +257,7 @@ impl App {
             other => {
                 let msg = match other {
                     Err(e) => trf!("err.combo_send", &[("e", &e.to_string())]),
-                    _ => combo_send_status(false).to_string(),
+                    _ => combo_send_status(false),
                 };
                 self.set_combo_status(&msg);
                 logsink::push_ui(LogLevel::Warn, &msg);
@@ -362,6 +364,21 @@ impl App {
     pub(crate) fn hide_guide_card(&self) {
         self.guide_card.set_visible(false);
         *self.guide_state.borrow_mut() = None;
+    }
+
+    /// 纯色帧提示专用显示路径（低-2）：纯色帧识别是客户端侧观察（主机锁屏/
+    /// 冻屏/采集异常 → 帧持续纯色 ≥3s），不是 HostSessionState，故不走
+    /// show_guide_card 的状态模型；复用卡片的可见/内容机制直接显示纯色帧文案
+    /// （卡片浮在画面之上，取代静默纯色画面）。真实帧恢复时由调用方（Frame
+    /// 分支）hide_guide_card 收起。
+    pub(crate) fn show_uniform_frame_card(&self) {
+        self.guide_title.set_text(&tr!("status.uniform_frame"));
+        self.guide_reason.set_text("");
+        self.guide_steps.set_text("");
+        // 不混入此前会话遗留的主机锁屏截图：纯色帧意味着「无真实桌面输出」，
+        // 旧截图会误导用户以为画面已恢复。
+        self.guide_screen.set_visible(false);
+        self.guide_card.set_visible(true);
     }
 
     /// 轮询同步窗口真实状态（用户可能用系统手势/alt-tab 退出全屏）：

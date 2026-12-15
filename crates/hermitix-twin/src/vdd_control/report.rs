@@ -1,7 +1,7 @@
 //! vdd_control 的report段（按规则 22 从 vdd_control.rs 拆出）。
 
 use super::*;
-use crate::trf;
+use crate::{tr, trf};
 
 // ---- CLI（驱动调试入口）------------------------------------------------
 
@@ -32,22 +32,24 @@ pub struct DriverReport {
 
 impl DriverReport {
     /// 一句话结论：给 UI 状态行直接显示。
+    /// 词条化（低-7 F 同族）：设置页驱动状态行直接消费，en 不再漏中文；
+    /// 非 UI 线程（CLI/工作线程）thread_local 语言恒默认 zh，输出不变。
     pub fn summary(&self) -> String {
         if !self.bundled_inf_present {
-            return "未找到随包分发的 ZakoVDD.inf——无法自包含安装".into();
+            return tr!("driver.summary.no_inf");
         }
         if !self.package_registered {
-            return "驱动包未注册（可在设置页一键安装）".into();
+            return tr!("driver.summary.not_registered");
         }
         let ver = if self.driver_version.is_empty() {
-            "版本未知".to_string()
+            tr!("driver.summary.version_unknown")
         } else {
             self.driver_version.clone()
         };
         if self.frame_channel_online {
             trf!("vr.online", &[("v", &ver.to_string())])
         } else if !self.control_ready {
-            "驱动包已注册，但控制接口未就绪（驱动未在跑）——请点「一键重装」把它拉起来；仍无效则重启机器".into()
+            tr!("driver.summary.need_reinstall")
         } else {
             trf!("vr.no_screen", &[("v", &ver.to_string())])
         }
@@ -280,9 +282,10 @@ impl StartupCheck {
             (false, false) => InstallVerdict::Failed,
             _ => InstallVerdict::PartlyDone(
                 if !display_ok {
-                    "虚拟显示器驱动"
+                    // 缺哪个驱动点名哪个（词条化：en 不再漏中文，低-7 F）。
+                    tr!("driver.verdict.display")
                 } else {
-                    "虚拟鼠标驱动"
+                    tr!("driver.verdict.mouse")
                 }
                 .to_string(),
             ),
@@ -337,37 +340,40 @@ impl StartupCheck {
         v
     }
 
-    /// 主按钮文案（纯函数）。
-    pub fn cta_label(&self) -> &'static str {
+    /// 主按钮文案（纯函数；词条化——分享本机页横幅直接消费，en 不再漏中文，
+    /// zh 输出与旧字面量逐字一致，低-7 F）。
+    pub fn cta_label(&self) -> String {
         let ops = self.ops();
         if ops.len() >= 2 {
-            "一键安装并配置"
+            tr!("driver.prompt.cta_install_config")
         } else if ops.first() == Some(&"vdd:config") {
-            "开启虚拟屏"
+            tr!("driver.prompt.cta_enable_screen")
         } else if ops.first() == Some(&"vmouse:install") {
-            "安装鼠标驱动"
+            tr!("driver.prompt.cta_install_mouse")
         } else {
-            "安装驱动"
+            tr!("driver.prompt.cta_install")
         }
     }
 
-    /// 横幅标题（纯函数）。
+    /// 横幅标题（纯函数；词条化，低-7 F）。
     pub fn prompt_title(&self) -> String {
         if self.display_missing() || self.display_monitor_missing() {
-            "虚拟屏未就绪——锁屏画面暂不可用".to_string()
+            tr!("driver.prompt.title_display")
         } else {
-            "虚拟鼠标驱动未安装".to_string()
+            tr!("driver.prompt.mouse_missing")
         }
     }
 
     /// 横幅正文（纯函数）：缺什么、为什么、点了会发生什么，一次说清。
+    /// 词条化（低-7 F）：分项/连接词/授权后缀全部走词条，en 按英文习惯
+    /// 连接（"; " + 前导空格后缀），zh 拼接结果与旧字面量逐字一致。
     pub fn prompt_body(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.display_needs_activate() {
-            parts.push("虚拟屏驱动未激活".to_string());
+            parts.push(tr!("driver.prompt.not_activated"));
         }
         if self.display_missing() && self.display_can_install {
-            parts.push("虚拟显示驱动未安装".to_string());
+            parts.push(tr!("driver.prompt.display_missing"));
         }
         if self.display_monitor_missing() {
             // 其中「包在+接口在+通道不在」反复点配置也没用，必须让人看到真相）。
@@ -377,19 +383,23 @@ impl StartupCheck {
                 self.display_channel_online,
             );
             if hint.is_empty() {
-                parts.push("虚拟屏还没开（客户端将看不到锁屏画面）".to_string());
+                parts.push(tr!("driver.prompt.screen_off"));
             } else {
                 parts.push(hint);
             }
         }
         if self.mouse_missing() {
-            parts.push("虚拟鼠标驱动未安装".to_string());
+            parts.push(tr!("driver.prompt.mouse_missing"));
         }
         if parts.is_empty() {
             return String::new();
         }
         // 授权窗口，请点「是」；不装则继续用当前能力（看不到锁屏画面）。」整段
-        format!("{}（需管理员授权）", parts.join("；"))
+        format!(
+            "{}{}",
+            parts.join(&tr!("driver.prompt.body_join")),
+            tr!("driver.prompt.body_suffix")
+        )
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,5 +522,31 @@ mod prompt_tests {
             mk(true, true, true, false).needs_mouse_prompt(),
             "鼠标设备不在应提示 ✗"
         );
+    }
+
+    /// 词条化后 en 不再漏中文（低-7 F）：en 环境下标题/正文/按钮全英文，
+    /// 且切回 zh 后输出与旧字面量逐字一致。
+    #[test]
+    fn prompt_copy_follows_language() {
+        let c = mk(false, false, false, false);
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        assert_eq!(c.cta_label(), "Install & configure");
+        let title = c.prompt_title();
+        let body = c.prompt_body();
+        assert!(
+            !title
+                .chars()
+                .any(|ch| ('\u{4e00}'..'\u{9fff}').contains(&ch)),
+            "en 标题不得含中文：{title}"
+        );
+        assert!(
+            !body
+                .chars()
+                .any(|ch| ('\u{4e00}'..'\u{9fff}').contains(&ch)),
+            "en 正文不得含中文：{body}"
+        );
+        crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
+        assert_eq!(c.cta_label(), "一键安装并配置");
+        assert_eq!(c.prompt_title(), "虚拟屏未就绪——锁屏画面暂不可用");
     }
 }

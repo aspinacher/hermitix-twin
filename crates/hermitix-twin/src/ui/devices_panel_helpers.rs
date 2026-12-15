@@ -3,6 +3,31 @@
 use super::*;
 use hermitix_session::PermissionBits;
 
+/// 权限位 → 当前语言展示（dev.row / dev.revoked_row 的 {perm} 参数，低-7 G）。
+/// session crate 是纯协议库不进词条表，describe_zh 恒中文（en 环境漏中文）；
+/// UI 侧按位映射词条（en 给英文权限名），zh 拼接结果与 describe_zh 逐字一致
+/// （位序 VIEW→INPUT→AUDIO→CLIPBOARD→ADMIN、顿号连接、空 = 「无」）。
+pub(crate) fn perm_bits_text(bits: u8) -> String {
+    let p = PermissionBits::new(bits);
+    let mut names: Vec<String> = Vec::new();
+    for (bit, key) in [
+        (PermissionBits::VIEW, "perm.view"),
+        (PermissionBits::INPUT, "perm.input"),
+        (PermissionBits::AUDIO, "perm.audio"),
+        (PermissionBits::CLIPBOARD, "perm.clipboard"),
+        (PermissionBits::ADMIN, "perm.admin"),
+    ] {
+        if p.allows(bit) {
+            names.push(tr!(key));
+        }
+    }
+    if names.is_empty() {
+        tr!("perm.none")
+    } else {
+        names.join(&tr!("perm.sep"))
+    }
+}
+
 /// name|fingerprint|user|level|online。内容或在线态任一变化签名即变，
 /// `rebuild_trusted_list` 据此跳过整表重建（3s 发现刷新防抖）。
 ///
@@ -126,7 +151,8 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         text_col.append(&name);
         let online = devices.iter().any(|d| d.name == entry.name);
         let is_connected = connected.contains(&entry.fingerprint);
-        let permissions_zh = PermissionBits::new(entry.permissions).describe_zh();
+        // 权限展示按当前语言（低-7 G）：原 describe_zh 在 en 环境漏中文。
+        let perm_text = perm_bits_text(entry.permissions);
         // 授权到期提示（协议 §12）：到期后只剩 VIEW。
         let expiry_zh = if entry.expires_at == 0 {
             String::new()
@@ -141,7 +167,7 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
             is_connected,
             legacy,
             entry.revoked,
-            &permissions_zh,
+            &perm_text,
             &expiry_zh,
         );
         let meta = Label::new(Some(&meta_text));
@@ -302,18 +328,10 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                 }
                 let revoked =
                     crate::trust_actions::revoke_trust_entry(app.runtime.borrow().as_ref(), &fp);
-                let hit_selected = app
-                    .selected_host
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|d| d.name == dev_name);
-                if hit_selected {
-                    *app.selected_host.borrow_mut() = None;
-                    app.set_connect_form_enabled(false);
-                    // 状态栏反馈（设备页无连接表单反馈行；状态栏跨页恒可见）。
-                    app.header_status
-                        .set_text(&tr!("notice.dev_revoked_selected"));
-                }
+                // 低-3：不再按名清选中——连接按指纹判定、名称可仿冒（host_clients.rs
+                // 模块注释与同名测试），同名不同指纹时撤销 A 会误清选中的 B；且撤销
+                // 互信 ≠ 设备不可达（PIN 仍可连），按名清选中本就过度激进。「主机消失」
+                // 路径（refresh_devices 检测在线主机下线 → 清选中）与连接失败路径兜底。
                 // 缓存与签名失效，强制整表重排（授权记录路径无 mtime 变化可依）。
                 *app.trust_cache.borrow_mut() = None;
                 *app.trusted_sig.borrow_mut() = String::new();

@@ -134,7 +134,22 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         for item in COMBO_TOOLBAR_ITEMS {
             let b = Button::with_label(item.label);
             b.set_css_classes(&["combo-btn", "flat"]);
-            b.set_tooltip_text(Some(item.hint));
+            // tooltip 走 tr_text 登记：语言热切换时随 apply_language 重设（低-7 B）。
+            // 置灰态（主机能力位预判，apply_combo_host_caps 置 sensitive=false）按
+            // 当前 sensitive 还原对应 tooltip——语言切换不把「已置灰」按钮的
+            // 拒绝说明退回普通 hint（闭包只捕获控件克隆，不捕获 App，无引用环）。
+            {
+                let bt = b.clone();
+                let hint_key = item.hint_key;
+                app.tr_text(move || {
+                    let hint = tr!(hint_key);
+                    if bt.is_sensitive() {
+                        bt.set_tooltip_text(Some(&hint));
+                    } else {
+                        bt.set_tooltip_text(Some(&combo_blocked_tooltip(&hint)));
+                    }
+                });
+            }
             // 4.8 可访问性：按钮自带 Tab 聚焦与 Enter 发送，焦点顺序 = 数据表序。
             b.set_focus_on_click(true);
             let spec = *item;
@@ -271,15 +286,16 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             let out = dir.join(format!("secure-{id}.jpg"));
+            // 词条在主线程查表：LANG 是 UI 主线程 thread_local，运行期线程回落 zh-CN；
+            // 子线程只做 {e} 替换，zh 渲染结果与原字面量逐字节一致。
+            let fail_tpl = tr!("watch.capture_fail");
             let tx2 = tx.clone();
             let _ = std::thread::Builder::new()
                 .name("secure-shot-btn".into())
                 .spawn(move || {
                     let msg = match crate::secure_desktop::capture_to_jpeg(&out) {
                         Ok(_) => UiMessage::SecureShot(out.display().to_string()),
-                        Err(e) => UiMessage::Status(format!(
-                            "抓取失败：{e}（锁屏抓取需管理员权限，请先授权）"
-                        )),
+                        Err(e) => UiMessage::Status(fail_tpl.replace("{e}", &e.to_string())),
                     };
                     if let Some(tx2) = tx2 {
                         let _ = tx2.send_blocking(msg);

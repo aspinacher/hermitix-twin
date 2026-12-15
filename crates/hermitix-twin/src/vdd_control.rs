@@ -186,13 +186,15 @@ pub fn frame_channel_hint(
         return String::new();
     }
     if !display_installed {
-        return "驱动未安装".into();
+        // 词条化（低-7 F 连带）：本函数唯一生产消费点是 report.rs 的横幅正文
+        // prompt_body，en 环境不得漏中文；zh 输出与旧字面量逐字一致。
+        return tr!("driver.prompt.hint_driver_missing");
     }
     if !control_ready {
-        return "虚拟屏驱动未激活".into();
+        return tr!("driver.prompt.not_activated");
     }
     // 包在、接口在、通道不在 = 屏建了但系统没挂载（arrival 被拒）
-    "虚拟屏未挂载，可重启后重试".into()
+    tr!("driver.prompt.hint_not_mounted")
 }
 /// 驱动管理操作（UI 子线程与 CLI 共用的唯一入口）。
 ///

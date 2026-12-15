@@ -6,7 +6,7 @@
 //!   用户不必猜删除按钮对当前会话意味着什么。
 
 use crate::runtime::HostClientInfo;
-use crate::trf;
+use crate::{tr, trf};
 use std::collections::BTreeSet;
 
 /// 已连接客户端的指纹集合。
@@ -31,18 +31,18 @@ pub(crate) fn trusted_row_meta_text(
         );
     }
     let base = match (connected, online, legacy) {
-        (true, _, false) => "已连接 · 正在看本机画面（删除即撤销并断开）",
-        (true, _, true) => "已连接 · 旧版记录重连需配对码",
-        (false, true, false) => "在线",
-        (false, false, false) => "未在线 · 等对方开启共享后自动出现",
-        (false, true, true) => "在线 · 旧版记录重连需配对码",
-        (false, false, true) => "未在线 · 旧版记录重连需配对码",
+        (true, _, false) => tr!("dev.state_connected_watch"),
+        (true, _, true) => tr!("dev.state_connected_legacy"),
+        (false, true, false) => tr!("dev.state_online"),
+        (false, false, false) => tr!("dev.state_offline"),
+        (false, true, true) => tr!("dev.state_online_legacy"),
+        (false, false, true) => tr!("dev.state_offline_legacy"),
     };
     // 用户必须能在设备页看见自己到底授了什么。
     trf!(
         "dev.row",
         &[
-            ("base", base),
+            ("base", &base),
             ("perm", permissions_zh),
             ("expiry", expiry_zh)
         ]
@@ -50,11 +50,11 @@ pub(crate) fn trusted_row_meta_text(
 }
 
 /// 撤销按钮的 tooltip（已连接时明确说明会「撤销并断开」）。
-pub(crate) fn trusted_delete_tooltip(connected: bool) -> &'static str {
+pub(crate) fn trusted_delete_tooltip(connected: bool) -> String {
     if connected {
-        "撤销该设备：立即断开当前会话并保留撤销记录（重新配对可恢复）；之后需重新配对"
+        tr!("tip.revoke_connected")
     } else {
-        "撤销该设备：保留撤销记录（重新配对可恢复）；撤销后下次连接需重新配对"
+        tr!("tip.revoke")
     }
 }
 

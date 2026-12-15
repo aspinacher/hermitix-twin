@@ -11,11 +11,15 @@ use super::*;
 /// 用户要求：已安装就不该提示安装，首屏只放一个状态胶囊显示「已就绪」；
 /// 重装/卸载入口放在设置页，不占首屏。
 #[cfg(windows)]
-fn driver_ready_row(app: &AppRef, name: &str) -> gtk4::Widget {
+fn driver_ready_row(app: &AppRef, name_key: &'static str) -> gtk4::Widget {
     // 状态栏用：紧凑胶囊，不要外层容器（用户：屏幕空间别浪费）。
     let chip = Box::new(Orientation::Horizontal, 5);
     chip.set_css_classes(&["bar-driver-chip"]);
-    chip.set_tooltip_text(Some(name));
+    // tooltip 走 tr_text 登记：语言热切换时随 apply_language 重设（缺陷低-7）。
+    {
+        let c = chip.clone();
+        app.tr_text(move || c.set_tooltip_text(Some(&tr!(name_key))));
+    }
     let dot = Label::new(Some("●"));
     dot.set_css_classes(&["bar-driver-dot"]);
     chip.append(&dot);
@@ -149,26 +153,27 @@ pub(crate) fn fill_driver_status(app: &AppRef) {
     if check.needs_mouse_prompt() {
         app.driver_status_bar.append(&driver_prompt_banner(
             app,
-            "虚拟鼠标驱动未就绪",
-            "游戏内键鼠操作无法送达主机",
-            "一键安装",
+            &tr!("status.driver_mouse_missing_title"),
+            &tr!("status.driver_mouse_missing_body"),
+            &tr!("btn.install"),
             "vmouse:install",
         ));
     } else {
         app.driver_status_bar
-            .append(&driver_ready_row(app, "虚拟鼠标驱动"));
+            .append(&driver_ready_row(app, "pane.mouse"));
     }
     if check.needs_install_prompt() {
         app.driver_status_bar.append(&driver_prompt_banner(
             app,
             &check.prompt_title(),
             &check.prompt_body(),
-            check.cta_label(),
+            // cta_label/prompt_* 已词条化返回 String（低-7 F）：横幅按 &str 消费。
+            &check.cta_label(),
             "install_display",
         ));
     } else {
         app.driver_status_bar
-            .append(&driver_ready_row(app, "虚拟显示器驱动"));
+            .append(&driver_ready_row(app, "pane.display"));
     }
 }
 
@@ -203,8 +208,11 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     my_head.append(&app.ra_host_switch);
     app.ra_host_switch.set_valign(Align::Center);
     app.ra_host_switch.set_widget_name("ra_host_switch");
-    app.ra_host_switch
-        .set_tooltip_text(Some(&tr!("tip.host_switch")));
+    // tooltip 走 tr_text 登记：原先仅构建期设值一次，语言切换后不重设（缺陷低-7）。
+    {
+        let sw = app.ra_host_switch.clone();
+        app.tr_text(move || sw.set_tooltip_text(Some(&tr!("tip.host_switch"))));
+    }
     {
         // 开关与设置页「投屏共享」共用同一事实源 host_mode；幂等由 toggle_host_mode 保证。
         let app_sw = app.clone();
@@ -235,16 +243,30 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_pin.set_selectable(true);
     app.ra_host_pin.set_widget_name("ra_host_pin");
     code_box.append(&app.ra_host_pin);
+    // 轮换周期取构建期快照供 tr_text 闭包使用（闭包内现读 config 需捕获 App，
+    // 会与登记表构成引用环——tr_text 约定闭包不捕获 App）。周期变更的响应化
+    // （低-7 H）：设置页 pin_combo 回调与 1s ticker 经 host_pair_note 槽位按
+    // 当前周期刷新本行（见 settings_general.rs / app_build.rs）；语言切换仍由
+    // 本闭包重设模板，ticker 随后按现值纠正快照残差。
     let pin_secs = app
         .config
         .try_borrow()
         .map(|c| c.pin_refresh_secs)
         .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
     // 一句话说明：对方在哪填码 + 轮换周期（与下方 pin_rotation_hint 同源，不重复叙述）。
-    let note = Label::new(Some(&format!(
-        "对方在「连接」页选择本机、输入这 6 位配对码即可连接{}",
-        pin_rotation_desc(pin_secs)
-    )));
+    let note = Label::new(None);
+    app.tr_text({
+        let n = note.clone();
+        move || {
+            n.set_text(&trf!(
+                "host.pair_note",
+                &[("desc", &pin_rotation_desc(pin_secs))]
+            ))
+        }
+    });
+    // 说明行登记进 App 槽位（与 host_pointer_hint 同款模式）：改档/ticker
+    // 按当前周期重设 {desc} 段，不再停留构建期快照。
+    *app.host_pair_note.borrow_mut() = Some(note.clone());
     note.set_css_classes(&["steps-hint"]);
     note.set_justify(gtk4::Justification::Center);
     note.set_wrap(true);

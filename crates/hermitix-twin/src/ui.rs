@@ -55,6 +55,10 @@ pub(crate) struct App {
     /// 设置页「配对码轮换周期」提示行弱引用（档位切换即刷新文案；
     /// 页面未构建 = None）。
     host_pointer_hint: RefCell<Option<Label>>,
+    /// 分享本机页配对码说明行（host.pair_note 的 {desc} 段）弱引用：
+    /// 设置页改轮换周期/ticker 现值刷新时同步重设该行（页面未构建 = None）。
+    /// 与 host_pointer_hint 同款模式（低-7 H：周期文案响应化）。
+    host_pair_note: RefCell<Option<Label>>,
     pin_rotation_hint: Label,
     /// R6 P2（v0.11）复制模式：客户端画面铺满开关（主机 FrameMeta.mirror
     /// 驱动；true = 铺满拉伸 + 输入映射同步切铺满算法）。
@@ -173,6 +177,11 @@ pub(crate) struct App {
     /// Win+Tab 打到不支持的主机时，明确知道是哪一个组合被拒。
     combo_sent: RefCell<Vec<(u32, String, std::time::Instant)>>,
     feedback_serial: Cell<u64>,
+    /// 接管请求超时专用世代号：feedback_serial 被复制/设置/撤销互信等大量无关
+    /// 反馈操作共享自增，任一操作都会让 5s 接管超时闭包判世代不符而提前作废
+    /// （盒不自动隐藏、confirm_takeover(false) 不调）；专用世代号只被新接管请求
+    /// 作废，超时语义不受无关反馈操作影响。
+    takeover_serial: Cell<u64>,
 
     /// toast 定时器世代号：连续多次提示时只有最新一个的计时器生效，
     /// 防止旧计时器把新 toast 提前隐藏。
@@ -344,9 +353,12 @@ impl App {
             started: std::time::Instant::now(),
             total: cfg.keybindings.len(),
         });
-        self.set_probe_status(&format!(
-            "自检中…已发送 {sent}/{} 条探针",
-            cfg.keybindings.len()
+        self.set_probe_status(&trf!(
+            "probe.sending",
+            &[
+                ("s", &sent.to_string()),
+                ("t", &cfg.keybindings.len().to_string())
+            ]
         ));
         logsink::push_ui(
             LogLevel::Info,

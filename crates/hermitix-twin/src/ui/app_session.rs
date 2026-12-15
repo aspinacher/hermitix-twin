@@ -346,7 +346,8 @@ impl App {
         for (i, b) in buttons.iter().enumerate() {
             b.set_sensitive(true);
             if let Some(item) = COMBO_TOOLBAR_ITEMS.get(i) {
-                b.set_tooltip_text(Some(item.hint));
+                // tooltip 回落原始说明：hint 已词条化（低-7 B），此处按当前语言解析。
+                b.set_tooltip_text(Some(&tr!(item.hint_key)));
             }
         }
         // 注意：这里是**主机**停止共享，不卸载游戏模式钩子——钩子只在

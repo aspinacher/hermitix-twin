@@ -582,8 +582,11 @@ impl App {
                     &[("name", &name.to_string())]
                 ));
                 self.takeover_box.set_visible(true);
-                let serial = self.feedback_serial.get().wrapping_add(1);
-                self.feedback_serial.set(serial);
+                // 低-1：接管超时用专用世代号——feedback_serial 被无关反馈操作共享
+                // 自增，5s 内任一操作都会令下方超时闭包判世代不符 → Break（盒不
+                // 自动隐藏、confirm_takeover(false) 不调）→ 控制层 pending 残留。
+                let serial = self.takeover_serial.get().wrapping_add(1);
+                self.takeover_serial.set(serial);
                 let box_timeout = self.takeover_box.clone();
                 let app_ser = self
                     .self_ref
@@ -592,7 +595,7 @@ impl App {
                     .expect("App 自引用未初始化")
                     .clone();
                 glib::timeout_add_local(Duration::from_secs(5), move || {
-                    if app_ser.feedback_serial.get() != serial {
+                    if app_ser.takeover_serial.get() != serial {
                         return glib::ControlFlow::Break;
                     }
                     // 超时 = 无响应 = 拒绝（协议 §12）。
@@ -631,13 +634,15 @@ impl App {
                         && since.elapsed() >= std::time::Duration::from_secs(3)
                     {
                         self.watch_uniform_hint.set(true);
-                        self.client_error.set_text(&tr!("status.uniform_frame"));
+                        // 低-2：提示走观看页 guide_card（浮在画面之上、观看期间可见）。
+                        // 不再写 client_error：它只挂载于连接页，观看期间不可见、切回
+                        // 连接页即被清空——用户实际永远看不到这条提示。
+                        self.show_uniform_frame_card();
                     }
                 } else {
                     *self.watch_uniform.borrow_mut() = None;
-                    if self.watch_uniform_hint.replace(false) {
-                        self.client_error.set_text("");
-                    }
+                    // 纯色提示标志复位（恢复后若再持续纯色 3s 可重新提示）。
+                    self.watch_uniform_hint.set(false);
                     // 真实帧恢复（主机桌面已恢复输出）：引导卡片使命完成，
                     // 自动收起——否则用户看着正常画面却挡着一张旧卡片。
                     self.hide_guide_card();

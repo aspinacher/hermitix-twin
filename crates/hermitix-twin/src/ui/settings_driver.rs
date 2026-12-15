@@ -9,28 +9,24 @@ use gtk4::prelude::*;
 ///
 pub(crate) fn verdict_line(v: crate::vdd_control::InstallVerdict) -> (String, &'static str) {
     match v {
-        crate::vdd_control::InstallVerdict::Succeeded => (
-            "安装成功：两个驱动均已就绪（虚拟显示器已建屏、虚拟鼠标已可用）".into(),
-            "ok",
-        ),
+        crate::vdd_control::InstallVerdict::Succeeded => (tr!("driver.succeeded"), "ok"),
         crate::vdd_control::InstallVerdict::PartlyDone(missing) => (
             trf!("driver.partial", &[("missing", &missing.to_string())]),
             "warn",
         ),
-        crate::vdd_control::InstallVerdict::Failed => (
-            "安装未完成：两个驱动都还没到位（可先看各自的权限与包状态）".into(),
-            "bad",
-        ),
+        crate::vdd_control::InstallVerdict::Failed => (tr!("driver.failed"), "bad"),
     }
 }
 
-pub(crate) fn result_mark(text: &str, ok: bool) -> &'static str {
-    if text.starts_with("部分完成") {
-        "部分完成"
+/// 三态标记。「部分完成」判据 = partial 词条首词（结果串属 vd.* 家族，第 5 项键化）：
+/// 按当前语言查表匹配前缀，zh/en 各自命中；zh 三值与原字面量逐字节一致。
+pub(crate) fn result_mark(text: &str, ok: bool) -> String {
+    if text.starts_with(&tr!("driver.mark_partial")) {
+        tr!("driver.mark_partial")
     } else if ok {
-        "完成"
+        tr!("driver.mark_done")
     } else {
-        "失败"
+        tr!("driver.mark_fail")
     }
 }
 
@@ -120,7 +116,7 @@ fn driver_card_body(
                         "driver.result",
                         &[
                             ("label", label),
-                            ("mark", mark),
+                            ("mark", &mark),
                             ("text", &text.to_string())
                         ]
                     ));
