@@ -47,6 +47,7 @@ pub fn build(app: &Application, config: Config) {
     // 数据源 = logsink（tracing 事件 + UI 状态），发布版无控制台可查，
     // 这里是唯一的运行日志出口。
     let status_bar = Box::new(Orientation::Vertical, 4);
+    status_bar.set_css_classes(&["status-bar"]);
     status_bar.set_margin_start(12);
     status_bar.set_margin_end(12);
     status_bar.set_margin_bottom(8);
@@ -84,8 +85,7 @@ pub fn build(app: &Application, config: Config) {
         pending_monitor: RefCell::new(None),
         game_mode_on: Cell::new(false),
         game_exit_combo: RefCell::new(String::new()),
-        page: Cell::new(PAGE_RA),
-        connect_origin_page: Cell::new(PAGE_RA),
+        page: Cell::new(PAGE_CONNECT),
         host_mode: Cell::new(false),
         guide_card: Box::new(Orientation::Vertical, 10),
         guide_title: Label::new(None),
@@ -108,15 +108,11 @@ pub fn build(app: &Application, config: Config) {
         hdr_state: Label::new(None),
 
         ra_device_combo: ComboBoxText::new(),
-        device_list: ListBox::new(),
         trusted_list: ListBox::new(),
-        dev_select_hint: Label::new(None),
         trusted_snapshots: RefCell::new(Vec::new()),
         host_clients: RefCell::new(Vec::new()),
         client_error: Label::new(None),
         ra_pin_entry: Entry::new(),
-        dev_pin_entry: Entry::new(),
-        dev_connect_btn: Button::new(),
         connect_btn: Button::new(),
         connect_spinner: Spinner::new(),
         client_audio: CheckButton::new(),
@@ -131,23 +127,20 @@ pub fn build(app: &Application, config: Config) {
         ra_host_copy_ip: Button::new(),
         ra_host_refresh_pin: Button::new(),
         ra_host_stop: Button::new(),
-        // 运行模式可见性：仅客户端隐藏「分享本机」、仅服务端隐藏「连接对端」。
-        ra_share_card: RefCell::new(None),
-        ra_peer_card: RefCell::new(None),
         driver_status_bar: Box::new(Orientation::Horizontal, 6),
         // 协议 §12：接管请求提示（默认隐藏，收到请求时显示）。
         takeover_box: Box::new(Orientation::Vertical, 6),
         takeover_label: Label::new(None),
         takeover_allow: Button::new(),
         takeover_deny: Button::new(),
-        ra_dev_count: Label::new(None),
+        conn_empty_hint: Label::new(None),
         nav_list: ListBox::new(),
+        watch_return_btn: Button::new(),
         nav_syncing: Cell::new(false),
         dev_syncing: Cell::new(false),
         ra_combo_sig: RefCell::new(String::new()),
         trusted_sig: RefCell::new(String::new()),
         trust_cache: RefCell::new(None),
-        dev_list_sig: RefCell::new(String::new()),
         set_error_label: RefCell::new(None),
 
         watch_title: Label::new(None),
@@ -234,8 +227,6 @@ pub fn build(app: &Application, config: Config) {
         app.tr_text(move || b.set_label(&tr!("btn.got_it")));
         let c = app.client_audio.clone();
         app.tr_text(move || c.set_label(Some(&tr!("chk.play_audio"))));
-        let b = app.dev_connect_btn.clone();
-        app.tr_text(move || b.set_label(&tr!("btn.connect")));
         let b = app.guide_capture.clone();
         app.tr_text(move || b.set_label(&tr!("btn.capture_screen")));
         let b = app.takeover_allow.clone();
@@ -308,16 +299,22 @@ pub fn build(app: &Application, config: Config) {
         header.add_controller(drag);
     }
 
-    let ra_page = build_ra_page(&app);
+    // 界面重构 R203：一页一事——连接/分享本机/设备/设置各一页，观看为会话态。
+    let connect_page = build_connect_page(&app);
+    let host_page = build_host_page(&app);
     let devices_page = build_devices_page(&app);
     let settings_page = build_settings_page(&app);
     let watch_page = build_watch_page(&app);
-    stack.add_named(&ra_page, Some(PAGE_RA));
+    stack.add_named(&connect_page, Some(PAGE_CONNECT));
+    stack.add_named(&host_page, Some(PAGE_HOST));
     stack.add_named(&devices_page, Some(PAGE_DEV));
     stack.add_named(&settings_page, Some(PAGE_SET));
     stack.add_named(&watch_page, Some(PAGE_WATCH));
-    // 默认首屏 = 远程协助（本机识别码 + 协助他人双卡）。
-    stack.set_visible_child_name(PAGE_RA);
+    // 默认首屏 = 连接页（连接入口全应用唯一；分享本机在第二页）。
+    stack.set_visible_child_name(PAGE_CONNECT);
+    // 驱动状态胶囊填充（状态栏常驻；装卸动作后由 refresh_driver_banner 刷新）。
+    #[cfg(windows)]
+    fill_driver_status(&app);
 
     // `set_decorated(false)` 在实机未生效，原生 □—× 与自绘按钮并存
     // 可清 Win32 样式位，但会把 set_titlebar 注册的 title_box 整体置不可见
@@ -631,7 +628,7 @@ pub fn build(app: &Application, config: Config) {
     // ---- 键鼠回传（观看页生效）----
     attach_input(&app, &win);
 
-    // 默认首屏即客户端（主机库）：立即刷一次发现列表，不必等首个轮询周期
+    // 默认首屏即连接页：立即刷一次发现列表，不必等首个轮询周期
     // （Moonlight 打开即可见已发现的主机）。
     refresh_devices(&app);
 

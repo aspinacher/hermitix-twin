@@ -310,7 +310,9 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
                 if hit_selected {
                     *app.selected_host.borrow_mut() = None;
                     app.set_connect_form_enabled(false);
-                    app.set_dev_notice(&tr!("notice.dev_revoked_selected"));
+                    // 状态栏反馈（设备页无连接表单反馈行；状态栏跨页恒可见）。
+                    app.header_status
+                        .set_text(&tr!("notice.dev_revoked_selected"));
                 }
                 // 缓存与签名失效，强制整表重排（授权记录路径无 mtime 变化可依）。
                 *app.trust_cache.borrow_mut() = None;

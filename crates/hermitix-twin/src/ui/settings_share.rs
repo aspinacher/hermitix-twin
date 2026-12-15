@@ -16,7 +16,7 @@ pub(crate) fn sec_share(app: &AppRef) -> gtk4::Label {
         .map(|c| c.pin_refresh_secs)
         .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
     let host_pointer = Label::new(Some(&format!(
-        "共享本机屏幕：请前往「远程协助」页的「远程协助本机」区开启（配对码{}）。",
+        "共享本机屏幕：请前往「分享本机」页开启（配对码{}）。",
         pin_rotation_desc(pointer_secs)
     )));
     host_pointer.set_xalign(0.0);

@@ -34,27 +34,6 @@ mod tests {
         }
     }
 
-    /// 用户选中远程主机后，发现列表每 3 秒整表重建；mDNS 顺序可能变化。
-    /// 恢复选中必须按设备 id 找到新位置，不能按旧 index（会跳成别的设备
-    /// 或跳回首行默认项）——「选远程主机自动跳默认」的回归防线。
-    #[test]
-    fn selection_restores_by_id_across_reordered_refresh() {
-        let first = [mk_device("mdns-A", "主机A"), mk_device("mdns-B", "主机B")];
-        let reordered = vec![mk_device("mdns-B", "主机B"), mk_device("mdns-A", "主机A")];
-        let host_c = mk_device("mdns-C", "主机C");
-        // 旧列表选中 index 0（主机A）；刷新后顺序反转 → id 在新列表的位置应变 1。
-        let selected = first.first().map(|d| d.id.as_str());
-        assert_eq!(restore_selection_position(&reordered, selected), Some(1));
-
-        // 选中目标下线：恢复函数返回 None（上层按此清除选中，不连已消失设备）。
-        assert_eq!(
-            restore_selection_position(std::slice::from_ref(&host_c), selected),
-            None
-        );
-        // 没有选中目标时不得恢复任何行。
-        assert_eq!(restore_selection_position(&reordered, None), None);
-    }
-
     #[test]
     fn bounded_numbers_accept_edges_and_reject_invalid_input() {
         assert_eq!(parse_bounded_number(" 30 ", "帧率", 1, 240), Ok(30));
@@ -233,7 +212,7 @@ mod tests {
         // 无可用主机：第三轮起仍空才提示，并给出行动指引。
         let empty = ra_discovery_status(2, 0, None);
         assert!(
-            empty.contains("暂未发现主机") && empty.contains("远程协助本机"),
+            empty.contains("暂未发现主机") && empty.contains("分享本机"), // R203：页名更新同步
             "{empty}"
         );
         // 多个主机：1 台单数文案、N 台复数文案。
@@ -329,22 +308,6 @@ mod tests {
             &[hermitix_core::config::StaticHost { port: 5900, ..host }],
         );
         assert_ne!(port_changed, with_static);
-    }
-
-    #[test]
-    fn device_list_signature_ignores_order_and_last_seen() {
-        // 设备页整表重建签名：mDNS 顺序波动与每轮 last_seen 变化都不应触发
-        // 重建（否则 3s 刷新整表闪烁、点选瞬间被抽换）；设备进出必须变签名。
-        let mut a = mk_device("mdns-A", "主机A");
-        a.last_seen = 100;
-        let mut b = mk_device("mdns-B", "主机B");
-        b.last_seen = 200;
-        let sig_ab = device_list_signature(&[a.clone(), b.clone()]);
-        assert_eq!(device_list_signature(&[b.clone(), a.clone()]), sig_ab);
-        let mut a_tick = a.clone();
-        a_tick.last_seen = 999; // mDNS 每轮 last_seen 都会变
-        assert_eq!(device_list_signature(&[a_tick, b.clone()]), sig_ab);
-        assert_ne!(device_list_signature(&[a]), sig_ab);
     }
 
     #[test]

@@ -204,6 +204,7 @@ impl App {
             }
             UiMessage::Phase(Phase::StreamingHost { client }) => {
                 self.session_active.set(true);
+                self.sync_session_chip();
                 logsink::push_ui(LogLevel::Info, &format!("主机 · 推流中（{client}）"));
                 self.header_status.set_text(&trf!(
                     "status.host_streaming",
@@ -225,10 +226,12 @@ impl App {
                 self.page.set(PAGE_WATCH);
                 self.stack.set_visible_child_name(PAGE_WATCH);
                 self.apply_window_mode_on_connect();
+                self.sync_session_chip();
             }
             UiMessage::Phase(Phase::HostWaiting) => {
                 // 客户端断开、主机回到等待态：无真实对端流量，会话标志置假
                 self.session_active.set(false);
+                self.sync_session_chip();
                 logsink::push_ui(LogLevel::Warn, "主机 · 客户端断开，等待重连");
                 self.header_status.set_text(&tr!("status.host_waiting"));
                 self.ra_host_status
@@ -244,9 +247,11 @@ impl App {
             UiMessage::Phase(Phase::Connecting { .. }) => {
                 // 握手在途：尚未建立会话，但同样不该被自动重启打断——置真。
                 self.session_active.set(true);
+                self.sync_session_chip();
             }
             UiMessage::Phase(Phase::Reconnecting { target, attempt }) => {
                 self.session_active.set(true);
+                self.sync_session_chip();
                 logsink::push_ui(
                     LogLevel::Warn,
                     &trf!(

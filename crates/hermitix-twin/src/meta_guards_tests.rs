@@ -1,4 +1,4 @@
-//!
+//! 元守卫：源码扫描型断言不得被注释糊弄；源码扫描型测试必须被元守卫覆盖。
 
 #[test]
 fn contains_guards_are_not_fooled_by_comments() {

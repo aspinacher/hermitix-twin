@@ -207,9 +207,21 @@ fn build_css(p: &Palette) -> String {
          .destructive-action:active {{ background-color: {danger_hover}; background-image: none; }} \
          .destructive-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
            background-image: none; }} \
-         .online-text {{ color: {success_fg}; }} \
-         .error-text {{ color: {danger_fg}; font-weight: 600; font-size: 13px; }} \
-         .video-canvas {{ background-color: {canvas}; }} \
+        .online-text {{ color: {success_fg}; }} \
+        .error-text {{ color: {danger_fg}; font-weight: 600; font-size: 13px; }} \
+         .seg-bar {{ margin-bottom: 8px; }} \
+         .seg-btn {{ min-height: 32px; padding: 4px 12px; border-radius: 8px; \
+           background-color: transparent; border-color: transparent; color: {text_2}; }} \
+         .seg-btn:hover {{ background-color: {surface_3}; color: {text_1}; }} \
+         .seg-btn-on {{ background-color: {brand_50}; color: {text_1}; \
+           font-weight: 600; border-color: {border}; }} \
+         .session-chip {{ min-height: 32px; padding: 8px 12px; border-radius: 8px; \
+           background-color: {brand_50}; color: {text_1}; font-weight: 600; \
+           border-color: {brand_200}; background-image: none; }} \
+         .session-chip:hover {{ background-color: {surface_3}; border-color: {accent}; \
+           background-image: none; }} \
+         .status-bar {{ border-top: 1px solid {border}; padding-top: 8px; }} \
+        .video-canvas {{ background-color: {canvas}; }} \
          button {{ background-color: {surface_3}; color: {text_1}; border-color: {border}; \
            background-image: none; }} \
          button:hover {{ background-color: {surface_3}; border-color: {border_strong}; \
@@ -468,6 +480,9 @@ mod tests {
             ".combo-status",
             ".combo-toast",
             ".error-text",
+            ".seg-btn",
+            ".session-chip",
+            ".status-bar",
             ".immersive-exit",
             ".suggested-action",
             ".destructive-action",

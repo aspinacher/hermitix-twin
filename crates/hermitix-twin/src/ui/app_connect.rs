@@ -1,17 +1,17 @@
 use super::*;
 impl App {
-    /// 发起客户端连接（P3 → P4）。PIN 输入框留空且本机信任库认该主机为
-    /// fast_path 不使用 PIN，权威判定在主机侧按长期公钥查库）。
+    /// 发起客户端连接（连接页唯一入口；界面重构 R203 后全应用只有这一处）。
+    /// PIN 输入框留空且本机信任库认该主机为 Mutual 时走 fast_path（协议层
+    /// 快速通道不使用 PIN，权威判定在主机侧按长期公钥查库）。
     pub(crate) fn start_client(&self) {
-        // 主机来自「远程协助他人」下拉：在线发现主机（id=地址）或静态主机
+        // 主机来自连接页下拉：在线发现主机（id=地址）或静态主机
         // （F-DIS-003，id=static:addr:port，port=登记值）。端口一律取
         // DeviceInfo.port——静态主机为登记端口，发现主机为 mDNS 报文端口；
         // 0 值经 Runtime 层语义回落协议默认端口。
-        self.connect_origin_page.set(PAGE_RA);
         let pin = self.ra_pin_entry.text().trim().to_string();
         let r = self.start_client_with_pin(&pin);
         if let Err(msg) = r {
-            self.client_error.set_text(&msg);
+            self.set_connect_error(&msg);
         }
     }
 
@@ -25,21 +25,11 @@ impl App {
         self.client_error.set_text(text);
     }
 
-    /// 连接表单（ra 页「连接」按钮 + 设备页内嵌 配对码输入/连接按钮）的**唯一启停入口**
+    /// 连接表单（连接页「连接」按钮 + 配对码输入框）的**唯一启停入口**
+    /// （两件必须同启同停，散落裸调用会不同步——R-159 口径）。
     pub(crate) fn set_connect_form_enabled(&self, on: bool) {
         self.connect_btn.set_sensitive(on);
-        self.dev_connect_btn.set_sensitive(on);
-        self.dev_pin_entry.set_sensitive(on);
-    }
-
-    pub(crate) fn set_dev_notice(&self, text: &str) {
-        self.dev_select_hint.set_css_classes(&["muted"]);
-        self.dev_select_hint.set_text(text);
-    }
-
-    pub(crate) fn set_dev_error(&self, text: &str) {
-        self.dev_select_hint.set_css_classes(&["error-text"]);
-        self.dev_select_hint.set_text(text);
+        self.ra_pin_entry.set_sensitive(on);
     }
 
     pub(crate) fn start_client_with_pin(&self, pin: &str) -> Result<(), String> {
@@ -84,7 +74,6 @@ impl App {
             Some(t) => t.clone(),
             None => return,
         };
-        self.connect_origin_page.set(self.page.get());
         self.client_error.set_text("");
         self.header_status
             .set_text(&tr!("status.client_connecting"));
@@ -166,9 +155,12 @@ impl App {
         if self.page.get() == PAGE_WATCH {
             self.end_watch_session();
         }
-        self.page.set(PAGE_RA);
-        self.stack.set_visible_child_name(PAGE_RA);
+        // 失败必须被看见：回到连接页（错误行在那里）。会话不锁页（R203），
+        // 但错误行只挂在连接页，跳回是让用户看到失败原因的最短路径。
+        self.page.set(PAGE_CONNECT);
+        self.stack.set_visible_child_name(PAGE_CONNECT);
         self.sync_nav_selection();
+        self.sync_session_chip();
         self.header_status.set_text(&tr!("status.client_failed"));
         let prefix = match kind {
             FailKind::PinMismatch => "❌",
@@ -179,10 +171,6 @@ impl App {
             FailKind::Other => "⚠",
         };
         let text = format!("{prefix} {msg}");
-        if self.connect_origin_page.get() == PAGE_DEV {
-            self.set_dev_error(&text);
-        } else {
-            self.set_connect_error(&text);
-        }
+        self.set_connect_error(&text);
     }
 }

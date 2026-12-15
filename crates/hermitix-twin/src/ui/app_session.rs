@@ -383,9 +383,10 @@ impl App {
             .set_text(&tr!("status.not_streaming"));
         // R1 P1：HDR 桌面实况行回落提示（推流中会随统计重新上报）。
         self.hdr_state.set_text(&tr!("status.not_streaming"));
-        self.page.set(PAGE_RA);
-        self.stack.set_visible_child_name(PAGE_RA);
+        self.page.set(PAGE_CONNECT);
+        self.stack.set_visible_child_name(PAGE_CONNECT);
         self.sync_nav_selection();
+        self.sync_session_chip();
         self.header_status.set_text(&tr!("status.ready"));
         self.set_connect_form_enabled(true);
         self.connect_spinner.stop();
@@ -407,8 +408,8 @@ impl App {
         self.apply_update_now();
     }
 
-    /// 主机模式（投屏共享）开关：远程协助页/设置页开关的唯一入口。
-    /// 开 = 启动主机（识别码卡展示配对码）；关 = 停止共享回远程协助页。幂等。
+    /// 主机模式（投屏共享）开关：分享本机页/设置页开关的唯一入口。
+    /// 开 = 启动主机（识别码卡展示配对码）；关 = 停止共享回连接页。幂等。
     pub(crate) fn toggle_host_mode(&self, on: bool) {
         if on {
             if !self.host_mode.get() {
@@ -419,7 +420,7 @@ impl App {
         }
     }
 
-    /// 侧边栏导航切页（进「设备」页时立即刷新一次互信设备与发现列表）。
+    /// 侧边栏导航切页（会话进行中不再锁页——R203；会话后台继续）。
     pub(crate) fn switch_nav_page(&self, page: &'static str) {
         self.page.set(page);
         self.stack.set_visible_child_name(page);
@@ -427,7 +428,7 @@ impl App {
         if page == PAGE_DEV {
             refresh_devices(self);
         }
-        if page == PAGE_RA {
+        if page == PAGE_CONNECT {
             self.client_error.set_text("");
         }
         if page == PAGE_SET {
@@ -438,24 +439,41 @@ impl App {
                 }
             }
         }
+        self.sync_session_chip();
     }
 
     /// 把侧边栏选中态同步到当前页（程序置位；回调借 nav_syncing 防重入）。
-    /// （会话占满窗口，导航已在回调层拦截）。
+    /// 观看页无导航行：保持原选中（会话态不占侧栏）。
     pub(crate) fn sync_nav_selection(&self) {
-        let idx = match self.page.get() {
-            PAGE_DEV => 1,
-            PAGE_SET => 2,
-            _ => 0,
+        let name = match self.page.get() {
+            PAGE_CONNECT => "nav:connect",
+            PAGE_HOST => "nav:host",
+            PAGE_DEV => "nav:devices",
+            PAGE_WATCH => return,
+            _ => "nav:settings",
         };
         self.nav_syncing.set(true);
-        if let Some(row) = self.nav_list.row_at_index(idx) {
+        if let Some(row) = nav_row_by_name(self, name) {
             self.nav_list.select_row(Some(&row));
         }
         self.nav_syncing.set(false);
     }
 
-    /// 启动主机角色（远程协助页「共享本机屏幕」开关 / 设置页投屏共享开关）。
+    /// 「回到观看」chip 可见性（R203）：会话进行中且不在观看页时显示。
+    /// session_active 每次变化与每次切页后都要调用——单一事实源是两态。
+    pub(crate) fn sync_session_chip(&self) {
+        let show = self.session_active.get() && self.page.get() != PAGE_WATCH;
+        self.watch_return_btn.set_visible(show);
+    }
+
+    /// 进入观看页（侧栏 chip 与运行时共用入口；不改导航选中）。
+    pub(crate) fn enter_watch_page(&self) {
+        self.page.set(PAGE_WATCH);
+        self.stack.set_visible_child_name(PAGE_WATCH);
+        self.sync_session_chip();
+    }
+
+    /// 启动主机角色（分享本机页「共享本机屏幕」开关 / 设置页投屏共享开关）。
     pub(crate) fn start_host(&self) {
         let tx = match self.tx.borrow().as_ref() {
             Some(t) => t.clone(),
@@ -520,7 +538,7 @@ impl App {
                             format!("127.0.0.1:{}", consts::DEFAULT_PORT);
                         self.host_mode.set(true);
                         self.header_status.set_text(&tr!("status.host_waiting"));
-                        // 不强行跳页——用户留在远程协助页即可看到本机共享信息。
+                        // 不强行跳页——用户留在分享本机页即可看到本机共享信息。
                         self.ra_host_switch.set_active(true);
                         self.ra_host_code.set_visible(true);
                         self.ra_host_ident.set_text(&trf!(

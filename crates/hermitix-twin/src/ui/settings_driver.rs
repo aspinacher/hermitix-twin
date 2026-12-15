@@ -130,7 +130,7 @@ fn driver_card_body(
                 }
                 btn_ref.set_sensitive(true);
                 glib::idle_add_local_once(move || {
-                    crate::ui::ra_panel::refresh_driver_banner(&app_for_driver);
+                    crate::ui::host_panel::refresh_driver_banner(&app_for_driver);
                 });
             });
         });
@@ -161,7 +161,7 @@ fn driver_card_body(
                 }
                 btn_ref.set_sensitive(true);
                 glib::idle_add_local_once(move || {
-                    crate::ui::ra_panel::refresh_driver_banner(&app_for_driver);
+                    crate::ui::host_panel::refresh_driver_banner(&app_for_driver);
                 });
             });
         });

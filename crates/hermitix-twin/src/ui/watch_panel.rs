@@ -248,7 +248,7 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
         let app = app.clone();
         exit_btn.connect_clicked(move |_| app.set_immersive(ImmersiveMode::Windowed));
     }
-    // M4-B 引导卡片按钮：「知道了」仅收起；「返回主机列表」断开回远程协助页。
+    // M4-B 引导卡片按钮：「知道了」仅收起；「返回主机列表」断开回连接页。
     {
         let app = app.clone();
         let dismiss = app.guide_dismiss.clone();

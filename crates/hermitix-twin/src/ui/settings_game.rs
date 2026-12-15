@@ -81,9 +81,10 @@ pub(crate) fn sec_game(
             logsink::push_ui(LogLevel::Info, "已按下退出组合键，结束本次观看会话");
             app_exit.end_watch_session();
             if app_exit.page.get() == PAGE_WATCH {
-                app_exit.page.set(PAGE_RA);
-                app_exit.stack.set_visible_child_name(PAGE_RA);
+                app_exit.page.set(PAGE_CONNECT);
+                app_exit.stack.set_visible_child_name(PAGE_CONNECT);
                 app_exit.sync_nav_selection();
+                app_exit.sync_session_chip();
                 app_exit
                     .header_status
                     .set_text(&tr!("status.game_exit_done"));

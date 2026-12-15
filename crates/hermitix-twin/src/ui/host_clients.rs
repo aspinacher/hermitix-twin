@@ -33,7 +33,7 @@ pub(crate) fn trusted_row_meta_text(
     let base = match (connected, online, legacy) {
         (true, _, false) => "已连接 · 正在看本机画面（删除即撤销并断开）",
         (true, _, true) => "已连接 · 旧版记录重连需配对码",
-        (false, true, false) => "在线 · 点击选中（不离开本页）",
+        (false, true, false) => "在线",
         (false, false, false) => "未在线 · 等对方开启共享后自动出现",
         (false, true, true) => "在线 · 旧版记录重连需配对码",
         (false, false, true) => "未在线 · 旧版记录重连需配对码",

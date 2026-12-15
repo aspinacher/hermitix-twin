@@ -1,4 +1,4 @@
-//!
+//! 测试：双观看者场景。
 
 #[cfg(windows)]
 mod windows_only {

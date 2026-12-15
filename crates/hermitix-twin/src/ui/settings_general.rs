@@ -74,7 +74,7 @@ pub(crate) fn sec_general(
                     logsink::push_ui(
                         LogLevel::Info,
                         if c.is_active() {
-                            "已开启保持登录状态：下次开启远程协助时不锁屏/不息屏/不启动屏保"
+                            "已开启保持登录状态：下次开启共享时不锁屏/不息屏/不启动屏保"
                         } else {
                             "已关闭保持登录状态：被控端按本机电源/屏保策略运行"
                         },

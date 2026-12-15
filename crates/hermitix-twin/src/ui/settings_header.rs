@@ -2,14 +2,13 @@
 //!
 //! 分节只做两件事：搭建本节控件、登记本节的**采集闭包**（控件 → 配置值）。
 //! 保存由 `settings_save.rs` 统一执行各节闭包（先全部校验、再落盘）。
+//! 界面重构 R203：页头不再创建唯一滚动容器——子页由 `build_settings_page`
+//! 组装（四个页签各带表单与滚动），本节只把页头行与错误行挂到 `outer`。
 
 use super::*;
 use gtk4::prelude::*;
 
-pub(crate) fn sec_header(
-    app: &AppRef,
-    outer: gtk4::Box,
-) -> (gtk4::Button, gtk4::Box, gtk4::Label, gtk4::ScrolledWindow) {
+pub(crate) fn sec_header(app: &AppRef, outer: gtk4::Box) -> (gtk4::Button, gtk4::Label) {
     // ---- 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）----
     let head = Box::new(Orientation::Horizontal, 10);
     let head_col = Box::new(Orientation::Vertical, 2);
@@ -50,11 +49,5 @@ pub(crate) fn sec_header(
     // 进入设置页时由 switch_nav_page 清空（弱引用持有）。
     *app.set_error_label.borrow_mut() = Some(error_label.downgrade());
 
-    let scroll = ScrolledWindow::new();
-    scroll.set_vexpand(true);
-    let form = Box::new(Orientation::Vertical, 16);
-    scroll.set_child(Some(&form));
-    outer.append(&scroll);
-
-    (save, form, error_label, scroll)
+    (save, error_label)
 }

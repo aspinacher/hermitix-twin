@@ -1,0 +1,405 @@
+//! host_panel（界面重构 R203：原 ra_panel「远程协助本机」区拆出为独立页）。
+//!
+//! 本页只做一件事：把本机屏幕分享给对方（共享开关 + 识别码 + 配对码 +
+//! 接管请求 + 推流统计）。连接别人在 connect_panel.rs，互信设备管理在
+//! devices_panel.rs。驱动状态胶囊的填充也归本页（状态栏常驻，页面只供函数）。
+
+use super::*;
+
+/// 驱动已就绪行：一个绿色状态胶囊（✓ + 名称 + 已就绪），右侧放「重装/卸载」轻按钮。
+///
+/// 用户要求：已安装就不该提示安装，首屏只放一个状态胶囊显示「已就绪」；
+/// 重装/卸载入口放在设置页，不占首屏。
+#[cfg(windows)]
+fn driver_ready_row(app: &AppRef, name: &str) -> gtk4::Widget {
+    // 状态栏用：紧凑胶囊，不要外层容器（用户：屏幕空间别浪费）。
+    let chip = Box::new(Orientation::Horizontal, 5);
+    chip.set_css_classes(&["bar-driver-chip"]);
+    chip.set_tooltip_text(Some(name));
+    let dot = Label::new(Some("●"));
+    dot.set_css_classes(&["bar-driver-dot"]);
+    chip.append(&dot);
+    let label = Label::new(None);
+    {
+        let l = label.clone();
+        app.tr_text(move || l.set_text(&tr!("driver.ready")));
+    }
+    label.set_css_classes(&["bar-driver-label"]);
+    chip.append(&label);
+    chip.into()
+}
+
+#[cfg(windows)]
+fn driver_prompt_banner(
+    app: &AppRef,
+    title: &str,
+    body: &str,
+    cta_label: &str,
+    op: &'static str,
+) -> gtk4::Widget {
+    let banner = Box::new(Orientation::Horizontal, 12);
+    banner.set_css_classes(&["guide-card"]);
+    let text_col = Box::new(Orientation::Vertical, 4);
+    let b_title = Label::new(Some(title));
+    b_title.set_xalign(0.0);
+    b_title.set_css_classes(&["guide-title"]);
+    let b_body = Label::new(Some(body));
+    b_body.set_xalign(0.0);
+    b_body.set_wrap(true);
+    b_body.set_css_classes(&["muted"]);
+    text_col.append(&b_title);
+    text_col.append(&b_body);
+    let btn_col = Box::new(Orientation::Horizontal, 8);
+    btn_col.set_valign(Align::Center);
+    let b_cta = Button::with_label(cta_label);
+    b_cta.set_css_classes(&["suggested-action"]);
+    let b_later = Button::new();
+    {
+        let b = b_later.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.later")));
+    }
+    b_later.set_css_classes(&["flat"]);
+    btn_col.append(&b_cta);
+    btn_col.append(&b_later);
+    banner.append(&text_col);
+    banner.append(&btn_col);
+    {
+        let b = banner.clone();
+        b_later.connect_clicked(move |_| {
+            b.set_visible(false);
+        });
+    }
+    {
+        let b_for_future = banner.clone();
+        let t_for_future = b_title.clone();
+        let body_for_future = b_body.clone();
+        let cta_for_future = b_cta.clone();
+        let app_ser0 = app.clone();
+        let op_owned = op.to_string();
+        b_cta.connect_clicked(move |btn| {
+            if !btn.is_sensitive() {
+                return;
+            }
+            btn.set_sensitive(false);
+            let app_ser = app_ser0.clone();
+            let serial = app_ser.feedback_serial.get().wrapping_add(1);
+            app_ser.feedback_serial.set(serial);
+            body_for_future.set_text(&tr!("status.driver_installing"));
+            let (tx, rx) = async_channel::unbounded::<(String, bool)>();
+            let op_thread = op_owned.clone();
+            std::thread::spawn(move || {
+                let outcome = crate::vdd_control::run_driver_op_elevated(&op_thread);
+                let _ = tx.send_blocking(outcome);
+            });
+            let b3 = b_for_future.clone();
+            let t2 = t_for_future.clone();
+            let bd2 = body_for_future.clone();
+            let cta2 = cta_for_future.clone();
+            glib::spawn_future_local(async move {
+                if let Ok((text, ok)) = rx.recv().await {
+                    if ok {
+                        let again = crate::vdd_control::StartupCheck::probe();
+                        if again.needs_prompt() {
+                            t2.set_text(&tr!("status.driver_incomplete_title"));
+                            bd2.set_text(&trf!(
+                                "status.driver_incomplete",
+                                &[("note", &again.prompt_body())]
+                            ));
+                            cta2.set_sensitive(true);
+                        } else {
+                            let (vtext, cls) =
+                                settings_driver::verdict_line(again.install_verdict());
+                            t2.set_text(&tr!("status.driver_ready"));
+                            bd2.set_text(&vtext);
+                            bd2.set_css_classes(&[cls]);
+                            cta2.set_sensitive(false);
+                            let serial = app_ser.feedback_serial.get();
+                            glib::timeout_add_seconds_local(4, move || {
+                                if app_ser.feedback_serial.get() != serial {
+                                    return glib::ControlFlow::Break;
+                                }
+                                b3.set_visible(false);
+                                glib::ControlFlow::Break
+                            });
+                        }
+                    } else {
+                        t2.set_text(&tr!("status.driver_incomplete_title"));
+                        bd2.set_text(&text);
+                        cta2.set_sensitive(true);
+                    }
+                }
+            });
+        });
+    }
+    banner.upcast::<gtk4::Widget>()
+}
+
+/// 填充状态栏驱动状态：真缺才给安装横幅，已就绪只给一个状态胶囊。
+///
+/// 判定口径（用户要求：已安装就不该提示安装）：
+/// - 缺 = 驱动包未注册，或注册了但控制接口没跑（需要 install 激活）；
+/// - 帧通道离线**不算缺**——它要等开共享后才建立，是正常态。
+#[cfg(windows)]
+pub(crate) fn fill_driver_status(app: &AppRef) {
+    // 清空重填（装卸动作后要能反映新状态）。
+    while let Some(child) = app.driver_status_bar.first_child() {
+        app.driver_status_bar.remove(&child);
+    }
+    let check = crate::vdd_control::StartupCheck::probe();
+    if check.needs_mouse_prompt() {
+        app.driver_status_bar.append(&driver_prompt_banner(
+            app,
+            "虚拟鼠标驱动未就绪",
+            "游戏内键鼠操作无法送达主机",
+            "一键安装",
+            "vmouse:install",
+        ));
+    } else {
+        app.driver_status_bar
+            .append(&driver_ready_row(app, "虚拟鼠标驱动"));
+    }
+    if check.needs_install_prompt() {
+        app.driver_status_bar.append(&driver_prompt_banner(
+            app,
+            &check.prompt_title(),
+            &check.prompt_body(),
+            check.cta_label(),
+            "install_display",
+        ));
+    } else {
+        app.driver_status_bar
+            .append(&driver_ready_row(app, "虚拟显示器驱动"));
+    }
+}
+
+/// 装卸/重装后刷新状态栏驱动状态（供设置页动作完成时调用）。
+#[cfg(windows)]
+pub(crate) fn refresh_driver_banner(app: &AppRef) {
+    fill_driver_status(app);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn refresh_driver_banner(_app: &AppRef) {}
+
+/// 分享本机页：共享开关 + 识别码/配对码卡 + 接管请求 + 推流统计。
+pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
+    let page = Box::new(Orientation::Vertical, 16);
+    page.set_margin_start(24);
+    page.set_margin_end(24);
+    page.set_margin_top(20);
+    page.set_margin_bottom(20);
+    page.append(&page_header(app, "host.title", "host.subtitle"));
+
+    let (card, my_head, my_box) = section_card(app, "sec.my");
+    // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，
+    let sw_cap = Label::new(None);
+    app.tr_text({
+        let l = sw_cap.clone();
+        move || l.set_text(&tr!("lbl.share_screen"))
+    });
+    sw_cap.set_css_classes(&["muted"]);
+    sw_cap.set_valign(Align::Center);
+    my_head.append(&sw_cap);
+    my_head.append(&app.ra_host_switch);
+    app.ra_host_switch.set_valign(Align::Center);
+    app.ra_host_switch.set_widget_name("ra_host_switch");
+    app.ra_host_switch
+        .set_tooltip_text(Some(&tr!("tip.host_switch")));
+    {
+        // 开关与设置页「投屏共享」共用同一事实源 host_mode；幂等由 toggle_host_mode 保证。
+        let app_sw = app.clone();
+        let sw = app.ra_host_switch.clone();
+        sw.connect_notify_local(Some("active"), move |sw, _| {
+            let on = sw.is_active();
+            if on == app_sw.host_mode.get() {
+                return;
+            }
+            app_sw.toggle_host_mode(on);
+        });
+    }
+
+    // 识别码/配对码卡：host_mode 开启后才可见（与向日葵「本机识别码」同构）。
+    let code_box = app.ra_host_code.clone();
+    code_box.set_visible(false);
+    let ident_row = Box::new(Orientation::Horizontal, 8);
+    ident_row.set_halign(Align::Center);
+    app.ra_host_ident.set_css_classes(&["pin-address"]);
+    app.ra_host_ident.set_selectable(true);
+    ident_row.append(&app.ra_host_ident);
+    app.ra_host_copy_ip.set_css_classes(&["flat"]);
+    ident_row.append(&app.ra_host_copy_ip);
+    code_box.append(&ident_row);
+    app.ra_host_pin.set_css_classes(&["pin-code-lg"]);
+    app.ra_host_pin.set_justify(gtk4::Justification::Center);
+    app.ra_host_pin.set_halign(Align::Center);
+    app.ra_host_pin.set_selectable(true);
+    app.ra_host_pin.set_widget_name("ra_host_pin");
+    code_box.append(&app.ra_host_pin);
+    let pin_secs = app
+        .config
+        .try_borrow()
+        .map(|c| c.pin_refresh_secs)
+        .unwrap_or_else(|_| hermitix_core::PIN_REFRESH_DEFAULT_SECS);
+    // 一句话说明：对方在哪填码 + 轮换周期（与下方 pin_rotation_hint 同源，不重复叙述）。
+    let note = Label::new(Some(&format!(
+        "对方在「连接」页选择本机、输入这 6 位配对码即可连接{}",
+        pin_rotation_desc(pin_secs)
+    )));
+    note.set_css_classes(&["steps-hint"]);
+    note.set_justify(gtk4::Justification::Center);
+    note.set_wrap(true);
+    code_box.append(&note);
+    // 与周期设置同源；关闭轮换档位下明示「不会自动更换」。
+    app.pin_rotation_hint.set_css_classes(&["muted"]);
+    app.pin_rotation_hint
+        .set_justify(gtk4::Justification::Center);
+    app.pin_rotation_hint.set_wrap(true);
+    code_box.append(&app.pin_rotation_hint);
+    let code_btn_row = Box::new(Orientation::Horizontal, 8);
+    code_btn_row.set_halign(Align::Center);
+    app.ra_host_refresh_pin
+        .set_css_classes(&["suggested-action"]);
+    code_btn_row.append(&app.ra_host_refresh_pin);
+    app.ra_host_copy_pin.set_css_classes(&["flat"]);
+    code_btn_row.append(&app.ra_host_copy_pin);
+    // quiet 档：破坏性语义用红字细边表达，与刷新/复制同为 flat 一档，
+    // 不再用大红实心块抢视觉（用户反馈配色/观感问题）。
+    app.ra_host_stop
+        .set_css_classes(&["flat", "btn-danger-quiet"]);
+    code_btn_row.append(&app.ra_host_stop);
+    code_box.append(&code_btn_row);
+    // 协议 §12：接管请求提示（默认隐藏；收到请求时由 app_runtime 显示，5s 超时自动拒绝）。
+    app.takeover_label.set_wrap(true);
+    app.takeover_label.set_xalign(0.0);
+    app.takeover_label.set_css_classes(&["steps-hint"]);
+    let takeover_btn_row = Box::new(Orientation::Horizontal, 8);
+    app.takeover_allow.set_css_classes(&["suggested-action"]);
+    app.takeover_deny.set_css_classes(&["flat"]);
+    takeover_btn_row.append(&app.takeover_allow);
+    takeover_btn_row.append(&app.takeover_deny);
+    app.takeover_box.append(&app.takeover_label);
+    app.takeover_box.append(&takeover_btn_row);
+    app.takeover_box.set_visible(false);
+    code_box.append(&app.takeover_box);
+    // 主机推流统计：连接后显示 ↑fps/码率。
+    app.host_stats.set_css_classes(&["stat-mono"]);
+    app.host_stats.set_justify(gtk4::Justification::Center);
+    app.host_stats.set_halign(Align::Center);
+    code_box.append(&app.host_stats);
+    my_box.append(&code_box);
+    app.ra_host_status.set_css_classes(&["muted"]);
+    app.ra_host_status.set_justify(gtk4::Justification::Center);
+    app.ra_host_status.set_wrap(true);
+    app.ra_host_status.set_text(&tr!("status.host_hint"));
+    my_box.append(&app.ra_host_status);
+    page.append(&card);
+
+    // ---- 接线（每个闭包各自克隆 owned App：'static 要求 + Rc 非 Copy）----
+    // 停止共享。
+    {
+        let app = app.clone();
+        let btn = app.ra_host_stop.clone();
+        btn.connect_clicked(move |_| app.stop_session());
+    }
+    // 刷新配对码。
+    {
+        let app = app.clone();
+        let btn = app.ra_host_refresh_pin.clone();
+        btn.connect_clicked(move |_| app.refresh_host_pin());
+    }
+    // 复制配对码 / 复制地址：复制后按钮文案短暂反馈「已复制」（4s 还原，世代号防连点）。
+    {
+        let pin_label = app.ra_host_pin.clone();
+        let btn = app.ra_host_copy_pin.clone();
+        let app_ser = app.clone();
+        btn.connect_clicked(move |b| {
+            let text = pin_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label(&tr!("btn.copied"));
+            let btn_reset = b.clone();
+            let serial = app_ser.feedback_serial.get().wrapping_add(1);
+            app_ser.feedback_serial.set(serial);
+            let app_ser2 = app_ser.clone();
+            glib::timeout_add_local(Duration::from_secs(4), move || {
+                if app_ser2.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
+                btn_reset.set_label(&tr!("btn.copy_pin"));
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    {
+        let ident_label = app.ra_host_ident.clone();
+        let btn = app.ra_host_copy_ip.clone();
+        let app_ser = app.clone();
+        btn.connect_clicked(move |b| {
+            let text = ident_label.text().trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            copy_to_clipboard(&text);
+            b.set_label(&tr!("btn.copied"));
+            let btn_reset = b.clone();
+            let serial = app_ser.feedback_serial.get().wrapping_add(1);
+            app_ser.feedback_serial.set(serial);
+            let app_ser2 = app_ser.clone();
+            glib::timeout_add_local(Duration::from_secs(4), move || {
+                if app_ser2.feedback_serial.get() != serial {
+                    return glib::ControlFlow::Break;
+                }
+                btn_reset.set_label(&tr!("btn.copy_addr"));
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    // 协议 §12：接管请求的「允许/拒绝」按钮（5s 超时自动拒绝）。
+    {
+        let allow = app.takeover_allow.clone();
+        let deny = app.takeover_deny.clone();
+        let box_allow = app.takeover_box.clone();
+        let box_deny = app.takeover_box.clone();
+        allow.connect_clicked(move |_| {
+            crate::runtime::confirm_takeover(true);
+            box_allow.set_visible(false);
+        });
+        deny.connect_clicked(move |_| {
+            crate::runtime::confirm_takeover(false);
+            box_deny.set_visible(false);
+        });
+    }
+
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&page));
+    scroll.set_vexpand(true);
+    scroll.set_hexpand(true);
+    scroll.into()
+}
+
+/// 按运行模式显隐导航行（界面重构 R203：卡片 → 页面）。
+/// 仅客户端模式藏「分享本机」，仅服务端模式藏「连接」；当前页被藏时
+/// 跳到第一个可见页；隐藏分享时顺带关开关（避免「隐藏但仍开着共享」）。
+pub(crate) fn apply_role_visibility(app: &AppRef) {
+    let role = app.config.borrow().role;
+    let show_connect = role.can_client();
+    let show_host = role.can_host();
+    set_nav_row_visible(app, "nav:connect", show_connect);
+    set_nav_row_visible(app, "nav:host", show_host);
+    let cur = app.page.get();
+    if (cur == PAGE_CONNECT && !show_connect) || (cur == PAGE_HOST && !show_host) {
+        let target = if show_connect {
+            PAGE_CONNECT
+        } else if show_host {
+            PAGE_HOST
+        } else {
+            PAGE_DEV
+        };
+        app.switch_nav_page(target);
+    }
+    if !show_host && app.ra_host_switch.is_active() {
+        app.ra_host_switch.set_active(false);
+    }
+}

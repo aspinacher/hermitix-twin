@@ -127,7 +127,7 @@ fn stale_ui_state_must_be_cleared_on_transitions() {
         .expect("缺 switch_nav_page ✓");
     let window = &session[fn_at..(fn_at + 2000).min(session.len())];
     assert!(
-        window.contains("PAGE_RA") && window.contains("client_error.set_text"),
+        window.contains("PAGE_CONNECT") && window.contains("client_error.set_text"), // R203：首屏改名连接页
         "切回远程协助页未清 client_error 残留 ✗（与设置页清错误不同口径 ✗ R-165 ✓）"
     );
     let mut bad: Vec<String> = Vec::new();
@@ -139,9 +139,9 @@ fn stale_ui_state_must_be_cleared_on_transitions() {
             }
             let window = lines[i..(i + 30).min(lines.len())].join("\n");
             let form_off = window.contains("set_connect_form_enabled(false)");
-            let notice = window.contains("set_dev_notice")
-                || window.contains("set_dev_error")
-                || window.contains("set_connect_notice");
+            // R203：反馈行唯一化——连接页 notice 或状态栏（跨页恒可见）都算反馈。
+            let notice =
+                window.contains("set_connect_notice") || window.contains("header_status.set_text");
             if !form_off || !notice {
                 bad.push(format!(
                     "{name}:{} 清空选中但 form_off={form_off} notice={notice}",

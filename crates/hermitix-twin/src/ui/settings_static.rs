@@ -9,12 +9,12 @@ use gtk4::prelude::*;
 pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     // ---- F-DIS-003 静态主机（跨网段兜底）----
     // mDNS 发现不可达的主机（不同子网 / AP 隔离 / 对端经 Tailscale 等隧道
-    // 接入）由用户在此手工登记；登记后进入「远程协助他人」下拉（📌 标注），
+    // 接入）由用户在此手工登记；登记后进入「连接」页下拉（📌 标注），
     // 连接链路与发现主机完全同构（信任判定恒按长期公钥，与地址无关）。
     let (static_card, _static_head, static_box) = section_card(app, "sec.static");
     let static_hint = Label::new(Some(
         "自动发现不到的主机（跨网段、AP 隔离、或经 Tailscale/WireGuard 等隧道接入）在此手工登记，\
-登记后出现在「远程协助他人」下拉（📌 标注）。\n地址填 IP 或域名，可带 :端口（缺省 48010）；\
+登记后出现在「连接」页下拉（📌 标注）。\n地址填 IP 或域名，可带 :端口（缺省 48010）；\
 对端需与本机网络可达（跨网段请自备隧道，本应用不自建中继）。",
     ));
     static_hint.set_xalign(0.0);
@@ -59,7 +59,7 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     let static_list = Box::new(Orientation::Vertical, 4);
     static_box.append(&static_list);
 
-    /// 重建设置页静态主机列表 + 同步「远程协助他人」下拉。
+    /// 重建设置页静态主机列表 + 同步「连接」页下拉。
     /// 列表变更后清空下拉签名并按当前数据即时重建（不等 3s 发现节拍）。
     fn rebuild_static_ui(app: &AppRef, list: gtk4::Box, error: gtk4::Label) {
         while let Some(child) = list.first_child() {

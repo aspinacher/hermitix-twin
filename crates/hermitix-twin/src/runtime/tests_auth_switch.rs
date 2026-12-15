@@ -1,4 +1,4 @@
-//!
+//! 测试：认证切换。
 
 #[cfg(windows)]
 mod windows_only {

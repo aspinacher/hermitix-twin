@@ -211,7 +211,13 @@ pub(crate) fn section_card(app: &AppRef, title_key: &'static str) -> (Box, Box, 
 }
 
 /// 侧边栏导航行：图标 + 文案。文案经 i18n 登记（R2 P1：语言切换即时重设）。
-pub(crate) fn nav_row(app: &AppRef, icon: &str, label_key: &'static str) -> ListBoxRow {
+/// widget_name = "nav:<页>"：角色显隐与选中同步都按名定位（行序不再承载页索引）。
+pub(crate) fn nav_row(
+    app: &AppRef,
+    icon: &str,
+    label_key: &'static str,
+    widget_name: &str,
+) -> ListBoxRow {
     let row = ListBoxRow::new();
     let row_box = Box::new(Orientation::Horizontal, 8);
     row_box.set_margin_start(12);
@@ -230,24 +236,44 @@ pub(crate) fn nav_row(app: &AppRef, icon: &str, label_key: &'static str) -> List
     });
     row_box.append(&text);
     row.set_child(Some(&row_box));
+    row.set_widget_name(widget_name);
     row
 }
-
-/// 行序即索引：0=远程协助 1=设备管理 2=系统设置（独立页面，不再是弹窗）。
+/// 侧栏：四行导航（连接/分享本机/设备/设置）+ 底部「回到观看」chip。
+///
+/// 界面重构 R203：行序不再承载页索引——切页与选中同步都按 widget_name
+/// （角色显隐可隐藏任意行，按索引映射即失效）。会话进行中不再锁页：
+/// 会话后台继续，离开观看页时侧栏底部出现「回到观看」chip 一键返回。
 pub(crate) fn build_sidebar(app: &AppRef) -> Box {
     let root = Box::new(Orientation::Vertical, 0);
     // 「标题应该在标题栏」移入 HeaderBar（pack_start），侧栏不再重复展示。
     let nav = app.nav_list.clone();
     nav.set_css_classes(&["nav-sidebar"]);
     nav.set_selection_mode(SelectionMode::Single);
-    // 远程协助/设备管理/系统设置，整齐不别扭。
     nav.append(&nav_row(
         app,
         "network-transmit-receive-symbolic",
-        "nav.assist",
+        "nav.connect",
+        "nav:connect",
     ));
-    nav.append(&nav_row(app, "computer-symbolic", "nav.devices"));
-    nav.append(&nav_row(app, "emblem-system-symbolic", "nav.settings"));
+    nav.append(&nav_row(
+        app,
+        "screen-shared-symbolic",
+        "nav.host",
+        "nav:host",
+    ));
+    nav.append(&nav_row(
+        app,
+        "computer-symbolic",
+        "nav.devices",
+        "nav:devices",
+    ));
+    nav.append(&nav_row(
+        app,
+        "emblem-system-symbolic",
+        "nav.settings",
+        "nav:settings",
+    ));
     {
         let app = app.clone();
         nav.connect_row_selected(move |_, row| {
@@ -255,33 +281,24 @@ pub(crate) fn build_sidebar(app: &AppRef) -> Box {
                 return;
             }
             let Some(row) = row else { return };
-            let idx = row.index();
-            if app.page.get() == PAGE_WATCH {
-                // 观看中不切页：会话在后台继续，先用观看页「断开」结束会话。
-                app.nav_syncing.set(true);
-                app.sync_nav_selection();
-                app.nav_syncing.set(false);
-                app.header_status.set_text(
-                    "观看中 — 会话进行时不能换页；请先回观看页点「断开」结束会话，再切换页面。",
-                );
+            // 会话不锁页（R203）：照常切换，会话后台继续；chip 负责回到观看。
+            let name = row.widget_name();
+            if name.is_empty() {
                 return;
             }
-            let page = match idx {
-                0 => PAGE_RA,
-                1 => PAGE_DEV,
+            let page = match name.as_str() {
+                "nav:connect" => PAGE_CONNECT,
+                "nav:host" => PAGE_HOST,
+                "nav:devices" => PAGE_DEV,
                 _ => PAGE_SET,
             };
             app.switch_nav_page(page);
         });
     }
-    // 初始选中跟随默认首屏（远程协助）。
+    // 初始选中跟随默认首屏（连接）。
     app.sync_nav_selection();
-    // 导航列表装进不传播自然高度的滚动窗口（Standard GTK4 idiom）：
-    // ① 启动期 GtkPaned 对 start_child 以 0 尺寸测量时，Plain ListBox 会把
-    //    导航列表的完整最小高度上报给外层水平容器，触发 GTK "Trying to
-    //    measure GtkBox for height of 0, but it needs at least N" 启动告警
-    //    使本容器最小高度为 0，噪声消失）；
-    // ② 顺带获得矮窗口韧性：空间不足时导航自身滚动，而不是把内容区挤变形。
+    // 导航列表装进不传播自然高度的滚动窗口（Standard GTK4 idiom）：启动期
+    // 0 尺寸测量级联不触发 GTK 预测量告警；矮窗口时导航自身滚动不挤变形。
     let nav_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
@@ -290,9 +307,48 @@ pub(crate) fn build_sidebar(app: &AppRef) -> Box {
         .build();
     nav_scroll.set_child(Some(&nav));
     root.append(&nav_scroll);
+    // ---- 「回到观看」chip：会话进行中且不在观看页时显示（sync_session_chip 驱动）----
+    let chip = app.watch_return_btn.clone();
+    chip.set_css_classes(&["session-chip"]);
+    chip.set_margin_start(12);
+    chip.set_margin_end(12);
+    chip.set_margin_top(8);
+    chip.set_margin_bottom(12);
+    chip.set_halign(Align::Fill);
+    chip.set_visible(false);
+    app.tr_text({
+        let chip = chip.clone();
+        move || chip.set_label(&tr!("watch.return"))
+    });
+    {
+        let app = app.clone();
+        chip.connect_clicked(move |_| app.enter_watch_page());
+    }
+    root.append(&chip);
     root
 }
 
+/// 按 widget_name 找导航行（角色显隐与选中同步共用入口）。
+pub(crate) fn nav_row_by_name(app: &App, name: &str) -> Option<ListBoxRow> {
+    let mut i = 0;
+    while let Some(row) = app.nav_list.row_at_index(i) {
+        if row.widget_name().as_str() == name {
+            return Some(row);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 按 widget_name 显隐导航行（apply_role_visibility：仅客户端藏「分享本机」、
+/// 仅服务端藏「连接」；设备/设置恒显）。
+pub(crate) fn set_nav_row_visible(app: &App, name: &str, visible: bool) {
+    if let Some(row) = nav_row_by_name(app, name) {
+        row.set_visible(visible);
+    }
+}
+
+#[cfg(debug_assertions)] // 调用点仅调试构建（app_session）：release 无此代码路径，避免 dead_code
 pub(crate) fn dump_host_pin(pin: &str) {
     if std::env::var_os("HT_DUMP_PIN").is_none() {
         return;
@@ -301,6 +357,7 @@ pub(crate) fn dump_host_pin(pin: &str) {
     dump_host_pin_to(&path, pin);
 }
 
+#[cfg(debug_assertions)] // 同上：测试构建（debug）可用，release 剔除
 pub(crate) fn dump_host_pin_to(path: &std::path::Path, pin: &str) {
     match std::fs::write(path, pin.trim()) {
         Ok(()) => tracing::info!("HT_DUMP_PIN：当前配对码已写入 {}", path.display()),

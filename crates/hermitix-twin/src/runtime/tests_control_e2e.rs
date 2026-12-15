@@ -1,4 +1,4 @@
-//!
+//! 测试：控制端到端（控制仲裁）。
 
 #[cfg(windows)]
 mod windows_only {

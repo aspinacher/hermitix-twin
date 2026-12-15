@@ -387,17 +387,17 @@ fn driver_ops_consistent_across_ui_cli_and_dispatch() {
         !ui.contains(&q_all),
         "**驱动卡**不得再出现 install_all ✓ —— 用户要求两个驱动完全分开 ✓"
     );
-    let ra = include_str!("../ui/ra_panel.rs");
+    let hp = include_str!("../ui/host_panel.rs");
     assert!(
-        !ra.contains(&q_all),
-        "**协助页横幅**也不得出现 install_all ✓ —— 一个按钮装两个驱动就是没分开 ✓
+        !hp.contains(&q_all),
+        "**分享本机页横幅**也不得出现 install_all ✓ —— 一个按钮装两个驱动就是没分开 ✓
          （CLI 仍可 install_all 一把装 ✓ 界面不给合并入口 ✓）✓"
     );
     for op in ["install_display", "vmouse:install"] {
         let quoted = format!("{Q}{op}{Q}");
         assert!(
-            ra.contains(&quoted),
-            "协助页横幅缺 {op} —— 该驱动没有自己的按钮 ✓ 分开就成了空话 ✓"
+            hp.contains(&quoted),
+            "分享本机页横幅缺 {op} —— 该驱动没有自己的按钮 ✓ 分开就成了空话 ✓"
         );
     }
     let release_sh = include_str!("../../../../scripts/release.sh");

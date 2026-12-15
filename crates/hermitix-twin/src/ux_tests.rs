@@ -61,6 +61,7 @@ fn ux_error_copy_is_human_readable() {
 fn empty_states_carry_next_action() {
     let dp = include_str!("ui/devices_panel.rs");
     let dph = include_str!("ui/devices_panel_helpers.rs"); // 互信空态文案在 helper（R-147 拆分 ✓）
+    let cp = include_str!("ui/connect_panel.rs"); // R203：发现主机空态随候选池迁到连接页
     let st = include_str!("ui/settings_static.rs");
     assert!(
         dp.contains("empty.trusted") || dph.contains("empty.trusted"), // R-172 ✓ 词条键 needle ✓
@@ -70,9 +71,9 @@ fn empty_states_carry_next_action() {
         dp.contains("empty.trusted") || dph.contains("empty.trusted"), // R-172 ✓ 词条键 needle ✓
         "互信设备空态须带**下一步动作** ✓ —— 告诉用户怎么发起首次连接 ✓"
     );
-    assert!(dp.contains("empty.devices"), "发现主机空态须存在 ✓");
+    assert!(cp.contains("empty.devices"), "发现主机空态须存在 ✓");
     assert!(
-        dp.contains("empty.devices"), // R-172 ✓ 词条键 needle ✓
+        cp.contains("empty.devices"), // R-172 ✓ 词条键 needle ✓
         "发现主机空态须带**下一步** ✓ —— 告诉用户等什么/做什么 ✓"
     );
     assert!(st.contains("empty.static"), "静态主机空态须存在 ✓");
@@ -104,7 +105,9 @@ fn ui_labels_are_human_readable() {
         include_str!("ui/settings_header.rs"),
         include_str!("ui/settings_helpers.rs"),
         include_str!("ui/devices_panel.rs"),
-        include_str!("ui/ra_panel.rs"),
+        include_str!("ui/connect_panel.rs"),
+        include_str!("ui/host_panel.rs"),
+        include_str!("ui/settings_tabs.rs"),
         include_str!("ui/watch_panel.rs"),
         include_str!("ui/app_panel.rs"),
         include_str!("ui/app_connect.rs"),
@@ -142,38 +145,39 @@ fn ui_labels_are_human_readable() {
 }
 
 #[test]
-fn devices_connect_flow_is_self_contained() {
+fn connect_entry_is_single_across_app() {
+    // 界面重构 R203：连接入口全应用唯一——连接页有表单，设备页只做互信管理。
+    let cp = include_str!("ui/connect_panel.rs");
     let dp = include_str!("ui/devices_panel.rs");
     assert!(
-        !dp.contains("前往「远程协助」页"),
-        "设备页仍有跨页指引 ✓ —— 阶段 1 连接一体化未完成 ✗（R-146 缺陷 1 ✓）✓"
+        cp.contains("app.ra_pin_entry.set_max_length(6)") && cp.contains("start_client"),
+        "连接页缺内嵌配对码表单或就地连接入口 ✓"
     );
     assert!(
-        dp.contains("app.dev_pin_entry.set_max_length(6)")
-            && dp.contains("start_client_with_pin")
-            && (dp.matches("app.set_connect_form_enabled(false)").count() >= 3), // R-159 ✓ 裸调用已收口到 helper ✓
-        "设备页缺内嵌配对码表单或就地连接入口 ✓"
+        !dp.contains("dev_pin_entry") && !dp.contains("start_client_with_pin"),
+        "设备页仍有第二套连接表单 ✓ —— 重复入口会再次让人懵 ✗（R203 唯一入口口径 ✓）✓"
     );
     let rt = include_str!("ui/app_connect.rs");
     assert!(
         rt.contains("pub(crate) fn start_client_with_pin"),
-        "app_connect 缺统一连接入口 start_client_with_pin ✓（两页共用 ✓）✓"
+        "app_connect 缺统一连接入口 start_client_with_pin ✓"
     );
 }
 
 #[test]
-fn settings_page_has_four_ordered_groups() {
+fn settings_tabs_are_four_grouped() {
+    // 界面重构 R203：单列长滚动 → 四个子页签；每个分节恰好挂载一次。
     let ui = include_str!("ui.rs");
-    const GROUPS: [&str; 4] = [
-        "① 通用 · 更新与主机",
-        "② 视频与显示（采集 / 虚拟显示器 / 驱动）",
-        "③ 观看 · 按键与游戏模式",
-        "④ 通用配置与安全（端口 / 加密）",
+    const TABS: [&str; 4] = [
+        "set.tab.general",
+        "set.tab.display",
+        "set.tab.watch",
+        "set.tab.security",
     ];
     let mut last = 0usize;
-    for g in GROUPS {
-        let at = ui.find(g).unwrap_or_else(|| panic!("缺组标题 {g}"));
-        assert!(at > last, "组标题顺序错 {g}");
+    for t in TABS {
+        let at = ui.find(t).unwrap_or_else(|| panic!("缺页签 {t}"));
+        assert!(at > last, "页签顺序错 {t}");
         last = at;
     }
     for sec in [
@@ -193,78 +197,60 @@ fn settings_page_has_four_ordered_groups() {
         "sec_static(",
         "sec_save(",
     ] {
-        assert!(ui.contains(sec), "设置分节缺失 {sec}");
-    }
-}
-
-#[test]
-fn ra_page_peer_card_mounted_first() {
-    let rp = include_str!("ui/ra_panel.rs");
-    // 2026-12-15 二次修正：两张卡改为 Paned 双栏并列（主动作与次级动作零滚动可达）。
-    // 判定依据是行为事实：app 启动即自动开共享、被协助方是主要用户；
-    // 旧判定要求「直接 append 到 page」会把卡片钉回单列，与双栏结构冲突。
-    assert!(
-        rp.contains("Paned::new(Orientation::Horizontal)"),
-        "首屏必须是 Paned 双栏 ✓ —— 主动作与连接动作并列、零滚动可达 ✓"
-    );
-    assert!(
-        rp.contains("left_scroll.set_child(Some(&my_card))"),
-        "主动作「本机」必须在双栏起始位 ✓"
-    );
-    assert!(
-        rp.contains("right_scroll.set_child(Some(&peer_card))"),
-        "次级「他人」必须在双栏结束位 ✓"
-    );
-}
-
-fn checklist_v01612_covers_interaction_phases() {
-    let dp = include_str!("ui/devices_panel.rs");
-    let ui = include_str!("ui.rs");
-    let rp = include_str!("ui/ra_panel.rs");
-    let cl = include_str!("../../../docs/交付成果/v0.16.12-真机验收操作清单.md");
-    for k in [
-        "## D. 交互重构三阶段",
-        "不跳页",
-        "4 个组标题",
-        "「远程协助本机」卡在**上方第一**",
-    ] {
-        assert!(cl.contains(k), "v0.16.12 清单缺交互验收要点 {k} ✓");
+        let n = ui.matches(sec).count();
+        assert!(n == 1, "{sec} 调用 {n} 次 ✗ —— 必须恰好一次 ✓");
     }
     assert!(
-        dp.contains("app.dev_pin_entry.set_max_length(6)"),
-        "设备页内嵌表单缺失 ✓"
-    );
-    assert!(ui.contains("① 通用 · 更新与主机"), "设置四组标题缺失 ✓");
-    assert!(
-        rp.contains("fill_driver_status(app);"),
-        "首屏驱动状态填充缺失 ✓"
+        !ui.contains("settings_group_header("),
+        "旧单列组头残留 ✗ —— 页签是唯一层级 ✓（R203 ✓）✓"
     );
 }
 
 #[test]
-fn connect_failure_stays_on_origin_page() {
+fn connect_page_is_single_task_card() {
+    // 界面重构 R203：一页一事——连接页只有一张连接卡（不再有双栏 Paned）；
+    // 分享本机独立成页，e2e 控件名保持（联调脚本按名定位）。
+    let cp = include_str!("ui/connect_panel.rs");
+    let hp = include_str!("ui/host_panel.rs");
+    assert!(
+        cp.contains("section_card(app, \"sec.connect\")"),
+        "连接页必须只有一张连接卡 ✓"
+    );
+    assert!(
+        !cp.contains("Paned::new(Orientation::Horizontal)"),
+        "连接页不得再有双栏 Paned ✓ —— 一页一事 ✓（R203 ✓）✓"
+    );
+    assert!(
+        hp.contains("set_widget_name(\"ra_host_switch\")")
+            && hp.contains("set_widget_name(\"ra_host_pin\")"),
+        "分享本机页缺共享开关或配对码控件 ✓"
+    );
+}
+
+#[test]
+fn connect_failure_stays_visible() {
+    // 界面重构 R203：连接页唯一——失败跳回连接页就地红字（不再有来源页概念）。
     let rt = include_str!("ui/app_connect.rs");
     let ui = include_str!("ui.rs");
     assert!(
-        ui.contains("connect_origin_page: Cell<&'static str>"),
-        "缺来源页字段 ✓ —— 失败时无法就地报错 ✗"
-    );
-    assert!(
-        rt.contains("if self.connect_origin_page.get() == PAGE_DEV {")
-            && rt.contains("self.set_dev_error(&text)"), // R-160 ✓ 设备页失败走红字分级 ✓
-        "on_failed 未按来源页分流 ✓ —— 设备页失败仍会跨页 ✗"
+        !ui.contains("connect_origin_page"),
+        "connect_origin_page 字段残留 ✗ —— 唯一入口下没有来源页概念 ✓（R203 ✓）✓"
     );
     let on_failed = &rt[rt.find("fn on_failed").unwrap_or(0)..];
     let on_failed = &on_failed[..on_failed.find("\n    }").unwrap_or(on_failed.len())];
     assert!(
-        on_failed.contains("self.set_connect_form_enabled(true)"), // R-159 ✓ 三件同恢走唯一入口 ✓
-        "失败后未恢复两页连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
+        on_failed.contains("self.set_connect_form_enabled(true)"), // R-159 ✓ 同恢走唯一入口 ✓
+        "失败后未恢复连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
+    );
+    assert!(
+        on_failed.contains("PAGE_CONNECT") && on_failed.contains("set_connect_error(&text)"),
+        "失败后未回连接页就地显示错误 ✓ —— 用户看不到失败原因 ✗（R203 ✓）✓"
     );
 }
 
 #[test]
 fn connect_selection_feedback_is_always_visible() {
-    let rp = include_str!("ui/ra_panel.rs");
+    let cp = include_str!("ui/connect_panel.rs"); // R203：下拉反馈随连接页迁移
     let rt = include_str!("ui/app_connect.rs");
     // ① 两个 helper 都在 ② 各自显式设 css 类（>=2 处 set_css_classes）③ muted/error-text 两档都有
     assert!(
@@ -280,7 +266,7 @@ fn connect_selection_feedback_is_always_visible() {
         "缺 muted / error-text 分级档位 ✓"
     );
     assert!(
-        rp.matches("set_connect_notice").count() >= 4,
+        cp.matches("set_connect_notice").count() >= 4,
         "RA 页下拉反馈未全部落到常驻可见行 ✓（三分支 + None 消失分支 ✗ tooltip-only 不够 ✗ hover 才可见 ✗）✓"
     );
     assert!(
@@ -288,7 +274,7 @@ fn connect_selection_feedback_is_always_visible() {
         "「免配对码直连中…」仍在用错误样式 ✓ —— 进行中提示显示成红字 ✗（R-154 ✓）✓"
     );
     assert!(
-        rp.contains("notice.host_gone_ra"), // R-166 ✓ 词条键 needle ✓,
+        cp.contains("notice.host_gone_ra"), // R-166 ✓ 词条键 needle ✓,
         "选中目标消失无可见告知 ✓ —— 用户只看到连接键变灰 ✗（R-155 ✓ 补 R-154 漏网 ✓）✓"
     );
 }
@@ -304,31 +290,8 @@ fn success_feedback_lasts_long_enough() {
     );
 }
 
-#[test]
-fn no_orphan_section_outside_groups() {
-    let ui = include_str!("ui.rs");
-    let g1 = ui.find("① 通用 · 更新与主机").expect("① 组标题缺失 ✓");
-    let g4 = ui
-        .find("④ 通用配置与安全（端口 / 加密）")
-        .expect("④ 组标题缺失 ✓");
-    let st = ui.find("sec_static(app").expect("sec_static 调用缺失 ✓");
-    assert!(st > g1, "sec_static 在①组之前 ✗（孤儿 ✓ 无组标题 ✗）✓");
-    assert!(
-        st < g4,
-        "sec_static 在第④组之后 ✗ —— 孤儿位重现 ✗（R-148 遗留 ✓ R-158 已修 ✓）✓"
-    );
-    for sec in [
-        "sec_header(",
-        "sec_update(",
-        "sec_share(",
-        "sec_static(",
-        "sec_video(",
-        "sec_save(",
-    ] {
-        let n = ui.matches(sec).count();
-        assert!(n == 1, "{sec} 调用 {n} 次 ✗ —— 必须恰好一次 ✓");
-    }
-}
+// no_orphan_section_outside_groups 已并入 settings_tabs_are_four_grouped（R203：
+// 组标题没了，「每分节恰好一次」由该守卫继续守）。
 #[test]
 fn connect_form_enable_must_have_single_entry() {
     let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -348,11 +311,7 @@ fn connect_form_enable_must_have_single_entry() {
             ));
         }
     }
-    let needles = [
-        "connect_btn.set_sensitive(",
-        "dev_connect_btn.set_sensitive(",
-        "dev_pin_entry.set_sensitive(",
-    ];
+    let needles = ["connect_btn.set_sensitive(", "ra_pin_entry.set_sensitive("];
     let mut bad: Vec<String> = Vec::new();
     for (name, src) in &sources {
         if name == "ui/app_connect.rs" {
@@ -383,8 +342,7 @@ fn connect_form_enable_must_have_single_entry() {
     let helper_body = &ac[helper_at..body_end];
     for n in [
         "self.connect_btn.set_sensitive(on)",
-        "self.dev_connect_btn.set_sensitive(on)",
-        "self.dev_pin_entry.set_sensitive(on)",
+        "self.ra_pin_entry.set_sensitive(on)",
     ] {
         assert!(helper_body.contains(n), "helper 缺 {n} —— 三件不齐 ✗");
     }
@@ -409,77 +367,9 @@ fn connect_form_enable_must_have_single_entry() {
         n = missed.len()
     );
 }
-#[test]
-fn dev_hint_error_must_be_red_text() {
-    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("ui");
-    let mut sources: Vec<(String, String)> = Vec::new();
-    sources.push((
-        "ui.rs".to_string(),
-        std::fs::read_to_string(ui_dir.join("..").join("ui.rs")).unwrap(),
-    ));
-    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.ends_with(".rs") && !name.contains("tests") {
-            sources.push((
-                format!("ui/{name}"),
-                std::fs::read_to_string(e.path()).unwrap(),
-            ));
-        }
-    }
-    let mut bad: Vec<String> = Vec::new();
-    for (name, src) in &sources {
-        if name == "ui/app_connect.rs" {
-            continue;
-        }
-        let flat: String = src.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-        if flat.contains("dev_select_hint.set_text(") {
-            bad.push(format!(
-                "{name} 裸写 dev_select_hint.set_text —— 走 set_dev_notice/set_dev_error ✓"
-            ));
-        }
-    }
-    assert!(
-        bad.is_empty(),
-        "设备页反馈行裸 set_text 散落 {n} 处 {bad:?}（R-160 ✓）",
-        n = bad.len()
-    );
-    let ac = std::fs::read_to_string(ui_dir.join("app_connect.rs")).unwrap();
-    let notice_at = ac.find("fn set_dev_notice").expect("缺 set_dev_notice ✓");
-    let error_at = ac.find("fn set_dev_error").expect("缺 set_dev_error ✓");
-    let notice_end = ac[notice_at..]
-        .find("\n    }")
-        .map(|e| notice_at + e)
-        .unwrap_or(ac.len());
-    let error_end = ac[error_at..]
-        .find("\n    }")
-        .map(|e| error_at + e)
-        .unwrap_or(ac.len());
-    assert!(
-        ac[notice_at..notice_end].contains("muted"),
-        "set_dev_notice 必须灰字 muted ✗"
-    );
-    assert!(
-        ac[error_at..error_end].contains("error-text"),
-        "set_dev_error 必须红字 error-text ✗"
-    );
-    let dp = std::fs::read_to_string(ui_dir.join("devices_panel.rs")).unwrap();
-    let lines: Vec<&str> = dp.lines().collect();
-    let mut missed: Vec<usize> = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        if l.contains("start_client_with_pin") {
-            let window = lines[i..(i + 6).min(lines.len())].join("\n");
-            if !window.contains("set_dev_error") {
-                missed.push(i + 1);
-            }
-        }
-    }
-    assert!(
-        missed.is_empty(),
-        "设备页发起连接的错误未走 set_dev_error ✗ 行号 {missed:?}（R-160 ✓）"
-    );
-}
+// dev_hint_error_must_be_red_text 已移除（R203）：dev_select_hint 反馈行随第二套
+// 连接表单一起下线；「反馈分级可见」由 connect_selection_feedback_is_always_visible
+// 与 connect_failure_stays_visible 继续守（muted/error-text 两档不变）。
 #[test]
 fn ra_device_combo_must_be_scroll_warped() {
     let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -499,10 +389,10 @@ fn ra_device_combo_must_be_scroll_warped() {
             ));
         }
     }
-    let rp = std::fs::read_to_string(ui_dir.join("ra_panel.rs")).unwrap();
+    let cp = std::fs::read_to_string(ui_dir.join("connect_panel.rs")).unwrap();
     assert!(
-        rp.contains("block_scroll_warp(&app.ra_device_combo"),
-        "ra 页设备下拉未挂 block_scroll_warp ✗ —— 滚动会改选中主机并触发副作用 ✗（R-161 ✓ v0.5.4 同族 ✓）"
+        cp.contains("block_scroll_warp(&app.ra_device_combo"),
+        "连接页设备下拉未挂 block_scroll_warp ✗ —— 滚动会改选中主机并触发副作用 ✗（R-161 ✓ v0.5.4 同族 ✓ R203 迁移 ✓）"
     );
     let mut unguarded: Vec<String> = Vec::new();
     for (name, src) in &sources {
@@ -542,7 +432,7 @@ fn ra_device_combo_must_be_scroll_warped() {
 }
 #[test]
 fn copy_feedback_must_last_four_secs() {
-    let rp = include_str!("ui/ra_panel.rs");
+    let rp = include_str!("ui/host_panel.rs"); // R203：复制按钮随分享本机页迁移
     let lines: Vec<&str> = rp.lines().collect();
     let mut missed: Vec<usize> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
@@ -561,20 +451,20 @@ fn copy_feedback_must_last_four_secs() {
     );
     assert!(
         rp.matches("set_label(&tr!(\"btn.copied\"))").count() >= 2, // R-163 ✓ 已复制走词条后 needle 同步 ✓
-        "ra 页缺「已复制」反馈 ✓"
+        "分享本机页缺「已复制」反馈 ✓"
     );
 }
 
 #[test]
 fn e2e_controls_have_stable_widget_names() {
-    let rp = include_str!("ui/ra_panel.rs");
+    let rp = include_str!("ui/host_panel.rs"); // R203：控件名不变，文件迁移
     for needle in [
         "set_widget_name(\"ra_host_switch\")",
         "set_widget_name(\"ra_host_pin\")",
     ] {
         assert!(
             rp.contains(needle),
-            "ra_panel.rs 缺 {needle} ✓ —— 联调脚本将无法按名定位该控件 ✓ 加上它 ✓"
+            "host_panel.rs 缺 {needle} ✓ —— 联调脚本将无法按名定位该控件 ✓ 加上它 ✓"
         );
     }
 }
