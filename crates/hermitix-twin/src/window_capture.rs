@@ -150,3 +150,29 @@ pub fn capture_window_frame_scaled(
     let resized = resize(&image, target.0, target.1, FilterType::Triangle);
     Some((resized.into_raw(), target.0, target.1))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 真机自测：起记事本 → 按标题抓窗口 → 断言非空且字节数=w*h*4。
+    /// （CI/无头环境会失败，故 ignore；本机 `cargo test -- --ignored` 跑。）
+    #[test]
+    #[ignore = "需要真实桌面与可启动记事本的本机"]
+    fn live_capture_target_window() {
+        let _ = std::process::Command::new("notepad").spawn();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let hits = find_windows_by_title("无标题");
+        assert!(!hits.is_empty(), "未找到标题含「无标题」的窗口");
+        let (rgba, w, h) = capture_window_frame("无标题").expect("窗口抓取失败");
+        assert_eq!(rgba.len(), (w * h * 4) as usize, "RGBA 字节数不符");
+        assert!(w > 100 && h > 100, "窗口尺寸异常小: {w}x{h}");
+        // 缩放路径
+        let (b2, w2, h2) = capture_window_frame_scaled("无标题", (640, 360)).expect("缩放抓取失败");
+        assert_eq!((w2, h2), (640, 360));
+        assert_eq!(b2.len(), (640 * 360 * 4) as usize);
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "notepad.exe"])
+            .status();
+    }
+}
