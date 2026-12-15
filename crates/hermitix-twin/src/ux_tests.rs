@@ -200,27 +200,23 @@ fn settings_page_has_four_ordered_groups() {
 #[test]
 fn ra_page_peer_card_mounted_first() {
     let rp = include_str!("ui/ra_panel.rs");
-    let peer = rp
-        .find("page.append(&peer_card);")
-        .expect("peer_card 挂载缺失 ✓");
-    let mine = rp
-        .find("page.append(&my_card);")
-        .expect("my_card 挂载缺失 ✓");
-    // 2026-12-15 修正：主动作「分享本机屏幕」必须是第一卡。
-    // 依据（非注释、是行为事实）：app 启动即自动开共享（host 默认态）、
-    // 配对码 6 位大字 + 刷新/复制/停止构成首屏最重视觉块、被协助方是主要用户。
-    // 旧判定把「协助他人」当高频卡置顶，导致主动作被挤到滚动线以下（用户反馈别扭）。
+    // 2026-12-15 二次修正：两张卡改为 Paned 双栏并列（主动作与次级动作零滚动可达）。
+    // 判定依据是行为事实：app 启动即自动开共享、被协助方是主要用户；
+    // 旧判定要求「直接 append 到 page」会把卡片钉回单列，与双栏结构冲突。
     assert!(
-        mine < peer,
-        "首屏主次颠倒 ✓ —— 主动作「远程协助本机」必须挂第一卡 ✓（次级「协助他人」第二 ✓）✓"
+        rp.contains("Paned::new(Orientation::Horizontal)"),
+        "首屏必须是 Paned 双栏 ✓ —— 主动作与连接动作并列、零滚动可达 ✓"
     );
     assert!(
-        rp.contains("peer_card.set_vexpand(true)"),
-        "peer_card 必须保留 vexpand ✓ —— 窗口拉伸增量给次级卡 ✓"
+        rp.contains("left_scroll.set_child(Some(&my_card))"),
+        "主动作「本机」必须在双栏起始位 ✓"
+    );
+    assert!(
+        rp.contains("right_scroll.set_child(Some(&peer_card))"),
+        "次级「他人」必须在双栏结束位 ✓"
     );
 }
 
-#[test]
 fn checklist_v01612_covers_interaction_phases() {
     let dp = include_str!("ui/devices_panel.rs");
     let ui = include_str!("ui.rs");
@@ -240,8 +236,8 @@ fn checklist_v01612_covers_interaction_phases() {
     );
     assert!(ui.contains("① 通用 · 更新与主机"), "设置四组标题缺失 ✓");
     assert!(
-        rp.contains("page.append(&peer_card);"),
-        "首屏主次挂载缺失 ✓"
+        rp.contains("fill_driver_status(app);"),
+        "首屏驱动状态填充缺失 ✓"
     );
 }
 

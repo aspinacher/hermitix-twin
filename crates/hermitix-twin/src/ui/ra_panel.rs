@@ -14,6 +14,30 @@ use super::*;
 ///
 /// 结果处理与原实现同口径：成功给结论（部分完成点名缺谁）、失败如实报错
 ///（不假成功），成功提示停留 4 秒再隐藏。
+/// 驱动已就绪行：一个绿色状态胶囊（✓ + 名称 + 已就绪），右侧放「重装/卸载」轻按钮。
+///
+/// 用户要求：已安装就不该提示安装，首屏只放一个状态胶囊显示「已就绪」；
+/// 重装/卸载入口放在设置页，不占首屏。
+fn driver_ready_row(app: &AppRef, name: &str) -> gtk4::Widget {
+    let row = Box::new(Orientation::Horizontal, 8);
+    row.set_css_classes(&["driver-ready-row"]);
+    // 状态胶囊
+    let chip = Box::new(Orientation::Horizontal, 6);
+    chip.set_css_classes(&["driver-ready-chip"]);
+    let dot = Label::new(Some("●"));
+    dot.set_css_classes(&["driver-ready-dot"]);
+    chip.append(&dot);
+    let label = Label::new(None);
+    {
+        let l = label.clone();
+        let n = name.to_string();
+        app.tr_text(move || l.set_text(&format!("{} {}", n, tr!("driver.ready"))));
+    }
+    label.set_css_classes(&["driver-ready-label"]);
+    chip.append(&label);
+    row.append(&chip);
+    row.into()
+}
 #[cfg(windows)]
 fn driver_prompt_banner(
     app: &AppRef,
@@ -181,31 +205,13 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
         page.append(&mode_row);
     }
 
+    // 驱动状态容器（就绪胶囊 / 安装横幅都在它里面；装卸后清空重填）。
+    page.append(&app.driver_status_box.clone());
+
     // ---- 启动自检横幅：两个驱动**各自一条**、各自一个按钮、各自跑自己的 op ----
     #[cfg(windows)]
     {
-        let check = crate::vdd_control::StartupCheck::probe();
-        if check.mouse_missing() {
-            page.append(&driver_prompt_banner(
-                app,
-                "虚拟鼠标驱动未就绪",
-                "游戏内键鼠操作无法送达主机",
-                "一键安装",
-                "vmouse:install",
-            ));
-        }
-        if check.display_missing()
-            || check.display_monitor_missing()
-            || check.display_needs_activate()
-        {
-            page.append(&driver_prompt_banner(
-                app,
-                &check.prompt_title(),
-                &check.prompt_body(),
-                check.cta_label(),
-                "install_display",
-            ));
-        }
+        fill_driver_status(app);
     }
 
     let (my_card, my_head, my_box) = section_card(app, "sec.my");
@@ -365,9 +371,8 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
     // 主次修正：主动作「分享本机屏幕」在上，次级「连接对端」在下。
     // 旧顺序把「远程协助他人」先 append，本机卡被压到滚动线以下 ✗
     // （用户反馈「用起来别扭」的实体症状之一 ✓）。
-    page.append(&my_card);
-    page.append(&peer_card);
-    peer_card.set_vexpand(true);
+    // 卡片不在此挂载：下方 Paned 双栏统一接管（GTK4 的 widget 只能有一个 parent，
+    // 若在此 append，之后 set_child 进双栏会因「已有 parent」而静默失败 ✗）。
 
     {
         let app = app.clone();
@@ -557,16 +562,82 @@ pub(crate) fn build_ra_page(app: &AppRef) -> gtk4::Widget {
             });
         });
     }
-    // 整页可滚动：远程协助页合并了本机共享 + 协助他人两区，矮窗口下内容
-    // 超出视口必须可滚（否则下方「连接」一行会被挤出屏幕）。
+    // 双栏并列：主动作「分享本机」与「连接他人」并排，零滚动可达。
+    // 每栏各自独立滚动（右栏内容多时自己滚，不牵动左栏）；分隔条可拖，
+    // 窄窗口下用户可把某一栏拖小，不会把「连接」挤出可视区。
+    let paned = Paned::new(Orientation::Horizontal);
+    paned.set_position(560);
+
+    let left_scroll = ScrolledWindow::new();
+    left_scroll.set_hscrollbar_policy(PolicyType::Never);
+    left_scroll.set_vexpand(true);
+    left_scroll.set_hexpand(true);
+    left_scroll.set_child(Some(&my_card));
+
+    let right_scroll = ScrolledWindow::new();
+    right_scroll.set_hscrollbar_policy(PolicyType::Never);
+    right_scroll.set_vexpand(true);
+    right_scroll.set_hexpand(true);
+    right_scroll.set_child(Some(&peer_card));
+
+    paned.set_start_child(Some(&left_scroll));
+    paned.set_end_child(Some(&right_scroll));
+    block_scroll_warp(&app.ra_device_combo, &right_scroll);
+    page.append(&paned);
+
     let scroll = ScrolledWindow::new();
-    block_scroll_warp(&app.ra_device_combo, &scroll);
     scroll.set_child(Some(&page));
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.into()
 }
 
+/// 填充首屏驱动状态：真缺才给安装横幅，已就绪只给一个状态胶囊。
+///
+/// 判定口径（用户要求：已安装就不该提示安装）：
+/// - 缺 = 驱动包未注册，或注册了但控制接口没跑（需要 install 激活）；
+/// - 帧通道离线**不算缺**——它要等开共享后才建立，是正常态。
+#[cfg(windows)]
+pub(crate) fn fill_driver_status(app: &AppRef) {
+    // 清空重填（装卸动作后要能反映新状态）。
+    while let Some(child) = app.driver_status_box.first_child() {
+        app.driver_status_box.remove(&child);
+    }
+    let check = crate::vdd_control::StartupCheck::probe();
+    if check.mouse_missing() {
+        app.driver_status_box.append(&driver_prompt_banner(
+            app,
+            "虚拟鼠标驱动未就绪",
+            "游戏内键鼠操作无法送达主机",
+            "一键安装",
+            "vmouse:install",
+        ));
+    } else {
+        app.driver_status_box
+            .append(&driver_ready_row(app, "虚拟鼠标驱动"));
+    }
+    if check.display_missing() || check.display_needs_activate() {
+        app.driver_status_box.append(&driver_prompt_banner(
+            app,
+            &check.prompt_title(),
+            &check.prompt_body(),
+            check.cta_label(),
+            "install_display",
+        ));
+    } else {
+        app.driver_status_box
+            .append(&driver_ready_row(app, "虚拟显示器驱动"));
+    }
+}
+
+/// 装卸/重装后刷新首屏驱动状态（供设置页动作完成时调用）。
+#[cfg(windows)]
+pub(crate) fn refresh_driver_banner(app: &AppRef) {
+    fill_driver_status(app);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn refresh_driver_banner(_app: &AppRef) {}
 /// 按运行模式切换首屏两张卡的可见性，并同步 mode_hint 文案。
 /// 客户端模式：本机不被任何人连接 → 隐藏「分享本机」。
 /// 服务端模式：不主动连接别人 → 隐藏「连接对端」。

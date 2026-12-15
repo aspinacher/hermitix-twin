@@ -134,6 +134,7 @@ pub fn build(app: &Application, config: Config) {
         // 运行模式可见性：仅客户端隐藏「分享本机」、仅服务端隐藏「连接对端」。
         ra_share_card: RefCell::new(None),
         ra_peer_card: RefCell::new(None),
+        driver_status_box: Box::new(Orientation::Vertical, 8),
         // 协议 §12：接管请求提示（默认隐藏，收到请求时显示）。
         takeover_box: Box::new(Orientation::Vertical, 6),
         takeover_label: Label::new(None),

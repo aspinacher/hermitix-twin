@@ -91,6 +91,8 @@ fn driver_card_body(
         let result_ref = Label::new(None);
         let status_ref = status.clone();
         let kind: &str = op;
+        // Rc 所有权进闭包；引用被 move 进 connect_clicked 会 escape ✗
+        let app_outer = app.clone();
         btn.connect_clicked(move |btn| {
             if !btn.is_sensitive() {
                 return;
@@ -110,6 +112,7 @@ fn driver_card_body(
             let result_in = result_ref.clone();
             let btn_ref = btn.clone();
             let status_in = status_ref.clone();
+            let app_for_driver = app_outer.clone();
             glib::spawn_future_local(async move {
                 if let Ok((text, ok, pane_status)) = rx.recv().await {
                     let mark = result_mark(&text, ok);
@@ -126,6 +129,9 @@ fn driver_card_body(
                     }
                 }
                 btn_ref.set_sensitive(true);
+                glib::idle_add_local_once(move || {
+                    crate::ui::ra_panel::refresh_driver_banner(&app_for_driver);
+                });
             });
         });
     }
@@ -134,6 +140,7 @@ fn driver_card_body(
     {
         let heal_for_recheck = heal;
         let status_for_recheck = status.clone();
+        let app_outer = app.clone();
         recheck.connect_clicked(move |btn| {
             if !btn.is_sensitive() {
                 return;
@@ -145,6 +152,7 @@ fn driver_card_body(
             });
             let btn_ref = btn.clone();
             let status_in = status_for_recheck.clone();
+            let app_for_driver = app_outer.clone();
             glib::spawn_future_local(async move {
                 if let Ok(text) = rx.recv().await {
                     if !text.is_empty() {
@@ -152,6 +160,9 @@ fn driver_card_body(
                     }
                 }
                 btn_ref.set_sensitive(true);
+                glib::idle_add_local_once(move || {
+                    crate::ui::ra_panel::refresh_driver_banner(&app_for_driver);
+                });
             });
         });
     }
