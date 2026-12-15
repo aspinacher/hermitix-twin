@@ -1,17 +1,27 @@
-﻿# 同机双实例「远程玩游戏」全链路自动化（Host 开共享 → Client 回环连接）
-# v0.16.27 新增。替代早期骨架 dual_instance_e2e.ps1（那份 PowerShell 解析报
-# 语法错、阶段 3 是 TODO 未落地）。同一套开关契约：HT_ALLOW_MULTI /
-# HERMITIX_DATA_DIR / HT_SHOW_LOOPBACK，另用 HT_DUMP_PIN 让 host 把配对码
-# 写 <dataDir>/pin.txt。
+﻿# 同机双实例「远程玩游戏」全链路自动化（Host 开共享 → Client 回环连接）。
+# v0.16.27 新增；R203 功能点测试（2026-12-16）重写阶段 3 并新增阶段 3b：
+# 手势坐标全部经像素取证实证（见 docs/交付成果/功能点测试报告-R203-2026-12-16.md）。
 #
-# **必须用 debug 二进制**：HT_SHOW_LOOPBACK 与 HT_DUMP_PIN 仅
-# cfg(debug_assertions) 下编译（正式构建整体剔除，配对码绝不落盘）。
+# 开关契约：HT_ALLOW_MULTI / HERMITIX_DATA_DIR / HT_SHOW_LOOPBACK / HT_DUMP_PIN
+# （后两者仅 cfg(debug_assertions) 编译，正式构建整体剔除，配对码绝不落盘）。
 #
-# 判成败一律看客观副作用：开共享成没成看 pin.txt 有没有出现；连接成没成看
-# 客户端日志的连接成功关键字。不靠「我以为点到了」。
+# 判成败一律看客观副作用：开共享看 pin.txt；连接看客户端 trust.json 落盘
+# （配对成功 mark_mutual 原子写）；切页/chip 看像素差。不靠「我以为点到了」。
 #
-# UI 自动化部分（点开关/输码）尚未真机验证（本机当时锁屏，前台被 LockApp 占）。
-# 已验证：脚本可解析、可起双实例、host 会写 pin.txt、probe/selftest 两侧驱动链路。
+# R203 实证教训（改本脚本前必读）：
+# 1. 环境变量用会话继承（Start-Process），不用 ProcessStartInfo.EnvironmentVariables
+#    （后者实测有变量送达不到的先例）；起实例后 stdout/stderr 重定向到文件备查。
+# 2. 配对码 60s 自动轮换、pin.txt 只在 start_host 时写一次——手势必须在取码后
+#    60s 内完成（本脚本正常流程取码到手势 ~10s，安全）。
+# 3. 文本输入用剪贴板粘贴（Set-Clipboard + Ctrl+V）：本机会话中文 IME 会吞
+#    SendKeys 的字符键（导航键不受影响）——实证于 R203 测试。
+# 4. PIN 输入框/连接按钮在「未选中主机」前是禁用的（设计如此）——手势顺序
+#    必须是：点 combo → 点首个候选 → 点输入框 → 粘贴 → 回车。
+# 5. GTK popup 是独立表面，PrintWindow 截不到——别拿窗口截图判 popup 状态。
+# 6. 窗口默认焦点不在输入框；选中设备后焦点竞态也可能回 combo——点一下输入框
+#    （坐标已实证）最稳。
+# 7. .ps1 里的中文字符串偶发触发解析错（工具链代码页问题）——改动后先跑
+#    [System.Management.Automation.Language.Parser]::ParseFile 验证再执行。
 
 param(
     [string]$Exe = "D:\WorkSpace\hermitix-twin\target\debug\hermitix-twin.exe",
@@ -42,36 +52,57 @@ function Check([string]$name, [bool]$ok, [string]$detail) {
 $src = @'
 using System;
 using System.Runtime.InteropServices;
+using System.Drawing;
+using System.Drawing.Imaging;
 public static class DW {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, int e);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  public static int lastCount;
+  public static void Diff(string pa, string pb) {
+    using (var ba = new Bitmap(pa)) using (var bb = new Bitmap(pb)) {
+      int w = Math.Min(ba.Width, bb.Width); int h = Math.Min(ba.Height, bb.Height);
+      var ra = new Rectangle(0, 0, w, h);
+      BitmapData da = ba.LockBits(ra, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+      BitmapData db = bb.LockBits(ra, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+      int bytes = w * h * 4; byte[] va = new byte[bytes]; byte[] vb = new byte[bytes];
+      Marshal.Copy(da.Scan0, va, 0, bytes); Marshal.Copy(db.Scan0, vb, 0, bytes);
+      ba.UnlockBits(da); bb.UnlockBits(db);
+      int count = 0;
+      for (int y = 0; y < h; y += 3) { int rowOff = y * w * 4;
+        for (int x = 0; x < w; x += 3) { int i = rowOff + x * 4;
+          int d = Math.Abs(va[i]-vb[i]) + Math.Abs(va[i+1]-vb[i+1]) + Math.Abs(va[i+2]-vb[i+2]);
+          if (d > 24) count++; } }
+      lastCount = count;
+    } }
+  public static void Shot(IntPtr h, string path) {
+    RECT r; GetWindowRect(h, out r); int w = r.R - r.L, hh = r.B - r.T;
+    if (w <= 0 || hh <= 0) return;
+    using (var bmp = new Bitmap(w, hh)) { using (var g = Graphics.FromImage(bmp)) {
+      IntPtr hc = g.GetHdc(); PrintWindow(h, hc, 2); g.ReleaseHdc(hc); }
+      bmp.Save(path, ImageFormat.Png); } }
 }
 '@
-Add-Type -TypeDefinition $src | Out-Null
-Add-Type -AssemblyName System.Windows.Forms | Out-Null
 Add-Type -AssemblyName System.Drawing | Out-Null
+Add-Type -TypeDefinition $src -ReferencedAssemblies ([System.Drawing.Bitmap].Assembly).Location | Out-Null
+Add-Type -AssemblyName System.Windows.Forms | Out-Null
 
-function Start-Role([string]$role, [string]$dataDir) {
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
-    $psi.WorkingDirectory = $WorkDir
-    $psi.UseShellExecute = $false
-    $psi.EnvironmentVariables["HERMITIX_DATA_DIR"] = $dataDir
-    $psi.EnvironmentVariables["HT_ALLOW_MULTI"] = "1"
-    $psi.EnvironmentVariables["HT_SHOW_LOOPBACK"] = "1"
-    if ($role -eq "host") { $psi.EnvironmentVariables["HT_DUMP_PIN"] = "1" }
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    return $proc
+# 会话环境继承 + Start-Process（教训 #1：不用 ProcessStartInfo 的环境变量集合）。
+function Start-Role([string]$dataDir, [bool]$isHost, [string]$outLog, [string]$errLog) {
+    $env:HT_ALLOW_MULTI = "1"
+    $env:HT_SHOW_LOOPBACK = "1"
+    $env:HERMITIX_DATA_DIR = $dataDir
+    if ($isHost) { $env:HT_DUMP_PIN = "1" } else { Remove-Item Env:HT_DUMP_PIN -ErrorAction SilentlyContinue }
+    return Start-Process -FilePath $Exe -WorkingDirectory $WorkDir -PassThru
+        -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 }
 
 function Click-At([int]$x, [int]$y, [string]$label) {
     [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($x, $y)
-    Start-Sleep -Milliseconds 80
+    Start-Sleep -Milliseconds 100
     [DW]::mouse_event(0x0002, $x, $y, 0, 0)
     [DW]::mouse_event(0x0004, $x, $y, 0, 0)
     Log "$label : clicked ($x,$y)" "INFO"
@@ -80,9 +111,16 @@ function Click-At([int]$x, [int]$y, [string]$label) {
 function Click-Rel([IntPtr]$h, [int]$dx, [int]$dy, [string]$label) {
     $r = New-Object DW+RECT
     [void][DW]::GetWindowRect($h, [ref]$r)
-    $x = $r.L + $dx
-    $y = $r.T + $dy
-    Click-At $x $y $label
+    Click-At ($r.L + $dx) ($r.T + $dy) $label
+}
+
+function Wait-Hwnd([System.Diagnostics.Process]$p) {
+    for ($i = 0; $i -lt 30; $i++) {
+        $q = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+        if ($q -and $q.MainWindowHandle -ne [IntPtr]::Zero) { return $q.MainWindowHandle }
+        Start-Sleep -Milliseconds 500
+    }
+    return [IntPtr]::Zero
 }
 
 Log "=== 阶段 0 环境准备 ===" "INFO"
@@ -98,58 +136,46 @@ foreach ($d in @($hostData, $clientData)) {
     $null = New-Item -ItemType Directory -Force -Path $d
 }
 Get-Process hermitix-twin -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 500
+Start-Sleep -Milliseconds 600
 $alive = Get-Process hermitix-twin -ErrorAction SilentlyContinue
 Check "进程环境干净" ($alive -eq $null) ""
-# **先删旧 pin.txt**（必须在起实例**之前** ✓）：app 自 v0.5.0 起启动即自动开共享，
-# 启动后 1~2 秒就把配对码写进 pin.txt —— 起完再删就等于把到手的码扔掉 ✗
-# （v0.16.27 烟测三次 FAIL 的真凶就是这个顺序 ✗）。
+# 先删旧 pin.txt（必须在起实例之前）：app 启动即自动开共享 1~2 秒落盘配对码。
 $pinFile = Join-Path $hostData "pin.txt"
 Remove-Item $pinFile -ErrorAction SilentlyContinue
 
 Log "=== 阶段 1 双实例启动 ===" "INFO"
-$hostProc = Start-Role "host" $hostData
-Start-Sleep -Seconds 3
-$clientProc = Start-Role "client" $clientData
-Start-Sleep -Seconds ($BootWaitSec - 3)
-$hostAlive = $hostProc -ne $null -and -not $hostProc.HasExited
-$clientAlive = $clientProc -ne $null -and -not $clientProc.HasExited
-Check "主机实例存活" $hostAlive ""
-Check "客户端实例存活" $clientAlive ""
+$hostProc = Start-Role $hostData $true (Join-Path $WorkDir "host.out.log") (Join-Path $WorkDir "host.err.log")
+Start-Sleep -Seconds 4
+$clientProc = Start-Role $clientData $false (Join-Path $WorkDir "client.out.log") (Join-Path $WorkDir "client.err.log")
+$hostWin = Wait-Hwnd $hostProc
+$clientWin = Wait-Hwnd $clientProc
+Check "主机实例存活" (-not $hostProc.HasExited) ""
+Check "客户端实例存活" (-not $clientProc.HasExited) ""
 $procs = Get-Process hermitix-twin -ErrorAction SilentlyContinue
 $cnt = 0
 if ($procs) { $cnt = $procs.Count }
 Check "双实例并存" ($cnt -eq 2) "进程数=$cnt"
-$hostWin = $hostProc.MainWindowHandle
-$clientWin = $clientProc.MainWindowHandle
 Check "双主窗口句柄就绪" ([IntPtr]::Zero -ne $hostWin -and [IntPtr]::Zero -ne $clientWin) "host=$hostWin client=$clientWin"
 
 Log "=== 阶段 2 Host 开共享（依 pin.txt 判成败）===" "INFO"
-# app 自 v0.5.0 起「远程协助本机默认打开」——**启动即自动开共享**（见
-# ui/app_build.rs 末尾的 idle_add_local → ra_host_switch.set_active(true) ✓），
-# 1~2 秒内配对码即落盘 ✓ 故**不需要点任何控件** ✓（点开关反而可能把它关掉 ✗）。
-# 这里只等客观副作用：pin.txt 出现。
+# app 启动即自动开共享（idle → ra_host_switch.set_active(true)），1~5 秒配对码落盘。
 $sharedOn = $false
-for ($i = 0; $i -lt 30; $i++) {
+for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
     if (Test-Path $pinFile) { $sharedOn = $true; break }
 }
 if (-not $sharedOn) {
-    Log "15 秒内未见 pin.txt——兜底点一次共享开关（应对将来默认行为变化）" "WARN"
+    # 兜底（应对将来默认行为变化）：先切到分享本机页（nav 第 2 行，R203 实证 y≈160），
+    # 再点共享开关（host 卡片头行右侧，估位）。兜底属尽力而为，主路径是自动开共享。
+    Log "30 秒内未见 pin.txt——兜底：切分享本机页并点共享开关" "WARN"
     [void][DW]::SetForegroundWindow($hostWin)
-    Start-Sleep -Milliseconds 500
-    $swX = @(1082, 1040, 1124)
-    $swY = @(596, 560, 640)
-    foreach ($sx in $swX) {
-        if ($sharedOn) { break }
-        foreach ($sy in $swY) {
-            if ($sharedOn) { break }
-            Click-Rel $hostWin $sx $sy "共享开关兜底($sx,$sy)"
-            for ($i = 0; $i -lt 6; $i++) {
-                Start-Sleep -Milliseconds 500
-                if (Test-Path $pinFile) { $sharedOn = $true; break }
-            }
-        }
+    Start-Sleep -Milliseconds 600
+    Click-Rel $hostWin 104 160 "nav_分享本机"
+    Start-Sleep -Milliseconds 800
+    Click-Rel $hostWin 1120 168 "共享开关兜底"
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-Path $pinFile) { $sharedOn = $true; break }
     }
 }
 Log "=== 阶段 2b 读取配对码 ===" "INFO"
@@ -158,39 +184,66 @@ if ($sharedOn) {
     $pin = [System.IO.File]::ReadAllText($pinFile).Trim()
     Check "Host 共享已开启（配对码已落盘）" $true "pin=$pin"
 } else {
-    Check "Host 共享已开启（配对码已落盘）" $false "pin.txt 40 秒内未出现"
+    Check "Host 共享已开启（配对码已落盘）" $false "pin.txt 30 秒内未出现"
 }
 
-Log "=== 阶段 3 Client 经本机回环连接 ===" "INFO"
+Log "=== 阶段 3 Client 经本机回环连接（R203 实证手势）===" "INFO"
+# 手势序列（坐标全部像素取证实证）：
+#   点 combo(725,180) → popup 开 → 点首个候选(500,232)=本机回环（恒插首行）→ 选中
+#   → 点 PIN 输入框(340,265)（未选中前禁用；选中后此处有焦点环，实证 bbox 302,254..508,294）
+#   → 剪贴板粘贴 PIN（IME 会吞 SendKeys 字符键，粘贴绕开）→ 回车 → start_client。
+# 判据：客户端 trust.json 落盘（配对成功 mark_mutual 原子写；隔离数据目录初始必空）。
 $connected = $false
-if ($sharedOn) {
+$clientTrust = Join-Path $clientData "trust.json"
+if ($sharedOn -and [IntPtr]::Zero -ne $clientWin) {
     [void][DW]::SetForegroundWindow($clientWin)
-    Start-Sleep -Milliseconds 600
-    # 同样走坐标搜索 + 日志关键字判成败 ✓（点错位置时连接关键字不会出现 ✓
-    #   会继续试下一个候选 ✓ 不假成功 ✓）。
-    $lpX = @(300, 360, 240)
-    $lpY = @(470, 430, 510)
-    $clientLog = Join-Path $clientData "client.out.log"
-    foreach ($lx in $lpX) {
-        if ($connected) { break }
-        foreach ($ly in $lpY) {
-            if ($connected) { break }
-            Click-Rel $clientWin $lx $ly "回环条目($lx,$ly)"
-            Start-Sleep -Milliseconds 700
-            [System.Windows.Forms.SendKeys]::SendWait($pin)
-            Start-Sleep -Milliseconds 250
-            [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-            for ($i = 0; $i -lt 10; $i++) {
-                Start-Sleep -Milliseconds 500
-                $c = Get-Content $clientLog -Raw -ErrorAction SilentlyContinue
-                if ($c -match "连接成功|握手成功|会话已建立|connected|Client connected") { $connected = $true; break }
-            }
-        }
+    Start-Sleep -Milliseconds 900
+    Click-Rel $clientWin 725 180 "设备下拉 combo"
+    Start-Sleep -Milliseconds 1300
+    Click-Rel $clientWin 500 232 "首个候选（本机回环）"
+    Start-Sleep -Milliseconds 1000
+    Click-Rel $clientWin 340 265 "PIN 输入框"
+    Start-Sleep -Milliseconds 500
+    Set-Clipboard -Value $pin
+    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    Start-Sleep -Milliseconds 700
+    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-Path $clientTrust) { $connected = $true; break }
     }
 }
-$connDetail = "未观测到连接成功关键字"
-if ($connected) { $connDetail = "配对码 $pin 已接入" }
-Check "Client 经本机回环连接成功" $connected $connDetail
+$connDetail = "30 秒内客户端 trust.json 未落盘"
+if ($connected) {
+    $hostTrust = Join-Path $hostData "trust.json"
+    $connDetail = "配对码 $pin 已接入；client trust 落盘，host trust=$(Test-Path $hostTrust)"
+}
+Check "Client 经本机回环连接成功（trust.json 判据）" $connected $connDetail
+
+Log "=== 阶段 3b 观看中切页 + 回到观看 chip（P1，像素判据）===" "INFO"
+# 会话存活时：nav 第 3 行(104,200)=设备页 → 侧栏底部出现「回到观看」chip →
+# 点 chip(104,680) 回观看页。切页像素差实证 3.5万~5.5万；背景噪音 <1500。
+$chipOk = $false
+$backOk = $false
+if ($connected -and [IntPtr]::Zero -ne $clientWin) {
+    $shotDir = Join-Path $WorkDir "shots"
+    $null = New-Item -ItemType Directory -Force -Path $shotDir
+    [DW]::Shot($clientWin, (Join-Path $shotDir "p0.png"))
+    Click-Rel $clientWin 104 200 "nav_设备"
+    Start-Sleep -Milliseconds 900
+    [DW]::Shot($clientWin, (Join-Path $shotDir "p1.png"))
+    [DW]::Diff((Join-Path $shotDir "p0.png"), (Join-Path $shotDir "p1.png"))
+    $chipOk = [DW]::lastCount -gt 5000
+    Log ("切页像素差=" + [DW]::lastCount) "INFO"
+    Click-Rel $clientWin 104 680 "回到观看 chip"
+    Start-Sleep -Milliseconds 900
+    [DW]::Shot($clientWin, (Join-Path $shotDir "p2.png"))
+    [DW]::Diff((Join-Path $shotDir "p1.png"), (Join-Path $shotDir "p2.png"))
+    $backOk = [DW]::lastCount -gt 5000
+    Log ("回观看像素差=" + [DW]::lastCount) "INFO"
+}
+Check "观看中切页生效（nav 设备页）" $chipOk ""
+Check "回到观看 chip 生效" $backOk ""
 
 Log "=== 阶段 4 驱动链路状态 ===" "INFO"
 $vdd = & $Exe vdd list 2>&1 | Out-String
@@ -199,9 +252,11 @@ Check "显示器后端生效(zako)" $zakoOk ""
 $vp = & $Exe vmouse probe 2>&1 | Out-String
 $mouseOk = $vp -match "虚拟鼠标设备在线"
 Check "虚拟鼠标在线" $mouseOk ""
-$vs = & $Exe vmouse selftest --buttons 2>&1 | Out-String
+# selftest 用默认档（移动+滚轮相抵，零副作用）；--buttons 会真实点压五键
+# （有桌面副作用），留给真人手测，自动化里不跑。
+$vs = & $Exe vmouse selftest 2>&1 | Out-String
 $stOk = $vs -match "selftest OK"
-Check "键鼠回传自检通过" $stOk ""
+Check "键鼠回传自检通过（零副作用档）" $stOk ""
 
 Log "=== 阶段 5 收尾 ===" "INFO"
 if (-not $KeepRunning) {

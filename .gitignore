@@ -1,4 +1,4 @@
-﻿/target/
+/target/
 *.log
 .idea/
 .vscode/
@@ -26,3 +26,6 @@ scripts/pub*.sh
 scripts/bump*.sh
 scripts/tmp-*.sh
 scripts/.gt*
+
+# R203 功能点测试的调试/取证目录（截图、日志、隔离实例数据——非仓库材料）
+.localdata/
