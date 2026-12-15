@@ -98,6 +98,8 @@ fn installed_dll_path(dll_name: &str) -> Option<std::path::PathBuf> {
 /// 从驱动存储卸载本驱动包（SetupUninstallOEMInf）。
 ///
 /// 传空字符串 = 按当前检测到的发布名推断。需要管理员权限。
+/// 幂等：包已不在（Win32 码 2 = 文件不存在）按成功处理，对齐 remove_device 的
+/// 「干净起点」口径——判定详见 classify_uninstall_result。
 pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
     #[cfg(windows)]
     {
@@ -114,24 +116,44 @@ pub fn unregister_driver_package(inf_name: &str) -> InstallOutcome {
         }
         let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         let r = unsafe { SetupUninstallOEMInfW(PCWSTR(w.as_ptr()), 0x1, None) };
-        if r.as_bool() {
-            InstallOutcome::ok(format!("已从驱动存储卸载：{name}"))
+        let succeeded = r.as_bool();
+        // 失败才取 GetLastError（成功时末次错误值不可信）。
+        let code = if succeeded {
+            0
         } else {
-            let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
-            InstallOutcome::fail(
-                trf!(
-                    "vu.uninstall_fail",
-                    &[("h", InstallOutcome::hint_for(code))]
-                ),
-                code,
-            )
-        }
+            unsafe { windows::Win32::Foundation::GetLastError().0 }
+        };
+        classify_uninstall_result(succeeded, code, &name)
     }
     #[cfg(not(windows))]
     {
         let _ = inf_name;
         InstallOutcome::fail(tr!("vu.non_win"), 0)
     }
+}
+
+/// SetupUninstallOEMInfW 结果分类（纯函数：真实 Win32 失败路径无法安全单测，
+/// 判定外置供文件末尾 tests 模块覆盖）。
+///
+/// code=2（ERROR_FILE_NOT_FOUND）= 包已不在驱动存储 = 「已卸载」→ 幂等成功，
+/// 对齐 remove_device 的「设备不在（无需移除）」口径：调用方要的是「干净起点」，
+/// 不是「这次调用是否真做了事」——重复卸载/部分副本已失时不得报失败
+/// （2026-12-16 缺陷修复）。其余错误码行为不变：fail + hint + 原码。
+#[cfg(windows)]
+fn classify_uninstall_result(succeeded: bool, code: u32, name: &str) -> InstallOutcome {
+    if succeeded {
+        return InstallOutcome::ok(format!("已从驱动存储卸载：{name}"));
+    }
+    if code == 2 {
+        return InstallOutcome::ok(format!("驱动包已不在（无需卸载）：{name}"));
+    }
+    InstallOutcome::fail(
+        trf!(
+            "vu.uninstall_fail",
+            &[("h", InstallOutcome::hint_for(code))]
+        ),
+        code,
+    )
 }
 
 /// 移除一个已存在的 devnode（DIF_REMOVE，需管理员；幂等：设备不在时按成功处理）。
@@ -197,4 +219,49 @@ pub fn remove_device(instance_id: &str) -> InstallOutcome {
 pub fn remove_device(instance_id: &str) -> InstallOutcome {
     let _ = instance_id;
     InstallOutcome::ok("非 Windows 平台：无设备可移除".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_success_must_report_ok() {
+        let out = classify_uninstall_result(true, 0, "zakovdd");
+        assert!(out.ok, "卸载成功必须报 ok ✓：{out:?}");
+        assert!(
+            out.detail.contains("zakovdd"),
+            "成功消息必须带发布名 ✓：{out:?}"
+        );
+        assert_eq!(out.win32_error, 0, "成功不得带错误码 ✓");
+    }
+
+    /// 回归点（2026-12-16 缺陷）：SetupUninstallOEMInfW 返回 code=2
+    ///（ERROR_FILE_NOT_FOUND）= 包已不在 = 已卸载 → 幂等成功，不得报
+    ///「卸载驱动包失败（文件不存在）」（本机 4 个副本，重复卸载必现）。
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_code_2_must_be_idempotent_ok() {
+        let out = classify_uninstall_result(false, 2, "zakovirtualmouse");
+        assert!(out.ok, "code=2（包已不在）必须按幂等成功 ✓：{out:?}");
+        assert!(
+            out.detail.contains("无需卸载"),
+            "幂等消息必须点明「无需卸载」✓：{out:?}"
+        );
+        assert!(
+            !out.detail.contains("失败"),
+            "不得再出现失败文案 ✓：{out:?}"
+        );
+        assert_eq!(out.win32_error, 0, "幂等成功不得带错误码 ✓");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_other_errors_must_fail_with_code() {
+        let out = classify_uninstall_result(false, 5, "zakovdd");
+        assert!(!out.ok, "2 以外的错误码不得吞成成功 ✓：{out:?}");
+        assert_eq!(out.win32_error, 5, "错误码必须原样保留 ✓");
+        assert!(out.detail.contains("管理员"), "5 必须带提权提示 ✓：{out:?}");
+    }
 }
