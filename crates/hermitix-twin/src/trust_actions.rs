@@ -10,6 +10,7 @@
 //! 3. **握手按未知设备**：必须重新走完整 PIN 配对；
 //! 4. **在途会话立即断开**：同时登记运行时撤销集合 → 不自动重连；
 //! 5. **显式重新配对可恢复**：配对成功后清除墓碑。
+use crate::tr;
 use hermitix_session::TrustStore;
 
 pub fn set_trust_permissions(fingerprint: &str, permissions: u8) -> Result<bool, String> {
@@ -20,7 +21,7 @@ pub fn set_trust_permissions(fingerprint: &str, permissions: u8) -> Result<bool,
         .into_iter()
         .any(|(f, d)| f == fp && d.revoked);
     if revoked {
-        return Err("该设备已撤销——请先「解除撤销」再调整授权".into());
+        return Err(tr!("err.perm_revoked_block"));
     }
     store
         .set_permissions(fingerprint, permissions)

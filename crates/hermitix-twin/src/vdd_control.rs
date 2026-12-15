@@ -169,8 +169,11 @@ pub fn auto_configure() -> (InstallOutcome, bool) {
     }
 }
 /// 未提权时的人话提示（UI 与 CLI 共用同一句，避免两处措辞不一致）。
-pub const NEED_ADMIN: &str =
-    "需要管理员权限：请在开始菜单右键本程序 → 以管理员身份运行，然后重试。";
+/// 键化后返回 String（tr! 产物，与 vmouse MouseBackend::label() 同口径；
+/// zh 输出与原字面量逐字节一致）。
+pub fn need_admin() -> String {
+    tr!("vd.need_admin")
+}
 
 ///
 /// 但 `IddCxMonitorArrival` 返 0xC000000D（INVALID_DATA）——屏在驱动层建成、系统拒绝挂载。
@@ -209,7 +212,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
         match op {
             "install" => {
                 if !is_elevated() {
-                    return (NEED_ADMIN.to_string(), false);
+                    return (need_admin(), false);
                 }
                 // 时直接返回成功，绝不重装设备。
                 // 重装期间控制接口会短暂消失 → install_all 第 ③ 步 config 撞上这个
@@ -244,7 +247,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
             }
             "reinstall" => {
                 if !is_elevated() {
-                    return (NEED_ADMIN.to_string(), false);
+                    return (need_admin(), false);
                 }
                 // 先卸；卸不动不阻断（本来就没装也要能装上）。
                 let u = unregister_driver_package("");
@@ -302,7 +305,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
             }
             "config" => {
                 if !is_elevated() {
-                    return (NEED_ADMIN.to_string(), false);
+                    return (need_admin(), false);
                 }
                 let (r, _online) = auto_configure();
                 (r.detail, r.ok)
@@ -310,7 +313,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
             //
             "uninstall" => {
                 if !is_elevated() {
-                    return (NEED_ADMIN.to_string(), false);
+                    return (need_admin(), false);
                 }
                 let r = unregister_all_copies("ZakoVDD");
                 let mut lines: Vec<String> = vec![r.detail.clone()];
@@ -400,7 +403,7 @@ pub fn run_driver_op(op: &str) -> (String, bool) {
     #[cfg(not(windows))]
     {
         let _ = op;
-        ("驱动管理仅 Windows 可用。".into(), false)
+        (tr!("vd.op_non_win"), false)
     }
 }
 
@@ -423,7 +426,7 @@ pub fn self_heal_display() -> String {
 
 #[cfg(not(windows))]
 pub fn self_heal_display() -> String {
-    "驱动管理仅 Windows 可用。".into()
+    tr!("vd.op_non_win")
 }
 
 // ================= 按规则 22 拆出的子模块（公开路径经 re-export 不变） =================

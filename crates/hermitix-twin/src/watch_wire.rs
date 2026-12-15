@@ -29,6 +29,7 @@ pub(crate) fn spawn_vdd_topology_watch(
     use crate::display_watch::{
         classify_watch_event, spawn_display_watch, WatchAction, WatchEvent, WatchState,
     };
+    use crate::{tr, trf};
     use hermitix_core::DisplayMode;
 
     // 事件通道：Win32 消息线程 → 本线程的分类循环。
@@ -81,9 +82,9 @@ pub(crate) fn spawn_vdd_topology_watch(
 
             // 设计 §六.2「期间恢复 → 继续」：刚离开重试窗口且通道回来了，播报一次恢复。
             if was_in_retry && !st.in_retry() && channel_present {
-                let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(
-                    "VDD 帧通道已恢复".to_string(),
-                ));
+                let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(tr!(
+                    "watch.channel_restored"
+                )));
             }
 
             match action {
@@ -91,25 +92,24 @@ pub(crate) fn spawn_vdd_topology_watch(
                     let rep = crate::display::apply_display_mode(DisplayMode::Duplicate);
                     let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(
                         if rep.applied {
-                            "检测到显示拓扑被改变，已重新应用克隆拓扑".to_string()
+                            tr!("watch.topo_reapplied")
                         } else {
-                            format!("检测到拓扑改变，但重新应用克隆失败：{}", rep.detail)
+                            trf!("watch.topo_reapply_fail", &[("d", &rep.detail)])
                         },
                     ));
                 }
                 WatchAction::EnterRetry | WatchAction::KeepWaiting => {
                     // in_retry() 即为「在窗口内」的唯一真相；刚进窗口才播报一次。
                     if action == WatchAction::EnterRetry {
-                        let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(
-                            "VDD 帧通道暂时不可用，正在等待恢复（8 秒内）".to_string(),
-                        ));
+                        let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(tr!(
+                            "watch.channel_waiting"
+                        )));
                     }
                 }
                 WatchAction::EscalateRecreate => {
-                    let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(
-                        "VDD 通道超过 8 秒未恢复：请在设置里对虚拟屏执行一次『一键安装并配置』"
-                            .to_string(),
-                    ));
+                    let _ = tx_status.send_blocking(crate::runtime::UiMessage::Status(tr!(
+                        "watch.escalate_recreate"
+                    )));
                 }
                 WatchAction::RebindTextures | WatchAction::Ignore => {}
             }

@@ -9,6 +9,8 @@
 //!
 //! 公开路径经母文件 `pub(super) use` 保持不变（调用方无需改路径）。
 
+use crate::{tr, trf};
+
 ///
 /// 但它有真实 HID 传输在下面。我们是 ROOT 枚举纯 UMDF 设备，同项目的 **ZakoVDD**
 /// （同一套签名链、同为 ROOT UMDF、实测工作）的形态才是应对照的：
@@ -184,30 +186,30 @@ pub(super) fn fix_device_stack() -> String {
                 // 反射器挂 LowerFilters。ZakoVDD 那种 WUDFRd 当功能驱动是 IddCx 专用。
                 let cur = read_sz(h, "Service").unwrap_or_default();
                 if cur.eq_ignore_ascii_case("mshidumdf") {
-                    notes.push("设备栈：Service 已是 mshidumdf".into());
+                    notes.push(tr!("vm.stack_service_ok"));
                 } else if write_sz(h, "Service", "mshidumdf") {
-                    notes.push(format!("设备栈：Service {cur} → mshidumdf（HID 传递驱动）"));
+                    notes.push(trf!("vm.stack_service_set", &[("cur", &cur)]));
                 } else {
-                    notes.push("设备栈：写 Service 失败（需管理员）".into());
+                    notes.push(tr!("vm.stack_service_fail"));
                 }
                 //    必须挂 devnode（hidbthle 工作样例实测），不是类键。
                 let lf_now = read_multi(h, "LowerFilters");
                 if lf_now.as_deref() == Some(&["WUDFRd".to_string()][..]) {
-                    notes.push("LowerFilters：已是 WUDFRd（devnode）".into());
+                    notes.push(tr!("vm.stack_lf_ok"));
                 } else {
                     let old = lf_now
                         .map(|v| {
                             if v.is_empty() {
-                                "空".to_string()
+                                tr!("vm.val_empty")
                             } else {
                                 v.join("/")
                             }
                         })
-                        .unwrap_or_else(|| "无".to_string());
+                        .unwrap_or_else(|| tr!("vm.val_none"));
                     if write_multi(h, "LowerFilters", "WUDFRd") {
-                        notes.push(format!("LowerFilters：{old} → WUDFRd（devnode）"));
+                        notes.push(trf!("vm.stack_lf_set", &[("old", &old)]));
                     } else {
-                        notes.push("LowerFilters：写入失败（需管理员）".into());
+                        notes.push(tr!("vm.stack_lf_fail"));
                     }
                 }
 
@@ -234,20 +236,20 @@ pub(super) fn fix_device_stack() -> String {
                     if created == ERROR_SUCCESS {
                         let cur = read_sz(gh, "DeviceGroupId").unwrap_or_default();
                         if cur == "ZakoVirtualMouseGroup" {
-                            notes.push("DeviceGroupId：已是 ZakoVirtualMouseGroup".into());
+                            notes.push(tr!("vm.stack_dgid_ok"));
                         } else if write_sz(gh, "DeviceGroupId", "ZakoVirtualMouseGroup") {
-                            notes.push(format!("DeviceGroupId：[{cur}] → ZakoVirtualMouseGroup"));
+                            notes.push(trf!("vm.stack_dgid_set", &[("cur", &cur)]));
                         } else {
-                            notes.push("DeviceGroupId：写入失败（需管理员）".into());
+                            notes.push(tr!("vm.stack_dgid_fail"));
                         }
                         let _ = RegCloseKey(gh);
                     } else {
-                        notes.push("DeviceGroupId：WUDF 子键创建失败（需管理员）".into());
+                        notes.push(tr!("vm.stack_dgid_create_fail"));
                     }
                     let _ = RegCloseKey(h);
                 }
             } else {
-                notes.push("设备栈：找不到设备键（驱动可能尚未装）".into());
+                notes.push(tr!("vm.stack_no_key"));
             }
 
             // ③ 类键 LowerFilters 清理（旧错版把它写在这 —— 反射器挂错位置，必须删）。
@@ -256,14 +258,18 @@ pub(super) fn fix_device_stack() -> String {
                 let n = w("LowerFilters");
                 let dr = RegDeleteValueW(h, PCWSTR(n.as_ptr()));
                 if dr == ERROR_SUCCESS {
-                    notes.push(format!(
-                        "类键 LowerFilters 已清理（旧值 {}）",
-                        lf.map(|v| v.join("/")).unwrap_or_else(|| "无".to_string())
+                    notes.push(trf!(
+                        "vm.stack_class_cleaned",
+                        &[(
+                            "old",
+                            &lf.map(|v| v.join("/"))
+                                .unwrap_or_else(|| tr!("vm.val_none"))
+                        )]
                     ));
                 } else if lf.is_none() {
-                    notes.push("类键 LowerFilters：本就无（干净）".into());
+                    notes.push(tr!("vm.stack_class_clean"));
                 } else {
-                    notes.push("类键 LowerFilters：删除失败（需管理员）".into());
+                    notes.push(tr!("vm.stack_class_fail"));
                 }
                 let _ = RegCloseKey(h);
             }
@@ -272,29 +278,32 @@ pub(super) fn fix_device_stack() -> String {
     }
     #[cfg(not(windows))]
     {
-        "设备栈修正仅 Windows 可用".into()
+        tr!("vm.stack_non_win")
     }
 }
 ///
 /// 已存在且大小一致则跳过（幂等）；失败只作为说明返回，不把整条安装判失败。
 pub(super) fn install_umdf_dll(inf: &std::path::Path) -> String {
     let Some(dir) = inf.parent() else {
-        return "UMDF DLL：无法定位随包目录".into();
+        return tr!("vm.dll_no_dir");
     };
     let src = dir.join("ZakoVirtualMouse.dll");
     let Ok(bytes) = std::fs::read(&src) else {
-        return format!("UMDF DLL：随包缺少 {}", src.display());
+        return trf!("vm.dll_missing_src", &[("src", &src.display().to_string())]);
     };
     let dst =
         std::path::Path::new(r"C:\Windows\System32\drivers\UMDF").join("ZakoVirtualMouse.dll");
     if let Ok(meta) = std::fs::metadata(&dst) {
         if meta.len() == bytes.len() as u64 {
-            return "UMDF DLL：已就位".into();
+            return tr!("vm.dll_in_place");
         }
     }
     match std::fs::write(&dst, &bytes) {
-        Ok(()) => "UMDF DLL：已放置（需重启设备或系统后生效）".into(),
-        Err(e) => format!("UMDF DLL：写入 {} 失败（{e}）", dst.display()),
+        Ok(()) => tr!("vm.dll_placed"),
+        Err(e) => trf!(
+            "vm.dll_write_fail",
+            &[("dst", &dst.display().to_string()), ("e", &e.to_string())]
+        ),
     }
 }
 
@@ -329,16 +338,18 @@ pub(super) fn diagnose_device() -> String {
         // 设备健康（无问题码）——那就不是「起不来」，而是驱动加载后没注册
         // HID 设备接口，客户端自然枚举不到。这是两件完全不同的事，
         if (status & DN_HAS_PROBLEM) == CM_DEVNODE_STATUS_FLAGS(0) {
-            return "（设备已启动且状态正常，但驱动未注册 HID 设备接口——这是驱动实现缺失，重装/重启均无效）"
-                .to_string();
+            return tr!("vm.diag_no_hid");
         }
         let problem = problem.0;
         let name = match problem {
-            10 => "CM_PROB_FAILED_START",
-            28 => "CM_PROB_FAILED_INSTALL",
-            _ => "未知问题",
+            10 => "CM_PROB_FAILED_START".to_string(),
+            28 => "CM_PROB_FAILED_INSTALL".to_string(),
+            _ => tr!("vm.diag_unknown"),
         };
-        format!("（设备已安装但启动失败：{name}，问题码 {problem}。这是驱动自身缺陷，重装无效）")
+        trf!(
+            "vm.diag_failed_start",
+            &[("name", &name), ("code", &problem.to_string())]
+        )
     }
     #[cfg(not(windows))]
     {
@@ -464,24 +475,26 @@ pub(super) fn fix_umdf_service_version() -> String {
             )
         };
         if opened != ERROR_SUCCESS {
-            return "UMDF 服务键打不开（驱动包可能未注册）".to_string();
+            return tr!("vm.umdf_key_fail");
         }
         let major = unsafe { read_dword(hk, "WdfMajorVersion") };
         let minor = unsafe { read_dword(hk, "WdfMinorVersion") };
         let mut notes: Vec<String> = Vec::new();
         if major == Some(2) && minor == Some(0) {
-            notes.push("UMDF 框架版本：已是 2.0".into());
+            notes.push(tr!("vm.umdf_ver_ok"));
         } else {
             let m1 = unsafe { write_dword(hk, "WdfMajorVersion", 2) };
             let m2 = unsafe { write_dword(hk, "WdfMinorVersion", 0) };
             if m1 && m2 {
-                notes.push(format!(
-                    "UMDF 框架版本：{}.{} → 2.0（匹配系统 WUDFx02000 ✓）",
-                    major.unwrap_or(0),
-                    minor.unwrap_or(0)
+                notes.push(trf!(
+                    "vm.umdf_ver_set",
+                    &[
+                        ("a", &major.unwrap_or(0).to_string()),
+                        ("b", &minor.unwrap_or(0).to_string())
+                    ]
                 ));
             } else {
-                notes.push("UMDF 框架版本：写入失败（需管理员）".into());
+                notes.push(tr!("vm.umdf_ver_fail"));
             }
         }
         let _ = unsafe { RegCloseKey(hk) };
@@ -489,7 +502,7 @@ pub(super) fn fix_umdf_service_version() -> String {
     }
     #[cfg(not(windows))]
     {
-        "UMDF 版本修正仅 Windows 可用".into()
+        tr!("vm.umdf_non_win")
     }
 }
 
@@ -550,7 +563,10 @@ pub(crate) fn remove_all_vmouse_devices() -> String {
                 removed += 1;
                 notes.push(child);
             } else {
-                notes.push(format!("{child}（删除失败：{}）", r.detail));
+                notes.push(trf!(
+                    "vm.clean_fail_item",
+                    &[("child", &child), ("e", &r.detail)]
+                ));
             }
         }
         if let Some(parent) = enumerate_devnode_instance() {
@@ -561,13 +577,16 @@ pub(crate) fn remove_all_vmouse_devices() -> String {
             }
         }
         if removed == 0 {
-            "设备节点清理：无残留（系统里已无 vmouse 设备）".to_string()
+            tr!("vm.clean_none")
         } else {
-            format!("设备节点清理：已移除 {removed} 个（{}）", notes.join(", "))
+            trf!(
+                "vm.clean_removed",
+                &[("n", &removed.to_string()), ("notes", &notes.join(", "))]
+            )
         }
     }
     #[cfg(not(windows))]
     {
-        "设备节点清理仅 Windows 可用".into()
+        tr!("vm.clean_non_win")
     }
 }

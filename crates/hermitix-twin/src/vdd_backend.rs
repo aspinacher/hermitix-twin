@@ -64,12 +64,13 @@ impl VddBackendKind {
         }
     }
 
-    /// UI 展示名。
-    pub fn label(self) -> &'static str {
+    /// UI 展示名（键化后返回 String：tr! 产物，与 vmouse MouseBackend::label() 同口径——
+    /// zh 输出与原字面量逐字节一致，en 不再漏中文）。
+    pub fn label(self) -> String {
         match self {
-            Self::Auto => "自动",
-            Self::Zako => "ZakoVDD（自研）",
-            Self::Mtt => "MttVDD（社区）",
+            Self::Auto => tr!("vb.kind.auto"),
+            Self::Zako => tr!("vb.kind.zako"),
+            Self::Mtt => tr!("vb.kind.mtt"),
         }
     }
 
@@ -205,10 +206,7 @@ pub fn probe_zako() -> BackendProbe {
             BackendProbe {
                 kind: VddBackendKind::Zako,
                 available: true,
-                detail: format!(
-                    "已检测到 {} 个 ZakoVDD 虚拟显示器（帧通道待开启共享后建立）",
-                    zako_gdi
-                ),
+                detail: trf!("vb.zako_gdi_detected", &[("n", &zako_gdi.to_string())]),
                 display_count: zako_gdi,
                 driver_version: zako_driver_version(),
             }
@@ -250,10 +248,7 @@ pub fn probe_mtt() -> BackendProbe {
         BackendProbe {
             kind: VddBackendKind::Mtt,
             available: true,
-            detail: format!(
-                "已检测到 {} 个 MttVDD 虚拟显示器；注意：该驱动不支持锁屏捕获。",
-                matched.len()
-            ),
+            detail: trf!("vb.mtt_detected", &[("n", &(matched.len()).to_string())]),
             display_count: matched.len() as u32,
             driver_version: String::new(),
         }

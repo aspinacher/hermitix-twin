@@ -40,7 +40,10 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                         applied: true,
                         detail: trf!(
                             "disp.applied",
-                            &[("m", mode.label()), ("n", &count.to_string())]
+                            &[
+                                ("m", &crate::ui::display_mode_label(mode)),
+                                ("n", &count.to_string())
+                            ]
                         ),
                         displays,
                     }
@@ -51,13 +54,16 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                     let detail = match fb {
                         Ok(()) => trf!(
                             "disp.fallback_ok",
-                            &[("m", mode.label()), ("fb", SAFE_FALLBACK.label())]
+                            &[
+                                ("m", &crate::ui::display_mode_label(mode)),
+                                ("fb", &crate::ui::display_mode_label(SAFE_FALLBACK))
+                            ]
                         ),
                         Err(code) => trf!(
                             "disp.fallback_fail",
                             &[
-                                ("m", mode.label()),
-                                ("fb", SAFE_FALLBACK.label()),
+                                ("m", &crate::ui::display_mode_label(mode)),
+                                ("fb", &crate::ui::display_mode_label(SAFE_FALLBACK)),
                                 ("code", &code.to_string())
                             ]
                         ),
@@ -77,17 +83,17 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
                     Ok(()) => trf!(
                         "disp.reject_fallback_ok",
                         &[
-                            ("m", mode.label()),
+                            ("m", &crate::ui::display_mode_label(mode)),
                             ("code", &code.to_string()),
-                            ("fb", SAFE_FALLBACK.label())
+                            ("fb", &crate::ui::display_mode_label(SAFE_FALLBACK))
                         ]
                     ),
                     Err(fb_code) => trf!(
                         "disp.reject_fallback_fail",
                         &[
-                            ("m", mode.label()),
+                            ("m", &crate::ui::display_mode_label(mode)),
                             ("code", &code.to_string()),
-                            ("fb", SAFE_FALLBACK.label()),
+                            ("fb", &crate::ui::display_mode_label(SAFE_FALLBACK)),
                             ("fb_code", &fb_code.to_string())
                         ]
                     ),
@@ -117,10 +123,14 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
 pub fn current_display_report() -> DisplayReport {
     let mode = current_topology().unwrap_or(SAFE_FALLBACK);
     let displays = enumerate_displays();
-    let detail = format!(
-        "主机当前显示模式：「{}」（{} 台活动显示器）。",
-        mode.label(),
-        displays.len()
+    // 会话建立时的拓扑快照 detail：客户端观看页状态行直出（用户可见）——词条化，
+    // {m} 段经 UI 侧单点映射（en 不漏中文；zh 与原字面量逐字节一致）。
+    let detail = trf!(
+        "disp.current_snapshot",
+        &[
+            ("m", &crate::ui::display_mode_label(mode)),
+            ("n", &displays.len().to_string())
+        ]
     );
     DisplayReport {
         mode,

@@ -96,10 +96,12 @@ pub(crate) fn extract_zip(zip_path: &std::path::Path, dest: &std::path::Path) ->
     }
 
     if !skipped.is_empty() {
-        return Err(HermitixError::Protocol(format!(
-            "zip 含 {} 个不可信条目，已拒绝整包解压：{}",
-            skipped.len(),
-            skipped.join("; ")
+        return Err(HermitixError::Protocol(trf!(
+            "uph.zip_untrusted",
+            &[
+                ("n", &skipped.len().to_string()),
+                ("list", &skipped.join("; "))
+            ]
         )));
     }
     flatten_single_root(dest)?;
@@ -357,15 +359,15 @@ pub fn apply_update(staging: &std::path::Path, current_version: &str) -> Result<
     use hermitix_core::HermitixError;
     let exe_in_staging = staging.join(EXE_NAME);
     if !exe_in_staging.exists() {
-        return Err(HermitixError::Protocol(format!(
-            "暂存目录缺少 {EXE_NAME}：{}",
-            staging.display()
+        return Err(HermitixError::Protocol(trf!(
+            "uph.staging_no_exe",
+            &[("exe", EXE_NAME), ("dir", &staging.display().to_string())]
         )));
     }
     let install_dir = std::env::current_exe()
         .map_err(|e| HermitixError::Config(trf!("uph.locate_exe_fail", &[("e", &e.to_string())])))?
         .parent()
-        .ok_or_else(|| HermitixError::Config("当前程序没有父目录".into()))?
+        .ok_or_else(|| HermitixError::Config(tr!("uph.no_parent_dir")))?
         .to_path_buf();
     let _ = std::fs::create_dir_all(logs_dir());
     let bat = download_dir().join("update.bat");

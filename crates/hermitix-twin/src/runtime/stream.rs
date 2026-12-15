@@ -5,6 +5,7 @@
 //! 公开路径经 `runtime` 的 re-export 不变，调用方无需改 import。
 
 use super::types::*;
+use crate::{tr, trf};
 
 /// 客户端视频看门狗：区分“从未出首帧”和“播放中断”，避免观看页无限等待。
 /// `first_frame_grace` 为首帧宽限（常规 10s；主机桌面不可见的登录窗口放宽，
@@ -16,13 +17,11 @@ pub(crate) fn video_stall_reason(
     first_frame_grace: Duration,
 ) -> Option<String> {
     match last_decoded {
-        None if now.duration_since(started) >= first_frame_grace => Some(format!(
-            "已连接但 {} 秒未收到可解码的首帧。请查看主机页的采集/编码状态；本次会话已退出，可修复后重连",
-            first_frame_grace.as_secs()
+        None if now.duration_since(started) >= first_frame_grace => Some(trf!(
+            "cf.stall_no_first_frame",
+            &[("s", &first_frame_grace.as_secs().to_string())]
         )),
-        Some(last) if now.duration_since(last) >= FRAME_GAP_TIMEOUT => {
-            Some("视频流已中断超过 12 秒。请检查网络或主机采集状态后重新连接".into())
-        }
+        Some(last) if now.duration_since(last) >= FRAME_GAP_TIMEOUT => Some(tr!("cf.stall_gap")),
         _ => None,
     }
 }

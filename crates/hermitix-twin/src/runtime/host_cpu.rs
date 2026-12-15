@@ -47,7 +47,7 @@ pub(crate) fn host_cpu_loop(
                     tracing::info!("VDD 后端 {kind:?} 在线（monitor {monitor}，{n} 块虚拟屏）：锁屏/RDP 下直接读驱动共享纹理");
                     let _ = tx.send_blocking(UiMessage::Status(trf!(
                         "hc.vdd_online",
-                        &[("k", kind.label()), ("m", &monitor.to_string())]
+                        &[("k", &kind.label()), ("m", &monitor.to_string())]
                     )));
                     // 设计 §六.2：VDD 在线即启动运行期拓扑监听（拓扑漂移自动重应用、
                     // 通道消失有 8s 重试窗口、超时给出可操作提示）。
@@ -64,7 +64,7 @@ pub(crate) fn host_cpu_loop(
                 );
                 let _ = tx.send_blocking(UiMessage::Status(trf!(
                     "hc.vdd_no_lock_capture",
-                    &[("k", kind.label())]
+                    &[("k", &kind.label())]
                 )));
                 None
             }

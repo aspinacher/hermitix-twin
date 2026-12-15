@@ -69,9 +69,8 @@ pub fn classify_gpu_failure(err: &HermitixError) -> GpuFailure {
     let msg = err.to_string();
     // RDP / 锁屏 / 安全桌面(UAC)：桌面复制与截屏同时被拒的典型特征（现场同源）。
     if msg.contains("拒绝访问") || msg.contains("0x80070005") {
-        return GpuFailure::Environmental(
-            "RDP 远程会话/锁屏/安全桌面(UAC)下桌面复制被拒——回到本地控制台会话即恢复".into(),
-        );
+        // 理由串嵌入 describe_gpu_failure 状态栏文案（用户可见）——词条化，zh 逐字节不变。
+        return GpuFailure::Environmental(tr!("gpu.env_rdp"));
     }
     // 显卡驱动 TDR 重置/设备移除：驱动恢复后本会话仍可重建管线。
     if msg.contains("设备移除")
@@ -80,34 +79,35 @@ pub fn classify_gpu_failure(err: &HermitixError) -> GpuFailure {
         || msg.contains("设备重置")
         || msg.contains("0x887A0007")
     {
-        return GpuFailure::Environmental(
-            "显卡驱动重置(TDR)/设备移除——驱动恢复后自动切回 GPU".into(),
-        );
+        return GpuFailure::Environmental(tr!("gpu.env_tdr"));
     }
     // DXGI DuplicateOutput 初始化「灾难性故障」(0x8000FFFF)：远程会话现场实测
     // （RDP 下适配器不可桌面复制即此形态）。同为环境性：回本地控制台即恢复。
     if msg.contains("灾难性故障") || msg.contains("0x8000FFFF") || msg.contains("0x8000ffff") {
-        return GpuFailure::Environmental(
-            "DXGI 桌面复制在远程会话/驱动异常下初始化失败——回到本地控制台会话即恢复".into(),
-        );
+        return GpuFailure::Environmental(tr!("gpu.env_catastrophic"));
     }
     // 其余（枚举适配器/D3D11 设备创建失败、未知错误）视为永久。
-    GpuFailure::Permanent("非环境性失败——请检查设置页「显卡」选择与驱动，或改用 CPU 后端".into())
+    GpuFailure::Permanent(tr!("gpu.permanent_reason"))
 }
 
 /// 失败 → (状态栏文案, 是否后台自动重试 GPU)。
 pub(crate) fn describe_gpu_failure(e: &HermitixError) -> (String, bool) {
     match classify_gpu_failure(e) {
         GpuFailure::Environmental(why) => (
-            format!(
-                "GPU 环境性失败（{e}；{why}；当前会话：{}）——CPU 推流中，后台自动重试 GPU",
-                crate::winsession::session_kind()
+            trf!(
+                "gpu.env_failure",
+                &[
+                    ("e", &e.to_string()),
+                    ("why", &why),
+                    ("k", &crate::winsession::session_kind())
+                ]
             ),
             true,
         ),
         GpuFailure::Permanent(why) => (
-            format!(
-                "GPU 管线不可用（{e}；{why}）——回退 CPU 路径；本会话不自动重试（保存设置或重启可重试）"
+            trf!(
+                "gpu.permanent_failure",
+                &[("e", &e.to_string()), ("why", &why)]
             ),
             false,
         ),

@@ -60,12 +60,8 @@ fn grab_input_desktop_bgra() -> Result<(i32, i32, Vec<u8>), String> {
     match in_console_session() {
         Ok(true) => {}
         Ok(false) => {
-            return Err(
-                "本进程在远程(RDP)会话中——GDI 只能抓本会话桌面，抓不到主机控制台的锁屏。\n\
-                        要看主机本机画面：让主机以控制台会话身份启动本程序（设置→开机自启），\n\
-                        由那个实例抓屏并推流；远程端只做观看。"
-                    .into(),
-            );
+            // 会话隔离硬门的用户可见解释：词条化（zh 与原字面量逐字节一致，含 \n 续行）。
+            return Err(tr!("sd.rdp_session"));
         }
         Err(e) => return Err(trf!("sd.session_fail", &[("e", &e.to_string())])),
     }

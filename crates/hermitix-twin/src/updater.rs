@@ -51,10 +51,12 @@ impl Manifest {
             .get(url)
             .set("User-Agent", "hermitix-twin-updater")
             .call()
-            .map_err(|e| HermitixError::Network(describe_request_failure("拉取更新清单", e)))?;
+            .map_err(|e| {
+                HermitixError::Network(describe_request_failure(&tr!("upx.fetch_manifest"), e))
+            })?;
         if resp.status() != 200 {
             return Err(HermitixError::Network(describe_http_failure(
-                "拉取更新清单",
+                &tr!("upx.fetch_manifest"),
                 resp.status(),
             )));
         }
@@ -69,18 +71,18 @@ impl Manifest {
         let manifest: Self = serde_json::from_str(text)
             .map_err(|e| HermitixError::Protocol(trf!("upx.bad_json", &[("e", &e.to_string())])))?;
         if manifest.schema != 1 {
-            return Err(HermitixError::Protocol(format!(
-                "不支持的更新清单 schema: {}",
-                manifest.schema
+            return Err(HermitixError::Protocol(trf!(
+                "upx.bad_schema",
+                &[("s", &manifest.schema.to_string())]
             )));
         }
         if manifest.assets.is_empty() {
             return Err(HermitixError::Protocol(tr!("upx.no_assets")));
         }
         if !is_semver(&manifest.latest) {
-            return Err(HermitixError::Protocol(format!(
-                "更新清单 latest 不是三段式版本号: {}",
-                manifest.latest
+            return Err(HermitixError::Protocol(trf!(
+                "upx.bad_latest",
+                &[("v", &manifest.latest)]
             )));
         }
         Ok(manifest)
@@ -206,8 +208,9 @@ pub fn verify_asset(path: &Path, expected_sha256: &str) -> Result<()> {
     }
     let actual = hex_lower(&hasher.finalize());
     if actual != expected_sha256.trim().to_lowercase() {
-        return Err(HermitixError::Protocol(format!(
-            "SHA-256 校验失败：期望 {expected_sha256}，实际 {actual}（镜像被篡改或下载不完整，已拒绝更新）"
+        return Err(HermitixError::Protocol(trf!(
+            "upx.sha_mismatch",
+            &[("expected", expected_sha256), ("actual", &actual)]
         )));
     }
     Ok(())
@@ -531,9 +534,10 @@ pub fn download_with_retry(
             }
         }
     }
-    Err(HermitixError::Network(format!(
-        "自动重试 {DOWNLOAD_MAX_ATTEMPTS} 次后下载仍失败：{}",
-        last_reason.unwrap_or_else(|| tr!("upx.unknown_reason"))
+    let reason = last_reason.unwrap_or_else(|| tr!("upx.unknown_reason"));
+    Err(HermitixError::Network(trf!(
+        "upx.retry_exhausted",
+        &[("n", &DOWNLOAD_MAX_ATTEMPTS.to_string()), ("r", &reason)]
     )))
 }
 

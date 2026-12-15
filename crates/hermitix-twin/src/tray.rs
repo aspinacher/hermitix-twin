@@ -81,9 +81,6 @@ const WM_TRAYEXIT: u32 = 0x8000 + 2;
 const MENU_SHOW: usize = 2001;
 #[cfg(windows)]
 const MENU_QUIT: usize = 2002;
-/// 工具提示（通知区域图标悬停文案；NOTIFYICONDATAW.szTip 上限 128 个 UTF-16 单元）。
-#[cfg(windows)]
-const TOOLTIP: &str = "Hermitix Twin — 单击恢复窗口";
 /// 消息窗口类名（进程内唯一即可）。
 #[cfg(windows)]
 const CLASS_NAME: &str = "HermitixTrayWindow";
@@ -341,7 +338,9 @@ unsafe fn load_icon_from_embedded() -> Option<windows::Win32::UI::WindowsAndMess
 #[cfg(windows)]
 fn tooltip_buffer() -> [u16; 128] {
     let mut tip = [0u16; 128];
-    let wide: Vec<u16> = TOOLTIP.encode_utf16().collect();
+    // 工具提示走词条：托盘菜单已走 tr!（R-170），旧 TOOLTIP 常量因常量引用漏网
+    //（守卫只扫 HSTRING 字面量）；品牌名前缀 zh/en 词条均保留。
+    let wide: Vec<u16> = crate::tr!("tray.tooltip").encode_utf16().collect();
     let n = wide.len().min(tip.len() - 1);
     tip[..n].copy_from_slice(&wide[..n]);
     tip

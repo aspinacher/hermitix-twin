@@ -7,17 +7,48 @@ pub(crate) fn display_mode_by_label(label: &str) -> Option<DisplayMode> {
     DisplayMode::ALL.into_iter().find(|m| m.label() == label)
 }
 
+/// DisplayMode → 当前语言标签（UI 侧单点映射，与 trust_level_label/perm_bits_text
+/// 同口径族）：hermitix-core 是纯协议库不进词条表，label()/hint() 恒中文
+///（en 环境漏中文）；zh 映射与 label() 逐字节一致。不改 core。
+/// 注意：下拉 active_id 仍以 label() 原文作身份（display_mode_by_label 往返 +
+/// set_active_id 回写）——只有展示文本与状态行占位走本映射，身份语义不变。
+pub(crate) fn display_mode_label(mode: DisplayMode) -> String {
+    match mode {
+        DisplayMode::Duplicate => tr!("disp.mode.duplicate"),
+        DisplayMode::SecondOnly => tr!("disp.mode.second_only"),
+        DisplayMode::Extend => tr!("disp.mode.extend"),
+        DisplayMode::PrimaryOnly => tr!("disp.mode.primary_only"),
+    }
+}
+
+/// DisplayMode → 当前语言一句话用途说明（下拉条目展示文本，与 display_mode_label 同族）。
+pub(crate) fn display_mode_hint(mode: DisplayMode) -> String {
+    match mode {
+        DisplayMode::Duplicate => tr!("disp.mode_hint.duplicate"),
+        DisplayMode::SecondOnly => tr!("disp.mode_hint.second_only"),
+        DisplayMode::Extend => tr!("disp.mode_hint.extend"),
+        DisplayMode::PrimaryOnly => tr!("disp.mode_hint.primary_only"),
+    }
+}
+
 pub(crate) fn display_status_text(report: &DisplayReport) -> String {
     let prefix = if report.applied {
-        trf!("display.switched", &[("mode", report.mode.label())])
+        trf!(
+            "display.switched",
+            &[("mode", &display_mode_label(report.mode))]
+        )
     } else {
-        trf!("display.not_switched", &[("mode", report.mode.label())])
+        trf!(
+            "display.not_switched",
+            &[("mode", &display_mode_label(report.mode))]
+        )
     };
-    format!(
-        "{prefix}{}（对方 {} 台显示器）",
-        report.detail,
-        report.displays.len()
-    )
+    // 尾段（对方台数）同样词条化——用户可见状态行；zh 与原字面量逐字节一致。
+    let tail = trf!(
+        "display.count_tail",
+        &[("n", &report.displays.len().to_string())]
+    );
+    format!("{prefix}{}{tail}", report.detail)
 }
 
 /// 日志区域切换按钮文案（R2 P1 起经词条表：语言切换后新状态文案随语言；
@@ -122,7 +153,8 @@ pub(crate) fn download_once(tx: &async_channel::Sender<UiMessage>, busy: &Atomic
     // 下载需要资产直链：重新拉清单（检查结果只带版本号，不带 URL）。
     let asset = match updater::Manifest::fetch(updater::MANIFEST_URL).and_then(|m| {
         m.win64_asset().cloned().ok_or_else(|| {
-            hermitix_core::HermitixError::Protocol("更新清单中没有 Windows 制品".into())
+            // 失败理由经 UpdatePhase::Failed → upd.failed 上屏（设置页更新区）。
+            hermitix_core::HermitixError::Protocol(tr!("upd.no_win_asset"))
         })
     }) {
         Ok(a) => a,

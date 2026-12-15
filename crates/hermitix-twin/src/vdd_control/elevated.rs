@@ -27,7 +27,7 @@ pub fn parse_result_file(text: &str) -> (bool, String) {
 /// 带提权的驱动管理操作（UI 子线程 / 横幅 / CLI 共用）。
 ///
 ///
-/// `run_driver_op` 本身**不提权**：未提权时只返回 NEED_ADMIN。于是
+/// `run_driver_op` 本身**不提权**：未提权时只返回 need_admin() 提示。于是
 /// CLI 的 `vdd install` 什么都不做就退出、设置页按钮也只显示一句提示——
 /// 「一键安装」弹不出 UAC，功能实际不可用（vmouse 侧早就有等价链路）。
 /// 本函数补上：未提权时用 runas 重启自己去干活，等它写完结果文件再回传。

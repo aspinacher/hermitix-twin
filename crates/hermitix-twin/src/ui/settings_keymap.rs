@@ -84,9 +84,11 @@ pub(crate) fn sec_keymap(
         let b = probe_btn.clone();
         app.tr_text(move || b.set_label(&tr!("btn.probe")));
     }
-    probe_btn.set_tooltip_text(Some(
-        "对每条已保存的按键映射发一次探针组合；2 秒内无主机回执的目标组合会标为「未在对端生效」。",
-    ));
+    // tooltip 走 tr_text 登记：语言热切换时随 apply_language 重设（与 btn.probe 同口径）。
+    {
+        let b = probe_btn.clone();
+        app.tr_text(move || b.set_tooltip_text(Some(&tr!("tip.keymap_probe"))));
+    }
     let probe_status = Label::new(None);
     probe_status.set_xalign(0.0);
     probe_status.set_wrap(true);

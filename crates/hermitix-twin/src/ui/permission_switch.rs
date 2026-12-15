@@ -7,23 +7,14 @@
 use crate::tr;
 use hermitix_session::PermissionBits;
 
+/// 权限开关表：(权限位, 标签词条键, tooltip 词条键)。
+/// zh 权威；消费方（设备页授权开关）构建期 tr! 查表——列表每 3s 随发现
+/// 刷新重建，语言切换后新行即新语言（与 perm_bits_text 同口径）。
 pub const PERMISSION_SWITCHES: [(u8, &str, &str); 4] = [
-    (
-        PermissionBits::VIEW,
-        "观看",
-        "允许该设备观看本机画面（关闭后它看不到画面）",
-    ),
-    (
-        PermissionBits::INPUT,
-        "键鼠",
-        "允许该设备向本机注入键鼠输入",
-    ),
-    (PermissionBits::AUDIO, "音频", "允许该设备收听本机音频"),
-    (
-        PermissionBits::ADMIN,
-        "管理",
-        "允许该设备改本机配置、撤销其他设备",
-    ),
+    (PermissionBits::VIEW, "perm.sw.view", "perm.sw.view_tip"),
+    (PermissionBits::INPUT, "perm.sw.input", "perm.sw.input_tip"),
+    (PermissionBits::AUDIO, "perm.sw.audio", "perm.sw.audio_tip"),
+    (PermissionBits::ADMIN, "perm.sw.admin", "perm.sw.admin_tip"),
 ];
 
 pub fn switchable_mask() -> u8 {

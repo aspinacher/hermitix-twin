@@ -7,6 +7,7 @@
 //! - `push_ui`：UI 自身状态流转（阶段/失败/设置保存）显式入列，target="ui"；
 //! - 缓冲区有界（`CAPACITY` 行），新行从尾部进、旧行从头部挤出，O(1) 摊销。
 
+use crate::tr;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -152,7 +153,7 @@ pub fn latest_status() -> String {
             line.level.badge(),
             line.message
         ),
-        None => "状态：就绪".to_string(),
+        None => tr!("st.log_ready"),
     }
 }
 

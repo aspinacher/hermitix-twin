@@ -88,17 +88,11 @@ pub fn enable_plan_task() -> Result<(), BootStartError> {
         "schtasks",
         &args.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
     )
-    .map_err(|e| {
-        BootStartError::new(format!(
-            "注册开机计划任务失败（{e}）。请以管理员身份重试，或改用「自动登录 + 应用开机自启」。"
-        ))
-    })?;
+    .map_err(|e| BootStartError::new(trf!("boot.task_fail", &[("e", &e.to_string())])))?;
     if created {
         Ok(())
     } else {
-        Err(BootStartError::new(
-            "注册开机计划任务失败（schtasks 返回失败）——请确认已通过管理员授权并重试",
-        ))
+        Err(BootStartError::new(tr!("boot.task_fail_rc")))
     }
 }
 
@@ -113,8 +107,9 @@ pub fn disable_plan_task() -> Result<(), BootStartError> {
         Err(e) => {
             let exists = shell_run("schtasks", &["/Query", "/TN", TASK_NAME]).unwrap_or(false);
             if exists {
-                Err(BootStartError::new(format!(
-                    "删除开机计划任务失败（{e}）——将在设置页保留状态提示，请手动清理「任务计划程序」中的 {TASK_NAME}"
+                Err(BootStartError::new(trf!(
+                    "boot.task_del_fail",
+                    &[("e", &e.to_string()), ("task", TASK_NAME)]
                 )))
             } else {
                 Ok(())
@@ -166,8 +161,9 @@ pub fn write_autologon(account: &str, domain: &str, password: &str) -> Result<()
             .output()
             .map_err(|e| BootStartError::new(trf!("boot.reg_fail", &[("e", &e.to_string())])))?;
         if !out.status.success() {
-            return Err(BootStartError::new(format!(
-                "写入自动登录配置 {name} 失败。请确认应用以管理员身份运行。"
+            return Err(BootStartError::new(trf!(
+                "boot.logon_write_fail",
+                &[("name", name)]
             )));
         }
     }
@@ -203,9 +199,7 @@ pub fn clear_autologon() -> Result<(), BootStartError> {
         }
     }
     match last_err {
-        Some(e) => Err(BootStartError::new(format!(
-            "{e}。请手动清理注册表 HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon 下的自动登录项。"
-        ))),
+        Some(e) => Err(BootStartError::new(trf!("boot.clear_fail", &[("e", &e)]))),
         None => Ok(()),
     }
 }
@@ -359,9 +353,7 @@ pub fn elevate_apply(args_suffix: &str) -> Result<(), BootStartError> {
     // 措辞保持中性（开机自启 / 交还控制台两条链共用本函数），场景由调用方补。
     let code = ret.0 as usize;
     if code <= 32 {
-        return Err(BootStartError::new(
-            "管理员授权未完成（UAC 被取消或系统拒绝）",
-        ));
+        return Err(BootStartError::new(tr!("boot.uac_denied")));
     }
     Ok(())
 }

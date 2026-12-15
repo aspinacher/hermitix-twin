@@ -189,10 +189,12 @@ pub(crate) fn rebuild_trusted_list(app: &App, devices: &[DeviceInfo]) {
         text_col.append(&meta);
         if !entry.revoked {
             let switch_row = Box::new(Orientation::Horizontal, 6);
-            for (bit, label_text, tip) in PERMISSION_SWITCHES {
-                let toggle = gtk4::ToggleButton::with_label(label_text);
+            for (bit, label_key, tip_key) in PERMISSION_SWITCHES {
+                // 词条键构建期查表（zh 权威；设备列表每 3s 重建，语言热切换随重建生效）。
+                let label_text = tr!(label_key);
+                let toggle = gtk4::ToggleButton::with_label(&label_text);
                 toggle.set_active(capability_enabled(entry.permissions, bit));
-                toggle.set_tooltip_text(Some(tip));
+                toggle.set_tooltip_text(Some(&tr!(tip_key)));
                 toggle.set_css_classes(&["flat"]);
                 {
                     let app = app

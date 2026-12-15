@@ -208,7 +208,10 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
     disp_label.set_css_classes(&["muted"]);
     bar.append(&disp_label);
     for m in DisplayMode::ALL {
-        app.watch_display_combo.append(Some(m.label()), m.hint());
+        // active_id = m.label() 原文（身份：display_mode_by_label 往返 + app_runtime
+        // set_active_id 回写）；仅展示文本走词条映射（en 不漏中文，zh 逐字节一致）。
+        app.watch_display_combo
+            .append(Some(m.label()), &display_mode_hint(m));
     }
     app.watch_display_combo
         .set_tooltip_text(Some(&tr!("tip.display_mode")));
@@ -342,9 +345,10 @@ pub(crate) fn build_watch_page(app: &AppRef) -> Box {
             let target = app.input_target.borrow().clone();
             match app.runtime.borrow().as_ref() {
                 Some(rt) => match rt.send_display_mode(mode, &target) {
-                    Ok(()) => app
-                        .watch_display_status
-                        .set_text(&trf!("watch.switching", &[("mode", mode.label())])),
+                    Ok(()) => app.watch_display_status.set_text(&trf!(
+                        "watch.switching",
+                        &[("mode", &display_mode_label(mode))]
+                    )),
                     Err(e) => app
                         .watch_display_status
                         .set_text(&trf!("err.send_failed_watch", &[("e", &e.to_string())])),

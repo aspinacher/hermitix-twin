@@ -10,11 +10,11 @@ use crate::{tr, trf};
 #[cfg(windows)]
 pub(crate) fn hdr_line(active: bool, hdr_chain: bool) -> String {
     if !active {
-        "HDR 桌面：关闭".into()
+        tr!("cf.hdr_off")
     } else if hdr_chain {
-        "HDR 桌面：开启（编码链 HDR 10bit）".into()
+        tr!("cf.hdr_on_hdr")
     } else {
-        "HDR 桌面：开启（编码链 SDR 8bit）".into()
+        tr!("cf.hdr_on_sdr")
     }
 }
 
@@ -104,9 +104,18 @@ pub(crate) fn client_video_diagnostic(
     decode_errors: u64,
     rx: hermitix_transport::secure::FrameReceiveStats,
 ) -> String {
-    format!(
-        "视频诊断：UDP 分片 {video_packets} · 完整解密 {} · 重组中 {} · 不完整丢弃 {} · 认证失败 {} · 解码输入 {decode_inputs} · 等待输出 {decode_waiting} · 解码错误 {decode_errors}",
-        rx.completed, rx.assembling, rx.incomplete_dropped, rx.auth_failed,
+    trf!(
+        "cf.video_diag",
+        &[
+            ("vp", &video_packets.to_string()),
+            ("cd", &rx.completed.to_string()),
+            ("as", &rx.assembling.to_string()),
+            ("id", &rx.incomplete_dropped.to_string()),
+            ("af", &rx.auth_failed.to_string()),
+            ("di", &decode_inputs.to_string()),
+            ("dw", &decode_waiting.to_string()),
+            ("de", &decode_errors.to_string()),
+        ]
     )
 }
 
@@ -184,9 +193,9 @@ pub(crate) fn run_client_frames(
         if let Some(watch) = revocation.as_ref() {
             if watch.is_revoked() {
                 let _ = tx.send_blocking(UiMessage::Status(tr!("cf.trust_revoked_status")));
-                return Err(HermitixError::TrustRevoked(
-                    "对方互信已被撤销，当前会话已断开；如需继续请手动重新连接并配对".into(),
-                ));
+                // 失败理由经 classify_failure → on_failed → set_connect_error 上屏；
+                // 与 client_start 的 rt.trust_revoked_hint 同族口径。
+                return Err(HermitixError::TrustRevoked(tr!("cf.trust_revoked_detail")));
             }
         }
         let now = Instant::now();
@@ -202,7 +211,10 @@ pub(crate) fn run_client_frames(
             last_diag = now;
         }
         if let Some(reason) = video_stall_reason(started, last_decoded, now, first_frame_grace) {
-            return Err(HermitixError::Network(format!("{reason}；{diagnostic}")));
+            return Err(HermitixError::Network(trf!(
+                "cf.stall_wrap",
+                &[("r", &reason), ("d", &diagnostic)]
+            )));
         }
         let (n, _) = match socket.recv_from(&mut buf) {
             Ok(v) => v,
