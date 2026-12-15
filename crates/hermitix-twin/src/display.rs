@@ -299,6 +299,12 @@ pub fn current_topology() -> Option<DisplayMode> {
         // 结构约 216 字节 → 用它分配 Vec 时缓冲不足，QueryDisplayConfig 直接返回
         // ERROR_INVALID_PARAMETER(87)（PowerShell 用 216/条实测可通过 ✓）。
         // 我们只取 topology 字段，path/mode 内容不读，故按字节分配最稳。
+        // paths/modes 来自内核 API，属不可信输入：异常大值会让 256/条 的乘法分配出
+        // GB 级缓冲（panic / OOM）。正常桌面 paths ≤ 32；4096 仍远超任何真实拓扑。
+        if paths > 4096 || modes > 8192 {
+            tracing::warn!(paths, modes, "显示拓扑需求数异常，放弃本次探测");
+            return None;
+        }
         let mut path_buf = vec![0u8; (paths as usize) * 256];
         let mut mode_buf = vec![0u8; (modes as usize) * 128];
         let rc = QueryDisplayConfig(

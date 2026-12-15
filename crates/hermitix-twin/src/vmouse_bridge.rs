@@ -476,8 +476,21 @@ pub fn run_elevated_op(op: &str) -> (String, bool) {
         let _ = windows::Win32::Foundation::CloseHandle(info.hProcess);
     }
     if wait != windows::Win32::Foundation::WAIT_OBJECT_0 {
+        // 超时**不等于失败**：子进程可能仍在装（装驱动慢时可达数十秒），也可能早已
+        // 写好 result 只是我们没等到退出。先按已回传的结果如实报告——
+        // 否则就是「装好了却说没装上」的另一种形态。
+        if let Ok(content) = std::fs::read_to_string(&result_path) {
+            let _ = std::fs::remove_file(&result_path);
+            let mut it = content.splitn(2, '\n');
+            let ok = it.next().unwrap_or("0").trim() == "1";
+            let text = it.next().unwrap_or("");
+            return (
+                format!("{text}\n（提权进程超过 180 秒未退出，以上为它已回传的结果；建议用 vmouse probe 复核）"),
+                ok,
+            );
+        }
         return (
-            "提权进程 180 秒未完成，已放弃等待（可稍后用 vmouse probe 复核）".into(),
+            "提权进程 180 秒未退出且未回传结果，可稍后用 vmouse probe 复核".into(),
             false,
         );
     }

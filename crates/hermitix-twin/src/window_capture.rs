@@ -96,7 +96,14 @@ fn capture_hwnd_rgba(hwnd: HWND) -> Option<(Vec<u8>, u32, u32)> {
         GetWindowRect(hwnd, &mut rect).ok()?;
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        if w <= 0 || h <= 0 {
+        // 最小化窗口的 GetWindowRect 会返回 (-32000,-32000) 一类虚坐标，宽高可达数万；
+        // 不钳住就会按 w*h*4 分配 GB 级缓冲（panic / OOM）。
+        // 上限 16384（远超 8K 屏 7680）；再叠加单帧 256 MiB 上限（4K 帧仅 33 MiB）。
+        const MAX_DIM: i32 = 16_384;
+        if w <= 0 || h <= 0 || w > MAX_DIM || h > MAX_DIM {
+            return None;
+        }
+        if (w as i64) * (h as i64) * 4 > 256 * 1024 * 1024 {
             return None;
         }
         let screen = GetDC(None);
