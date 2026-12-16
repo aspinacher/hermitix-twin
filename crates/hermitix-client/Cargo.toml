@@ -1,0 +1,17 @@
+[package]
+name = "hermitix-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hermitix 平台无关客户端串流管线：收包分流/重组解密/解码/音频节拍/输入发送/keepalive（M3-T05 设计 P1a 抽取，无 UI/平台依赖）"
+
+[dependencies]
+hermitix-core.workspace = true
+hermitix-crypto.workspace = true
+hermitix-session.workspace = true
+hermitix-transport.workspace = true
+hermitix-media.workspace = true
+hermitix-audio.workspace = true
+# 日志：twin 侧 tr!/trf!(i18n) 在抽取版一律换 tracing（设计附录 E 口径）。
+tracing.workspace = true

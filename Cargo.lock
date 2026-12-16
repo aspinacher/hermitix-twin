@@ -1342,6 +1342,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermitix-client"
+version = "0.16.31"
+dependencies = [
+ "hermitix-audio",
+ "hermitix-core",
+ "hermitix-crypto",
+ "hermitix-media",
+ "hermitix-session",
+ "hermitix-transport",
+ "tracing",
+]
+
+[[package]]
 name = "hermitix-core"
 version = "0.16.31"
 dependencies = [

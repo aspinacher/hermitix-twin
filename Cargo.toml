@@ -15,6 +15,7 @@ members = [
     "crates/hermitix-bench",
     "crates/hermitix-bindings",
     "crates/hermitix-bindgen",
+    "crates/hermitix-client",
 ]
 
 [workspace.package]
