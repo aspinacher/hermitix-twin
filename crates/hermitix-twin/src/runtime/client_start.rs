@@ -155,7 +155,26 @@ impl crate::runtime::Runtime {
                             retry_after_secs: remaining.as_secs().max(1) as u32,
                         });
                     }
-                    let outcome = match initiator.handshake_full(&socket, &target, &device_name) {
+                    let handshake_result = {
+                        // ③b：「待主机批准」→ 退避重试（approval_mode 关时休眠：此错永不出现）。
+                        // 设备已进主机待批准清单，主机批准后本次握手即走互信快速通道（③c 始终请求）。
+                        // stop/超时（60×2s≈120s）→ 带错放弃。UI 反馈与本地化文案待④/⑤补（此处不新增 i18n 键）。
+                        let mut approval_attempts = 0u32;
+                        loop {
+                            let result =
+                                initiator.handshake_full(&socket, &target, &device_name);
+                            let pending = matches!(
+                                &result,
+                                Err(HermitixError::Protocol(m)) if m.contains("待主机批准")
+                            );
+                            if !pending || stop.load(Ordering::Relaxed) || approval_attempts >= 60 {
+                                break result;
+                            }
+                            approval_attempts += 1;
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                        }
+                    };
+                    let outcome = match handshake_result {
                         Ok(o) => o,
                         // 申请了快速通道却被主机拒绝、随后 PIN 也不匹配：对端
                         // 撤销互信或配对码已轮换——给「重新配对」的明确指引，
