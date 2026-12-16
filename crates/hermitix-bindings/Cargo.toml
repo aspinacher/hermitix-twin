@@ -14,8 +14,15 @@ hermitix-core.workspace = true
 hermitix-crypto.workspace = true
 hermitix-session.workspace = true
 hermitix-discovery.workspace = true
+hermitix-client.workspace = true
 thiserror.workspace = true
 uniffi = "0.29"
+
+[dev-dependencies]
+# 回环测试夹具依赖（M3-T05 P1b）：合成 Host 发帧/收输入用 transport 收发器，
+# JPEG 合成帧用 media 软编码器（跨平台确定性）。
+hermitix-transport.workspace = true
+hermitix-media.workspace = true
 
 [build-dependencies]
 uniffi = { version = "0.29", features = ["build"] }

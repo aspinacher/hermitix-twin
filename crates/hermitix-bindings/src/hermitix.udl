@@ -62,12 +62,87 @@ interface HermitixFfiError {
     TrustRevoked(u16 code, string message);
 };
 
-/// 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。
+/// 会话句柄：Client 侧握手产物 + 媒体/输入通道（M3-T05 P1b 接线：
+/// start_media/stop_media/send_input）。
 interface Session {
     /// 会话 ID（4 字节 hex）。
     string session_id_hex();
     /// 对端地址 "ip:port"。
     string peer_addr();
-    /// 协商代次（当前恒 1）。
+    /// 当前纪元（§10 轮换后的活值，非握手快照；媒体启动前 = 握手纪元）。
     u64 epoch();
+
+    /// 启动媒体接收与输入通道（重复 start = InvalidArgument；stop_media 后可再次 start）。
+    /// `audio` = 音频门控初值（等价 twin audio_on，可 set_audio_enabled 热切）。
+    /// 回调在 Rust 管线线程同步触发，壳不得阻塞（设计 §2.1 背压契约）。
+    [Throws=HermitixFfiError]
+    void start_media(MediaSink sink, boolean audio);
+
+    /// 音频热开关（Runtime::set_audio_enabled 语义，runtime.rs:83-85）。
+    [Throws=HermitixFfiError]
+    void set_audio_enabled(boolean on);
+
+    /// 停止媒体（幂等）：停分发/音频/keepalive 线程并 join。
+    [Throws=HermitixFfiError]
+    void stop_media();
+
+    /// 发送输入事件，返回线 seq（Nack 关联用）；Keepalive 由核心层自动发送。
+    /// InputDto→InputEvent 映射失败 = InvalidArgument；v2 门（Chord/Touch 需协议 v2）
+    /// 由 transport 层判定，旧对端回 Protocol 码（设计 §2.3）。
+    [Throws=HermitixFfiError]
+    u64 send_input(InputDto event);
+};
+
+/// 会话事件汇：核心层线程（分发/音频）经此接口推送。
+/// 所有回调在 Rust 线程触发；壳须自行 marshal 到其渲染/音频线程，且不得阻塞。
+callback interface MediaSink {
+    /// 一帧已解码视频：BGRA8 行主序（w*h*4 字节）；frame_id 单调递增（跳变 = 丢帧）。
+    void on_video_frame(u64 frame_id, u32 width, u32 height, bytes data);
+    /// 非致命视频错误（丢帧不拆会话）；code = HermitixFfiError 码。
+    void on_video_error(u16 code, string message);
+    /// 一帧 10ms 音频：48kHz 立体声 i16 LE（1920 字节）；seq 连续，欠载 = 全零静音帧。
+    void on_audio_frame(u64 seq, bytes pcm);
+    /// 主机输入回执失败（Nack）：壳弹非模态提示。
+    void on_input_nack(u32 seq, string reason, u16 code);
+    /// 会话终断（网络中断/撤销/主机断开）：壳决定是否重连。
+    void on_session_lost(u16 code, string message);
+};
+
+/// 输入事件种类（UDL 无和类型 → 平铺 dictionary + kind 判别，设计 §2.2）。
+/// Nack/Keepalive 不在壳发送面：Nack 是主机→客户端方向、Keepalive 核心层自送。
+enum InputKind { "mouse_move", "mouse_button", "scroll", "key", "chord", "touch" };
+
+/// 按键相位（InputEvent::Phase，model.rs:121-125）。
+enum InputPhaseDto { "down", "up", "tap" };
+
+/// 触摸相位（InputEvent::TouchPhase，model.rs:131-135）。
+/// move_finger 规避 Rust 关键字 move；线语义 = TouchPhase::Move。
+enum InputTouchPhaseDto { "down", "move_finger", "up" };
+
+/// 输入事件 DTO（平铺 + kind 判别；字段语义 = InputEvent 对应字段，model.rs:139-181）。
+/// 各 kind 必填字段：mouse_move/touch 用 nx/ny；mouse_button 用 button/down；
+/// scroll 用 dx/dy；key 用 key/down；chord 用 mods/phase（key 可 null=裸修饰）；
+/// touch 用 touch_id/touch_phase/nx/ny/pressure。缺失必填字段 = InvalidArgument。
+dictionary InputDto {
+    InputKind kind;
+    /// mouse_move/touch 归一化坐标 0.0-1.0
+    float nx;
+    float ny;
+    /// mouse_button：0=左 1=右 2=中
+    u8 button;
+    /// mouse_button/key
+    boolean down;
+    /// scroll 格数
+    i32 dx;
+    i32 dy;
+    /// key/chord 键名；chord null=裸修饰
+    string? key;
+    /// chord 修饰位掩码（model.rs:53-56）
+    u8 mods;
+    /// key/chord
+    InputPhaseDto? phase;
+    u32 touch_id;
+    InputTouchPhaseDto? touch_phase;
+    /// touch 0.0-1.0
+    float pressure;
 };

@@ -1321,10 +1321,13 @@ dependencies = [
 name = "hermitix-bindings"
 version = "0.16.31"
 dependencies = [
+ "hermitix-client",
  "hermitix-core",
  "hermitix-crypto",
  "hermitix-discovery",
+ "hermitix-media",
  "hermitix-session",
+ "hermitix-transport",
  "thiserror 2.0.21",
  "uniffi",
 ]

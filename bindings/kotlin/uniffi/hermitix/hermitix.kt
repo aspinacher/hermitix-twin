@@ -654,6 +654,63 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceMediaSinkMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`frameId`: Long,`width`: Int,`height`: Int,`data`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceMediaSinkMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`code`: Short,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceMediaSinkMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`seq`: Long,`pcm`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceMediaSinkMethod3 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`seq`: Int,`reason`: RustBuffer.ByValue,`code`: Short,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceMediaSinkMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`code`: Short,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("onVideoFrame", "onVideoError", "onAudioFrame", "onInputNack", "onSessionLost", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceMediaSink(
+    @JvmField internal var `onVideoFrame`: UniffiCallbackInterfaceMediaSinkMethod0? = null,
+    @JvmField internal var `onVideoError`: UniffiCallbackInterfaceMediaSinkMethod1? = null,
+    @JvmField internal var `onAudioFrame`: UniffiCallbackInterfaceMediaSinkMethod2? = null,
+    @JvmField internal var `onInputNack`: UniffiCallbackInterfaceMediaSinkMethod3? = null,
+    @JvmField internal var `onSessionLost`: UniffiCallbackInterfaceMediaSinkMethod4? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `onVideoFrame`: UniffiCallbackInterfaceMediaSinkMethod0? = null,
+        `onVideoError`: UniffiCallbackInterfaceMediaSinkMethod1? = null,
+        `onAudioFrame`: UniffiCallbackInterfaceMediaSinkMethod2? = null,
+        `onInputNack`: UniffiCallbackInterfaceMediaSinkMethod3? = null,
+        `onSessionLost`: UniffiCallbackInterfaceMediaSinkMethod4? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceMediaSink(`onVideoFrame`,`onVideoError`,`onAudioFrame`,`onInputNack`,`onSessionLost`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMediaSink) {
+        `onVideoFrame` = other.`onVideoFrame`
+        `onVideoError` = other.`onVideoError`
+        `onAudioFrame` = other.`onAudioFrame`
+        `onInputNack` = other.`onInputNack`
+        `onSessionLost` = other.`onSessionLost`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -751,7 +808,25 @@ fun uniffi_hermitix_bindings_checksum_method_session_epoch(
 ): Short
 fun uniffi_hermitix_bindings_checksum_method_session_peer_addr(
 ): Short
+fun uniffi_hermitix_bindings_checksum_method_session_send_input(
+): Short
 fun uniffi_hermitix_bindings_checksum_method_session_session_id_hex(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_session_set_audio_enabled(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_session_start_media(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_session_stop_media(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_mediasink_on_video_frame(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_mediasink_on_video_error(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_mediasink_on_audio_frame(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_mediasink_on_input_nack(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_mediasink_on_session_lost(
 ): Short
 fun ffi_hermitix_bindings_uniffi_contract_version(
 ): Int
@@ -791,6 +866,7 @@ internal interface UniffiLib : Library {
             val lib = loadIndirect<UniffiLib>(componentName)
             // No need to check the contract version and checksums, since 
             // we already did that with `IntegrityCheckingUniffiLib` above.
+            uniffiCallbackInterfaceMediaSink.register(lib)
             // Loading of library with integrity check done.
             lib
         }
@@ -810,8 +886,18 @@ fun uniffi_hermitix_bindings_fn_method_session_epoch(`ptr`: Pointer,uniffi_out_e
 ): Long
 fun uniffi_hermitix_bindings_fn_method_session_peer_addr(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_hermitix_bindings_fn_method_session_send_input(`ptr`: Pointer,`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_hermitix_bindings_fn_method_session_session_id_hex(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_hermitix_bindings_fn_method_session_set_audio_enabled(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_hermitix_bindings_fn_method_session_start_media(`ptr`: Pointer,`sink`: Long,`audio`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_hermitix_bindings_fn_method_session_stop_media(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_hermitix_bindings_fn_init_callback_vtable_mediasink(`vtable`: UniffiVTableCallbackInterfaceMediaSink,
+): Unit
 fun uniffi_hermitix_bindings_fn_func_connect(`addr`: RustBuffer.ByValue,`pin`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_hermitix_bindings_fn_func_core_version(uniffi_out_err: UniffiRustCallStatus, 
@@ -959,7 +1045,34 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_hermitix_bindings_checksum_method_session_peer_addr() != 5372.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_hermitix_bindings_checksum_method_session_send_input() != 39170.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_hermitix_bindings_checksum_method_session_session_id_hex() != 56549.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_session_set_audio_enabled() != 19410.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_session_start_media() != 11088.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_session_stop_media() != 18988.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_mediasink_on_video_frame() != 41106.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_mediasink_on_video_error() != 54227.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_mediasink_on_audio_frame() != 59952.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_mediasink_on_input_nack() != 62644.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_mediasink_on_session_lost() != 46096.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1039,7 +1152,38 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
  *
  * @suppress
  * */
-object NoPointer
+object NoPointer// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
 /**
  * The cleaner interface for Object finalization code to run.
  * This is the entry point to any implementation that we're using.
@@ -1108,6 +1252,29 @@ private class JavaLangRefCleanable(
 /**
  * @suppress
  */
+public object FfiConverterUByte: FfiConverter<UByte, Byte> {
+    override fun lift(value: Byte): UByte {
+        return value.toUByte()
+    }
+
+    override fun read(buf: ByteBuffer): UByte {
+        return lift(buf.get())
+    }
+
+    override fun lower(value: UByte): Byte {
+        return value.toByte()
+    }
+
+    override fun allocationSize(value: UByte) = 1UL
+
+    override fun write(value: UByte, buf: ByteBuffer) {
+        buf.put(value.toByte())
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterUShort: FfiConverter<UShort, Short> {
     override fun lift(value: Short): UShort {
         return value.toUShort()
@@ -1131,6 +1298,52 @@ public object FfiConverterUShort: FfiConverter<UShort, Short> {
 /**
  * @suppress
  */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
+    }
+}
+
+/**
+ * @suppress
+ */
 public object FfiConverterULong: FfiConverter<ULong, Long> {
     override fun lift(value: Long): ULong {
         return value.toULong()
@@ -1148,6 +1361,29 @@ public object FfiConverterULong: FfiConverter<ULong, Long> {
 
     override fun write(value: ULong, buf: ByteBuffer) {
         buf.putLong(value.toLong())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterFloat: FfiConverter<Float, Float> {
+    override fun lift(value: Float): Float {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Float {
+        return buf.getFloat()
+    }
+
+    override fun lower(value: Float): Float {
+        return value
+    }
+
+    override fun allocationSize(value: Float) = 4UL
+
+    override fun write(value: Float, buf: ByteBuffer) {
+        buf.putFloat(value)
     }
 }
 
@@ -1228,6 +1464,25 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         val byteBuf = toUtf8(value)
         buf.putInt(byteBuf.limit())
         buf.put(byteBuf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
     }
 }
 
@@ -1331,12 +1586,13 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 
 
 /**
- * 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。
+ * 会话句柄：Client 侧握手产物 + 媒体/输入通道（M3-T05 P1b 接线：
+ * start_media/stop_media/send_input）。
  */
 public interface SessionInterface {
     
     /**
-     * 协商代次（当前恒 1）。
+     * 当前纪元（§10 轮换后的活值，非握手快照；媒体启动前 = 握手纪元）。
      */
     fun `epoch`(): kotlin.ULong
     
@@ -1346,15 +1602,40 @@ public interface SessionInterface {
     fun `peerAddr`(): kotlin.String
     
     /**
+     * 发送输入事件，返回线 seq（Nack 关联用）；Keepalive 由核心层自动发送。
+     * InputDto→InputEvent 映射失败 = InvalidArgument；v2 门（Chord/Touch 需协议 v2）
+     * 由 transport 层判定，旧对端回 Protocol 码（设计 §2.3）。
+     */
+    fun `sendInput`(`event`: InputDto): kotlin.ULong
+    
+    /**
      * 会话 ID（4 字节 hex）。
      */
     fun `sessionIdHex`(): kotlin.String
+    
+    /**
+     * 音频热开关（Runtime::set_audio_enabled 语义，runtime.rs:83-85）。
+     */
+    fun `setAudioEnabled`(`on`: kotlin.Boolean)
+    
+    /**
+     * 启动媒体接收与输入通道（重复 start = InvalidArgument；stop_media 后可再次 start）。
+     * `audio` = 音频门控初值（等价 twin audio_on，可 set_audio_enabled 热切）。
+     * 回调在 Rust 管线线程同步触发，壳不得阻塞（设计 §2.1 背压契约）。
+     */
+    fun `startMedia`(`sink`: MediaSink, `audio`: kotlin.Boolean)
+    
+    /**
+     * 停止媒体（幂等）：停分发/音频/keepalive 线程并 join。
+     */
+    fun `stopMedia`()
     
     companion object
 }
 
 /**
- * 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。
+ * 会话句柄：Client 侧握手产物 + 媒体/输入通道（M3-T05 P1b 接线：
+ * start_media/stop_media/send_input）。
  */
 open class Session: Disposable, AutoCloseable, SessionInterface
 {
@@ -1440,7 +1721,7 @@ open class Session: Disposable, AutoCloseable, SessionInterface
 
     
     /**
-     * 协商代次（当前恒 1）。
+     * 当前纪元（§10 轮换后的活值，非握手快照；媒体启动前 = 握手纪元）。
      */override fun `epoch`(): kotlin.ULong {
             return FfiConverterULong.lift(
     callWithPointer {
@@ -1470,6 +1751,24 @@ open class Session: Disposable, AutoCloseable, SessionInterface
 
     
     /**
+     * 发送输入事件，返回线 seq（Nack 关联用）；Keepalive 由核心层自动发送。
+     * InputDto→InputEvent 映射失败 = InvalidArgument；v2 门（Chord/Touch 需协议 v2）
+     * 由 transport 层判定，旧对端回 Protocol 码（设计 §2.3）。
+     */
+    @Throws(HermitixFfiException::class)override fun `sendInput`(`event`: InputDto): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithPointer {
+    uniffiRustCallWithError(HermitixFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_hermitix_bindings_fn_method_session_send_input(
+        it, FfiConverterTypeInputDto.lower(`event`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * 会话 ID（4 字节 hex）。
      */override fun `sessionIdHex`(): kotlin.String {
             return FfiConverterString.lift(
@@ -1481,6 +1780,53 @@ open class Session: Disposable, AutoCloseable, SessionInterface
     }
     )
     }
+    
+
+    
+    /**
+     * 音频热开关（Runtime::set_audio_enabled 语义，runtime.rs:83-85）。
+     */
+    @Throws(HermitixFfiException::class)override fun `setAudioEnabled`(`on`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(HermitixFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_hermitix_bindings_fn_method_session_set_audio_enabled(
+        it, FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * 启动媒体接收与输入通道（重复 start = InvalidArgument；stop_media 后可再次 start）。
+     * `audio` = 音频门控初值（等价 twin audio_on，可 set_audio_enabled 热切）。
+     * 回调在 Rust 管线线程同步触发，壳不得阻塞（设计 §2.1 背压契约）。
+     */
+    @Throws(HermitixFfiException::class)override fun `startMedia`(`sink`: MediaSink, `audio`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(HermitixFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_hermitix_bindings_fn_method_session_start_media(
+        it, FfiConverterTypeMediaSink.lower(`sink`),FfiConverterBoolean.lower(`audio`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * 停止媒体（幂等）：停分发/音频/keepalive 线程并 join。
+     */
+    @Throws(HermitixFfiException::class)override fun `stopMedia`()
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(HermitixFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_hermitix_bindings_fn_method_session_stop_media(
+        it, _status)
+}
+    }
+    
     
 
     
@@ -1571,6 +1917,112 @@ public object FfiConverterTypeDeviceEntry: FfiConverterRustBuffer<DeviceEntry> {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`addr`, buf)
             FfiConverterBoolean.write(value.`paired`, buf)
+    }
+}
+
+
+
+/**
+ * 输入事件 DTO（平铺 + kind 判别；字段语义 = InputEvent 对应字段，model.rs:139-181）。
+ * 各 kind 必填字段：mouse_move/touch 用 nx/ny；mouse_button 用 button/down；
+ * scroll 用 dx/dy；key 用 key/down；chord 用 mods/phase（key 可 null=裸修饰）；
+ * touch 用 touch_id/touch_phase/nx/ny/pressure。缺失必填字段 = InvalidArgument。
+ */
+data class InputDto (
+    var `kind`: InputKind, 
+    /**
+     * mouse_move/touch 归一化坐标 0.0-1.0
+     */
+    var `nx`: kotlin.Float, 
+    var `ny`: kotlin.Float, 
+    /**
+     * mouse_button：0=左 1=右 2=中
+     */
+    var `button`: kotlin.UByte, 
+    /**
+     * mouse_button/key
+     */
+    var `down`: kotlin.Boolean, 
+    /**
+     * scroll 格数
+     */
+    var `dx`: kotlin.Int, 
+    var `dy`: kotlin.Int, 
+    /**
+     * key/chord 键名；chord null=裸修饰
+     */
+    var `key`: kotlin.String?, 
+    /**
+     * chord 修饰位掩码（model.rs:53-56）
+     */
+    var `mods`: kotlin.UByte, 
+    /**
+     * key/chord
+     */
+    var `phase`: InputPhaseDto?, 
+    var `touchId`: kotlin.UInt, 
+    var `touchPhase`: InputTouchPhaseDto?, 
+    /**
+     * touch 0.0-1.0
+     */
+    var `pressure`: kotlin.Float
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInputDto: FfiConverterRustBuffer<InputDto> {
+    override fun read(buf: ByteBuffer): InputDto {
+        return InputDto(
+            FfiConverterTypeInputKind.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterUByte.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterUByte.read(buf),
+            FfiConverterOptionalTypeInputPhaseDto.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalTypeInputTouchPhaseDto.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: InputDto) = (
+            FfiConverterTypeInputKind.allocationSize(value.`kind`) +
+            FfiConverterFloat.allocationSize(value.`nx`) +
+            FfiConverterFloat.allocationSize(value.`ny`) +
+            FfiConverterUByte.allocationSize(value.`button`) +
+            FfiConverterBoolean.allocationSize(value.`down`) +
+            FfiConverterInt.allocationSize(value.`dx`) +
+            FfiConverterInt.allocationSize(value.`dy`) +
+            FfiConverterOptionalString.allocationSize(value.`key`) +
+            FfiConverterUByte.allocationSize(value.`mods`) +
+            FfiConverterOptionalTypeInputPhaseDto.allocationSize(value.`phase`) +
+            FfiConverterUInt.allocationSize(value.`touchId`) +
+            FfiConverterOptionalTypeInputTouchPhaseDto.allocationSize(value.`touchPhase`) +
+            FfiConverterFloat.allocationSize(value.`pressure`)
+    )
+
+    override fun write(value: InputDto, buf: ByteBuffer) {
+            FfiConverterTypeInputKind.write(value.`kind`, buf)
+            FfiConverterFloat.write(value.`nx`, buf)
+            FfiConverterFloat.write(value.`ny`, buf)
+            FfiConverterUByte.write(value.`button`, buf)
+            FfiConverterBoolean.write(value.`down`, buf)
+            FfiConverterInt.write(value.`dx`, buf)
+            FfiConverterInt.write(value.`dy`, buf)
+            FfiConverterOptionalString.write(value.`key`, buf)
+            FfiConverterUByte.write(value.`mods`, buf)
+            FfiConverterOptionalTypeInputPhaseDto.write(value.`phase`, buf)
+            FfiConverterUInt.write(value.`touchId`, buf)
+            FfiConverterOptionalTypeInputTouchPhaseDto.write(value.`touchPhase`, buf)
+            FfiConverterFloat.write(value.`pressure`, buf)
     }
 }
 
@@ -1994,6 +2446,349 @@ public object FfiConverterTypeHermitixFfiError : FfiConverterRustBuffer<Hermitix
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
+}
+
+
+
+/**
+ * 输入事件种类（UDL 无和类型 → 平铺 dictionary + kind 判别，设计 §2.2）。
+ * Nack/Keepalive 不在壳发送面：Nack 是主机→客户端方向、Keepalive 核心层自送。
+ */
+
+enum class InputKind {
+    
+    MOUSE_MOVE,
+    MOUSE_BUTTON,
+    SCROLL,
+    KEY,
+    CHORD,
+    TOUCH;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInputKind: FfiConverterRustBuffer<InputKind> {
+    override fun read(buf: ByteBuffer) = try {
+        InputKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: InputKind) = 4UL
+
+    override fun write(value: InputKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * 按键相位（InputEvent::Phase，model.rs:121-125）。
+ */
+
+enum class InputPhaseDto {
+    
+    DOWN,
+    UP,
+    TAP;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInputPhaseDto: FfiConverterRustBuffer<InputPhaseDto> {
+    override fun read(buf: ByteBuffer) = try {
+        InputPhaseDto.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: InputPhaseDto) = 4UL
+
+    override fun write(value: InputPhaseDto, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * 触摸相位（InputEvent::TouchPhase，model.rs:131-135）。
+ * move_finger 规避 Rust 关键字 move；线语义 = TouchPhase::Move。
+ */
+
+enum class InputTouchPhaseDto {
+    
+    DOWN,
+    MOVE_FINGER,
+    UP;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInputTouchPhaseDto: FfiConverterRustBuffer<InputTouchPhaseDto> {
+    override fun read(buf: ByteBuffer) = try {
+        InputTouchPhaseDto.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: InputTouchPhaseDto) = 4UL
+
+    override fun write(value: InputTouchPhaseDto, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+
+/**
+ * 会话事件汇：核心层线程（分发/音频）经此接口推送。
+ * 所有回调在 Rust 线程触发；壳须自行 marshal 到其渲染/音频线程，且不得阻塞。
+ */
+public interface MediaSink {
+    
+    /**
+     * 一帧已解码视频：BGRA8 行主序（w*h*4 字节）；frame_id 单调递增（跳变 = 丢帧）。
+     */
+    fun `onVideoFrame`(`frameId`: kotlin.ULong, `width`: kotlin.UInt, `height`: kotlin.UInt, `data`: kotlin.ByteArray)
+    
+    /**
+     * 非致命视频错误（丢帧不拆会话）；code = HermitixFfiError 码。
+     */
+    fun `onVideoError`(`code`: kotlin.UShort, `message`: kotlin.String)
+    
+    /**
+     * 一帧 10ms 音频：48kHz 立体声 i16 LE（1920 字节）；seq 连续，欠载 = 全零静音帧。
+     */
+    fun `onAudioFrame`(`seq`: kotlin.ULong, `pcm`: kotlin.ByteArray)
+    
+    /**
+     * 主机输入回执失败（Nack）：壳弹非模态提示。
+     */
+    fun `onInputNack`(`seq`: kotlin.UInt, `reason`: kotlin.String, `code`: kotlin.UShort)
+    
+    /**
+     * 会话终断（网络中断/撤销/主机断开）：壳决定是否重连。
+     */
+    fun `onSessionLost`(`code`: kotlin.UShort, `message`: kotlin.String)
+    
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceMediaSink {
+    internal object `onVideoFrame`: UniffiCallbackInterfaceMediaSinkMethod0 {
+        override fun callback(`uniffiHandle`: Long,`frameId`: Long,`width`: Int,`height`: Int,`data`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMediaSink.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onVideoFrame`(
+                    FfiConverterULong.lift(`frameId`),
+                    FfiConverterUInt.lift(`width`),
+                    FfiConverterUInt.lift(`height`),
+                    FfiConverterByteArray.lift(`data`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onVideoError`: UniffiCallbackInterfaceMediaSinkMethod1 {
+        override fun callback(`uniffiHandle`: Long,`code`: Short,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMediaSink.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onVideoError`(
+                    FfiConverterUShort.lift(`code`),
+                    FfiConverterString.lift(`message`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onAudioFrame`: UniffiCallbackInterfaceMediaSinkMethod2 {
+        override fun callback(`uniffiHandle`: Long,`seq`: Long,`pcm`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMediaSink.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onAudioFrame`(
+                    FfiConverterULong.lift(`seq`),
+                    FfiConverterByteArray.lift(`pcm`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onInputNack`: UniffiCallbackInterfaceMediaSinkMethod3 {
+        override fun callback(`uniffiHandle`: Long,`seq`: Int,`reason`: RustBuffer.ByValue,`code`: Short,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMediaSink.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onInputNack`(
+                    FfiConverterUInt.lift(`seq`),
+                    FfiConverterString.lift(`reason`),
+                    FfiConverterUShort.lift(`code`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onSessionLost`: UniffiCallbackInterfaceMediaSinkMethod4 {
+        override fun callback(`uniffiHandle`: Long,`code`: Short,`message`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeMediaSink.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onSessionLost`(
+                    FfiConverterUShort.lift(`code`),
+                    FfiConverterString.lift(`message`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeMediaSink.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceMediaSink.UniffiByValue(
+        `onVideoFrame`,
+        `onVideoError`,
+        `onAudioFrame`,
+        `onInputNack`,
+        `onSessionLost`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_hermitix_bindings_fn_init_callback_vtable_mediasink(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeMediaSink: FfiConverterCallbackInterface<MediaSink>()
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.String?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeInputPhaseDto: FfiConverterRustBuffer<InputPhaseDto?> {
+    override fun read(buf: ByteBuffer): InputPhaseDto? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeInputPhaseDto.read(buf)
+    }
+
+    override fun allocationSize(value: InputPhaseDto?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeInputPhaseDto.allocationSize(value)
+        }
+    }
+
+    override fun write(value: InputPhaseDto?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeInputPhaseDto.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeInputTouchPhaseDto: FfiConverterRustBuffer<InputTouchPhaseDto?> {
+    override fun read(buf: ByteBuffer): InputTouchPhaseDto? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeInputTouchPhaseDto.read(buf)
+    }
+
+    override fun allocationSize(value: InputTouchPhaseDto?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeInputTouchPhaseDto.allocationSize(value)
+        }
+    }
+
+    override fun write(value: InputTouchPhaseDto?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeInputTouchPhaseDto.write(value, buf)
+        }
+    }
 }
 
 

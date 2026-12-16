@@ -32,6 +32,7 @@ hermitix-capture = { path = "crates/hermitix-capture" }
 hermitix-transport = { path = "crates/hermitix-transport" }
 hermitix-input = { path = "crates/hermitix-input" }
 hermitix-discovery = { path = "crates/hermitix-discovery" }
+hermitix-client = { path = "crates/hermitix-client" }
 hermitix-media = { path = "crates/hermitix-media" }
 hermitix-audio = { path = "crates/hermitix-audio" }
 wasapi = "0.27"

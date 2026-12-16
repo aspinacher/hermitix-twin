@@ -251,6 +251,53 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureStr
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD0
+typedef void (*UniffiCallbackInterfaceMediaSinkMethod0)(uint64_t, uint64_t, uint32_t, uint32_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD1
+typedef void (*UniffiCallbackInterfaceMediaSinkMethod1)(uint64_t, uint16_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD2
+typedef void (*UniffiCallbackInterfaceMediaSinkMethod2)(uint64_t, uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD3
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD3
+typedef void (*UniffiCallbackInterfaceMediaSinkMethod3)(uint64_t, uint32_t, RustBuffer, uint16_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD4
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_MEDIA_SINK_METHOD4
+typedef void (*UniffiCallbackInterfaceMediaSinkMethod4)(uint64_t, uint16_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_MEDIA_SINK
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_MEDIA_SINK
+typedef struct UniffiVTableCallbackInterfaceMediaSink {
+    UniffiCallbackInterfaceMediaSinkMethod0 _Nonnull onVideoFrame;
+    UniffiCallbackInterfaceMediaSinkMethod1 _Nonnull onVideoError;
+    UniffiCallbackInterfaceMediaSinkMethod2 _Nonnull onAudioFrame;
+    UniffiCallbackInterfaceMediaSinkMethod3 _Nonnull onInputNack;
+    UniffiCallbackInterfaceMediaSinkMethod4 _Nonnull onSessionLost;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceMediaSink;
+
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_CLONE_SESSION
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_CLONE_SESSION
 void*_Nonnull uniffi_hermitix_bindings_fn_clone_session(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
@@ -271,9 +318,34 @@ uint64_t uniffi_hermitix_bindings_fn_method_session_epoch(void*_Nonnull ptr, Rus
 RustBuffer uniffi_hermitix_bindings_fn_method_session_peer_addr(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_SEND_INPUT
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_SEND_INPUT
+uint64_t uniffi_hermitix_bindings_fn_method_session_send_input(void*_Nonnull ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_SESSION_ID_HEX
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_SESSION_ID_HEX
 RustBuffer uniffi_hermitix_bindings_fn_method_session_session_id_hex(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_SET_AUDIO_ENABLED
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_SET_AUDIO_ENABLED
+void uniffi_hermitix_bindings_fn_method_session_set_audio_enabled(void*_Nonnull ptr, int8_t on, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_START_MEDIA
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_START_MEDIA
+void uniffi_hermitix_bindings_fn_method_session_start_media(void*_Nonnull ptr, uint64_t sink, int8_t audio, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_STOP_MEDIA
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_STOP_MEDIA
+void uniffi_hermitix_bindings_fn_method_session_stop_media(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_INIT_CALLBACK_VTABLE_MEDIASINK
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_INIT_CALLBACK_VTABLE_MEDIASINK
+void uniffi_hermitix_bindings_fn_init_callback_vtable_mediasink(const UniffiVTableCallbackInterfaceMediaSink* _Nonnull vtable
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_FUNC_CONNECT
@@ -602,9 +674,63 @@ uint16_t uniffi_hermitix_bindings_checksum_method_session_peer_addr(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SEND_INPUT
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SEND_INPUT
+uint16_t uniffi_hermitix_bindings_checksum_method_session_send_input(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SESSION_ID_HEX
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SESSION_ID_HEX
 uint16_t uniffi_hermitix_bindings_checksum_method_session_session_id_hex(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SET_AUDIO_ENABLED
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SET_AUDIO_ENABLED
+uint16_t uniffi_hermitix_bindings_checksum_method_session_set_audio_enabled(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_START_MEDIA
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_START_MEDIA
+uint16_t uniffi_hermitix_bindings_checksum_method_session_start_media(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_STOP_MEDIA
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_STOP_MEDIA
+uint16_t uniffi_hermitix_bindings_checksum_method_session_stop_media(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_VIDEO_FRAME
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_VIDEO_FRAME
+uint16_t uniffi_hermitix_bindings_checksum_method_mediasink_on_video_frame(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_VIDEO_ERROR
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_VIDEO_ERROR
+uint16_t uniffi_hermitix_bindings_checksum_method_mediasink_on_video_error(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_AUDIO_FRAME
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_AUDIO_FRAME
+uint16_t uniffi_hermitix_bindings_checksum_method_mediasink_on_audio_frame(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_INPUT_NACK
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_INPUT_NACK
+uint16_t uniffi_hermitix_bindings_checksum_method_mediasink_on_input_nack(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_SESSION_LOST
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_MEDIASINK_ON_SESSION_LOST
+uint16_t uniffi_hermitix_bindings_checksum_method_mediasink_on_session_lost(void
     
 );
 #endif

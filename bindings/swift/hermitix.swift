@@ -395,7 +395,29 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
+    typealias FfiType = UInt8
+    typealias SwiftType = UInt8
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt8 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: UInt8, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -416,6 +438,38 @@ fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -426,6 +480,22 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 
     public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
         writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
+    typealias FfiType = Float
+    typealias SwiftType = Float
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Float {
+        return try lift(readFloat(&buf))
+    }
+
+    public static func write(_ value: Float, into buf: inout [UInt8]) {
+        writeFloat(&buf, lower(value))
     }
 }
 
@@ -494,16 +564,35 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+    typealias SwiftType = Data
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        let len: Int32 = try readInt(&buf)
+        return Data(try readBytes(&buf, count: Int(len)))
+    }
+
+    public static func write(_ value: Data, into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        writeBytes(&buf, value)
+    }
+}
+
 
 
 
 /**
- * 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。
+ * 会话句柄：Client 侧握手产物 + 媒体/输入通道（M3-T05 P1b 接线：
+ * start_media/stop_media/send_input）。
  */
 public protocol SessionProtocol: AnyObject, Sendable {
     
     /**
-     * 协商代次（当前恒 1）。
+     * 当前纪元（§10 轮换后的活值，非握手快照；媒体启动前 = 握手纪元）。
      */
     func epoch()  -> UInt64
     
@@ -513,13 +602,38 @@ public protocol SessionProtocol: AnyObject, Sendable {
     func peerAddr()  -> String
     
     /**
+     * 发送输入事件，返回线 seq（Nack 关联用）；Keepalive 由核心层自动发送。
+     * InputDto→InputEvent 映射失败 = InvalidArgument；v2 门（Chord/Touch 需协议 v2）
+     * 由 transport 层判定，旧对端回 Protocol 码（设计 §2.3）。
+     */
+    func sendInput(event: InputDto) throws  -> UInt64
+    
+    /**
      * 会话 ID（4 字节 hex）。
      */
     func sessionIdHex()  -> String
     
+    /**
+     * 音频热开关（Runtime::set_audio_enabled 语义，runtime.rs:83-85）。
+     */
+    func setAudioEnabled(on: Bool) throws 
+    
+    /**
+     * 启动媒体接收与输入通道（重复 start = InvalidArgument；stop_media 后可再次 start）。
+     * `audio` = 音频门控初值（等价 twin audio_on，可 set_audio_enabled 热切）。
+     * 回调在 Rust 管线线程同步触发，壳不得阻塞（设计 §2.1 背压契约）。
+     */
+    func startMedia(sink: MediaSink, audio: Bool) throws 
+    
+    /**
+     * 停止媒体（幂等）：停分发/音频/keepalive 线程并 join。
+     */
+    func stopMedia() throws 
+    
 }
 /**
- * 会话句柄：Client 侧握手产物。媒体/输入通道后续里程碑扩展。
+ * 会话句柄：Client 侧握手产物 + 媒体/输入通道（M3-T05 P1b 接线：
+ * start_media/stop_media/send_input）。
  */
 open class Session: SessionProtocol, @unchecked Sendable {
     fileprivate let pointer: UnsafeMutableRawPointer!
@@ -574,7 +688,7 @@ open class Session: SessionProtocol, @unchecked Sendable {
 
     
     /**
-     * 协商代次（当前恒 1）。
+     * 当前纪元（§10 轮换后的活值，非握手快照；媒体启动前 = 握手纪元）。
      */
 open func epoch() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
@@ -594,6 +708,19 @@ open func peerAddr() -> String  {
 }
     
     /**
+     * 发送输入事件，返回线 seq（Nack 关联用）；Keepalive 由核心层自动发送。
+     * InputDto→InputEvent 映射失败 = InvalidArgument；v2 门（Chord/Touch 需协议 v2）
+     * 由 transport 层判定，旧对端回 Protocol 码（设计 §2.3）。
+     */
+open func sendInput(event: InputDto)throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
+    uniffi_hermitix_bindings_fn_method_session_send_input(self.uniffiClonePointer(),
+        FfiConverterTypeInputDto_lower(event),$0
+    )
+})
+}
+    
+    /**
      * 会话 ID（4 字节 hex）。
      */
 open func sessionIdHex() -> String  {
@@ -601,6 +728,38 @@ open func sessionIdHex() -> String  {
     uniffi_hermitix_bindings_fn_method_session_session_id_hex(self.uniffiClonePointer(),$0
     )
 })
+}
+    
+    /**
+     * 音频热开关（Runtime::set_audio_enabled 语义，runtime.rs:83-85）。
+     */
+open func setAudioEnabled(on: Bool)throws   {try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
+    uniffi_hermitix_bindings_fn_method_session_set_audio_enabled(self.uniffiClonePointer(),
+        FfiConverterBool.lower(on),$0
+    )
+}
+}
+    
+    /**
+     * 启动媒体接收与输入通道（重复 start = InvalidArgument；stop_media 后可再次 start）。
+     * `audio` = 音频门控初值（等价 twin audio_on，可 set_audio_enabled 热切）。
+     * 回调在 Rust 管线线程同步触发，壳不得阻塞（设计 §2.1 背压契约）。
+     */
+open func startMedia(sink: MediaSink, audio: Bool)throws   {try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
+    uniffi_hermitix_bindings_fn_method_session_start_media(self.uniffiClonePointer(),
+        FfiConverterCallbackInterfaceMediaSink_lower(sink),
+        FfiConverterBool.lower(audio),$0
+    )
+}
+}
+    
+    /**
+     * 停止媒体（幂等）：停分发/音频/keepalive 线程并 join。
+     */
+open func stopMedia()throws   {try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
+    uniffi_hermitix_bindings_fn_method_session_stop_media(self.uniffiClonePointer(),$0
+    )
+}
 }
     
 
@@ -769,6 +928,218 @@ public func FfiConverterTypeDeviceEntry_lift(_ buf: RustBuffer) throws -> Device
 #endif
 public func FfiConverterTypeDeviceEntry_lower(_ value: DeviceEntry) -> RustBuffer {
     return FfiConverterTypeDeviceEntry.lower(value)
+}
+
+
+/**
+ * 输入事件 DTO（平铺 + kind 判别；字段语义 = InputEvent 对应字段，model.rs:139-181）。
+ * 各 kind 必填字段：mouse_move/touch 用 nx/ny；mouse_button 用 button/down；
+ * scroll 用 dx/dy；key 用 key/down；chord 用 mods/phase（key 可 null=裸修饰）；
+ * touch 用 touch_id/touch_phase/nx/ny/pressure。缺失必填字段 = InvalidArgument。
+ */
+public struct InputDto {
+    public var kind: InputKind
+    /**
+     * mouse_move/touch 归一化坐标 0.0-1.0
+     */
+    public var nx: Float
+    public var ny: Float
+    /**
+     * mouse_button：0=左 1=右 2=中
+     */
+    public var button: UInt8
+    /**
+     * mouse_button/key
+     */
+    public var down: Bool
+    /**
+     * scroll 格数
+     */
+    public var dx: Int32
+    public var dy: Int32
+    /**
+     * key/chord 键名；chord null=裸修饰
+     */
+    public var key: String?
+    /**
+     * chord 修饰位掩码（model.rs:53-56）
+     */
+    public var mods: UInt8
+    /**
+     * key/chord
+     */
+    public var phase: InputPhaseDto?
+    public var touchId: UInt32
+    public var touchPhase: InputTouchPhaseDto?
+    /**
+     * touch 0.0-1.0
+     */
+    public var pressure: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: InputKind, 
+        /**
+         * mouse_move/touch 归一化坐标 0.0-1.0
+         */nx: Float, ny: Float, 
+        /**
+         * mouse_button：0=左 1=右 2=中
+         */button: UInt8, 
+        /**
+         * mouse_button/key
+         */down: Bool, 
+        /**
+         * scroll 格数
+         */dx: Int32, dy: Int32, 
+        /**
+         * key/chord 键名；chord null=裸修饰
+         */key: String?, 
+        /**
+         * chord 修饰位掩码（model.rs:53-56）
+         */mods: UInt8, 
+        /**
+         * key/chord
+         */phase: InputPhaseDto?, touchId: UInt32, touchPhase: InputTouchPhaseDto?, 
+        /**
+         * touch 0.0-1.0
+         */pressure: Float) {
+        self.kind = kind
+        self.nx = nx
+        self.ny = ny
+        self.button = button
+        self.down = down
+        self.dx = dx
+        self.dy = dy
+        self.key = key
+        self.mods = mods
+        self.phase = phase
+        self.touchId = touchId
+        self.touchPhase = touchPhase
+        self.pressure = pressure
+    }
+}
+
+#if compiler(>=6)
+extension InputDto: Sendable {}
+#endif
+
+
+extension InputDto: Equatable, Hashable {
+    public static func ==(lhs: InputDto, rhs: InputDto) -> Bool {
+        if lhs.kind != rhs.kind {
+            return false
+        }
+        if lhs.nx != rhs.nx {
+            return false
+        }
+        if lhs.ny != rhs.ny {
+            return false
+        }
+        if lhs.button != rhs.button {
+            return false
+        }
+        if lhs.down != rhs.down {
+            return false
+        }
+        if lhs.dx != rhs.dx {
+            return false
+        }
+        if lhs.dy != rhs.dy {
+            return false
+        }
+        if lhs.key != rhs.key {
+            return false
+        }
+        if lhs.mods != rhs.mods {
+            return false
+        }
+        if lhs.phase != rhs.phase {
+            return false
+        }
+        if lhs.touchId != rhs.touchId {
+            return false
+        }
+        if lhs.touchPhase != rhs.touchPhase {
+            return false
+        }
+        if lhs.pressure != rhs.pressure {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(kind)
+        hasher.combine(nx)
+        hasher.combine(ny)
+        hasher.combine(button)
+        hasher.combine(down)
+        hasher.combine(dx)
+        hasher.combine(dy)
+        hasher.combine(key)
+        hasher.combine(mods)
+        hasher.combine(phase)
+        hasher.combine(touchId)
+        hasher.combine(touchPhase)
+        hasher.combine(pressure)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInputDto: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InputDto {
+        return
+            try InputDto(
+                kind: FfiConverterTypeInputKind.read(from: &buf), 
+                nx: FfiConverterFloat.read(from: &buf), 
+                ny: FfiConverterFloat.read(from: &buf), 
+                button: FfiConverterUInt8.read(from: &buf), 
+                down: FfiConverterBool.read(from: &buf), 
+                dx: FfiConverterInt32.read(from: &buf), 
+                dy: FfiConverterInt32.read(from: &buf), 
+                key: FfiConverterOptionString.read(from: &buf), 
+                mods: FfiConverterUInt8.read(from: &buf), 
+                phase: FfiConverterOptionTypeInputPhaseDto.read(from: &buf), 
+                touchId: FfiConverterUInt32.read(from: &buf), 
+                touchPhase: FfiConverterOptionTypeInputTouchPhaseDto.read(from: &buf), 
+                pressure: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: InputDto, into buf: inout [UInt8]) {
+        FfiConverterTypeInputKind.write(value.kind, into: &buf)
+        FfiConverterFloat.write(value.nx, into: &buf)
+        FfiConverterFloat.write(value.ny, into: &buf)
+        FfiConverterUInt8.write(value.button, into: &buf)
+        FfiConverterBool.write(value.down, into: &buf)
+        FfiConverterInt32.write(value.dx, into: &buf)
+        FfiConverterInt32.write(value.dy, into: &buf)
+        FfiConverterOptionString.write(value.key, into: &buf)
+        FfiConverterUInt8.write(value.mods, into: &buf)
+        FfiConverterOptionTypeInputPhaseDto.write(value.phase, into: &buf)
+        FfiConverterUInt32.write(value.touchId, into: &buf)
+        FfiConverterOptionTypeInputTouchPhaseDto.write(value.touchPhase, into: &buf)
+        FfiConverterFloat.write(value.pressure, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputDto_lift(_ buf: RustBuffer) throws -> InputDto {
+    return try FfiConverterTypeInputDto.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputDto_lower(_ value: InputDto) -> RustBuffer {
+    return FfiConverterTypeInputDto.lower(value)
 }
 
 
@@ -1039,6 +1410,596 @@ extension HermitixFfiError: Foundation.LocalizedError {
 
 
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * 输入事件种类（UDL 无和类型 → 平铺 dictionary + kind 判别，设计 §2.2）。
+ * Nack/Keepalive 不在壳发送面：Nack 是主机→客户端方向、Keepalive 核心层自送。
+ */
+
+public enum InputKind {
+    
+    case mouseMove
+    case mouseButton
+    case scroll
+    case key
+    case chord
+    case touch
+}
+
+
+#if compiler(>=6)
+extension InputKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInputKind: FfiConverterRustBuffer {
+    typealias SwiftType = InputKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InputKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .mouseMove
+        
+        case 2: return .mouseButton
+        
+        case 3: return .scroll
+        
+        case 4: return .key
+        
+        case 5: return .chord
+        
+        case 6: return .touch
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: InputKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .mouseMove:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mouseButton:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .scroll:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .key:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .chord:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .touch:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputKind_lift(_ buf: RustBuffer) throws -> InputKind {
+    return try FfiConverterTypeInputKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputKind_lower(_ value: InputKind) -> RustBuffer {
+    return FfiConverterTypeInputKind.lower(value)
+}
+
+
+extension InputKind: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * 按键相位（InputEvent::Phase，model.rs:121-125）。
+ */
+
+public enum InputPhaseDto {
+    
+    case down
+    case up
+    case tap
+}
+
+
+#if compiler(>=6)
+extension InputPhaseDto: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInputPhaseDto: FfiConverterRustBuffer {
+    typealias SwiftType = InputPhaseDto
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InputPhaseDto {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .down
+        
+        case 2: return .up
+        
+        case 3: return .tap
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: InputPhaseDto, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .down:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .up:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .tap:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputPhaseDto_lift(_ buf: RustBuffer) throws -> InputPhaseDto {
+    return try FfiConverterTypeInputPhaseDto.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputPhaseDto_lower(_ value: InputPhaseDto) -> RustBuffer {
+    return FfiConverterTypeInputPhaseDto.lower(value)
+}
+
+
+extension InputPhaseDto: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * 触摸相位（InputEvent::TouchPhase，model.rs:131-135）。
+ * move_finger 规避 Rust 关键字 move；线语义 = TouchPhase::Move。
+ */
+
+public enum InputTouchPhaseDto {
+    
+    case down
+    case moveFinger
+    case up
+}
+
+
+#if compiler(>=6)
+extension InputTouchPhaseDto: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInputTouchPhaseDto: FfiConverterRustBuffer {
+    typealias SwiftType = InputTouchPhaseDto
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InputTouchPhaseDto {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .down
+        
+        case 2: return .moveFinger
+        
+        case 3: return .up
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: InputTouchPhaseDto, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .down:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .moveFinger:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .up:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputTouchPhaseDto_lift(_ buf: RustBuffer) throws -> InputTouchPhaseDto {
+    return try FfiConverterTypeInputTouchPhaseDto.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInputTouchPhaseDto_lower(_ value: InputTouchPhaseDto) -> RustBuffer {
+    return FfiConverterTypeInputTouchPhaseDto.lower(value)
+}
+
+
+extension InputTouchPhaseDto: Equatable, Hashable {}
+
+
+
+
+
+
+
+
+
+/**
+ * 会话事件汇：核心层线程（分发/音频）经此接口推送。
+ * 所有回调在 Rust 线程触发；壳须自行 marshal 到其渲染/音频线程，且不得阻塞。
+ */
+public protocol MediaSink: AnyObject, Sendable {
+    
+    /**
+     * 一帧已解码视频：BGRA8 行主序（w*h*4 字节）；frame_id 单调递增（跳变 = 丢帧）。
+     */
+    func onVideoFrame(frameId: UInt64, width: UInt32, height: UInt32, data: Data) 
+    
+    /**
+     * 非致命视频错误（丢帧不拆会话）；code = HermitixFfiError 码。
+     */
+    func onVideoError(code: UInt16, message: String) 
+    
+    /**
+     * 一帧 10ms 音频：48kHz 立体声 i16 LE（1920 字节）；seq 连续，欠载 = 全零静音帧。
+     */
+    func onAudioFrame(seq: UInt64, pcm: Data) 
+    
+    /**
+     * 主机输入回执失败（Nack）：壳弹非模态提示。
+     */
+    func onInputNack(seq: UInt32, reason: String, code: UInt16) 
+    
+    /**
+     * 会话终断（网络中断/撤销/主机断开）：壳决定是否重连。
+     */
+    func onSessionLost(code: UInt16, message: String) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceMediaSink {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceMediaSink] = [UniffiVTableCallbackInterfaceMediaSink(
+        onVideoFrame: { (
+            uniffiHandle: UInt64,
+            frameId: UInt64,
+            width: UInt32,
+            height: UInt32,
+            data: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceMediaSink.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onVideoFrame(
+                     frameId: try FfiConverterUInt64.lift(frameId),
+                     width: try FfiConverterUInt32.lift(width),
+                     height: try FfiConverterUInt32.lift(height),
+                     data: try FfiConverterData.lift(data)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onVideoError: { (
+            uniffiHandle: UInt64,
+            code: UInt16,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceMediaSink.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onVideoError(
+                     code: try FfiConverterUInt16.lift(code),
+                     message: try FfiConverterString.lift(message)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onAudioFrame: { (
+            uniffiHandle: UInt64,
+            seq: UInt64,
+            pcm: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceMediaSink.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onAudioFrame(
+                     seq: try FfiConverterUInt64.lift(seq),
+                     pcm: try FfiConverterData.lift(pcm)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onInputNack: { (
+            uniffiHandle: UInt64,
+            seq: UInt32,
+            reason: RustBuffer,
+            code: UInt16,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceMediaSink.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onInputNack(
+                     seq: try FfiConverterUInt32.lift(seq),
+                     reason: try FfiConverterString.lift(reason),
+                     code: try FfiConverterUInt16.lift(code)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onSessionLost: { (
+            uniffiHandle: UInt64,
+            code: UInt16,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceMediaSink.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onSessionLost(
+                     code: try FfiConverterUInt16.lift(code),
+                     message: try FfiConverterString.lift(message)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceMediaSink.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface MediaSink: handle missing in uniffiFree")
+            }
+        }
+    )]
+}
+
+private func uniffiCallbackInitMediaSink() {
+    uniffi_hermitix_bindings_fn_init_callback_vtable_mediasink(UniffiCallbackInterfaceMediaSink.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceMediaSink {
+    fileprivate static let handleMap = UniffiHandleMap<MediaSink>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceMediaSink : FfiConverter {
+    typealias SwiftType = MediaSink
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceMediaSink_lift(_ handle: UInt64) throws -> MediaSink {
+    return try FfiConverterCallbackInterfaceMediaSink.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceMediaSink_lower(_ v: MediaSink) -> UInt64 {
+    return FfiConverterCallbackInterfaceMediaSink.lower(v)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = String?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeInputPhaseDto: FfiConverterRustBuffer {
+    typealias SwiftType = InputPhaseDto?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeInputPhaseDto.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeInputPhaseDto.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeInputTouchPhaseDto: FfiConverterRustBuffer {
+    typealias SwiftType = InputTouchPhaseDto?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeInputTouchPhaseDto.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeInputTouchPhaseDto.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -1128,10 +2089,38 @@ private let initializationResult: InitializationResult = {
     if (uniffi_hermitix_bindings_checksum_method_session_peer_addr() != 5372) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_hermitix_bindings_checksum_method_session_send_input() != 39170) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_hermitix_bindings_checksum_method_session_session_id_hex() != 56549) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_hermitix_bindings_checksum_method_session_set_audio_enabled() != 19410) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_session_start_media() != 11088) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_session_stop_media() != 18988) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_mediasink_on_video_frame() != 41106) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_mediasink_on_video_error() != 54227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_mediasink_on_audio_frame() != 59952) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_mediasink_on_input_nack() != 62644) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_mediasink_on_session_lost() != 46096) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
+    uniffiCallbackInitMediaSink()
     return InitializationResult.ok
 }()
 

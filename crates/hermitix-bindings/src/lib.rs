@@ -13,6 +13,12 @@
 
 uniffi::include_scaffolding!("hermitix");
 
+// M3-T05 P1b：媒体/输入接线实体（适配器 + InputDto 类型 + 映射）；lib.rs 保持薄壳。
+// DTO 类型必须在此作用域可见：scaffolding 生成的 FfiConverter 按名字绑定它们。
+mod media;
+pub use media::{InputDto, InputKind, InputPhaseDto, InputTouchPhaseDto, MediaSink};
+
+use hermitix_client::MediaSession;
 use hermitix_core::error_codes;
 use hermitix_core::HermitixError;
 use hermitix_discovery::Discoverer;
@@ -257,9 +263,10 @@ impl From<hermitix_core::DeviceInfo> for DeviceEntry {
 pub struct Session {
     ctx: SessionContext,
     peer: String,
-    /// 保留握手 socket：后续里程碑的媒体/输入通道复用同一 UDP 通道。
-    #[allow(dead_code)]
-    socket: Arc<UdpSocket>,
+    /// 媒体管线（M3-T05 P1b）：connect 时随握手产物构造（不 spawn 线程，握手 socket
+    /// Arc 共享）；start_media spawn 分发/音频/keepalive 三线程，stop_media join 复位后
+    /// 可再 start。epoch() 读其活纪元（R4：§10 轮换后漂移，非握手快照）。
+    media: MediaSession,
 }
 
 impl Session {
@@ -273,9 +280,44 @@ impl Session {
         self.peer.clone()
     }
 
-    /// 协商代次（当前恒 1）。
+    /// 当前纪元（**活值**，R4）：媒体启动前 = 握手纪元；start_media 后随接收器活纪元
+    /// （§10 轮换由分发线程更新，hermitix-client epoch_live）。
     pub fn epoch(&self) -> u64 {
-        self.ctx.epoch as u64
+        self.media.epoch()
+    }
+
+    /// 启动媒体接收与输入通道：壳回调对象经 SinkForwarder 适配后交给管线三线程
+    /// （Arc 生命周期见 media 模块头——join 完成前回调对象不悬空）。
+    /// 重复 start = InvalidArgument（MediaSession::start 契约）；stop_media 后可再 start。
+    pub fn start_media(
+        &self,
+        sink: Box<dyn MediaSink>,
+        audio: bool,
+    ) -> Result<(), HermitixFfiError> {
+        let forwarder = Arc::new(media::SinkForwarder::new(sink));
+        self.media.start(forwarder, audio)?;
+        Ok(())
+    }
+
+    /// 音频热开关（Runtime::set_audio_enabled 语义）：直转 MediaSession 原子门控，
+    /// 关闭期间分发不填缓冲、音频线程不投递。
+    pub fn set_audio_enabled(&self, on: bool) -> Result<(), HermitixFfiError> {
+        self.media.set_audio_enabled(on);
+        Ok(())
+    }
+
+    /// 停止媒体（幂等）：停分发/音频/keepalive 三线程并 join；之后可再 start_media。
+    pub fn stop_media(&self) -> Result<(), HermitixFfiError> {
+        self.media.stop()?;
+        Ok(())
+    }
+
+    /// 发送输入事件：InputDto→InputEvent 逐变体映射（失败 = InvalidArgument，media 模块），
+    /// 再经 MediaSession::send_input 发送回线 seq。v2 门（Chord/Touch 需协议 v2）由
+    /// transport secure.rs:548-555 判定，旧对端回 Protocol 码——本层不重复判定。
+    pub fn send_input(&self, event: InputDto) -> Result<u64, HermitixFfiError> {
+        let ev = media::input_dto_to_event(&event)?;
+        self.media.send_input(ev).map_err(HermitixFfiError::from)
     }
 }
 
@@ -326,13 +368,16 @@ pub fn list_hosts(timeout_ms: u64) -> Result<Vec<DeviceEntry>, HermitixFfiError>
 /// 与指定 Host 建立会话（Client 侧握手）。
 /// 返回 `Arc<Session>`：UDL interface 句柄由 UniFFI scaffolding 托管引用计数。
 pub fn connect(addr: String, pin: String) -> Result<Arc<Session>, HermitixFfiError> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    let socket = Arc::new(UdpSocket::bind("0.0.0.0:0")?);
     let initiator = HandshakeInitiator::with_pin(pin.trim())?;
     let ctx = initiator.handshake(&socket, &addr, "绑定客户端")?;
+    // 媒体管线随握手构造（不 spawn 线程；start_media 才起三线程）。
+    // host_guidance=false：v1 壳不传该语义，首帧宽限 10s（twin 同源默认）。
+    let media = MediaSession::new(ctx.clone(), socket, addr.clone(), false);
     Ok(Arc::new(Session {
         ctx,
         peer: addr,
-        socket: Arc::new(socket),
+        media,
     }))
 }
 
