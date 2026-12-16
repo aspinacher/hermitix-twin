@@ -19,3 +19,5 @@ v0.16.10 (0.16.10.0) per-user x64閿涘牊娓剁紒鍫濆絺鐢啯鐎?�
 - v0.16.28 (0.16.28.0): {CA7C6213-4278-4CD4-ABBA-CCF4615907BE}（wix msi decompile 回读存证）
 - v0.16.29 (0.16.29.0): {FFF3D0E0-B43D-4D88-B602-B3BF64256C4A}（wix msi decompile 回读存证）
 - v0.16.30 (0.16.30.0): {90C6C83B-0E81-4A46-BEF8-4E9BB1DE7F86}（wix msi decompile 回读存证）
+
+- v0.16.31 (0.16.31.0): {90C6C83B-0E81-4A46-BEF8-4E9BB1DE7F86}（沿用 v0.16.30 ProductCode；便携版不构建 MSI）
