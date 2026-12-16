@@ -10,6 +10,14 @@
 //! 防骚扰双护栏（移除 PIN 后的最低安全保证）：
 //! - 按 IP 限速：同 IP 在 RATE_WINDOW 秒内超过 RATE_MAX 次请求 → 直接 Rejected（不弹，防刷屏/DoS）；
 //! - 拒绝记忆：主机明确拒绝过的指纹不再弹。
+//!
+//! ⚠ 设计缺口（调研实测，剩余步骤必须正视）：mark_mutual 只写**主机侧**信任库；客户端
+//! want_fast = 客户端自己库的 has_mutual_named——主机批准**不会**让客户端库长出记录，故新批准
+//! 设备重连时 want_fast=false → 不请求快速通道（TRUST_REQ）→ 落 PIN 路径 → 无 PIN 必败。
+//! 结论：第③b 步「客户端退避重试」单独做没用——重试须同时 ①请求快速通道 ②放行空 PIN（现被
+//! want_fast 把住，见 client_start.rs 空 PIN 分支）。这三件与第⑤步移除 PIN 强耦合，须作一个
+//! 整体协同改，零敲碎打就是死结。快速通道双条件（handshake）：客户端 TRUST_REQ + 主机
+//! trust_gate 命中 Mutual（tests.rs::trust_fast_path_establishes_without_pin 实证免 PIN 成立）。
 #![allow(dead_code)]
 // 接线说明：本模块条目在 start_host 接入批准策略时（第 5 步，与移除 PIN + 适配 e2e
 // 协同）被消费。接线前非测试构建视其为未使用——模块级 allow 保持零警告；接线后删除本行
