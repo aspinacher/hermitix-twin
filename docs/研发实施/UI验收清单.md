@@ -3,6 +3,12 @@
 > 当前验收制品（2026-12-05）：v0.13.0 / Release id 1411839 / zip sha256 `790e7628…b98042a` / MSI sha256 `b08f2bc4…07407a9` / ProductCode `{AD1B3EAF-E046-44F7-A97E-280228AB8811}`。
 > Gitee Release 策略：只保留最新版 Release（历史 tag 保留，制品记录见 dist/releases/）。
 
+## 本轮制品记录（v0.16.31，2026-12-16 · 缺陷收口与国际化完整度）
+
+- 版本要点：① mDNS 端口陈旧广播修复（绑定移同步段、端口退避后立即重广播实际端口）；② 驱动卸载幂等（code=2 按成功）、识别码端口用实际监听端口、删已选静态主机后选中不残留；③ 接管超时专用世代号 takeover_serial、纯色帧提示改走观看页 guide_card；④ **i18n 完整度**：界面文案全面接入 zh/en 双表（约 470 键），en 环境不再漏中文；P2 进程级语言传播（后台线程动态消息按进程语言）；⑤ 修复 io.mouse_inject 状态行字面占位符、main.rs 提权子进程 i18n 前置初始化、install_fix 重试 en 修正、core 理由串 UI 侧键化。
+- 验收点：（**待真人复测**）双机真实串流 / RDP 锁屏端到端 / 新机器驱动横幅 / vmouse selftest --buttons 五键 / L3 三模式 / X2 注入手感 / 新界面整体观感 / en 环境界面完整英文 / UAC 提权子进程 en 渲染实测。本机自动验证：门禁 434 passed / e2e PASS=13（trust.json 双侧落盘 + 回到观看 chip）。
+- 门禁：cargo test 单线程 434 passed / 0 failed / 4 ignored；clippy 0 warning；fmt exit 0。
+
 > 环境：两台同网段 Windows 机器（或同机双实例测试，见 §3）。
 > 通过标准：A~F 全部 ✅ 才算 UI 交付完成；任一 ❌ 记录复现步骤。
 
