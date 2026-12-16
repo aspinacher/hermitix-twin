@@ -28,6 +28,12 @@ impl SecureInputReceiver {
         self.epoch_window.jump_count()
     }
 
+    /// D2 发现 h 修复（P1c 条目 9）：重置输入域跳变计数（轮换完成后——触发侧
+    /// io.rs RotationTriggers 读 epoch_jump_count；粘性计数会让正常包继续触发轮换）。
+    pub fn reset_epoch_jump_count(&self) {
+        self.epoch_window.reset_jump_count()
+    }
+
     /// 开启纪元轮换窗口（协议 §10）：窗口内仍接受 `previous_epoch` 的包。
     pub fn open_rotation(&mut self, previous_epoch: u32, grace: std::time::Duration) {
         self.epoch_window.open(previous_epoch, grace);

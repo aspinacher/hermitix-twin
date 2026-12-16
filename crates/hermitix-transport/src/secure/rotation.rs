@@ -102,6 +102,14 @@ impl EpochWindow {
         self.jump_count.load(Ordering::Relaxed)
     }
 
+    /// D2 发现 h 修复（P1c 条目 9）：重置跳变计数。触发侧（twin io.rs
+    /// RotationTriggers / 客户端 keepalive）按 jump_count>0 决定自动轮换；粘性计数
+    /// （只增不减）会在一轮轮换完成后让后续正常包继续触发（churn）。调用方在
+    /// 一轮轮换完成（异常已处理）后归零。
+    pub fn reset_jump_count(&self) {
+        self.jump_count.store(0, Ordering::Relaxed)
+    }
+
     /// 窗口是否仍然开放（诊断/测试用）。
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::Acquire) && self.until_ms.load(Ordering::Acquire) > now_ms()
