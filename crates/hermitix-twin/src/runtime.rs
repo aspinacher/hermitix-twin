@@ -336,6 +336,13 @@ impl Runtime {
                         },
                     );
 
+                    // F-DIS-004：PIN 尝试限速登记表（按对端 IP 计数）——在 accept 循环外建一次、
+                    // 跨连接共享（每轮 clone 进 responder）。必须活过循环：若随 responder 每轮重建
+                    // 而清零，攻击者每次重连即重置计数、限速形同虚设（原代码误置于循环内，已修正）。
+                    let pin_guard = std::sync::Arc::new(std::sync::Mutex::new(
+                        hermitix_core::PinGuardRegistry::<std::net::IpAddr>::new(),
+                    ));
+
                     loop {
                         if stop_cap.load(Ordering::Relaxed) {
                             return Ok(());
@@ -352,12 +359,6 @@ impl Runtime {
                         // 加密策略随配置读取（与 pin 同周期，用户改设置对下一个
                         // 客户端即时生效；在途会话不打断）。
                         let host_cfg = Config::load();
-                        // F-DIS-004：PIN 尝试限速登记表（按对端 IP 计数）。
-                        // **必须活过 accept 循环**——若随 responder 重建而清零，
-                        // 攻击者每次重连即可重置计数，限速形同虚设。
-                        let pin_guard = std::sync::Arc::new(std::sync::Mutex::new(
-                            hermitix_core::PinGuardRegistry::<std::net::IpAddr>::new(),
-                        ));
                         let responder =
                             HandshakeResponder::with_identity(identity.clone(), &pin_now)?
                                 .with_state_probe(crate::winsession::host_session_state)
