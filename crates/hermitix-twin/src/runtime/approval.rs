@@ -10,6 +10,11 @@
 //! 防骚扰双护栏（移除 PIN 后的最低安全保证）：
 //! - 按 IP 限速：同 IP 在 RATE_WINDOW 秒内超过 RATE_MAX 次请求 → 直接 Rejected（不弹，防刷屏/DoS）；
 //! - 拒绝记忆：主机明确拒绝过的指纹不再弹。
+#![allow(dead_code)]
+// 接线说明：本模块条目在 start_host 接入批准策略时（第 5 步，与移除 PIN + 适配 e2e
+// 协同）被消费。接线前非测试构建视其为未使用——模块级 allow 保持零警告；接线后删除本行
+// 与上一条 allow。单独提前激活会打挂 12 个「陌生设备+PIN」e2e（批准截断 PIN，而客户端
+// 重试与批准 UI 尚未就绪），故激活与移除 PIN 同一步做。
 use hermitix_session::{ApprovalDecision, TrustStore};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
