@@ -9,11 +9,13 @@ impl SecureInputReceiver {
     /// 协议 §10：**切换到新纪元与新密钥**。
     ///
     pub fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: std::time::Duration) {
+        // D2 发现 b 修复（P1c 条目 5）：先读旧纪元再 store 新纪元（SecureFrameReceiver 同序）——
+        // 窗口 previous = 旧纪元。旧实现 store 后重读 → previous=新纪元 → 在途旧纪元包
+        // 被判 Rollback 拒绝（epoch 维度宽限失效；tests_switch 回归钉死）。
         let _previous = self.epoch();
         self.cipher.rotate_key(new_key, grace);
         self.current_epoch
             .store(new_epoch, std::sync::atomic::Ordering::Release);
-        let _previous = self.epoch();
         self.epoch_window.open(_previous, grace);
     }
 
