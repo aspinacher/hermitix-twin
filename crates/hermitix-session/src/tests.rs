@@ -244,6 +244,55 @@ fn reject_detail_maps_to_distinct_errors() {
     assert!(matches!(revoked, HermitixError::TrustRevoked(_)));
 }
 
+/// 激活路径验证（⑤ 激活的前置）：主机配了批准策略后，陌生设备（临时身份、信任库不认）
+/// 连接 → 进待批准：主机 accept_from 单次返回「新设备待主机批准」+ 发 REJECT+detail=0x01；
+/// 客户端 handshake_full 在等 ACK 处（③a detail 解析）收到 REJECT → 「待主机批准」。
+/// 证明主机批准路由真能端到端工作（不只是休眠编译过）；twin 侧 approval_mode 门控注入另由接线覆盖。
+#[test]
+fn approval_policy_pending_rejects_unknown_device() {
+    let policy: ApprovalPolicy =
+        std::sync::Arc::new(|_pubkey, _name, _peer| ApprovalDecision::Pending);
+    let responder = HandshakeResponder::with_pin("123456")
+        .unwrap()
+        .with_approval_policy(policy);
+    // 绑 0 端口（OS 分配空闲口）再取实际端口——避免固定端口被占/冲突（49231 实测绑失败）。
+    let host_socket = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
+    let host_port = host_socket.local_addr().unwrap().port();
+    let sock = host_socket.clone();
+    let handle = thread::spawn(move || responder.accept(&sock));
+    thread::sleep(Duration::from_millis(30));
+
+    // 客户端：空 PIN（批准模式语义）+ 临时身份（陌生设备）。
+    let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let initiator = HandshakeInitiator::with_identity(DeviceIdentity::ephemeral(), "").unwrap();
+    // HandshakeOutcome 不实现 Debug（含密钥材料）——用 match 取 Err 分支，panic 不打印 Ok 值。
+    let client_err = match initiator
+        .handshake_full(&client_socket, &format!("127.0.0.1:{host_port}"), "陌生设备")
+    {
+        Ok(_) => panic!("陌生设备应被拒（进待批准），却成功建了会话"),
+        Err(e) => e,
+    };
+    match &client_err {
+        HermitixError::Protocol(m) => assert!(
+            m.contains("待主机批准"),
+            "客户端应收到『待主机批准』：{m}"
+        ),
+        other => panic!("客户端应得 Protocol(待主机批准)，实得：{other:?}"),
+    }
+    // 主机侧：accept 单次（UdpSource + accept_from）返回「新设备待主机批准」，不循环不挂起。
+    let host_err = match handle.join().unwrap() {
+        Ok(_) => panic!("主机 accept 应返回待批准错误，却成功了"),
+        Err(e) => e,
+    };
+    match &host_err {
+        HermitixError::Protocol(m) => assert!(
+            m.contains("新设备待主机批准"),
+            "主机应返回『新设备待主机批准』：{m}"
+        ),
+        other => panic!("主机应得 Protocol(新设备待主机批准)，实得：{other:?}"),
+    }
+}
+
 /// M4-A 状态字节编解码：三值往返一致；约定外字节一律 Unknown
 /// （宁可多引导，不把探测失败/恶意字节误报成"可用"）。
 #[test]
