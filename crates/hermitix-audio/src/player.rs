@@ -4,6 +4,9 @@
 //! 目标格式：48kHz 立体声 f32 + autoconvert（系统负责重采样/声道适配）。
 //! 欠载时写静音而非跳过，保持设备时钟连续，避免可闻的爆音。
 
+// 两个格式常量仅 Windows 渲染实现使用（D8：非 Windows 交叉检查的
+// unused imports 警告来源）——门控到实际使用的 cfg 分支，行为零变化。
+#[cfg(windows)]
 use crate::format::{AUDIO_FRAME_SAMPLES, AUDIO_SAMPLE_RATE};
 use hermitix_core::{HermitixError, Result};
 

@@ -8,7 +8,9 @@ description = "Hermitix Twin 音频子系统：WASAPI loopback 采集 / 渲染�
 
 [dependencies]
 hermitix-core.workspace = true
-tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 wasapi.workspace = true
+# D8：tracing 仅在 cfg(windows) 的采集/播放实现里使用（player.rs/capture.rs），
+# 门控到 Windows target——非 Windows 交叉检查不再报 unused dependency。
+tracing.workspace = true
