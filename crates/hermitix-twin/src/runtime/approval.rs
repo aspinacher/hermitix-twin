@@ -159,6 +159,21 @@ impl ApprovalManager {
     }
 }
 
+/// 批准一台待批准设备：从清单摘除 + 落信任库（mark_mutual，内部原子落盘）。
+/// 批准后该设备重连即 trust_gate 命中 Mutual → 走快速通道（免 PIN：③c 始终请求 + ③b 客户端已在重试）。
+/// 「拒绝」对应 [`ApprovalManager::reject`]（写拒绝记忆、不再弹）。④ 批准 UI 的「批准」按钮调本函数、
+/// 调完刷新待批准清单。独立成函数（而非 ApprovalManager 方法）：保持状态机纯净、不耦合 TrustStore 落盘。
+pub fn approve_device(
+    manager: &mut ApprovalManager,
+    fingerprint: &str,
+) -> hermitix_core::Result<PendingApproval> {
+    let entry = manager.approve(fingerprint).ok_or_else(|| {
+        hermitix_core::HermitixError::Protocol(format!("没有待批准记录：{fingerprint}"))
+    })?;
+    TrustStore::load().mark_mutual(&entry.pubkey, &entry.name)?;
+    Ok(entry)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +188,24 @@ mod tests {
 
     fn base() -> Instant {
         Instant::now()
+    }
+
+    /// ④ 后端：批准一个不在待批准清单的指纹 → 报错（不碰信任库，故无需数据目录隔离）。
+    /// 成功路径（approve→mark_mutual→Mutual）由 trust.rs 的 mark_mutual 测试 + 本模块
+    /// approve_removes_from_pending 覆盖；approve_device = 两者组合 + 此错误守卫。
+    #[test]
+    fn approve_device_errors_on_unknown_fingerprint() {
+        let mut mgr = ApprovalManager::new();
+        let fp = TrustStore::fingerprint(&[42u8; 32]);
+        assert!(!mgr.is_pending(&fp), "前提：该指纹不在待批准清单");
+        let err = approve_device(&mut mgr, &fp).unwrap_err();
+        match err {
+            hermitix_core::HermitixError::Protocol(m) => {
+                assert!(m.contains("没有待批准记录"), "错误应含『没有待批准记录』：{m}");
+            }
+            other => panic!("应得 Protocol(没有待批准记录)，实得：{other:?}"),
+        }
+        assert_eq!(mgr.pending_count(), 0, "错误路径不应改动清单");
     }
 
     #[test]
