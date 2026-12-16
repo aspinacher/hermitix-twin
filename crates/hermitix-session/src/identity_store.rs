@@ -232,4 +232,13 @@ mod platform {
         key.copy_from_slice(payload);
         Ok(Some(key))
     }
+
+    /// 非 Windows：无系统级保护后端。`protect()` 对本平台已直接返回明文（永不会走到本函数），
+    /// 此签名仅为跨平台编译通过而保留。若真被调到，说明调用方逻辑有误——显式报错，
+    /// 绝不静默产出「伪受保护」密文（明文不得加魔数伪装，见 protect() 注释）。
+    pub(super) fn protect_payload(_secret: &[u8; SECRET_LEN]) -> Result<Vec<u8>> {
+        Err(hermitix_core::HermitixError::Protocol(
+            "protect_payload 不应在非 Windows 被调用（protect() 已直接返回明文）".to_string(),
+        ))
+    }
 }
