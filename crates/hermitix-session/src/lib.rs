@@ -275,6 +275,16 @@ fn parse_reject_frame(buf: &[u8], n: usize) -> Option<u16> {
     }
 }
 
+/// 解析 REJECT 帧的 detail 字节（第 8 字节）；旧 7 字节帧（不带 detail）或非拒绝帧 → None。
+/// 见 [`REJECT_DETAIL_APPROVAL_PENDING`] / [`REJECT_DETAIL_HOST_REJECTED`]。
+fn parse_reject_detail(buf: &[u8], n: usize) -> Option<u8> {
+    if n >= 8 && buf[..4] == FRAME_MAGIC && buf[4] == REJECT_TAG {
+        Some(buf[7])
+    } else {
+        None
+    }
+}
+
 ///
 /// 0x9002（DeviceRevoked）→ `TrustRevoked`（SEC 域，指向「重新配对/联系主机」）；
 /// 其余码 → 协议错误并原样带上码（不猜语义）。
@@ -283,6 +293,21 @@ fn reject_to_error(code: u16) -> HermitixError {
         HermitixError::TrustRevoked("主机已撤销本设备（协议 §9 撤销墓碑）".into())
     } else {
         HermitixError::Protocol(format!("主机拒绝连接（0x{code:04X}）"))
+    }
+}
+
+/// 按 code + detail 映射拒绝错误：detail 区分「待批准」（客户端可退避重试）与「已拒绝」
+/// （不再重试）；无 detail（旧 7 字节帧）→ 回落 [`reject_to_error`]（行为不变）。
+/// 不新增错误码——沿用 Protocol 消息约定，与主机侧 accept 循环的错误臂匹配口径一致。
+fn reject_to_error_with_detail(code: u16, detail: Option<u8>) -> HermitixError {
+    match detail {
+        Some(REJECT_DETAIL_APPROVAL_PENDING) => HermitixError::Protocol(
+            "待主机批准（等待主机在设备上确认此设备）".into(),
+        ),
+        Some(REJECT_DETAIL_HOST_REJECTED) => {
+            HermitixError::Protocol("主机已拒绝此设备（主机不再提示）".into())
+        }
+        _ => reject_to_error(code),
     }
 }
 

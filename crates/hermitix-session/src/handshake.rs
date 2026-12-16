@@ -160,7 +160,7 @@ impl HandshakeInitiator {
         }
         // 用户看到「已被撤销（0x9002）」而不是「收到非法握手响应」。
         if let Some(code) = parse_reject_frame(&buf, n) {
-            return Err(reject_to_error(code));
+            return Err(reject_to_error_with_detail(code, parse_reject_detail(&buf, n)));
         }
         // F-DIS-004：主机在密钥派生前就判定本来源已被限速锁定 → 明确告知，
         // 不必等 ACK 超时才知道「又白等了一次」。
@@ -261,7 +261,10 @@ impl HandshakeInitiator {
                     // 用户看到「已被撤销（0x9002）」而不是只看到一个超时。
                     REJECT_TAG => {
                         let code = parse_reject_frame(&buf, n).unwrap_or(0);
-                        return Err(reject_to_error(code));
+                        return Err(reject_to_error_with_detail(
+                            code,
+                            parse_reject_detail(&buf, n),
+                        ));
                     }
                     // F-DIS-004：本次 PIN 错误触发了锁定 → 立即告知剩余秒数。
                     PIN_LOCKED_TAG => {

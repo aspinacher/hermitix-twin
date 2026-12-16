@@ -203,6 +203,47 @@ fn invalid_pin_rejected() {
     assert!(HandshakeResponder::with_pin("abcdef").is_err());
 }
 
+/// 第3a步：REJECT detail 字节解析——8 字节帧（带 detail）取到 detail；旧 7 字节帧与非拒绝帧 → None。
+#[test]
+fn parse_reject_detail_reads_eighth_byte() {
+    let pending = reject_frame_with_detail(0x900F, REJECT_DETAIL_APPROVAL_PENDING);
+    assert_eq!(
+        parse_reject_detail(&pending, pending.len()),
+        Some(REJECT_DETAIL_APPROVAL_PENDING)
+    );
+    let rejected = reject_frame_with_detail(0x900F, REJECT_DETAIL_HOST_REJECTED);
+    assert_eq!(
+        parse_reject_detail(&rejected, rejected.len()),
+        Some(REJECT_DETAIL_HOST_REJECTED)
+    );
+    let old = reject_frame(0x9002);
+    assert_eq!(parse_reject_detail(&old, old.len()), None);
+    assert_eq!(parse_reject_detail(b"notarejectframe!", 18), None);
+}
+
+/// 第3a步：detail → 错误映射。pending/rejected 各映射到可区分的 Protocol 消息（客户端据以
+/// 重试/停止）；无 detail（旧帧）回落 reject_to_error（行为不变）；DEVICE_REVOKED 仍 TrustRevoked。
+#[test]
+fn reject_detail_maps_to_distinct_errors() {
+    let pending = reject_to_error_with_detail(0x900F, Some(REJECT_DETAIL_APPROVAL_PENDING));
+    let rejected = reject_to_error_with_detail(0x900F, Some(REJECT_DETAIL_HOST_REJECTED));
+    match (&pending, &rejected) {
+        (HermitixError::Protocol(p), HermitixError::Protocol(r)) => {
+            assert!(p.contains("待主机批准"), "pending 应含『待主机批准』：{p}");
+            assert!(r.contains("主机已拒绝"), "rejected 应含『主机已拒绝』：{r}");
+        }
+        _ => panic!("pending/rejected 都应映射为 Protocol"),
+    }
+    let no_detail = reject_to_error_with_detail(0x900F, None);
+    let plain = reject_to_error(0x900F);
+    match (&no_detail, &plain) {
+        (HermitixError::Protocol(a), HermitixError::Protocol(b)) => assert_eq!(a, b),
+        _ => panic!("无 detail 应回落 Protocol（与 reject_to_error 一致）"),
+    }
+    let revoked = reject_to_error_with_detail(hermitix_core::error_codes::DEVICE_REVOKED, None);
+    assert!(matches!(revoked, HermitixError::TrustRevoked(_)));
+}
+
 /// M4-A 状态字节编解码：三值往返一致；约定外字节一律 Unknown
 /// （宁可多引导，不把探测失败/恶意字节误报成"可用"）。
 #[test]
