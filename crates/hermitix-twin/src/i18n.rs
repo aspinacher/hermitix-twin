@@ -10,14 +10,17 @@
 //!    见 v0.6 方案 3.2 分期）。
 //!
 //! 选型理由：词条量 P1 约 50 条（全量约 400 条内），JSON + 宏零外部工具链
-//! （gettext 需 msgfmt/mo 编译链，不值得）；`Lang` 为 UI 主线程 thread_local
-//! 状态，运行时线程不消费词条（动态消息翻译属 P2）。
+//! （gettext 需 msgfmt/mo 编译链，不值得）；语言状态双层（P2）：线程显式覆盖
+//! （thread_local `LANG`）优先，未显式设置的线程回落进程级 `PROCESS_LANG`
+//! （`init()` 按配置写入）——后台线程（watch/io/runtime 等）的动态消息也按
+//! 配置语言渲染，不再恒默认 zh。
 //!
 //! 术语豁免（不进词条表）：品牌名「Hermitix Twin」、协议键名（KeyA/F1/Numpad1）、
 //! 厂商署名。
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 /// 支持的界面语言（P1 两档；后续语言 = 追加变体 + locales/{code}.json）。
@@ -63,24 +66,44 @@ impl Lang {
 }
 
 thread_local! {
-    /// 当前语言（UI 主线程读写；持久化由设置页写 `config.language`）。
-    static LANG: Cell<Lang> = const { Cell::new(Lang::ZhCn) };
+    /// 本线程显式设置的语言覆盖（UI 主线程/测试线程经 `set_lang` 写入；持久化由
+    /// 设置页写 `config.language`）。None = 本线程从未显式设置 → 查词回落进程级
+    /// `PROCESS_LANG`：后台线程（watch/io/runtime 等）不再恒默认 zh，动态消息按
+    /// 进程语言渲染（P2 语言传播）。
+    static LANG: Cell<Option<Lang>> = const { Cell::new(None) };
 }
 
-/// 当前界面语言。
+/// 进程级语言（`init()` 按配置写入；未 init 时默认 zh-CN，与历史行为一致）。
+/// 编码 0=ZhCn / 1=En（`Lang` 无字段，`as u8` 即判别值）。跨线程共享故用原子量；
+/// `set_lang` 刻意不写它——设置页切换只重设 UI 线程词条（并行测试隔离：多个
+/// 测试线程各自 set_lang 互不干扰）；运行期切换向后台线程的传播不在本期。
+static PROCESS_LANG: AtomicU8 = AtomicU8::new(0);
+
+/// 进程级语言读取（未知值兜底 ZhCn，与 `Lang::from_code` 口径一致）。
+fn process_lang() -> Lang {
+    match PROCESS_LANG.load(Ordering::Relaxed) {
+        1 => Lang::En,
+        _ => Lang::ZhCn,
+    }
+}
+
+/// 当前界面语言：本线程显式覆盖优先，未设置回落进程级语言。
 pub fn lang() -> Lang {
-    LANG.with(Cell::get)
+    LANG.with(Cell::get).unwrap_or_else(process_lang)
 }
 
 /// 切换界面语言（设置页下拉回调调用；即时重设已登记控件文本见 ui.rs `apply_language`）。
 pub fn set_lang(l: Lang) {
-    LANG.with(|c| c.set(l));
+    LANG.with(|c| c.set(Some(l)));
 }
 
-/// 启动初始化（main.rs 在 UI 构建前调用）：按配置设当前语言 + 预加载应用目录
-/// 覆盖表（启动日志可预期，不在首个词条查询时才懒加载）。
+/// 启动初始化（main.rs 在 UI 构建前调用）：按配置写进程级语言（后台线程动态
+/// 消息随之按配置语言渲染，P2）+ 设当前线程语言 + 预加载应用目录覆盖表
+/// （启动日志可预期，不在首个词条查询时才懒加载）。
 pub fn init(default_code: &str) {
-    set_lang(Lang::from_code(default_code));
+    let l = Lang::from_code(default_code);
+    PROCESS_LANG.store(l as u8, Ordering::Relaxed);
+    set_lang(l);
     let _ = overrides();
 }
 
@@ -227,6 +250,36 @@ mod tests {
         assert_eq!(tr!("nav.assist"), "Remote Assist");
         set_lang(Lang::ZhCn);
         assert_eq!(tr!("nav.assist"), "远程协助");
+    }
+
+    #[test]
+    fn background_thread_falls_back_to_process_lang() {
+        // P2 语言传播：本测试线程显式设 En（线程级覆盖，不写进程级全局 →
+        // 不干扰并行测试）；新起的后台线程未 set_lang，必须回落进程级语言
+        // （测试无人调 init → 默认 zh-CN）：既非 P1 的硬编码 zh 默认，也不
+        // 继承主线程覆盖。assert_ne 同时是测试隔离哨兵——若将来有测试调
+        // init() 改了进程级语言，这里会立刻炸出来。
+        set_lang(Lang::En);
+        assert_eq!(lang(), Lang::En);
+        let child = std::thread::spawn(lang).join().unwrap();
+        assert_eq!(
+            child,
+            process_lang(),
+            "后台线程未 set_lang 必须按进程级语言渲染（P2 语言传播）✓"
+        );
+        assert_ne!(
+            child,
+            Lang::En,
+            "后台线程不得继承主线程的显式覆盖（P1 缺陷形态）✓"
+        );
+        // 后台线程显式 set_lang 时线程覆盖优先于进程级回落（与主线程语义一致）。
+        let child2 = std::thread::spawn(|| {
+            set_lang(Lang::En);
+            lang()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(child2, Lang::En, "后台线程显式覆盖必须优先于进程级回落 ✓");
     }
 
     #[test]

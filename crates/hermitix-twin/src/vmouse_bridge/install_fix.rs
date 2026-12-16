@@ -18,8 +18,8 @@ use crate::{tr, trf};
 ///
 ///
 /// 随包 INF 缺 `[ZakoVMouse_Install.NT.hw]` 段（ZakoVDD 有 `[MyDevice_Install.NT.hw]`。
-/// 返回一句人话说明（幂等，重复执行无副作用）。
-pub(super) fn fix_device_stack() -> String {
+/// 返回 (一句人话说明, 是否因无设备节点而跳过)（幂等，重复执行无副作用）。
+pub(super) fn fix_device_stack() -> (String, bool) {
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
@@ -30,7 +30,9 @@ pub(super) fn fix_device_stack() -> String {
         };
 
         let Some(real_id) = enumerate_devnode_instance() else {
-            return "设备栈修正跳过：当前没有 vmouse 设备节点（可能尚未创建）".to_string();
+            // 结构化跳过位：install_flow 的重试逻辑据此判定，不得再对 note 做
+            // 中文子串匹配——note 键化后 en 文案不含「跳过」，子串匹配会让 en 环境漏重试。
+            return (tr!("vm.stack_fix_skipped"), true);
         };
         let enum_key = format!("SYSTEM\\CurrentControlSet\\Enum\\{}", real_id);
         const CLASS_KEY: &str =
@@ -273,12 +275,12 @@ pub(super) fn fix_device_stack() -> String {
                 }
                 let _ = RegCloseKey(h);
             }
-            notes.join("；")
+            (notes.join("；"), false)
         }
     }
     #[cfg(not(windows))]
     {
-        tr!("vm.stack_non_win")
+        (tr!("vm.stack_non_win"), false)
     }
 }
 ///

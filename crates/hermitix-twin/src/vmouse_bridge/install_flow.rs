@@ -61,16 +61,19 @@ pub fn install() -> (String, bool) {
         }
 
         let umdf_ver_note = fix_umdf_service_version();
-        let mut stack_note = fix_device_stack();
-        if stack_note.contains("跳过") {
+        // 重试判定走结构化 skipped 位，不再对 note 做「跳过」子串匹配：
+        // note 键化后 en 文案不含该子串，子串匹配会让 en 环境漏重试。
+        let mut stack = fix_device_stack();
+        if stack.1 {
             for _ in 0..3 {
                 std::thread::sleep(std::time::Duration::from_millis(800));
-                stack_note = fix_device_stack();
-                if !stack_note.contains("跳过") {
+                stack = fix_device_stack();
+                if !stack.1 {
                     break;
                 }
             }
         }
+        let stack_note = stack.0;
 
         let mut restart_note = tr!("vm.restart_skipped");
         for _ in 0..3 {

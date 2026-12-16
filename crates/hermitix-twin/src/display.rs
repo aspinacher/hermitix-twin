@@ -15,6 +15,18 @@ use serde::{Deserialize, Serialize};
 /// 单屏/不可用时的安全回退态：扩展是各模式均无害的公共拓扑（1 台显示器即维持现状）。
 const SAFE_FALLBACK: DisplayMode = DisplayMode::Extend;
 
+/// 不可用理由 → 词条键（按模式映射 core `unavailable_reason()` 的 3 个中文模板）。
+/// UI 侧键化：core 方法保留为公开 API（测试仍消费）；词条 zh 值与原模板逐字节
+/// 一致（`unavail_reason_keys_match_core_templates_verbatim` 钉扎），en 表给翻译。
+fn unavailable_reason_key(mode: DisplayMode) -> &'static str {
+    match mode {
+        DisplayMode::Duplicate => "disp.unavail.duplicate",
+        DisplayMode::SecondOnly => "disp.unavail.second_only",
+        // Extend/PrimaryOnly 需 ≥1 台：不可用即「未检测到活动显示器」（n=0）。
+        DisplayMode::Extend | DisplayMode::PrimaryOnly => "disp.unavail.no_display",
+    }
+}
+
 /// 切换主机显示模式（Host 角色调用；Client 请求经加密通道到达）。
 /// 返回值即回执：`applied=false` 时 detail 说明拒绝/回退原因，系统保持在原模式。
 pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
@@ -23,7 +35,12 @@ pub fn apply_display_mode(mode: DisplayMode) -> DisplayReport {
         let displays = enumerate_displays();
         let count = displays.len() as u32;
         // 1) 先决条件：显示器数量不足直接拒绝（绝不触发可能黑屏的拓扑请求）。
-        if let Some(reason) = mode.unavailable_reason(count) {
+        // 理由串键化（i18n 收口①）：core `unavailable_reason()` 的 3 个中文模板改经
+        // 词条表渲染（disp.unavail.*，zh 值与原模板逐字节一致）——en 环境不再经
+        // disp.keep 的 {r} 漏中文。判定式 count < required_displays() 与原方法的
+        // None 判定等价（新测试钉扎）；core 方法保留为公开 API（测试仍消费）。
+        if count < mode.required_displays() {
+            let reason = trf!(unavailable_reason_key(mode), &[("n", &count.to_string())]);
             return DisplayReport {
                 mode,
                 applied: false,
@@ -529,6 +546,47 @@ mod tests {
                 "理由必须点明是显示器数量问题 ✓：{reason:?}"
             );
         }
+    }
+
+    /// ① 键化验收：disp.unavail.* 词条 zh 值与 core `unavailable_reason()` 的 3 个
+    /// 模板逐字节一致（{n} 占位渲染后全等）；生产路径判定式 `count <
+    /// required_displays()` 与原方法的 None 判定等价。en 表无中文由 i18n 守卫
+    /// `en_table_must_be_translated` 兜底，双表键一致由守卫兜底；这里再钉一枪
+    /// 「en 环境 disp.keep 组合串全英文」——{r} 不再漏中文的机制验证。
+    #[test]
+    fn unavail_reason_keys_match_core_templates_verbatim() {
+        crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
+        for mode in DisplayMode::ALL {
+            for n in 0..=3u32 {
+                let core = mode.unavailable_reason(n);
+                assert_eq!(
+                    core.is_none(),
+                    n >= mode.required_displays(),
+                    "可用性判定必须与 required_displays 等价 ✓（{mode:?}, n={n}）"
+                );
+                if let Some(core_reason) = core {
+                    let ui = trf!(unavailable_reason_key(mode), &[("n", &n.to_string())]);
+                    assert_eq!(
+                        ui, core_reason,
+                        "zh 输出必须与 core 模板逐字节一致 ✓（{mode:?}, n={n}）"
+                    );
+                }
+            }
+        }
+        // en 环境：理由按 en 词条渲染，经 disp.keep {r} 组合后不得含中文。
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let en_reason = trf!(
+            unavailable_reason_key(DisplayMode::Duplicate),
+            &[("n", "1")]
+        );
+        let en_detail = trf!("disp.keep", &[("r", &en_reason)]);
+        assert!(
+            !en_detail
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "en 环境 disp.keep 组合串不得含中文 ✓：{en_detail}"
+        );
+        crate::i18n::set_lang(crate::i18n::Lang::ZhCn);
     }
 
     #[test]
