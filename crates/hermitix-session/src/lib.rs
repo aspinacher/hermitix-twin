@@ -251,6 +251,21 @@ fn reject_frame(code: u16) -> Vec<u8> {
     frame
 }
 
+/// REJECT 帧 detail 字节（第 8 字节）：在同一 REJECT 帧内区分「待批准」与「已拒绝」。
+/// 旧 7 字节帧不带此字节；旧客户端只读前 7 字节，第 8 字节被安全忽略。
+pub const REJECT_DETAIL_APPROVAL_PENDING: u8 = 0x01;
+pub const REJECT_DETAIL_HOST_REJECTED: u8 = 0x02;
+
+/// 带 detail 字节的 REJECT 帧（8 字节）：code + detail。见 [`REJECT_DETAIL_APPROVAL_PENDING`]。
+fn reject_frame_with_detail(code: u16, detail: u8) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(8);
+    frame.extend_from_slice(&FRAME_MAGIC);
+    frame.push(REJECT_TAG);
+    frame.extend_from_slice(&code.to_le_bytes());
+    frame.push(detail);
+    frame
+}
+
 /// 解析主机拒绝帧 → 稳定错误码；不是该帧则 None。
 fn parse_reject_frame(buf: &[u8], n: usize) -> Option<u16> {
     if n >= 7 && buf[..4] == FRAME_MAGIC && buf[4] == REJECT_TAG {
@@ -510,3 +525,17 @@ pub use self::handshake::*;
 ///
 /// 把这个双层 `Option<Arc<dyn Fn…>>` 直接写在字段/参数上。
 pub type AdmissionGate = Arc<dyn Fn(&[u8; 32]) -> Option<(u16, String)> + Send + Sync>;
+
+/// 批准决策：主机对「陌生设备」（信任库无其公钥记录）连接请求的处置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// 加入待批准清单，回客户端 APPROVAL_PENDING detail（客户端退避重试）。
+    Pending,
+    /// 直接拒绝（指纹曾被拒 / 限速 / 策略不许）。
+    Rejected,
+}
+
+/// 批准策略钩子：responder 对「陌生设备」（未走 fast_path）连接时调用。
+/// 与 [`AdmissionGate`] 同为 `Arc<dyn Fn>`：要读改运行期状态（ApprovalManager 的待批准清单、拒绝记忆、限速）。
+/// 未注入 = 旧 PIN 行为（既有 session 测试零影响）。参数：对端长期公钥 + 设备名（供 UI 展示）。
+pub type ApprovalPolicy = Arc<dyn Fn(&[u8; 32], &str) -> ApprovalDecision + Send + Sync>;

@@ -35,6 +35,9 @@ pub struct HandshakeResponder {
     /// 由主机运行时持有并以共享引用注入；None = 不启用限速（bench/旧行为）。
     pin_guard:
         Option<std::sync::Arc<std::sync::Mutex<hermitix_core::PinGuardRegistry<std::net::IpAddr>>>>,
+    /// 主机侧批准策略钩子：「陌生设备」（trust_gate 不认其公钥）连接时改走主机批准，
+    /// 不再走 PIN 引导。None = 旧 PIN 行为。与 admission_gate 同为 `Arc<dyn Fn>`（读改 ApprovalManager 运行期状态）。
+    approval_policy: Option<ApprovalPolicy>,
 }
 
 fn is_wait_timeout(e: &HermitixError) -> bool {
@@ -69,6 +72,7 @@ impl HandshakeResponder {
             // 默认不启用 PIN 限速（bench/旧调用方）；生产主机经
             // `with_pin_guard` 注入共享登记表。
             pin_guard: None,
+            approval_policy: None,
         })
     }
 
@@ -85,6 +89,12 @@ impl HandshakeResponder {
     /// 被撤销的设备不得靠「知道当前 PIN」重新配对回来；只有主机侧显式解除撤销才恢复。
     pub fn with_admission_gate(mut self, gate: AdmissionGate) -> Self {
         self.admission_gate = Some(gate);
+        self
+    }
+
+    /// 注入批准策略（生产主机挂 ApprovalManager）。未注入时维持旧 PIN 行为。
+    pub fn with_approval_policy(mut self, policy: ApprovalPolicy) -> Self {
+        self.approval_policy = Some(policy);
         self
     }
 
@@ -206,6 +216,37 @@ impl HandshakeResponder {
                 return Err(HermitixError::Protocol(format!(
                     "主机拒绝连接（0x{code:04X}）：{reason}"
                 )));
+            }
+        }
+
+        // 主机侧批准：陌生设备（信任库不认其公钥）且注入了批准策略 → 走批准，
+        // 不再走 PIN 引导。未注入策略 → 落回旧 PIN 路径（既有测试零影响）。
+        // 放在准入门之后、PIN 限速之前：批准接管后不再消耗 PIN 限速额度（防骚扰限速由 ApprovalManager 负责）。
+        let device_trusted = self.trust_gate.is_some_and(|g| g(&client_pub));
+        if !device_trusted {
+            if let Some(policy) = &self.approval_policy {
+                let sec_generic =
+                    hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SEC);
+                match policy(&client_pub, &client_name) {
+                    ApprovalDecision::Pending => {
+                        let _ = src.send(
+                            &reject_frame_with_detail(sec_generic, REJECT_DETAIL_APPROVAL_PENDING),
+                            from,
+                        );
+                        return Err(HermitixError::Protocol(
+                            "新设备待主机批准".into(),
+                        ));
+                    }
+                    ApprovalDecision::Rejected => {
+                        let _ = src.send(
+                            &reject_frame_with_detail(sec_generic, REJECT_DETAIL_HOST_REJECTED),
+                            from,
+                        );
+                        return Err(HermitixError::Protocol(
+                            "主机拒绝该设备连接".into(),
+                        ));
+                    }
+                }
             }
         }
 
