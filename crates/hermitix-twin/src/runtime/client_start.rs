@@ -91,15 +91,16 @@ impl crate::runtime::Runtime {
                         bind_preferred("0.0.0.0", bind_port())?
                     };
                     tune_udp_buffers(&socket);
-                    // 仅当本机信任库里有与该主机同名的 Mutual 记录才申请免 PIN
-                    // 快速通道（名称仅 UX 判据；权威判定在主机侧按长期公钥查库）。
+                    // 始终申请快速通道（TRUST_REQ）：免 PIN 与否由主机权威判定（按长期公钥查信任库）——
+                    // 主机认则走快速通道、不认自动回落 PIN（trust_fast_denied_falls_back 实证安全）。want_fast
+                    // 仅余下方 PinMismatch 区分「互信被撤/码错」用，不再把住快速通道请求。
                     let want_fast = TrustStore::load().has_mutual_named(&name);
                     // 配置只读一次：加密策略与客户端 HDR 请求同出一份快照，
                     // 避免同一握手里两次读盘拿到互相矛盾的值。
                     let cfg = Config::load();
                     let initiator =
                         HandshakeInitiator::with_identity(DeviceIdentity::load_or_create()?, &pin)?
-                            .with_trust_fast(want_fast)
+                            .with_trust_fast(true)
                             // R1 HDR（v0.7 P2-C）：本机具备 HEVC Main10 同步解码
                             // （P010 输出 + PQ→SDR 呈现链）才上报能力位——主机五条件
                             // 发送门据此开 HDR 链；无解码器不上报，主机维持全 H.264
