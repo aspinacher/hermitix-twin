@@ -228,59 +228,17 @@ pub(crate) fn run_host_input(
                     return Ok(());
                 }
                 Some(HostCommand::RekeyAck { ack }) => {
-                    let step =
-                        hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, ack);
-                    match step {
-                        hermitix_transport::secure::rotation::RotationStep::Switch {
-                            epoch,
-                            switch_at_seq,
-                        } => {
-                            let initiated = match crate::runtime::take_initiated_rotation() {
-                                Some(i) => i,
-                                None => {
-                                    tracing::warn!("§10：收到轮换确认但主机没有对应的已发起记录");
-                                    continue;
-                                }
-                            };
-                            if !crate::runtime::initiated_matches(&initiated, epoch, switch_at_seq)
-                            {
-                                tracing::warn!("§10：轮换确认与主机已发起记录不一致（拒绝切换）");
-                                continue;
-                            }
-                            let keys =
-                                match hermitix_transport::secure::rotation::derive_rotation_keys(
-                                    ctx.session_id,
-                                    &initiated.own,
-                                    ack.new_pub,
-                                ) {
-                                    Ok(keys) => keys,
-                                    Err(e) => {
-                                        tracing::warn!("§10：轮换密钥派生失败: {e}");
-                                        continue;
-                                    }
-                                };
-                            crate::runtime::set_pending_rotation(crate::runtime::PendingRotation {
-                                session_id: ctx.session_id,
-                                new_epoch: epoch,
-                                new_input_key: keys.input,
-                                new_av_key: keys.av,
-                                grace: hermitix_crypto::KEY_ROTATION_GRACE,
-                                switch_at_seq,
-                            });
-                            tracing::info!(
-                                "§10：主机已切换会话密钥（纪元 {} → {}，切换点 seq {}）",
-                                ctx.epoch,
-                                epoch,
-                                switch_at_seq,
-                            );
-                        }
-                        hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
-                            tracing::warn!("§10：轮换确认被拒（{reason}）");
-                        }
-                        hermitix_transport::secure::rotation::RotationStep::Respond { .. } => {
-                            tracing::warn!("§10：主机侧不应收到轮换请求（协议方向错配）");
-                        }
-                    }
+                    // D2 发现 a 修复（P1c 条目 4）：确认到达处理拆在 rotation.rs（规则 22）——
+                    // 校验 → 派生 → 登记 → 主机自身对称切换（handle_host_rekey_ack）。
+                    crate::runtime::handle_host_rekey_ack(
+                        &ctx,
+                        ack,
+                        &mut receiver,
+                        &mut cmd_rx,
+                        &cmd_result_tx,
+                        &mut disp_rx,
+                        &mut disp_result_tx,
+                    );
                 }
                 Some(HostCommand::Reboot) => {
                     tracing::info!(peer = %peer, "R3：收到一键重启指令");

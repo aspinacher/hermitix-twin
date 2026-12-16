@@ -648,6 +648,8 @@ mod tests_control_e2e;
 #[cfg(test)]
 mod tests_host_clients;
 #[cfg(test)]
+mod tests_host_rotation;
+#[cfg(test)]
 mod tests_iso;
 #[cfg(test)]
 mod tests_multi_client_e2e;

@@ -167,6 +167,110 @@ pub(crate) fn switch_input_senders(
     }
 }
 
+/// 主机发起 §10 之确认到达后，主机自身在登记 pending 的同点对称切换
+/// （D2 发现 a 修复，P1c 条目 4；与客户端发起分支 io.rs 的接收器切换同款，
+/// 也是 [`switch_input_senders`] 的主机侧对应物）。输入/指令/显示接收器 ←
+/// new_input_key；指令回执/显示回执发送器 ← new_av_key。旧实现只登记 pending、
+/// 不切主机自己的接收器——自动轮换（24h/2^24 包/epoch 跳变）场景主机留旧钥：
+/// 客户端新钥输入被 epoch 跳变拒收（静默失效）、客户端侧视频也在宽限后饿死。
+///
+/// 登记后读不到待应用项 = warn + 不切换（早退）。
+pub(crate) fn apply_host_rotation_switch(
+    receiver: &mut hermitix_transport::secure::SecureInputReceiver,
+    cmd_rx: &mut hermitix_transport::secure::SecureCommandReceiver,
+    cmd_result_tx: &Arc<Mutex<hermitix_transport::secure::SecureCommandSender>>,
+    disp_rx: &mut hermitix_transport::secure::SecureDisplayReceiver,
+    disp_result_tx: &mut hermitix_transport::secure::SecureDisplaySender,
+    session_id: [u8; 4],
+) {
+    let Some(pending) = pending_rotation(session_id) else {
+        tracing::warn!("§10：轮换登记后读不到待应用项");
+        return;
+    };
+    let grace = pending.grace;
+    receiver.switch_to(pending.new_epoch, pending.new_input_key, grace);
+    cmd_rx.switch_to(pending.new_epoch, pending.new_input_key, grace);
+    disp_rx.switch_to(pending.new_epoch, pending.new_input_key, grace);
+    {
+        let mut sender = cmd_result_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sender.switch_to(pending.new_epoch, pending.new_av_key, grace);
+    }
+    disp_result_tx.switch_to(pending.new_epoch, pending.new_av_key, grace);
+}
+
+/// 主机发起 §10 之确认到达的处理（D2 发现 a 修复，P1c 条目 4；按规则 22 从 io.rs
+/// 的 RekeyAck 分支拆出）。校验（发起记录双匹配）→ 派生新钥 → 登记 pending →
+/// [`apply_host_rotation_switch`] 主机自身对称切换。校验不过 = warn + return
+/// （调用方继续循环，与拆出前的 continue 同语义）。
+pub(crate) fn handle_host_rekey_ack(
+    ctx: &hermitix_session::SessionContext,
+    ack: &hermitix_core::RekeyAck,
+    receiver: &mut hermitix_transport::secure::SecureInputReceiver,
+    cmd_rx: &mut hermitix_transport::secure::SecureCommandReceiver,
+    cmd_result_tx: &Arc<Mutex<hermitix_transport::secure::SecureCommandSender>>,
+    disp_rx: &mut hermitix_transport::secure::SecureDisplayReceiver,
+    disp_result_tx: &mut hermitix_transport::secure::SecureDisplaySender,
+) {
+    let step = hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, ack);
+    match step {
+        hermitix_transport::secure::rotation::RotationStep::Switch {
+            epoch,
+            switch_at_seq,
+        } => {
+            let Some(initiated) = take_initiated_rotation() else {
+                tracing::warn!("§10：收到轮换确认但主机没有对应的已发起记录");
+                return;
+            };
+            if !initiated_matches(&initiated, epoch, switch_at_seq) {
+                tracing::warn!("§10：轮换确认与主机已发起记录不一致（拒绝切换）");
+                return;
+            }
+            let keys = match hermitix_transport::secure::rotation::derive_rotation_keys(
+                ctx.session_id,
+                &initiated.own,
+                ack.new_pub,
+            ) {
+                Ok(keys) => keys,
+                Err(e) => {
+                    tracing::warn!("§10：轮换密钥派生失败: {e}");
+                    return;
+                }
+            };
+            set_pending_rotation(PendingRotation {
+                session_id: ctx.session_id,
+                new_epoch: epoch,
+                new_input_key: keys.input,
+                new_av_key: keys.av,
+                grace: hermitix_crypto::KEY_ROTATION_GRACE,
+                switch_at_seq,
+            });
+            tracing::info!(
+                "§10：主机已切换会话密钥（纪元 {} → {}，切换点 seq {}）",
+                ctx.epoch,
+                epoch,
+                switch_at_seq,
+            );
+            // D2 发现 a 修复：确认到达后主机自身同点对称切换（客户端发起分支
+            // 同款；tests_host_rotation 回归钉死）。pending 读不到时函数内部已 warn，
+            // 两种结果的控制流相同（本臂到此结束）——不需返回值分叉。
+            apply_host_rotation_switch(
+                receiver,
+                cmd_rx,
+                cmd_result_tx,
+                disp_rx,
+                disp_result_tx,
+                ctx.session_id,
+            );
+        }
+        hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
+            tracing::warn!("§10：轮换确认被拒（{reason}）");
+        }
+        hermitix_transport::secure::rotation::RotationStep::Respond { .. } => {
+            tracing::warn!("§10：主机侧不应收到轮换请求（协议方向错配）");
+        }
+    }
+}
+
 pub(crate) fn apply_pending_to<S: RotatableSender>(sender: &mut S, session_id: [u8; 4]) -> bool {
     let Some(pending) = pending_rotation(session_id) else {
         return false;
