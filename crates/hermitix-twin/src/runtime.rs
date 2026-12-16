@@ -662,4 +662,6 @@ mod tests_revoke;
 #[cfg(test)]
 mod tests_rotation;
 #[cfg(test)]
+mod tests_rotation_multi;
+#[cfg(test)]
 mod tests_two_viewers;

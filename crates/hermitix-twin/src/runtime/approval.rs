@@ -142,7 +142,8 @@ impl ApprovalManager {
     /// 当前待批准清单（UI 展示用），按 first_seen 排序（最旧在前）。
     pub fn pending_list(&self) -> Vec<PendingApproval> {
         let mut v: Vec<PendingApproval> = self.pending.values().cloned().collect();
-        v.sort_by(|a, b| a.first_seen.cmp(&b.first_seen));
+        // clippy::unnecessary_sort_by（lint 建议形态；D8 同族既有警告清理，非本条目逻辑改动）。
+        v.sort_by_key(|a| a.first_seen);
         v
     }
 

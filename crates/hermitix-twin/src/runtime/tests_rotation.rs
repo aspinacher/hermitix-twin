@@ -19,6 +19,8 @@ fn test_session_context() -> hermitix_session::SessionContext {
 
 #[test]
 fn sender_switches_when_pending_rotation_arrives() {
+    // §10 全局槽进程级独占（tests_rotation_multi 同款锁）。
+    let _slot_guard = ROTATION_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = test_session_context();
     let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut sender = hermitix_transport::secure::SecureFrameSender::shared(
@@ -43,6 +45,8 @@ fn sender_switches_when_pending_rotation_arrives() {
 
 #[test]
 fn sender_does_not_switch_without_pending_or_on_same_epoch() {
+    // §10 全局槽进程级独占（tests_rotation_multi 同款锁）。
+    let _slot_guard = ROTATION_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = test_session_context();
     let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let mut sender = hermitix_transport::secure::SecureFrameSender::shared(
@@ -68,6 +72,8 @@ fn sender_does_not_switch_without_pending_or_on_same_epoch() {
 
 #[test]
 fn automatic_trigger_detects_threshold_and_refuses_duplicate() {
+    // §10 全局槽进程级独占（INITIATED 槽；tests_rotation_multi 同款锁）。
+    let _slot_guard = ROTATION_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let below = hermitix_transport::secure::rotation::RotationTriggers {
         age: Duration::from_secs(60),
         packets: 10,

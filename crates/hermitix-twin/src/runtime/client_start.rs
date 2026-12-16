@@ -476,6 +476,8 @@ impl crate::runtime::Runtime {
                             Some(RevocationWatch::new(revoked_peers.clone(), &peer_pubkey)),
                             rotation_packets_loop,
                             rotation_jumps_loop,
+                            input_handle.clone(),
+                            display_handle.clone(),
                             Some(command_handle.clone()),
                             Some(format!("{host}:{port}")),
                         );

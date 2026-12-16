@@ -137,6 +137,10 @@ pub(crate) fn run_client_frames(
     revocation: Option<RevocationWatch>,
     rotation_packets: Arc<AtomicU64>,
     rotation_jumps: Arc<AtomicU64>,
+    // D2 修复（P1c）：客户端输入域三发送器句柄——§10 切换时点与 av 域接收器
+    // 对称切换（hermitix-client dispatch.rs apply_switch 模式）。
+    input_handle: InputHandle,
+    display_handle: DisplayHandle,
     command_handle: Option<CommandHandle>,
     rekey_target: Option<String>,
 ) -> Result<()> {
@@ -250,8 +254,14 @@ pub(crate) fn run_client_frames(
                     let _ = tx.send_blocking(UiMessage::HostCommandReport(report));
                 }
                 Some(CommandPacket::RekeyAck(ack)) => {
-                    let step =
-                        hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, &ack);
+                    // D2 修复（活纪元）：确认的新纪元必须按接收器活值算（R4 口径，
+                    // hermitix-client dispatch.rs targets_epoch 同构）——握手快照
+                    // ctx.epoch 会让第二轮起的确认与发起记录失配（拒绝切换）。
+                    // 首轮行为与旧代码一致（活值 = 握手纪元）。
+                    let step = hermitix_transport::secure::rotation::handle_rekey_ack(
+                        receiver.epoch(),
+                        &ack,
+                    );
                     match step {
                         hermitix_transport::secure::rotation::RotationStep::Switch {
                             epoch,
@@ -291,6 +301,18 @@ pub(crate) fn run_client_frames(
                             if let Some(audio) = audio_rx.as_mut() {
                                 audio.switch_to(epoch, keys.av, grace);
                             }
+                            // D2 修复：输入域发送器同一切换点对称切换（hermitix-client
+                            // dispatch.rs apply_switch 模式）：input/display/command ←
+                            // 新纪元 + input 域新钥。留在旧钥 = KEY_ROTATION_GRACE 后
+                            // 主机拒收输入/指令/显示切换包（多轮静默失效）。
+                            crate::runtime::switch_input_senders(
+                                &input_handle,
+                                &display_handle,
+                                command_handle.as_ref(),
+                                epoch,
+                                keys.input,
+                                grace,
+                            );
                             crate::runtime::set_pending_rotation(crate::runtime::PendingRotation {
                                 session_id: ctx.session_id,
                                 new_epoch: epoch,
@@ -331,8 +353,10 @@ pub(crate) fn run_client_frames(
                                     continue;
                                 }
                             };
+                        // D2 修复（活纪元）：递增性校验按接收器活值——握手快照会让
+                        // 第二轮起的旧请求放行/新纪元请求被拒。首轮行为与旧代码一致。
                         let step = hermitix_transport::secure::rotation::handle_rekey_request(
-                            ctx.epoch, &payload,
+                            receiver.epoch(), &payload,
                         );
                         match step {
                             hermitix_transport::secure::rotation::RotationStep::Respond {
@@ -386,6 +410,16 @@ pub(crate) fn run_client_frames(
                                 if let Some(audio) = audio_rx.as_mut() {
                                     audio.switch_to(epoch, keys.av, grace);
                                 }
+                                // D2 修复：输入域发送器同一切换点对称切换（RekeyAck
+                                // 分支同款；确认已经旧钥发出——ack 成功才切换，时序忠实）。
+                                crate::runtime::switch_input_senders(
+                                    &input_handle,
+                                    &display_handle,
+                                    command_handle.as_ref(),
+                                    epoch,
+                                    keys.input,
+                                    grace,
+                                );
                                 crate::runtime::set_pending_rotation(
                                     crate::runtime::PendingRotation {
                                         session_id: ctx.session_id,

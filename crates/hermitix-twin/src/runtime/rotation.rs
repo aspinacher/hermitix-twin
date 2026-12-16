@@ -32,6 +32,12 @@ pub(crate) struct InitiatedRotation {
 static PENDING: OnceLock<Mutex<Option<PendingRotation>>> = OnceLock::new();
 static INITIATED: OnceLock<Mutex<Option<InitiatedRotation>>> = OnceLock::new();
 
+/// 测试期 §10 全局槽（PENDING/INITIATED）的**进程级独占锁**：两个槽是进程级
+/// OnceLock，多个测试文件并行 set/take 会互染（tests_iso::TEST_HOME_LOCK 同款
+/// 模式——要互斥的是进程级全局资源）。生产路径不持此锁。
+#[cfg(test)]
+pub(crate) static ROTATION_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 进程级待应用轮换槽。
 fn slot() -> &'static Mutex<Option<PendingRotation>> {
     PENDING.get_or_init(|| Mutex::new(None))
@@ -87,6 +93,77 @@ impl RotatableSender for hermitix_transport::secure::SecureAudioSender {
     }
     fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: Duration) {
         self.switch_to(new_epoch, new_key, grace);
+    }
+}
+
+// D2 修复（P1c）：输入域三发送器也实现 RotatableSender——trait 覆盖全部五种
+// 长生命周期发送器类型（frame/audio/input/command/display），switch_input_senders
+// 经 trait 统一切换。
+
+impl RotatableSender for hermitix_transport::secure::SecureInputSender {
+    fn epoch(&self) -> u32 {
+        self.epoch()
+    }
+    fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: Duration) {
+        self.switch_to(new_epoch, new_key, grace);
+    }
+}
+
+impl RotatableSender for hermitix_transport::secure::SecureCommandSender {
+    fn epoch(&self) -> u32 {
+        self.epoch()
+    }
+    fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: Duration) {
+        self.switch_to(new_epoch, new_key, grace);
+    }
+}
+
+impl RotatableSender for hermitix_transport::secure::SecureDisplaySender {
+    fn epoch(&self) -> u32 {
+        self.epoch()
+    }
+    fn switch_to(&mut self, new_epoch: u32, new_key: [u8; 32], grace: Duration) {
+        self.switch_to(new_epoch, new_key, grace);
+    }
+}
+
+/// 切换一个「可能不在场」的输入域发送器句柄：None（会话未建立/已释放）跳过
+/// ——与 hermitix-client apply_switch 的 `if let Some(s)` 守卫同口径。泛型上下
+/// 文中经 RotatableSender trait 分派。
+fn switch_handle_if_present<S: RotatableSender>(
+    handle: &Mutex<Option<S>>,
+    epoch: u32,
+    key: [u8; 32],
+    grace: Duration,
+) {
+    if let Ok(mut g) = handle.lock() {
+        if let Some(s) = g.as_mut() {
+            s.switch_to(epoch, key, grace);
+        }
+    }
+}
+
+/// 客户端输入域发送器对称切换（D2 修复，hermitix-client dispatch.rs
+/// apply_switch 模式）。
+///
+/// 客户端 §10 切换点在 av 域接收器切换之后，把 input/display/command 发送器
+/// 同点切到新纪元 + input 域新钥——与主机侧（io.rs:394-403）对称。旧实现只
+/// 切 av 域接收器，输入域发送器留在旧纪元旧钥（new_input_key 设而不用）；
+/// KEY_ROTATION_GRACE 后主机拒收旧钥输入/指令/显示切换包——多轮轮换静默失效。
+///
+/// `command` 为 None（调用方无指令通道）= 跳过该句柄，其余照常切换。
+pub(crate) fn switch_input_senders(
+    input: &crate::runtime::InputHandle,
+    display: &crate::runtime::DisplayHandle,
+    command: Option<&crate::runtime::CommandHandle>,
+    epoch: u32,
+    input_key: [u8; 32],
+    grace: Duration,
+) {
+    switch_handle_if_present(input, epoch, input_key, grace);
+    switch_handle_if_present(display, epoch, input_key, grace);
+    if let Some(ch) = command {
+        switch_handle_if_present(ch, epoch, input_key, grace);
     }
 }
 
@@ -226,6 +303,8 @@ mod tests {
 
     #[test]
     fn pending_rotation_is_taken_once() {
+        // §10 全局槽进程级独占（并行测试文件互染防护；tests_rotation_multi 同款）。
+        let _slot_guard = ROTATION_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let pending = PendingRotation {
             session_id: [7u8, 7, 7, 7],
             new_epoch: 2,
