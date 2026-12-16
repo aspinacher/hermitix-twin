@@ -538,4 +538,5 @@ pub enum ApprovalDecision {
 /// 批准策略钩子：responder 对「陌生设备」（未走 fast_path）连接时调用。
 /// 与 [`AdmissionGate`] 同为 `Arc<dyn Fn>`：要读改运行期状态（ApprovalManager 的待批准清单、拒绝记忆、限速）。
 /// 未注入 = 旧 PIN 行为（既有 session 测试零影响）。参数：对端长期公钥 + 设备名（供 UI 展示）。
-pub type ApprovalPolicy = Arc<dyn Fn(&[u8; 32], &str) -> ApprovalDecision + Send + Sync>;
+pub type ApprovalPolicy =
+    Arc<dyn Fn(&[u8; 32], &str, std::net::SocketAddr) -> ApprovalDecision + Send + Sync>;

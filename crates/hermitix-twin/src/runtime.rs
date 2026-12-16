@@ -594,6 +594,7 @@ pub(crate) use self::control_arbitration::*;
 pub(crate) use self::permission_gate::*;
 mod frame_bus;
 mod host_session;
+pub(crate) mod approval;
 mod producer_pool;
 mod router;
 #[cfg(test)]

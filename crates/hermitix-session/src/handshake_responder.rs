@@ -227,7 +227,7 @@ impl HandshakeResponder {
             if let Some(policy) = &self.approval_policy {
                 let sec_generic =
                     hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SEC);
-                match policy(&client_pub, &client_name) {
+                match policy(&client_pub, &client_name, from) {
                     ApprovalDecision::Pending => {
                         let _ = src.send(
                             &reject_frame_with_detail(sec_generic, REJECT_DETAIL_APPROVAL_PENDING),
