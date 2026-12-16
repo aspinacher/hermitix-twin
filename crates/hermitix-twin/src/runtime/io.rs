@@ -35,6 +35,16 @@ pub(crate) fn run_host_input(
         ctx.clone(),
         CommandFlow::Result,
     )));
+    // D2 发现 f 修复（P1c 条目 8）：Nack 发送器会话级常驻（InputHandle 句柄模式——
+    // stream.rs:124 同款；主机 io 循环全程持有，无需 Option）。旧实现每事件新建：
+    // 线 seq 恒 0 → 客户端 SlidingWindow 把会话首条之后的 Nack 全部去重丢弃；且
+    // epoch/av 钥恒握手快照 → 轮换+宽限后客户端完全解不出。av_key 域（host→client
+    // Nack 流——SecureNackSender::shared 用 session.av_key()）——随两侧切换列表换新钥。
+    let nack_tx: Arc<std::sync::Mutex<SecureNackSender>> =
+        Arc::new(std::sync::Mutex::new(SecureNackSender::shared(
+            socket.clone(),
+            ctx.clone(),
+        )));
     let mut injector = Injector::new()?;
     // 无 INPUT 位则**不注入系统**并回 Nack（只读设备仍可看画面、仍需保活）。
     let permission_gate = PermissionGate::new(&ctx.peer_pubkey);
@@ -238,6 +248,7 @@ pub(crate) fn run_host_input(
                         &cmd_result_tx,
                         &mut disp_rx,
                         &mut disp_result_tx,
+                        &nack_tx,
                     );
                 }
                 Some(HostCommand::Reboot) => {
@@ -359,6 +370,17 @@ pub(crate) fn run_host_input(
                             }
                             disp_rx.switch_to(pending.new_epoch, pending.new_input_key, grace);
                             disp_result_tx.switch_to(pending.new_epoch, pending.new_av_key, grace);
+                            // D2 发现 f 修复（P1c 条目 8）：Nack 发送器随会话轮换 av 钥
+                            // （host→client Nack 流，av 域）——否则轮换后 Nack 仍用旧钥/旧纪元。
+                            {
+                                let mut sender = nack_tx
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                sender.switch_to(pending.new_epoch, pending.new_av_key, grace);
+                            }
+                            // D2 发现 h 修复（P1c 条目 9）：轮换完成即重置跳变计数——触发它的
+                            // 异常已处理；粘性计数会让后续正常包继续触发（churn）。
+                            receiver.reset_epoch_jump_count();
                             let _ = tx.send_blocking(UiMessage::Status(tr!("rt.rekey_confirmed")));
                         }
                         hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
@@ -470,7 +492,8 @@ pub(crate) fn run_host_input(
                             )]
                         );
                         if let Some(seq) = receiver.last_packet_seq() {
-                            let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
+                            let mut sender =
+                                nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                             if let Err(ne) = sender.send_nack_with_code(
                                 seq,
                                 hermitix_core::error_codes::PERMISSION_DENIED,
@@ -525,7 +548,8 @@ pub(crate) fn run_host_input(
                         let reason =
                             trf!("rt.control_held_by_other", &[("c", controller.as_str())]);
                         if let Some(seq) = receiver.last_packet_seq() {
-                            let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
+                            let mut sender =
+                                nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                             if let Err(ne) = sender.send_nack_with_code(
                                 seq,
                                 hermitix_core::error_codes::generic(
@@ -583,7 +607,8 @@ pub(crate) fn run_host_input(
                         &[("e", &e.to_string())]
                     )));
                     if let Some(seq) = receiver.last_packet_seq() {
-                        let mut sender = SecureNackSender::shared(socket.clone(), ctx.clone());
+                        let mut sender =
+                            nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                         if let Err(ne) = sender.send_nack_with_code(
                             seq,
                             hermitix_core::error_codes::generic(

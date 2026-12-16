@@ -175,12 +175,14 @@ pub(crate) fn switch_input_senders(
 /// 客户端新钥输入被 epoch 跳变拒收（静默失效）、客户端侧视频也在宽限后饿死。
 ///
 /// 登记后读不到待应用项 = warn + 不切换（早退）。
+#[allow(clippy::too_many_arguments)] // 7 参：管线参数直传（run_host_input 同范式）。
 pub(crate) fn apply_host_rotation_switch(
     receiver: &mut hermitix_transport::secure::SecureInputReceiver,
     cmd_rx: &mut hermitix_transport::secure::SecureCommandReceiver,
     cmd_result_tx: &Arc<Mutex<hermitix_transport::secure::SecureCommandSender>>,
     disp_rx: &mut hermitix_transport::secure::SecureDisplayReceiver,
     disp_result_tx: &mut hermitix_transport::secure::SecureDisplaySender,
+    nack_tx: &Arc<Mutex<hermitix_transport::secure::SecureNackSender>>,
     session_id: [u8; 4],
 ) {
     let Some(pending) = pending_rotation(session_id) else {
@@ -196,12 +198,23 @@ pub(crate) fn apply_host_rotation_switch(
         sender.switch_to(pending.new_epoch, pending.new_av_key, grace);
     }
     disp_result_tx.switch_to(pending.new_epoch, pending.new_av_key, grace);
+    // D2 发现 f 修复（P1c 条目 8）：Nack 发送器随会话轮换 av 钥（host→client
+    // Nack 流，av 域）——否则轮换后 Nack 仍用旧钥/旧纪元，宽限后客户端解不出。
+    {
+        let mut sender = nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sender.switch_to(pending.new_epoch, pending.new_av_key, grace);
+    }
+    // D2 发现 h 修复（P1c 条目 9）：轮换完成即重置跳变计数——触发本轮的异常已
+    // 处理；粘性计数会让后续正常包继续触发（churn）。触发侧读输入接收器的
+    // epoch_jump_count（io.rs RotationTriggers）。
+    receiver.reset_epoch_jump_count();
 }
 
 /// 主机发起 §10 之确认到达的处理（D2 发现 a 修复，P1c 条目 4；按规则 22 从 io.rs
 /// 的 RekeyAck 分支拆出）。校验（发起记录双匹配）→ 派生新钥 → 登记 pending →
 /// [`apply_host_rotation_switch`] 主机自身对称切换。校验不过 = warn + return
 /// （调用方继续循环，与拆出前的 continue 同语义）。
+#[allow(clippy::too_many_arguments)] // 8 参：管线参数直传（run_host_input 同范式）。
 pub(crate) fn handle_host_rekey_ack(
     ctx: &hermitix_session::SessionContext,
     ack: &hermitix_core::RekeyAck,
@@ -210,6 +223,7 @@ pub(crate) fn handle_host_rekey_ack(
     cmd_result_tx: &Arc<Mutex<hermitix_transport::secure::SecureCommandSender>>,
     disp_rx: &mut hermitix_transport::secure::SecureDisplayReceiver,
     disp_result_tx: &mut hermitix_transport::secure::SecureDisplaySender,
+    nack_tx: &Arc<Mutex<hermitix_transport::secure::SecureNackSender>>,
 ) {
     // D2 发现 g 修复（P1c 条目 6）：确认的新纪元必须按接收器活值算（客户端侧
     // 条目 3 修复同构——hermitix-client dispatch.rs targets_epoch）。静态握手纪元
@@ -265,6 +279,7 @@ pub(crate) fn handle_host_rekey_ack(
                 cmd_result_tx,
                 disp_rx,
                 disp_result_tx,
+                nack_tx,
                 ctx.session_id,
             );
         }

@@ -21,21 +21,28 @@
 //! trigger 检查之后），第二包的迭代命中 should_rotate 自动触发
 //! request_rotation_from_host。
 //!
-//! 断言（修复前 ① 必红——主机接收器留旧纪元，新钥输入判 epoch 跳变拒收、
-//! 无 Nack）：
+//! 断言（条目 4 修复前 ① 必红——主机接收器留旧纪元，新钥输入判 epoch 跳变拒收、
+//! 无 Nack；条目 8 修复前 ①-b 必红——第二条 Nack 被去重丢弃；条目 9 修复前
+//! 末尾断言必红——粘性计数致 R3 的 initiated 滞留）：
 //! ① 客户端新钥输入 → 主机以新钥真解密 → INPUT 权限门拒 → 权限拒收 Nack
 //!    回来（Nack 关联线 seq/码/文案）——兼作「主机已切换」的等待点（输入域
 //!    与指令域接收器同一原子分支切换）；
+//! ①-b 会话内第二条权限拒收 Nack 也被观察（线 seq 递增——条目 8：Nack 发送器
+//!    会话级常驻；修复前每事件新建 → 线 seq 恒 0 → 被客户端 SlidingWindow 去重）；
 //! ③ 宽限锚点（新旧皆绿）：主机切换后，旧纪元+旧钥指令包（未切换的发送器）
 //!    → 主机 cmd_rx 以 epoch 窗口 + 密钥宽限接受 → ADMIN 门 → 非法索引回执
 //!    （av 域新钥）客户端可解；
 //! ② av 方向（判别子）：新钥指令包 → 主机解密执行 → av 域新钥回执客户端
-//!    新钥可解（双向）。
+//!    新钥可解（双向）；
+//! 第 2 轮（条目 6/8/9）：伪造跳变包 ×2 再触发 R2 → 应答收敛 epoch 3 → R2-A
+//!    新钥指令回执 + R2-B 新钥输入 Nack（真实 nack_rx 可解）→ 末尾断言轮换完成
+//!    后正常包不再触发（initiated 不重复出现）。
 //!
 //! 重放窗口纪律：指令流（cmd_rx 严格递增）共用一个发送器按 seq 递增——
-//! RekeyAck(0) → ③ 旧钥指令(1) → ② 新钥指令(2)；输入流共用 input_tx：
-//! ①(0) 唯一（主机 Nack 发送器每事件新建、线 seq 恒 0，客户端 SlidingWindow
-//! 只认首条 Nack——本测试只产生一条）。
+//! RekeyAck(0) → ③ 旧钥指令(1) → ② 新钥指令(2) → 第 2 轮 RekeyAck(3) → R2-A(4)；
+//! 输入流共用 input_tx：①(0) → ①-b(1) → R2-B(2) → 条目 9 正常包(3)；主机 Nack
+//! 发送器会话级常驻（条目 8）：线 seq 递增（①=0、①-b=1、R2-B=2），客户端
+//! SlidingWindow 全收。
 //!
 //! 进程级 §10 全局槽持 ROTATION_SLOT_LOCK 独占；数据根持 TestHome 独占
 //! （TEST_HOME_LOCK 与 tests_b/tests_c 串行）。
@@ -85,12 +92,16 @@ fn recv_host_rekey(
     None
 }
 
-/// 等 Nack（InputResult 流）；其它流（自动触发的第二轮 Rekey 等）由各自
-/// 接收器消费丢弃（手动模拟客户端不应答）。
+/// 等 Nack（InputResult 流）。途中遇到的 CommandResult 流 Rekey 包**暂存进
+/// `rekey_stash`**（不丢弃）——条目 9 修复前（粘性计数）R2 在 ① 输入包到达时
+/// 就被触发、比 Nack 先到，不暂存会被本函数消费掉、第 2 轮捕获找不到；修复后
+/// （完成即重置计数）R2 由伪造跳变包触发、不会在此出现（stash 为空）。
+/// 其它流由各自接收器消费丢弃（手动模拟客户端不应答）。
 fn recv_input_nack(
     client_sock: &UdpSocket,
     nack_rx: &mut SecureNackReceiver,
     result_rx: &mut SecureCommandReceiver,
+    rekey_stash: &mut Vec<hermitix_transport::secure::rekey::RekeyPayload>,
     deadline: Instant,
 ) -> Option<hermitix_transport::secure::InputNack> {
     while Instant::now() < deadline {
@@ -98,7 +109,15 @@ fn recv_input_nack(
         if let Some(nack) = nack_rx.feed_packet(&pkt) {
             return Some(nack);
         }
-        let _ = result_rx.feed_packet(&pkt);
+        if let Some(CommandPacket::Command(HostCommand::Rekey { payload_hex })) =
+            result_rx.feed_packet(&pkt)
+        {
+            if let Some(payload) =
+                hermitix_transport::secure::rekey::RekeyPayload::from_hex(payload_hex.as_str())
+            {
+                rekey_stash.push(payload);
+            }
+        }
     }
     None
 }
@@ -285,17 +304,16 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
     let wire_seq = input_tx
         .send_tracked(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
         .expect("发送轮换后输入");
-    // R2（第 2 轮请求）在 ① 输入包到达的同一主机迭代里被自动触发（epoch_jump
-    // 粘性计数：initiated 已随 R1 消费而空）——比 ① 的 Nack 先到客户端；此处先
-    // 捕获它（若先等 Nack，recv_input_nack 会把它当无关包丢弃）。
-    let (rekey2_epoch, host_eph2_pub, sas2) =
-        recv_host_rekey(&client_sock, &mut result_rx, Instant::now() + Duration::from_secs(5))
-            .expect("应收到第 2 轮主机 Rekey 请求（① 输入包到达时自动触发）");
-    assert_eq!(rekey2_epoch, 3, "第 2 轮目标纪元 = 活纪元 + 1 = 3");
+    // R2 暂存：条目 9 修复前（粘性计数）R2 在 ① 输入包到达时就被触发、比 Nack
+    // 先到——recv_input_nack 把它暂存于此（不丢弃），第 2 轮捕获直接用它；修复后
+    // （完成即重置计数）R2 由 ③/② 之后的伪造跳变包触发、不会在此出现（stash 空，
+    // 第 2 轮捕获走 recv_host_rekey）。
+    let mut rekey_stash: Vec<hermitix_transport::secure::rekey::RekeyPayload> = Vec::new();
     let nack = recv_input_nack(
         &client_sock,
         &mut nack_rx,
         &mut result_rx,
+        &mut rekey_stash,
         Instant::now() + Duration::from_secs(5),
     )
     .expect("主机应以新钥解密客户端轮换后输入并回权限拒收 Nack（修复前主机留旧钥 → 拒收 → 无回执）");
@@ -309,6 +327,33 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
         nack.reason.contains("权限"),
         "Nack 文案说明权限原因：{}",
         nack.reason,
+    );
+
+    // ---- 断言 ①-b（条目 8 ①）：会话内第二条权限拒收 Nack ----
+    // 常驻发送器（修复后）：线 seq 递增（①=0、本条=1），客户端 SlidingWindow
+    // 两条都收。旧实现每事件新建发送器（线 seq 恒 0）→ 本条与 ① 同线 seq → 被去重
+    // 丢弃 → 观察不到 → 红。主机 Nack 节流 1s（① 的 Nack 已占立即位）——sleep 绕过。
+    std::thread::sleep(Duration::from_millis(1100));
+    let wire1b = input_tx
+        .send_tracked(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
+        .expect("发送第二条权限拒收输入");
+    let nack1b = recv_input_nack(
+        &client_sock,
+        &mut nack_rx,
+        &mut result_rx,
+        &mut rekey_stash,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("会话内第二条权限拒收 Nack 也应被观察（修复前：每事件新建发送器 → 线 seq 恒 0 → 被去重丢弃）");
+    assert_eq!(
+        nack1b.seq,
+        wire1b as u32,
+        "第二条 Nack 关联输入线 seq（常驻发送器 seq 递增）"
+    );
+    assert_eq!(
+        nack1b.code,
+        hermitix_core::error_codes::PERMISSION_DENIED,
+        "Nack 码 = PERMISSION_DENIED",
     );
 
     // ---- 断言 ③（宽限锚点，新旧皆绿）：旧纪元+旧钥指令包仍被接受 ----
@@ -357,11 +402,40 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
         "非法索引 → Unsupported 回执",
     );
 
+    // ---- 第 2 轮触发（条目 9 语义）：伪造 epoch 跳变包 ×2 ----
+    // 轮换完成后跳变计数已重置（条目 9）——第 2 轮必须由新异常再触发：P2 只增
+    // 计数（dispatch 才 classify Jump），P3 的迭代命中 should_rotate（initiated 已空）。
+    // 条目 9 修复前（粘性计数）R2 在 ① 到达时已被触发并被 ① 的等待暂存——P2/P3
+    // 不会再触发（initiated 在），第 2 轮捕获直接用 stash；两条路径都收敛 R2=epoch 3。
+    let mut forged2_tx = SecureInputSender::shared(client_sock.clone(), client_ctx.clone());
+    forged2_tx.switch_to(3, client_ctx.input_key(), Duration::from_secs(60));
+    forged2_tx
+        .send(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
+        .expect("伪造跳变包 3");
+    forged2_tx
+        .send(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
+        .expect("伪造跳变包 4");
+    let (rekey2_epoch, host_eph2_pub, sas2) = match rekey_stash.pop() {
+        // 条目 9 修复前：R2 在 ① 到达时已被触发并暂存。
+        Some(payload) => (payload.epoch, payload.new_pub, payload.switch_at_seq),
+        // 条目 9 修复后：R2 由 P2/P3 的新跳变触发。
+        None => {
+            let (epoch, peer_pub, sas) = recv_host_rekey(
+                &client_sock,
+                &mut result_rx,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .expect("应收到第 2 轮主机 Rekey 请求（P2/P3 新跳变触发）");
+            (epoch, peer_pub, sas)
+        }
+    };
+    assert_eq!(rekey2_epoch, 3, "第 2 轮目标纪元 = 活纪元 + 1 = 3");
+
     // ---- 条目 6（发现 g）：主机发起第 2 轮轮换——手动客户端应答 R2 ----
-    // R2 已在 ① 之后捕获（见上）。修复前：handle_host_rekey_ack 用静态 ctx.epoch
-    // 算新纪元（1+1=2），而 initiated.new_epoch = cmd_result_tx.epoch()+1 = 3 →
-    // 失配拒切 → 主机留 2 / 客户端 3 分歧 → R2-A 的新钥指令判跳变拒收 → 无回执
-    // → 超时红。修复后：活纪元（receiver.epoch()=2 → Switch{3}）匹配 → 双方收敛。
+    // 修复前：handle_host_rekey_ack 用静态 ctx.epoch 算新纪元（1+1=2），而
+    // initiated.new_epoch = cmd_result_tx.epoch()+1 = 3 → 失配拒切 → 主机留 2 /
+    // 客户端 3 分歧 → R2-A 的新钥指令判跳变拒收 → 无回执 → 超时红。修复后：
+    // 活纪元（receiver.epoch()=2 → Switch{3}）匹配 → 双方收敛。
     let client_eph2 = hermitix_crypto::IdentityKeypair::generate()
         .expect("客户端第 2 轮轮换临时身份");
     let keys2 = hermitix_transport::secure::rotation::derive_rotation_keys(
@@ -379,12 +453,12 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
             &host_addr,
         )
         .expect("发送第 2 轮 RekeyAck");
-    // 客户端切 epoch 3（av 接收器 + 输入/指令发送器）。
-    // **nack_rx 例外不切**：发现 f——主机 Nack 发送器每事件新建（线 epoch/av 钥恒
-    // 握手快照），轮换后的 Nack 以握手 epoch 到达；生产客户端 nack_rx 切换轮次后
-    // 会被自己的 epoch 窗口拒掉这些旧 epoch Nack（发现 f 的影响面）。R2-B 的
-    // Nack 观察用全新握手态实例（见下）。
+    // 客户端切 epoch 3（av 接收器 + 输入/指令发送器）。nack_rx 也随会话切新 av 钥
+    // （条目 8 修复：主机 Nack 发送器会话级常驻 + 随两侧切换列表轮换 → 轮换后的
+    // Nack 用新 epoch/新钥 → 真实 nack_rx 可解——条目 6 的「全新接收器实例」
+    // workaround 在此换回真实 nack_rx 观察，见 R2-B）。
     result_rx.switch_to(3, keys2.av, grace);
+    nack_rx.switch_to(3, keys2.av, grace);
     input_tx.switch_to(3, keys2.input, grace);
     cmd_tx.switch_to(3, keys2.input, grace);
 
@@ -408,30 +482,43 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
         "非法索引 → Unsupported 回执",
     );
 
-    // 断言 R2-B（条目 6 指定）：新钥输入 → 主机新钥真解密 → 权限拒收 Nack。
-    // 主机 Nack 节流 1s（① 的 Nack 已占立即位）——sleep 绕过。
-    // **接收器用全新实例（握手态）**：发现 f——主机 Nack 发送器每事件新建（线
-    // epoch/av 钥恒握手快照），R2-B 的 Nack 以 epoch 1 + 线 seq 0 到达；① 的 Nack
-    // （同线 seq 0）已被原 nack_rx 的 SlidingWindow 记为已见（去重丢弃），且原
-    // nack_rx 两轮切换后的纪元窗口也容不下 epoch 1。握手态新实例是唯一能观察
-    // 它的窗口——生产客户端轮换两轮后同样观察不到任何 Nack（发现 f 的影响面）。
-    let mut nack_rx2 = SecureNackReceiver::detached(client_ctx.clone());
+    // 断言 R2-B（条目 8 ② + 条目 6 指定）：新钥输入 → 主机新钥真解密 → 权限拒收
+    // Nack，**真实 nack_rx（已切 epoch 3/新 av 钥）可解**。条目 8 修复：主机 Nack
+    // 发送器会话级常驻 + 随切换列表轮换 → R2-B 的 Nack 用新 epoch/新钥 → 真实
+    // nack_rx 观察（条目 6 的「全新接收器实例」workaround 换回）。主机 Nack 节流
+    // 1s（①-b 的 Nack 已占立即位）——sleep 绕过。
     std::thread::sleep(Duration::from_millis(1100));
     let wire2 = input_tx
         .send_tracked(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
         .expect("发送第 2 轮输入");
     let nack2 = recv_input_nack(
         &client_sock,
-        &mut nack_rx2,
+        &mut nack_rx,
         &mut result_rx,
+        &mut rekey_stash,
         Instant::now() + Duration::from_secs(5),
     )
-    .expect("主机应以新钥真解密客户端第 2 轮新钥输入并回权限拒收 Nack（修复前主机留 epoch 2 → epoch 3 输入拒收）");
+    .expect("主机应以新钥真解密客户端第 2 轮新钥输入并回权限拒收 Nack（修复前：Nack 发送器每事件新建 → 旧 epoch/旧钥 → 真实 nack_rx 解不出）");
     assert_eq!(nack2.seq, wire2 as u32, "第 2 轮 Nack 关联输入线 seq");
     assert_eq!(
         nack2.code,
         hermitix_core::error_codes::PERMISSION_DENIED,
         "Nack 码 = PERMISSION_DENIED",
+    );
+
+    // ---- 条目 9（发现 h）：轮换完成后正常包不得再触发新一轮 ----
+    // 粘性计数（修复前）：initiated 消费完后，下一正常包到达再触发 → 连续轮换
+    // churn（R3）。修复后：轮换完成即重置跳变计数（触发侧读输入接收器的
+    // epoch_jump_count）。R1/R2 已捕获（触发机制证明已 fired）；此处发一正常输入
+    // 包（epoch 3 = 当前，无跳变），主机处理后 initiated 不得被重新置位。
+    let _wire3 = input_tx
+        .send_tracked(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
+        .expect("发送正常输入包（条目 9 断言用）");
+    // 给主机处理时间（trigger 检查在 dispatch 之前——同一迭代）。
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !crate::runtime::initiated_rotation_present(),
+        "轮换完成后正常包不得再触发新一轮（epoch_jump 计数应已重置——发现 h；修复前粘性计数 → R3 的 initiated 滞留）"
     );
 
     // ---- 收尾：停主机 io 循环，确认走正常路径退出 ----
