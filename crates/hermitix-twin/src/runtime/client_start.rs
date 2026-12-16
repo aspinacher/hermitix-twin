@@ -28,9 +28,10 @@ impl crate::runtime::Runtime {
         // 由 UI 提前拦截（这里兜底，防未来别的调用点绕过 UI 校验）。
         // 主机同名 Mutual 记录（want_fast，与线程内同一判据）时空 PIN 放行：
         // fast_path 下 session 层不使用 PIN（权威判定在主机侧按长期公钥查库）。
-        // 非互信主机仍强制 6 位，行为不变。
+        // 非互信且非批准模式主机仍强制 6 位；批准模式（approval_mode，移除 PIN/主机批准）下空 PIN
+        // 亦放行——进主机批准、无需配对码。
         let want_fast = TrustStore::load().has_mutual_named(&name);
-        let pin = if pin.trim().is_empty() && want_fast {
+        let pin = if pin.trim().is_empty() && (want_fast || Config::load().approval_mode) {
             String::new()
         } else {
             normalize_pin6(pin).ok_or_else(|| HermitixError::Protocol(tr!("rt.pin_invalid")))?

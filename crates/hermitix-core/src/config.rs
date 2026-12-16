@@ -141,6 +141,11 @@ pub struct Config {
     /// 单实例模式：重复启动时聚焦已开窗口并退出新进程（设置页可关，便于测试多开）。
     #[serde(default = "default_single_instance")]
     pub single_instance: bool,
+    /// 主机批准模式（移除 PIN 的核心）：开启后陌生设备连接走「主机批准」（待批准清单）而非 PIN，
+    /// 客户端随之放行空 PIN（进主机批准、无需配对码）。默认 false（保持现有 PIN 行为）；
+    /// 仅在第⑤步（激活 + 移除 PIN + 适配 e2e）整体就绪后翻开。
+    #[serde(default)]
+    pub approval_mode: bool,
     /// 客户端音频起播缓冲（毫秒，10 的倍数；容量=4×）。默认 30ms（3 帧）。
     #[serde(default = "default_jitter_ms")]
     pub jitter_ms: u32,
@@ -476,6 +481,7 @@ impl Default for Config {
             audio_volume: default_audio_volume(),
             auto_discover: default_auto_discover(),
             single_instance: default_single_instance(),
+            approval_mode: false,
             jitter_ms: default_jitter_ms(),
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
