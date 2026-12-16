@@ -116,9 +116,10 @@ impl SecureDisplaySender {
             self.flow.stream(),
             seq,
         );
-        let (ct, _) = self
+        // 不变量：短消息流 nonce == 线 seq（接收器只见线 seq；rotate_key 的 counter 重置对该流无害——tests_rekey_nonce.rs）。
+        let ct = self
             .cipher
-            .encrypt(&json, &aad)
+            .encrypt_at(&json, &aad, seq)
             .map_err(|e| HermitixError::Protocol(format!("显示模式载荷加密失败: {e}")))?;
         let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
         pkt.extend_from_slice(&SECURE_MAGIC);
@@ -400,9 +401,10 @@ impl SecureNackSender {
             STREAM_INPUT_RESULT,
             seq,
         );
-        let (ct, _) = self
+        // 不变量：短消息流 nonce == 线 seq（接收器只见线 seq；rotate_key 的 counter 重置对该流无害——tests_rekey_nonce.rs）。
+        let ct = self
             .cipher
-            .encrypt(&json, &aad)
+            .encrypt_at(&json, &aad, seq)
             .map_err(|e| HermitixError::Protocol(format!("Nack 加密失败: {e}")))?;
         let mut pkt = Vec::with_capacity(SECURE_INPUT_HEADER_LEN + ct.len());
         pkt.extend_from_slice(&SECURE_MAGIC);
