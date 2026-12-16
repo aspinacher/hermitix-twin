@@ -1,0 +1,10 @@
+# SwiftPM 构建产物
+.build/
+
+# run-macos-shell.sh 同步产物（真相源 = 仓库根 bindings/swift/ 与 cargo target/，不入库）
+Libs/
+Sources/HermitixShell/hermitix.swift
+Sources/hermitixFFI/include/hermitixFFI.h
+Sources/hermitixFFI/include/module.modulemap
+
+.DS_Store
