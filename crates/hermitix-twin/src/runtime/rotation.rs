@@ -211,7 +211,13 @@ pub(crate) fn handle_host_rekey_ack(
     disp_rx: &mut hermitix_transport::secure::SecureDisplayReceiver,
     disp_result_tx: &mut hermitix_transport::secure::SecureDisplaySender,
 ) {
-    let step = hermitix_transport::secure::rotation::handle_rekey_ack(ctx.epoch, ack);
+    // D2 发现 g 修复（P1c 条目 6）：确认的新纪元必须按接收器活值算（客户端侧
+    // 条目 3 修复同构——hermitix-client dispatch.rs targets_epoch）。静态握手纪元
+    // ctx.epoch 会让第二轮起与发起记录失配（initiated.new_epoch =
+    // cmd_result_tx.epoch()+1 随轮次递增，ctx.epoch 恒 1 → 拒切 → 主机/客户端
+    // 纪元分歧，输入静默失效）。首轮行为与旧代码一致（活值 = 握手纪元）。
+    let current_epoch = receiver.epoch();
+    let step = hermitix_transport::secure::rotation::handle_rekey_ack(current_epoch, ack);
     match step {
         hermitix_transport::secure::rotation::RotationStep::Switch {
             epoch,
@@ -246,7 +252,7 @@ pub(crate) fn handle_host_rekey_ack(
             });
             tracing::info!(
                 "§10：主机已切换会话密钥（纪元 {} → {}，切换点 seq {}）",
-                ctx.epoch,
+                current_epoch,
                 epoch,
                 switch_at_seq,
             );

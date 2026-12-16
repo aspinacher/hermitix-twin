@@ -285,6 +285,13 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
     let wire_seq = input_tx
         .send_tracked(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
         .expect("发送轮换后输入");
+    // R2（第 2 轮请求）在 ① 输入包到达的同一主机迭代里被自动触发（epoch_jump
+    // 粘性计数：initiated 已随 R1 消费而空）——比 ① 的 Nack 先到客户端；此处先
+    // 捕获它（若先等 Nack，recv_input_nack 会把它当无关包丢弃）。
+    let (rekey2_epoch, host_eph2_pub, sas2) =
+        recv_host_rekey(&client_sock, &mut result_rx, Instant::now() + Duration::from_secs(5))
+            .expect("应收到第 2 轮主机 Rekey 请求（① 输入包到达时自动触发）");
+    assert_eq!(rekey2_epoch, 3, "第 2 轮目标纪元 = 活纪元 + 1 = 3");
     let nack = recv_input_nack(
         &client_sock,
         &mut nack_rx,
@@ -348,6 +355,83 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
         report2.outcome,
         HostCommandOutcome::Unsupported,
         "非法索引 → Unsupported 回执",
+    );
+
+    // ---- 条目 6（发现 g）：主机发起第 2 轮轮换——手动客户端应答 R2 ----
+    // R2 已在 ① 之后捕获（见上）。修复前：handle_host_rekey_ack 用静态 ctx.epoch
+    // 算新纪元（1+1=2），而 initiated.new_epoch = cmd_result_tx.epoch()+1 = 3 →
+    // 失配拒切 → 主机留 2 / 客户端 3 分歧 → R2-A 的新钥指令判跳变拒收 → 无回执
+    // → 超时红。修复后：活纪元（receiver.epoch()=2 → Switch{3}）匹配 → 双方收敛。
+    let client_eph2 = hermitix_crypto::IdentityKeypair::generate()
+        .expect("客户端第 2 轮轮换临时身份");
+    let keys2 = hermitix_transport::secure::rotation::derive_rotation_keys(
+        client_ctx.session_id,
+        &client_eph2,
+        host_eph2_pub,
+    )
+    .expect("第 2 轮客户端密钥派生");
+    cmd_tx
+        .send_rekey_ack_to_host(
+            &hermitix_core::RekeyAck {
+                new_pub: client_eph2.public_bytes(),
+                switch_at_seq: sas2,
+            },
+            &host_addr,
+        )
+        .expect("发送第 2 轮 RekeyAck");
+    // 客户端切 epoch 3（av 接收器 + 输入/指令发送器）。
+    // **nack_rx 例外不切**：发现 f——主机 Nack 发送器每事件新建（线 epoch/av 钥恒
+    // 握手快照），轮换后的 Nack 以握手 epoch 到达；生产客户端 nack_rx 切换轮次后
+    // 会被自己的 epoch 窗口拒掉这些旧 epoch Nack（发现 f 的影响面）。R2-B 的
+    // Nack 观察用全新握手态实例（见下）。
+    result_rx.switch_to(3, keys2.av, grace);
+    input_tx.switch_to(3, keys2.input, grace);
+    cmd_tx.switch_to(3, keys2.input, grace);
+
+    // 断言 R2-A（红判别子）：新钥指令 → 主机 cmd_rx 新钥解密 → av 域新钥回执可解。
+    cmd_tx
+        .send_command(
+            &HostCommand::SetCaptureMonitor { index: 7777 },
+            &host_addr,
+        )
+        .expect("发送第 2 轮新钥指令");
+    let report_r2 = recv_host_report(
+        &client_sock,
+        &mut result_rx,
+        &mut nack_rx,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("第 2 轮：主机应处理客户端新钥指令并回 av 域新钥回执（修复前 RekeyAck 静态纪元拒切 → epoch 3 包判跳变拒收 → 无回执）");
+    assert_eq!(
+        report_r2.outcome,
+        HostCommandOutcome::Unsupported,
+        "非法索引 → Unsupported 回执",
+    );
+
+    // 断言 R2-B（条目 6 指定）：新钥输入 → 主机新钥真解密 → 权限拒收 Nack。
+    // 主机 Nack 节流 1s（① 的 Nack 已占立即位）——sleep 绕过。
+    // **接收器用全新实例（握手态）**：发现 f——主机 Nack 发送器每事件新建（线
+    // epoch/av 钥恒握手快照），R2-B 的 Nack 以 epoch 1 + 线 seq 0 到达；① 的 Nack
+    // （同线 seq 0）已被原 nack_rx 的 SlidingWindow 记为已见（去重丢弃），且原
+    // nack_rx 两轮切换后的纪元窗口也容不下 epoch 1。握手态新实例是唯一能观察
+    // 它的窗口——生产客户端轮换两轮后同样观察不到任何 Nack（发现 f 的影响面）。
+    let mut nack_rx2 = SecureNackReceiver::detached(client_ctx.clone());
+    std::thread::sleep(Duration::from_millis(1100));
+    let wire2 = input_tx
+        .send_tracked(&InputEvent::Scroll { dx: 0, dy: 0 }, &host_addr)
+        .expect("发送第 2 轮输入");
+    let nack2 = recv_input_nack(
+        &client_sock,
+        &mut nack_rx2,
+        &mut result_rx,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("主机应以新钥真解密客户端第 2 轮新钥输入并回权限拒收 Nack（修复前主机留 epoch 2 → epoch 3 输入拒收）");
+    assert_eq!(nack2.seq, wire2 as u32, "第 2 轮 Nack 关联输入线 seq");
+    assert_eq!(
+        nack2.code,
+        hermitix_core::error_codes::PERMISSION_DENIED,
+        "Nack 码 = PERMISSION_DENIED",
     );
 
     // ---- 收尾：停主机 io 循环，确认走正常路径退出 ----
