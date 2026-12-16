@@ -629,6 +629,9 @@ pub struct Runtime {
     pub(crate) producer_pool: Arc<crate::runtime::producer_pool::ProducerPool>,
     pub(crate) session_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     pub(crate) host_clients: HostClients,
+    /// 主机批准管理器（待批准清单+拒绝记忆+按 IP 限速）：accept 循环外建一次、Arc 共享。
+    /// start_host 策略闭包调 decide() 登记陌生设备；批准 UI 读 pending_list() 并调 approve/reject。
+    pub(crate) approval_mgr: Arc<Mutex<crate::runtime::approval::ApprovalManager>>,
 }
 
 ///

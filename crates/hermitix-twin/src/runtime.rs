@@ -36,6 +36,7 @@ impl Runtime {
             producer_pool: Arc::new(crate::runtime::producer_pool::ProducerPool::new()),
             session_handles: Arc::new(Mutex::new(Vec::new())),
             host_clients: Arc::new(Mutex::new(BTreeMap::new())),
+            approval_mgr: Arc::new(Mutex::new(approval::ApprovalManager::new())),
         }
     }
 
@@ -215,6 +216,7 @@ impl Runtime {
         let session_handles = self.session_handles.clone();
         let host_clients = self.host_clients.clone();
         let producer_pool = self.producer_pool.clone();
+        let approval_mgr = self.approval_mgr.clone();
         // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
         // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
         // 自定义端口下「宣告 X 却听 48010」，对端全部连不上。
@@ -320,6 +322,20 @@ impl Runtime {
                         None
                     };
 
+                    // 主机批准策略（移除 PIN 的核心）：陌生设备（信任库不认其公钥）进 ApprovalManager
+                    // 待批准清单，返回 Pending/Rejected 给 responder 路由（发 REJECT+detail，accept 循环
+                    // 按错误臂继续）。仅 approval_mode 开启时注入（见 responder 构造处）；关则休眠。
+                    // 闭包只捕获 Arc（跨线程共享）；decide() 内含按 IP 限速 + 拒绝记忆。
+                    let approval_policy: hermitix_session::ApprovalPolicy = Arc::new(
+                        move |pubkey: &[u8; 32],
+                              name: &str,
+                              peer: std::net::SocketAddr|
+                              -> hermitix_session::ApprovalDecision {
+                            let mut m = approval_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                            m.decide(pubkey, name, peer, std::time::Instant::now()).0
+                        },
+                    );
+
                     loop {
                         if stop_cap.load(Ordering::Relaxed) {
                             return Ok(());
@@ -356,6 +372,13 @@ impl Runtime {
                                 .with_admission_gate(viewer_cap_gate(host_clients.clone()))
                                 // F-DIS-004：注入 PIN 限速登记表（按对端 IP 计数）。
                                 .with_pin_guard(pin_guard.clone());
+                        // approval_mode 开 → 注入主机批准策略（陌生设备进待批准清单、REJECT+detail）；
+                        // 关 → 休眠（保持 PIN 路径，现有行为不变）。策略闭包在 accept 循环前建好、Arc 共享。
+                        let responder = if host_cfg.approval_mode {
+                            responder.with_approval_policy(approval_policy.clone())
+                        } else {
+                            responder
+                        };
 
                         // 容错 accept：上一会话残留包/配对码错误不计失败，继续等。
                         let (ctx, peer, client_name) = loop {
@@ -415,6 +438,14 @@ impl Runtime {
                                     tracing::debug!(
                                         "accept 收到暂态连接重置（ICMP 回执），继续等待客户端: {m}"
                                     );
+                                    continue;
+                                }
+                                // 陌生设备：进待批准清单（Pending）或被拒（Rejected）——不计失败，继续 accept。
+                                // 批准状态机在 ApprovalManager；主机批准后该设备下次连接走互信快速通道。
+                                Err(HermitixError::Protocol(m))
+                                    if m.contains("待主机批准")
+                                        || m.contains("主机拒绝该设备") =>
+                                {
                                     continue;
                                 }
                                 Err(e) => return Err(e),
