@@ -233,7 +233,8 @@ pub struct Config {
     #[serde(default)]
     pub theme: ThemeChoice,
     /// 主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」两处
-    /// 统计 Label 的显隐总开关。默认显示；关闭后两处统计隐藏，数据仍照常
+    /// 统计 Label 的显隐总开关。默认隐藏（UI 规范 v2 §3.2：干净视频优先，
+    /// 统计为性能覆盖开关项）；开启后两处统计显示，数据仍照常
     /// 统计（只影响展示，不影响推流/解码行为）。沉浸态本就整体隐藏观看页
     /// 标题行（含统计），不受本字段影响。
     #[serde(default = "default_show_stats")]
@@ -402,10 +403,10 @@ fn default_pin_refresh_secs() -> u64 {
     crate::config::PIN_REFRESH_DEFAULT_SECS
 }
 
-/// （设置页常规分区开关），但默认给——远控排查卡顿/糊画面时这两个数字是
-/// 第一现场证据，缺省隐藏会加大报障沟通成本。
+/// UI 规范 v2 §3.2（Moonlight F6 干净视频原则）：流化统计行默认隐藏，
+/// 设置页「显示统计」开关为性能覆盖项——默认关。
 fn default_show_stats() -> bool {
-    true
+    false
 }
 
 /// 屏幕常亮默认**开启**（R5）：远控会话中被控端熄屏/锁屏直接导致黑屏事故，

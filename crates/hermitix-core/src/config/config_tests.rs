@@ -231,18 +231,19 @@ mod tests {
     }
 
     #[test]
-    fn show_stats_roundtrip_and_default_visible() {
-        assert!(Config::default().show_stats);
+    fn show_stats_roundtrip_and_default_hidden() {
+        // UI 规范 v2 §3.2：统计行默认隐藏（干净视频），开关为性能覆盖项。
+        assert!(!Config::default().show_stats);
         let cfg = Config {
-            show_stats: false,
+            show_stats: true,
             ..Default::default()
         };
         let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert!(!decoded.show_stats);
-        // 旧配置 JSON 缺字段 → serde default 补默认显示。
+        assert!(decoded.show_stats);
+        // 旧配置 JSON 缺字段 → serde default 补默认隐藏。
         let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
         let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert!(decoded.show_stats);
+        assert!(!decoded.show_stats);
     }
 
     #[test]
