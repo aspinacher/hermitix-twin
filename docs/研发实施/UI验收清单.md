@@ -6,7 +6,7 @@
 ## 本轮制品记录（v0.17.0，2026-12-17 · P10 Moonlight 化全面改版波）
 
 - 版本要点：① 界面三套改版（双板主题默认浅色+三态切换 / 视图切换平铺⇄列表 / 应用网格 / 背景图片首页 cover+scrim / 胶囊主语化 / PIN 一键解锁 / 配对码 600s）；② B1 Moonlight 式配对（持久身份根修重复记录 / 主机审批列表零输码+批准后一键直连 / 审批协议挂起-批准-拒绝-超时+防骚扰 / 审批模式持久化）；③ 目录 command 化（带参数/URI+工作目录+封面、旧配置自动迁移）+ 启动语义=点击即启动再流（spawn→等窗 ≤10s→进流、诚实拒收）；④ 质量治理（对比度校准 #CC3E37 三端同值 AA / 造轮子审计=无手写密码学原语 / harmony NAPI+cabi_probe 对齐 / 任务栏退出修复 / 发版自动化规约）。
-- 制品：本次发版生成（portable zip / MSI / sha256 / ProductCode 回写 / Gitee Release id——发版收口后同步回填）。
+- 制品（发版收口回填 2026-12-18 ✓）：portable zip `hermitix-twin-v0.17.0-win64-portable.zip`（27,611,054 B，sha256 `e9c852269eacccb8649c523a214fc95f6515a6cc131ef32c7d1dc853844ef956` ✓）+ MSI `hermitix-twin-v0.17.0-x64.msi`（21,722,040 B，sha256 `7be6ce3a0bf045fcf9d5272d728ebbf0abe2ae8927373bd14c1babdc569a7a7d` ✓ ProductCode `{F4B6FE41-F646-44E0-BB11-66AAD935F335}` ✓ UpgradeCode `{1E556DBD-0F62-6654-6DAD-718C60483AB8}` ✓）；Gitee Release id=**1469518**（tag v0.17.0，双附件复核通过 ✓）。
 - 验收点：（**待真人复测**）twin 浅色主题观感 / 视图切换 / 背景图片选择-清除-重启保留 / 审批列表配对全流程（勾审批模式→新设备连接→批准→一键直连）/ 点击应用启动再流；Android 模拟器+真机；macOS 待首编（README 首编清单 23 条）。
 - 门禁：本次发版链门禁（结果收口后回填）。
 
