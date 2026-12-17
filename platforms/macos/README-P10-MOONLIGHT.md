@@ -77,6 +77,21 @@ stop_media（幂等）✓ / 输入采集（InputBridge 零改动）✓ / 音频�
 - 面板高度 470→510（观看组 +34 行后底距复算：通用卡底 67 > 关闭钮顶 46，余 21）。
 - 门：盲写纪律不变（不编译，交用户首编）；自查=括号配平+字节级行数+git 范围=platforms/macos。
 
+### A.5 二期②e AppTile 应用网格（2026-12-17）
+
+- **流程**：握手后不再自动起桌面流——start_media(audio:false)→网格页（桌面磁贴恒首位）→后台
+  listApps→点磁贴 start_app→成功才流化。**顺序偏差（lead 裁决）**：契约「start_app 先于
+  start_media」不可行——②b/②c 管线未启动门（lib.rs:335/421、test:172）→相反；
+  网格期主机采桌面（带宽代价 v1 接受）。三端统一。
+- **新增 AppGridView.swift**（252 行）：AppTileView（首字母占位砖 accent-dim+名下方；radius 14；
+  色值零硬编码）+AppGridView（列 2-6/间距 14）+AppGridPage（断开幽灵钮=D8 延伸；resize 自重排）。
+  封面/运行点=backlog。
+- **点击**：start_app 失败=驻留话术（0x+message 直出）+留网格页；listApps 失败=降级串流+驻留
+  pill「应用目录不可用，已直接串流桌面」。
+- **音频（lead 批准）**：网格期静音；进流化 setAudioEnabled(true) 开门控。**守卫**：会话代门丢弃
+  迟到结果；输入仅流化期启用。
+- 门：verify_2e_macos.mjs EXIT=0。
+
 ---
 
 ## P8 时代存档（内容原样、原节号保留；拆分由来见文件头）

@@ -14,6 +14,26 @@ enum ErrorText {
         return String(format: "%04X", code)
     }
 
+    /// 展示 message 直出（②e start_app/listApps 用）：主机可操作文案原样透传——
+    /// 不拼 describe 的家族话术（如输入 v2 门提示与采集目标切换无关）；码由调用点另拼。
+    static func message(_ error: HermitixFfiError) -> String {
+        switch error {
+        case .InvalidArgument(_, let message): return message
+        case .Protocol(_, let message): return message
+        case .Capture(_, let message): return message
+        case .Encode(_, let message): return message
+        case .Decode(_, let message): return message
+        case .Media(_, let message): return message
+        case .Config(_, let message): return message
+        case .Discovery(_, let message): return message
+        case .Input(_, let message): return message
+        case .Network(_, let message): return message
+        case .PinMismatch(_, let message): return message
+        case .PinLocked(_, let message): return message
+        case .TrustRevoked(_, let message): return message
+        }
+    }
+
     /// context：「连接」「发现」「启动媒体」等操作名，用于区分同一错误家族的不同场景。
     static func describe(_ error: HermitixFfiError, context: String) -> String {
         switch error {

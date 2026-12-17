@@ -66,6 +66,7 @@ platforms/macos/
     ├── Theme.swift               # P10 §1 色板 + §2 字体层级（UI 颜色唯一源）
     ├── StatusPill.swift          # §3.5 底部居中状态 pill（3-4s 自隐，错误可驻留）
     ├── HostTileView.swift        # §3.1 HostTile 磁贴 + 自适应网格（自定义 NSView+CALayer）
+    ├── AppGridView.swift         # ②e AppTile 应用网格（首字母占位砖+名；桌面磁贴恒首位；页面=主机标签/断开幽灵钮/加载提示）
     ├── StreamingOverlay.swift    # §3.2 流化 overlay（顶主机名+统计默认隐，v2 开关/底断开+gear，3s 自隐）
     ├── CardWindows.swift         # §3.3/3.4 无边框子卡片窗口基建（canBecomeKey、居中、圆角）
     ├── PairingCard.swift         # §3.3 配对居中卡（6 位等宽输入+确认/取消+卡内错误）
@@ -97,6 +98,10 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
 - 设置面板仅流化中可达（§3.4 壳无常驻导航；「3s 自动刷新」另保留浏览页头部，D5）。
 - ESC 不绑退出流化（esc 在主机键表内，D1）；退出 = overlay 断开按钮（即确认）。
 - 磁贴网格窗口改尺寸不即时重排（3s 轮询 reload 兜底）。
+- ②e 应用网格 v1 形态=首字母占位砖（无封面：远程封面=待验证 V1+artwork 传输协议缺 → backlog）；
+  无运行态点（AppEntry 无 running 字段 → backlog）。
+- ②e 网格期主机缺省采桌面（音频静音：startMedia audio:false，进流化 setAudioEnabled(true) 开门控）；
+  网格期键鼠不回传（输入仅流化期启用）。暂停采集协议 = backlog。
 
 ## 7. 首编检查清单（盲写不确定点，反馈请对照）
 
@@ -147,6 +152,9 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
 17. **全屏开关**（SettingsPanel + ShellController delegate）：window.toggleFullScreen 需
     titled+resizable（已加）；windowDidEnterFullScreen/ExitFullScreen 同步回显；首编异常则
     去掉该设置项、其余保留。
+18. **应用网格页**（AppGridView.swift）：layer 画法同 HostTileView；首字母垂直不居中 → 调
+    AppTileView.relayout 的 y（按单行高 40 假设）；断开幽灵钮无响应 → 查 AppGridPage.reposition
+    与 autoresizing 边距；磁贴单击不触发 → 查 NSTrackingArea/mouseDown 链。
 
 ## 8. 排障速查
 
@@ -161,3 +169,4 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
 | StatusPill 不显示 | setStatus 是否在主线程调用；show() 内部已 bringSubviewToFront，仍被挡 → 查子视图顺序 |
 | 配对卡输入不进字 | 清单第 12 条（borderless 子窗焦点）；备选 beginSheet |
 | overlay 不出现/不隐藏 | 清单第 14 条（渐变方向）；确认视频容器与 overlay 的 NSTrackingArea 都装了 |
+| 连接后是网格页非视频页 | ②e 新流程：点磁贴才进流化；pill「应用目录不可用」=主机旧版/listApps 失败（已自动串流桌面） |

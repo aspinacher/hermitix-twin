@@ -1,7 +1,8 @@
 // Hermitix Twin — macOS 壳主控制器（P10 一期 Moonlight 风格化，盲写未验证）。
 //
-// 职责：页面编排（浏览磁贴网格 ↔ 全屏流化）+ 配对卡/设置面板/StatusPill + 连接生命
-// 周期（connect → start_media → 运行中回调 → stop_media / on_session_lost）+ 错误话术分流。
+// 职责：页面编排（浏览磁贴网格 → ②e 应用网格 → 全屏流化）+ 配对卡/设置面板/StatusPill +
+// 连接生命周期（connect → start_media(audio:false) → 应用网格 → start_app → 流化 →
+// stop_media / on_session_lost）+ 错误话术分流。②e = 二期 AppTile（规范 v2 §3.0/§3.1）。
 // UI 规范 = docs/design/UI-moonlight-style.md（§1 色板 / §3 布局语言 / §3.5 StatusPill）；
 // 本轮协议/绑定零改动：bindings/、crates/ 只读，hermitix.swift 生成物不动，
 // FFI 调用点与线程纪律与 P8 版完全一致。
@@ -49,7 +50,7 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var statsTimer: Timer?
     /// 输入发送失败提示的限速时间戳（纳秒）：鼠标高频事件不刷屏。
     private var lastSendErrorAt: UInt64 = 0
-    /// 音频热开关状态（设置面板；startMedia(audio:true) 初值 true）。
+    /// 音频热开关状态（设置面板；②e：网格期 audio=false，beginStreaming 开）。
     private var audioOn = false
     /// 窗口全屏状态（NSWindowDelegate 全屏回调同步）。
     private var isFullscreen = false
@@ -75,7 +76,14 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var statusPill: StatusPill!
     private var pairingCard: PairingCard?
     private var settingsPanel: SettingsPanel?
+    private var gridPage: AppGridPage!
     private var coreVersionText = ""
+    /// ②e 最近一次目录（listApps 成功结果；断开清空，重连重查）。
+    private var catalogApps: [AppEntry] = []
+    /// 目录查询进行中（重复触发守卫；结果按会话代丢弃）。
+    private var isCatalogLoading = false
+    /// start_app 进行中（磁贴重复点击守卫）。
+    private var appLaunching = false
     /// v2 §3.2：「显示统计」开关 UserDefaults 键（缺省 false=统计行隐藏；壳内首个持久化项——
     /// 既有「3s 自动刷新」为内存态不持久，见 README-P10 A.4）。
     private static let showStatsKey = "showOverlayStats"
@@ -185,6 +193,14 @@ final class ShellController: NSObject, NSWindowDelegate {
         deviceScroll.documentView = gridView
         browseContainer.addSubview(deviceScroll)
 
+        // ---- ②e 应用网格页（browse → grid → streaming 三页；初始隐藏）----
+        gridPage = AppGridPage(frame: content.bounds)
+        gridPage.autoresizingMask = [.width, .height]
+        gridPage.onTileTap = { [weak self] id in self?.appTileTapped(id) }
+        gridPage.onDisconnect = { [weak self] in self?.disconnectClicked() }
+        content.addSubview(gridPage)
+        gridPage.isHidden = true
+
         // ---- 流化页容器（全屏优先 §3.2；初始隐藏）----
         videoFocusView = VideoFocusView(frame: content.bounds)
         videoFocusView.autoresizingMask = [.width, .height]
@@ -231,11 +247,20 @@ final class ShellController: NSObject, NSWindowDelegate {
 
     private func showBrowse() {
         videoFocusView.isHidden = true
+        gridPage.isHidden = true
         browseContainer.isHidden = false
+    }
+
+    /// ②e：应用网格页（连接成功后、流化前的中间页）。
+    private func showGridPage() {
+        videoFocusView.isHidden = true
+        browseContainer.isHidden = true
+        gridPage.isHidden = false
     }
 
     private func showStreaming() {
         browseContainer.isHidden = true
+        gridPage.isHidden = true
         videoFocusView.isHidden = false
     }
 
@@ -413,7 +438,9 @@ final class ShellController: NSObject, NSWindowDelegate {
 
     private func onConnected(_ s: Session, deviceName: String) {
         session = s
-        audioOn = true
+        // ②e 音频口径（lead 批准、Android 同形）：网格期 startMedia(audio:false)——
+        // 浏览网格时静音；点磁贴进流化时在 beginStreaming 按 v1 默认开口径开门控。
+        audioOn = false
         let sink = ShellMediaSink(
             renderer: videoRenderer,
             audio: audioOutput,
@@ -423,28 +450,125 @@ final class ShellController: NSObject, NSWindowDelegate {
             })
         mediaSink = sink
         videoRenderer.reset()
-        // 页面切换（全屏优先 §3.2）：浏览 → 流化；断开入口（overlay）自此可达。
-        // startMedia 失败也停在流化页（README D8：断开入口零删减）。
-        showStreaming()
-        overlay.setHost(deviceName.isEmpty ? s.peerAddr() : "\(deviceName) · \(s.peerAddr())")
-        overlay.touch()
-        startStatsTimer()
+        let hostText = deviceName.isEmpty ? s.peerAddr() : "\(deviceName) · \(s.peerAddr())"
+        overlay.setHost(hostText)
         // 音频引擎先于 start_media 启动：环形缓冲就绪后 Rust 音频线程才有落点。
         if let msg = audioOutput.start() {
             setStatus("音频引擎启动失败（仅视频）：\(msg)", persistent: true)
         }
         do {
-            try s.startMedia(sink: sink, audio: true)
+            try s.startMedia(sink: sink, audio: false)
         } catch {
             // 启动媒体失败：会话保留（可再 start），但 v1 简化为提示后由用户断开重连。
+            // D8 保留：启动失败也切流化页（断开入口零删减）；错误驻留。
+            showStreaming()
+            overlay.touch()
             setStatus(ErrorText.describe(asFFIError(error), context: "启动媒体"), persistent: true)
             inputBridge.setEnabled(false)
             return
         }
+        // ②e 流程变更：握手成功后不再自动起桌面流——进应用网格页；目录后台查询
+        //（listApps 须管线在线，start_media 已先行；管线期主机采桌面=帧隐藏不显示）。
+        gridPage.setHost(hostText)
+        gridPage.reset()
+        showGridPage()
+        loadAppCatalog()
+    }
+
+    // MARK: - ②e 应用网格（目录查询 + 磁贴启动；规范 v2 §3.0/§3.1）
+
+    /// 后台查询主机应用目录：listApps 阻塞 ≤5s（超时=Network 域 / 旧对端=Protocol 域
+    /// 显式拒绝 <1s / 未启动=InvalidArgument——由 onConnected 的 start_media 顺序防住）。
+    /// 成功 = 网格磁贴（桌面恒首位）；失败 = 降级：直接串流桌面 + 驻留 pill（契约第 4 条）。
+    private func loadAppCatalog() {
+        guard let s = session, !isCatalogLoading else { return }
+        isCatalogLoading = true
+        let generation = s.sessionIdHex()
+        gridPage.setLoading("正在查询应用目录…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try s.listApps() }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isCatalogLoading = false
+                // 会话代门：断开/重连竞态丢弃迟到结果（单槽后到覆盖同因——壳层兜底）。
+                guard !self.isShuttingDown,
+                      let cur = self.session, cur.sessionIdHex() == generation else { return }
+                switch result {
+                case .success(let apps):
+                    self.catalogApps = apps
+                    self.gridPage.setLoading(nil)
+                    self.gridPage.reload(apps: apps)
+                    self.setStatus("应用目录就绪（\(apps.count) 个应用 + 桌面入口）：点击磁贴开始串流")
+                case .failure(let error):
+                    NSLog("HermitixShell listApps 失败: \(error)")
+                    self.gridPage.setLoading(nil)
+                    // 降级不阻塞用户：管线已在连接时启动，直接进桌面流化 + 驻留话术。
+                    self.beginStreaming(
+                        finalStatus: "应用目录不可用，已直接串流桌面——点击本窗口即可回传键鼠（v1 本地事件）",
+                        persistent: true)
+                }
+            }
+        }
+    }
+
+    /// ②e 磁贴点击语义（契约第 3 条）：start_app 先、成功才进流化；失败 = 驻留话术
+    ///（0x 码 + 主机 message 直出）+ 留在网格页不起流。start_app 阻塞 ≤5s → 后台执行。
+    private func appTileTapped(_ appID: String) {
+        guard let s = session, !isShuttingDown, !appLaunching else { return }
+        let appName = appID == kAppGridDesktopID
+            ? kAppGridDesktopName
+            : (catalogApps.first(where: { $0.id == appID })?.name ?? appID)
+        let generation = s.sessionIdHex()
+        appLaunching = true
+        setStatus("正在启动 \(appName)…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try s.startApp(appId: appID) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.appLaunching = false
+                guard !self.isShuttingDown,
+                      let cur = self.session, cur.sessionIdHex() == generation else { return }
+                switch result {
+                case .success:
+                    let status = appID == kAppGridDesktopID
+                        ? "已连接 \(s.peerAddr()) · 会话 \(s.sessionIdHex()) · epoch \(s.epoch())——点击本窗口即可回传键鼠（v1 本地事件）"
+                        : "已启动 \(appName)（\(s.peerAddr())）——点击本窗口即可回传键鼠（v1 本地事件）"
+                    self.beginStreaming(finalStatus: status)
+                case .failure(let error):
+                    let ffi = asFFIError(error)
+                    // ②c 错误口径：主机可操作文案直出（应用未运行/无可见窗口/目录无此条目）；
+                    // 不拼输入 v2 门等无关域话术（ErrorText.message 直出 message）。
+                    self.setStatus("启动 \(appName) 失败（0x\(ErrorText.hex(ffi.codeForDisplay))）：\(ErrorText.message(ffi))",
+                                   persistent: true)
+                }
+            }
+        }
+    }
+
+    /// ②e 进流化共用尾段（磁贴启动成功 / 目录不可用降级共用）：音频门控在此开（v1 默认开
+    /// 口径，失败 → 驻留提示、视频继续）；输入采集仅在此启用——网格期键鼠不回传主机。
+    private func beginStreaming(finalStatus: String, persistent: Bool = false) {
+        guard let s = session else { return }
+        var audioError: String?
+        if !audioOn {
+            do {
+                try s.setAudioEnabled(on: true)
+                audioOn = true
+            } catch {
+                audioError = ErrorText.message(asFFIError(error))
+            }
+        }
+        showStreaming()
+        overlay.touch()
+        startStatsTimer()
         inputBridge.updateSession(s)
         inputBridge.setEnabled(true)
         window?.makeFirstResponder(videoFocusView)
-        setStatus("已连接 \(s.peerAddr()) · 会话 \(s.sessionIdHex()) · epoch \(s.epoch())——点击本窗口即可回传键鼠（v1 本地事件）")
+        setStatus(finalStatus, persistent: persistent)
+        if let audioError = audioError {
+            // 音频错误后于 finalStatus 置驻留（D10：驻留到下次用户操作）。
+            setStatus("音频开启失败（仅视频，设置面板可重试）：\(audioError)", persistent: true)
+        }
     }
 
     /// overlay 断开按钮（§3.2：即确认、不再二次弹窗）。
@@ -482,6 +606,11 @@ final class ShellController: NSObject, NSWindowDelegate {
         closeSettingsPanel()
         overlay.conceal()
         showBrowse()
+        // ②e：清目录与网格页（重连重查；在途查询/启动结果由会话代门丢弃）。
+        catalogApps = []
+        isCatalogLoading = false
+        appLaunching = false
+        gridPage.reset()
         if let finalStatus = finalStatus {
             setStatus(finalStatus, persistent: true)
         }
