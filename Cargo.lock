@@ -1354,6 +1354,7 @@ dependencies = [
  "hermitix-media",
  "hermitix-session",
  "hermitix-transport",
+ "serde_json",
  "tracing",
 ]
 

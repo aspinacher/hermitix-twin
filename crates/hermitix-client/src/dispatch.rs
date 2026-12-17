@@ -20,8 +20,8 @@ use crate::rotation::{rekey_ack, RotationState, ROTATION_GRACE};
 use crate::sink::{MediaSink, StatsCell};
 use hermitix_audio::frame_from_bytes;
 use hermitix_core::{
-    strip_frame_meta, unpack_payload, HermitixError, HostCommand, MediaKind, Result,
-    VideoDecoderChoice, PROTOCOL_VERSION,
+    strip_frame_meta, unpack_payload, HermitixError, HostCommand, HostCommandReport, MediaKind,
+    Result, VideoDecoderChoice, PROTOCOL_VERSION,
 };
 use hermitix_media::{annexb, select_decoder, sps, VideoDecoder};
 use hermitix_session::SessionContext;
@@ -82,6 +82,9 @@ pub(crate) struct DispatchParams {
     pub(crate) rotation_packets: Arc<AtomicU64>,
     pub(crate) rotation_jumps: Arc<AtomicU64>,
     pub(crate) command_handle: Arc<Mutex<Option<SecureCommandSender>>>,
+    /// ②b：list_apps 回接待取槽（分发线程填，[`MediaSession::list_apps`] 取）；
+    /// 仅带 payload 的回执进入——其余指令回执维持「消费即弃」旧口径。
+    pub(crate) pending_app_list: Arc<Mutex<Option<HostCommandReport>>>,
     /// §10 应答/确认的回送目标（host "ip:port"）。
     pub(crate) rekey_target: String,
     pub(crate) input_handle: InputSenderHandle,
@@ -146,6 +149,7 @@ pub(crate) fn run_dispatch(p: DispatchParams) -> Result<()> {
         input_handle,
         epoch_live,
         stats,
+        pending_app_list,
     } = p;
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
     let mut audio_rx = Some(SecureAudioReceiver::detached(ctx.clone()));
@@ -301,6 +305,7 @@ pub(crate) fn run_dispatch(p: DispatchParams) -> Result<()> {
                     &rotation,
                     &rotation_jumps,
                     &command_handle,
+                    &pending_app_list,
                     &rekey_target,
                     &mut SwitchTargets {
                         video: &mut receiver,
@@ -331,6 +336,7 @@ fn handle_command_result(
     rotation: &RotationState,
     rotation_jumps: &Arc<AtomicU64>,
     command_handle: &Arc<Mutex<Option<SecureCommandSender>>>,
+    pending_app_list: &Arc<Mutex<Option<HostCommandReport>>>,
     rekey_target: &str,
     targets: &mut SwitchTargets,
 ) {
@@ -338,8 +344,15 @@ fn handle_command_result(
         return;
     };
     match packet {
-        CommandPacket::Report(_report) => {
-            // 主机指令执行回执：v1 无 FFI 面，消费即弃。
+        CommandPacket::Report(report) => {
+            // ②b：带 payload 的回执 = list_apps 应答（payload 是唯一正向标记）
+            // → 入待取槽唤醒阻塞方；其余回执（重启/切屏等）维持「消费即弃」——
+            // 不抢槽，既有流程零回归。
+            if report.payload.is_some() {
+                if let Ok(mut slot) = pending_app_list.lock() {
+                    *slot = Some(report);
+                }
+            }
         }
         CommandPacket::RekeyAck(ack) => {
             let step = handle_rekey_ack(targets_epoch(targets), &ack);

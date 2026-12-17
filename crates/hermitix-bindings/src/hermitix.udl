@@ -27,6 +27,21 @@ dictionary DeviceEntry {
     boolean paired;
 };
 
+/// 主机侧应用目录条目（AppTile 数据链路②b，core `AppEntry` 1:1）。
+/// 由主机 apps.json 经 ListApps 指令回执（payload JSON）回传。
+dictionary AppEntry {
+    /// 主机分配的唯一 id（`app-{n}` 形式）。
+    string id;
+    /// 显示名。
+    string name;
+    /// 可执行文件绝对路径。
+    string exe_path;
+    /// 窗口标题匹配提示（null = 未设置）。
+    string? window_title_hint;
+    /// 封面图路径（null = 未设置；文件可暂不存在）。
+    string? artwork_path;
+};
+
 /// 跨 FFI 错误：`code` 为稳定 u16（**高 4 位为域**），`message` 供日志与排障。
 /// UDL `[Error] interface` 语义：每个成员方法 = 一个错误变体，参数 = 变体字段。
 /// 码值口径的唯一真相源是 `crates/hermitix-core/src/error_codes.rs`（R-12）：
@@ -91,6 +106,14 @@ interface Session {
     /// 由 transport 层判定，旧对端回 Protocol 码（设计 §2.3）。
     [Throws=HermitixFfiError]
     u64 send_input(InputDto event);
+
+    /// 主机侧应用目录查询（AppTile 数据链路②b）：ListApps 指令 → 主机读
+    /// apps.json → 既有指令回执通道回传（payload = 目录 JSON）。须在 start_media
+    /// 之后调用（分发线程在线才有人收回执，否则 InvalidArgument）。
+    /// 错误口径：超时（5s 无应答）= Network 域；对端协议版本过低不识本指令 =
+    /// Protocol 域；回执照旧/载荷非法 = Protocol 域。
+    [Throws=HermitixFfiError]
+    sequence<AppEntry> list_apps();
 };
 
 /// 会话事件汇：核心层线程（分发/音频）经此接口推送。

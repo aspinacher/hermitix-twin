@@ -197,6 +197,12 @@ pub(crate) fn run_host_input(
         // R3 一键重启指令（优先于输入包判定；错误方向/认证失败在 feed 内拒绝）。
         if let Some(pkt) = cmd_rx.feed_packet(&buf[..n]) {
             last_seen.store(now_millis(), Ordering::Relaxed);
+            // 应用目录查询（AppTile 数据链路②b）：只读、无系统动作——不要求
+            // ADMIN 位（「只读设备仍可看画面」同口径）；回执照既有指令通道。
+            if matches!(pkt.command(), Some(HostCommand::ListApps)) {
+                crate::hostcmd::respond_list_apps(&cmd_result_tx, peer);
+                continue;
+            }
             // 无 ADMIN 位 → 拒绝执行并回执说明原因（绝不执行后再解释）。
             if !permission_gate.allows_admin() {
                 // 权限位经 UI 侧单点映射 perm_bits_text（perm.* 词条同族）：session crate
@@ -462,6 +468,8 @@ pub(crate) fn run_host_input(
                     }
                     let _ = tx.send_blocking(UiMessage::HostCommandReport(report));
                 }
+                // 不可达：ListApps 已由上方只读预门消费（此处仅满足穷尽性）。
+                Some(HostCommand::ListApps) => {}
                 None => {}
             }
             continue; // 指令包不算输入事件

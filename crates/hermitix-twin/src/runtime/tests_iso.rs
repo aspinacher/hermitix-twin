@@ -21,12 +21,12 @@ use crate::runtime::now_millis;
 
 /// **全进程唯一**的隔离窗口锁：tests_b 与 tests_c 共用同一把。
 #[cfg(windows)]
-static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 测试期数据根隔离守卫：存活期间环境变量指向隔离目录，drop 时还原。
 #[cfg(windows)]
 #[allow(dead_code)] // 字段经 Drop 消费（clippy 静态看不出的借用路径）
-pub(super) struct TestHome {
+pub(crate) struct TestHome {
     path: std::path::PathBuf,
     userprofile: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
@@ -38,7 +38,7 @@ pub(super) struct TestHome {
 #[cfg(windows)]
 impl TestHome {
     /// 建立隔离数据根并**独占**隔离窗口（与所有其他 TestHome 串行）。
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // 先锁后设变量：所有 TestHome 严格串行，杜绝并行时
         let lock = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::path::PathBuf::from("target/runtime-ui-test-home").join(format!(

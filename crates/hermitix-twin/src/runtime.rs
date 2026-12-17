@@ -649,7 +649,10 @@ mod tests_host_clients;
 #[cfg(test)]
 mod tests_host_rotation;
 #[cfg(test)]
-mod tests_iso;
+// pub(crate)：hostcmd 的②b 单测共用 TestHome 隔离夹具（同一把环境变量锁）。
+pub(crate) mod tests_iso;
+#[cfg(test)]
+mod tests_list_apps;
 #[cfg(test)]
 mod tests_multi_client_e2e;
 #[cfg(test)]

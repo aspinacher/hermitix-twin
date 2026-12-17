@@ -146,6 +146,36 @@ mod tests {
                 .expect("旧回执应可解析");
         assert_eq!(legacy.code, 0);
     }
+
+    /// ②b：ListApps 线形态锁定 + 回执 payload 域往返（无 payload 的回执
+    /// 不得新增字段——旧端 JSON 形态不变）。
+    #[test]
+    fn list_apps_command_and_report_payload_roundtrip() {
+        // 指令形状：无载荷单元变体 = 裸字符串；枚举 rename_all="lowercase"
+        // （连写小写，与 "reboot"/"setcapturemonitor" 同口径）→ "listapps"。
+        assert_eq!(
+            serde_json::to_string(&HostCommand::ListApps).unwrap(),
+            "\"listapps\""
+        );
+        let back: HostCommand = serde_json::from_str("\"listapps\"").unwrap();
+        assert_eq!(back, HostCommand::ListApps);
+        // 带 payload 回执往返。
+        let mut report = HostCommandReport::new(HostCommandOutcome::Accepted, "应用目录已回传");
+        report.payload = Some("[{\"id\":\"app-1\"}]".into());
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("payload"), "带载荷回执必须带字段：{json}");
+        let back: HostCommandReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.payload.as_deref(), Some("[{\"id\":\"app-1\"}]"));
+        // 无 payload 回执：字段不落（旧端线形态）。
+        let plain =
+            serde_json::to_string(&HostCommandReport::new(HostCommandOutcome::Accepted, "ok"))
+                .unwrap();
+        assert!(!plain.contains("payload"), "无载荷回执不得带字段：{plain}");
+        // 旧端回执（无 payload 字段）→ None。
+        let legacy: HostCommandReport =
+            serde_json::from_str(r#"{"outcome":"accepted","detail":"ok"}"#).unwrap();
+        assert_eq!(legacy.payload, None);
+    }
     /// Touch 事件序列化往返（R3）：指 id、相位、归一化坐标、压感。
     #[test]
     fn touch_roundtrip() {

@@ -15,3 +15,5 @@ hermitix-media.workspace = true
 hermitix-audio.workspace = true
 # 日志：twin 侧 tr!/trf!(i18n) 在抽取版一律换 tracing（设计附录 E 口径）。
 tracing.workspace = true
+# ②b：list_apps 回执 payload（Vec<AppEntry> JSON）的解析。
+serde_json.workspace = true

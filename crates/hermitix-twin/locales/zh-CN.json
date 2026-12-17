@@ -1099,6 +1099,8 @@
   "hostcmd.unsupported_session_close": "会话关闭通知需由会话控制流程处理，尚未在本动作通道执行",
   "hostcmd.reboot_accepted": "被控端正在重启",
   "hostcmd.reboot_failed": "重启指令执行失败，请在被控端手动重启",
+  "hostcmd.list_apps_accepted": "应用目录已回传",
+  "hostcmd.list_apps_failed": "应用目录查询失败：{e}",
   "disp.fallback_ok": "「{m}」切换后未生效——已安全回退为「{fb}」。",
   "disp.fallback_fail": "「{m}」切换后未生效，且安全回退为「{fb}」也未生效（错误码 {code}）——请手动到 Windows 显示设置调整。",
   "disp.reject_fallback_ok": "系统拒绝切换为「{m}」（错误码 {code}）——已回退为「{fb}」，显示保持不变。",

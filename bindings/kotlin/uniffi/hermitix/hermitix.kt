@@ -783,6 +783,8 @@ internal open class UniffiVTableCallbackInterfaceMediaSink(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -805,6 +807,8 @@ fun uniffi_hermitix_bindings_checksum_func_core_version(
 fun uniffi_hermitix_bindings_checksum_func_list_hosts(
 ): Short
 fun uniffi_hermitix_bindings_checksum_method_session_epoch(
+): Short
+fun uniffi_hermitix_bindings_checksum_method_session_list_apps(
 ): Short
 fun uniffi_hermitix_bindings_checksum_method_session_peer_addr(
 ): Short
@@ -884,6 +888,8 @@ fun uniffi_hermitix_bindings_fn_free_session(`ptr`: Pointer,uniffi_out_err: Unif
 ): Unit
 fun uniffi_hermitix_bindings_fn_method_session_epoch(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_hermitix_bindings_fn_method_session_list_apps(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_hermitix_bindings_fn_method_session_peer_addr(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_hermitix_bindings_fn_method_session_send_input(`ptr`: Pointer,`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1040,6 +1046,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_hermitix_bindings_checksum_method_session_epoch() != 58636.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_hermitix_bindings_checksum_method_session_list_apps() != 49360.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_hermitix_bindings_checksum_method_session_peer_addr() != 5372.toShort()) {
@@ -1597,6 +1606,15 @@ public interface SessionInterface {
     fun `epoch`(): kotlin.ULong
     
     /**
+     * 主机侧应用目录查询（AppTile 数据链路②b）：ListApps 指令 → 主机读
+     * apps.json → 既有指令回执通道回传（payload = 目录 JSON）。须在 start_media
+     * 之后调用（分发线程在线才有人收回执，否则 InvalidArgument）。
+     * 错误口径：超时（5s 无应答）= Network 域；对端协议版本过低不识本指令 =
+     * Protocol 域；回执照旧/载荷非法 = Protocol 域。
+     */
+    fun `listApps`(): List<AppEntry>
+    
+    /**
      * 对端地址 "ip:port"。
      */
     fun `peerAddr`(): kotlin.String
@@ -1736,6 +1754,26 @@ open class Session: Disposable, AutoCloseable, SessionInterface
 
     
     /**
+     * 主机侧应用目录查询（AppTile 数据链路②b）：ListApps 指令 → 主机读
+     * apps.json → 既有指令回执通道回传（payload = 目录 JSON）。须在 start_media
+     * 之后调用（分发线程在线才有人收回执，否则 InvalidArgument）。
+     * 错误口径：超时（5s 无应答）= Network 域；对端协议版本过低不识本指令 =
+     * Protocol 域；回执照旧/载荷非法 = Protocol 域。
+     */
+    @Throws(HermitixFfiException::class)override fun `listApps`(): List<AppEntry> {
+            return FfiConverterSequenceTypeAppEntry.lift(
+    callWithPointer {
+    uniffiRustCallWithError(HermitixFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_hermitix_bindings_fn_method_session_list_apps(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * 对端地址 "ip:port"。
      */override fun `peerAddr`(): kotlin.String {
             return FfiConverterString.lift(
@@ -1862,6 +1900,69 @@ public object FfiConverterTypeSession: FfiConverter<Session, Pointer> {
         // The Rust code always expects pointers written as 8 bytes,
         // and will fail to compile if they don't fit.
         buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+
+/**
+ * 主机侧应用目录条目（AppTile 数据链路②b，core `AppEntry` 1:1）。
+ * 由主机 apps.json 经 ListApps 指令回执（payload JSON）回传。
+ */
+data class AppEntry (
+    /**
+     * 主机分配的唯一 id（`app-{n}` 形式）。
+     */
+    var `id`: kotlin.String, 
+    /**
+     * 显示名。
+     */
+    var `name`: kotlin.String, 
+    /**
+     * 可执行文件绝对路径。
+     */
+    var `exePath`: kotlin.String, 
+    /**
+     * 窗口标题匹配提示（null = 未设置）。
+     */
+    var `windowTitleHint`: kotlin.String?, 
+    /**
+     * 封面图路径（null = 未设置；文件可暂不存在）。
+     */
+    var `artworkPath`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAppEntry: FfiConverterRustBuffer<AppEntry> {
+    override fun read(buf: ByteBuffer): AppEntry {
+        return AppEntry(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AppEntry) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`exePath`) +
+            FfiConverterOptionalString.allocationSize(value.`windowTitleHint`) +
+            FfiConverterOptionalString.allocationSize(value.`artworkPath`)
+    )
+
+    override fun write(value: AppEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`exePath`, buf)
+            FfiConverterOptionalString.write(value.`windowTitleHint`, buf)
+            FfiConverterOptionalString.write(value.`artworkPath`, buf)
     }
 }
 
@@ -2787,6 +2888,34 @@ public object FfiConverterOptionalTypeInputTouchPhaseDto: FfiConverterRustBuffer
         } else {
             buf.put(1)
             FfiConverterTypeInputTouchPhaseDto.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAppEntry: FfiConverterRustBuffer<List<AppEntry>> {
+    override fun read(buf: ByteBuffer): List<AppEntry> {
+        val len = buf.getInt()
+        return List<AppEntry>(len) {
+            FfiConverterTypeAppEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AppEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAppEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AppEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAppEntry.write(it, buf)
         }
     }
 }

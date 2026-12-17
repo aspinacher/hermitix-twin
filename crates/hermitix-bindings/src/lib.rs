@@ -259,6 +259,27 @@ impl From<hermitix_core::DeviceInfo> for DeviceEntry {
     }
 }
 
+/// 主机侧应用目录条目（UDL `dictionary`，AppTile 数据链路②b；core AppEntry 1:1）。
+pub struct AppEntry {
+    pub id: String,
+    pub name: String,
+    pub exe_path: String,
+    pub window_title_hint: Option<String>,
+    pub artwork_path: Option<String>,
+}
+
+impl From<hermitix_core::AppEntry> for AppEntry {
+    fn from(e: hermitix_core::AppEntry) -> Self {
+        Self {
+            id: e.id,
+            name: e.name,
+            exe_path: e.exe_path,
+            window_title_hint: e.window_title_hint,
+            artwork_path: e.artwork_path,
+        }
+    }
+}
+
 /// 会话句柄（UDL `interface`，object 语义）。
 pub struct Session {
     ctx: SessionContext,
@@ -318,6 +339,17 @@ impl Session {
     pub fn send_input(&self, event: InputDto) -> Result<u64, HermitixFfiError> {
         let ev = media::input_dto_to_event(&event)?;
         self.media.send_input(ev).map_err(HermitixFfiError::from)
+    }
+
+    /// 主机侧应用目录查询（AppTile 数据链路②b）：透传 MediaSession::list_apps
+    /// （ListApps → 既有指令回执通道 → payload JSON → core AppEntry），再 1:1
+    /// 映射为 UDL dictionary。错误口径（core 层判定）：超时 = Network 域；
+    /// 旧版本对端/回执照旧/载荷非法 = Protocol 域；管线未启动 = InvalidArgument。
+    pub fn list_apps(&self) -> Result<Vec<AppEntry>, HermitixFfiError> {
+        self.media
+            .list_apps()
+            .map(|entries| entries.into_iter().map(AppEntry::from).collect())
+            .map_err(HermitixFfiError::from)
     }
 }
 

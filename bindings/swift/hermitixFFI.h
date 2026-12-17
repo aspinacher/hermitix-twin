@@ -313,6 +313,11 @@ void uniffi_hermitix_bindings_fn_free_session(void*_Nonnull ptr, RustCallStatus 
 uint64_t uniffi_hermitix_bindings_fn_method_session_epoch(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_LIST_APPS
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_LIST_APPS
+RustBuffer uniffi_hermitix_bindings_fn_method_session_list_apps(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_PEER_ADDR
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_PEER_ADDR
 RustBuffer uniffi_hermitix_bindings_fn_method_session_peer_addr(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
@@ -665,6 +670,12 @@ uint16_t uniffi_hermitix_bindings_checksum_func_list_hosts(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_EPOCH
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_EPOCH
 uint16_t uniffi_hermitix_bindings_checksum_method_session_epoch(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_LIST_APPS
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_LIST_APPS
+uint16_t uniffi_hermitix_bindings_checksum_method_session_list_apps(void
     
 );
 #endif

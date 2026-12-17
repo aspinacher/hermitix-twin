@@ -32,7 +32,10 @@ mod rotation;
 pub use sink::{MediaSink, MediaStats};
 
 use hermitix_audio::AudioJitterBuffer;
-use hermitix_core::{HermitixError, InputEvent, Result, VideoDecoderChoice};
+use hermitix_core::{
+    AppEntry, HermitixError, HostCommand, HostCommandOutcome, HostCommandReport, InputEvent,
+    Result, VideoDecoderChoice, PROTOCOL_VERSION,
+};
 use hermitix_session::SessionContext;
 use hermitix_transport::secure::{CommandFlow, SecureCommandSender, SecureInputSender};
 use std::net::UdpSocket;
@@ -43,6 +46,10 @@ use std::time::{Duration, Instant};
 /// 音频抖动缓冲预填充帧数（30ms 起播，twin client_start 同源默认值；
 /// 容量 = 4× 预填充，jitter.rs set_prefill_frames 同口径）。
 const AUDIO_PREFILL_FRAMES: usize = 3;
+
+/// list_apps 回执等待上限（AppTile 数据链路②b）：主机限时未回应答
+///（旧版本对端静默丢弃未知指令 / 丢包）按网络失败处理。
+const LIST_APPS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 媒体会话门面：一条已握手会话的完整客户端管线。
 ///
@@ -67,6 +74,9 @@ pub struct MediaSession {
     rotation: Arc<rotation::RotationState>,
     input_handle: input::InputSenderHandle,
     command_handle: Arc<Mutex<Option<SecureCommandSender>>>,
+    /// ②b：list_apps 回接待取槽——分发线程收到带 payload 的指令回执时填入，
+    /// [`MediaSession::list_apps`] 阻塞等待并取走（单槽，后到覆盖先到）。
+    pending_app_list: Arc<Mutex<Option<HostCommandReport>>>,
     audio: audio::AudioChannel,
     /// 活纪元（R4：§10 轮换后由分发线程更新；epoch() 读此值）。
     epoch_live: Arc<AtomicU32>,
@@ -105,6 +115,7 @@ impl MediaSession {
         let command_handle: Arc<Mutex<Option<SecureCommandSender>>> = Arc::new(Mutex::new(Some(
             SecureCommandSender::shared(socket.clone(), ctx.clone(), CommandFlow::Command),
         )));
+        let pending_app_list: Arc<Mutex<Option<HostCommandReport>>> = Arc::new(Mutex::new(None));
         let jitter = Arc::new(Mutex::new(AudioJitterBuffer::with_limits(
             AUDIO_PREFILL_FRAMES,
             AUDIO_PREFILL_FRAMES * 4,
@@ -120,6 +131,7 @@ impl MediaSession {
             rotation: Arc::new(rotation::RotationState::new()),
             input_handle,
             command_handle,
+            pending_app_list,
             audio: audio::AudioChannel::new(jitter),
             epoch_live: Arc::new(AtomicU32::new(ctx.epoch)),
             ctx,
@@ -178,6 +190,7 @@ impl MediaSession {
             let rotation_packets = self.rotation_packets.clone();
             let rotation_jumps = self.rotation_jumps.clone();
             let command_handle = self.command_handle.clone();
+            let pending_app_list = self.pending_app_list.clone();
             let rekey_target = self.peer.clone();
             let input_handle = self.input_handle.clone();
             let epoch_live = self.epoch_live.clone();
@@ -197,6 +210,7 @@ impl MediaSession {
                     rotation_packets,
                     rotation_jumps,
                     command_handle,
+                    pending_app_list,
                     rekey_target,
                     input_handle,
                     epoch_live,
@@ -286,6 +300,89 @@ impl MediaSession {
     /// Keepalive 由核心层自动发送，不经此口（设计 §2.2）。
     pub fn send_input(&self, event: InputEvent) -> Result<u64> {
         input::send_input(&self.input_handle, &self.peer, &self.stats, &event)
+    }
+
+    /// 应用目录查询（AppTile 数据链路②b）：发 [`HostCommand::ListApps`] →
+    /// 主机经既有指令回执通道（CommandFlow::Result）回 `HostCommandReport`，其
+    /// `payload` 域 = `Vec<AppEntry>` 的 serde JSON → 本方法解析后返回（逐字段一致）。
+    ///
+    /// 错误口径：
+    /// - 管线未启动（分发线程不在线，无人收回执）→ InvalidArgument；
+    /// - 对端协议版本低于当前（旧版本不识别本指令，发了也只会被丢弃）→
+    ///   Protocol（显式拒绝不空等，Chord/Touch v2 门同口径）；
+    /// - 等待 [`LIST_APPS_TIMEOUT`] 无应答 → Network；
+    /// - 回执照旧（outcome 非 Accepted）或 payload 解析失败 → Protocol；
+    /// - 等待期间会话终断 → Network。
+    ///
+    /// 并发口径：单槽后到覆盖——两个并发 list_apps 可能串扰；v1 壳为 UI
+    /// 单线程触发，不在本层做请求关联。
+    pub fn list_apps(&self) -> Result<Vec<AppEntry>> {
+        if !self.started.load(Ordering::Acquire) {
+            return Err(HermitixError::InvalidArgument(
+                "媒体管线未启动：list_apps 无回执接收方（先 start）".into(),
+            ));
+        }
+        if self.ctx.protocol_version < PROTOCOL_VERSION {
+            return Err(HermitixError::Protocol(format!(
+                "对端协议版本 {} 不支持应用目录查询（需 v{PROTOCOL_VERSION}）",
+                self.ctx.protocol_version,
+            )));
+        }
+        // 清旧回执再发令（避免上一轮滞留回执被当成本轮应答）。
+        {
+            let mut slot = self
+                .pending_app_list
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
+        {
+            let mut guard = self
+                .command_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(sender) => sender.send_command(&HostCommand::ListApps, &self.peer)?,
+                None => {
+                    return Err(HermitixError::Protocol("命令通道不可用".into()));
+                }
+            }
+        }
+        let deadline = Instant::now() + LIST_APPS_TIMEOUT;
+        let report = loop {
+            if self.session_done.load(Ordering::Acquire) {
+                return Err(HermitixError::Network(
+                    "会话已终断，应用目录查询中止".into(),
+                ));
+            }
+            {
+                let mut slot = self
+                    .pending_app_list
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(report) = slot.take() {
+                    break report;
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(HermitixError::Network(format!(
+                    "应用目录查询超时（{}s 无应答）",
+                    LIST_APPS_TIMEOUT.as_secs()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if report.outcome != HostCommandOutcome::Accepted {
+            return Err(HermitixError::Protocol(format!(
+                "主机无法回传应用目录：{}",
+                report.detail
+            )));
+        }
+        let payload = report
+            .payload
+            .ok_or_else(|| HermitixError::Protocol("回执缺 payload".to_string()))?;
+        serde_json::from_str(&payload)
+            .map_err(|e| HermitixError::Protocol(format!("应用目录载荷解析失败: {e}")))
     }
 
     /// 管线统计快照（诊断/壳侧状态行）。

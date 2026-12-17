@@ -597,6 +597,15 @@ public protocol SessionProtocol: AnyObject, Sendable {
     func epoch()  -> UInt64
     
     /**
+     * 主机侧应用目录查询（AppTile 数据链路②b）：ListApps 指令 → 主机读
+     * apps.json → 既有指令回执通道回传（payload = 目录 JSON）。须在 start_media
+     * 之后调用（分发线程在线才有人收回执，否则 InvalidArgument）。
+     * 错误口径：超时（5s 无应答）= Network 域；对端协议版本过低不识本指令 =
+     * Protocol 域；回执照旧/载荷非法 = Protocol 域。
+     */
+    func listApps() throws  -> [AppEntry]
+    
+    /**
      * 对端地址 "ip:port"。
      */
     func peerAddr()  -> String
@@ -693,6 +702,20 @@ open class Session: SessionProtocol, @unchecked Sendable {
 open func epoch() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
     uniffi_hermitix_bindings_fn_method_session_epoch(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+    /**
+     * 主机侧应用目录查询（AppTile 数据链路②b）：ListApps 指令 → 主机读
+     * apps.json → 既有指令回执通道回传（payload = 目录 JSON）。须在 start_media
+     * 之后调用（分发线程在线才有人收回执，否则 InvalidArgument）。
+     * 错误口径：超时（5s 无应答）= Network 域；对端协议版本过低不识本指令 =
+     * Protocol 域；回执照旧/载荷非法 = Protocol 域。
+     */
+open func listApps()throws  -> [AppEntry]  {
+    return try  FfiConverterSequenceTypeAppEntry.lift(try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
+    uniffi_hermitix_bindings_fn_method_session_list_apps(self.uniffiClonePointer(),$0
     )
 })
 }
@@ -816,6 +839,134 @@ public func FfiConverterTypeSession_lower(_ value: Session) -> UnsafeMutableRawP
 }
 
 
+
+
+/**
+ * 主机侧应用目录条目（AppTile 数据链路②b，core `AppEntry` 1:1）。
+ * 由主机 apps.json 经 ListApps 指令回执（payload JSON）回传。
+ */
+public struct AppEntry {
+    /**
+     * 主机分配的唯一 id（`app-{n}` 形式）。
+     */
+    public var id: String
+    /**
+     * 显示名。
+     */
+    public var name: String
+    /**
+     * 可执行文件绝对路径。
+     */
+    public var exePath: String
+    /**
+     * 窗口标题匹配提示（null = 未设置）。
+     */
+    public var windowTitleHint: String?
+    /**
+     * 封面图路径（null = 未设置；文件可暂不存在）。
+     */
+    public var artworkPath: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * 主机分配的唯一 id（`app-{n}` 形式）。
+         */id: String, 
+        /**
+         * 显示名。
+         */name: String, 
+        /**
+         * 可执行文件绝对路径。
+         */exePath: String, 
+        /**
+         * 窗口标题匹配提示（null = 未设置）。
+         */windowTitleHint: String?, 
+        /**
+         * 封面图路径（null = 未设置；文件可暂不存在）。
+         */artworkPath: String?) {
+        self.id = id
+        self.name = name
+        self.exePath = exePath
+        self.windowTitleHint = windowTitleHint
+        self.artworkPath = artworkPath
+    }
+}
+
+#if compiler(>=6)
+extension AppEntry: Sendable {}
+#endif
+
+
+extension AppEntry: Equatable, Hashable {
+    public static func ==(lhs: AppEntry, rhs: AppEntry) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.name != rhs.name {
+            return false
+        }
+        if lhs.exePath != rhs.exePath {
+            return false
+        }
+        if lhs.windowTitleHint != rhs.windowTitleHint {
+            return false
+        }
+        if lhs.artworkPath != rhs.artworkPath {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(exePath)
+        hasher.combine(windowTitleHint)
+        hasher.combine(artworkPath)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppEntry {
+        return
+            try AppEntry(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                exePath: FfiConverterString.read(from: &buf), 
+                windowTitleHint: FfiConverterOptionString.read(from: &buf), 
+                artworkPath: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.exePath, into: &buf)
+        FfiConverterOptionString.write(value.windowTitleHint, into: &buf)
+        FfiConverterOptionString.write(value.artworkPath, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppEntry_lift(_ buf: RustBuffer) throws -> AppEntry {
+    return try FfiConverterTypeAppEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppEntry_lower(_ value: AppEntry) -> RustBuffer {
+    return FfiConverterTypeAppEntry.lower(value)
+}
 
 
 /**
@@ -2003,6 +2154,31 @@ fileprivate struct FfiConverterOptionTypeInputTouchPhaseDto: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAppEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [AppEntry]
+
+    public static func write(_ value: [AppEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDeviceEntry: FfiConverterRustBuffer {
     typealias SwiftType = [DeviceEntry]
 
@@ -2084,6 +2260,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hermitix_bindings_checksum_method_session_epoch() != 58636) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_session_list_apps() != 49360) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hermitix_bindings_checksum_method_session_peer_addr() != 5372) {

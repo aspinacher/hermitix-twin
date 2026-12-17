@@ -278,6 +278,11 @@ pub enum HostCommand {
     SessionClose {
         reason: String,
     },
+    /// 应用目录查询（AppTile 数据链路②b，客户端 → 主机，无载荷）：
+    /// 主机读 apps.json 后经指令回执的 `payload` 域回 `Vec<AppEntry>`
+    /// serde JSON。不识别本变体的旧主机在反序列化处丢包（静默）——
+    /// 客户端侧以协议版本门显式拒绝旧版本对端，不空等回执。
+    ListApps,
 }
 
 /// 协议 §10「密钥轮换」确认（主机 → 客户端，控制通道 C0）。
@@ -318,6 +323,11 @@ pub struct HostCommandReport {
     /// 拒绝类回执应带上权威码（如 `PERMISSION_DENIED` 0xA002），供跨版本对齐。
     #[serde(default)]
     pub code: u16,
+    /// 数据载荷（JSON 字符串）：仅带数据的指令填写（当前仅 `ListApps` =
+    /// `Vec<AppEntry>` 的 serde JSON）。旧端回执（无此字段）反序列化为 None；
+    /// 序列化时 None 不落字段——无载荷回执（重启/切屏等）线形态不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
 }
 
 impl HostCommandReport {
@@ -337,6 +347,7 @@ impl HostCommandReport {
             outcome,
             detail,
             code,
+            payload: None,
         }
     }
 }

@@ -10,7 +10,7 @@
 //! 那是设置页配置驱动的应用层行为，口令明文进 LSA Secret 需独立开关
 //! 与强告知，见设计文档 §9.5。
 
-use crate::tr;
+use crate::{tr, trf};
 use hermitix_core::{HostCommand, HostCommandOutcome, HostCommandReport};
 
 /// 执行主机指令并产出回执。当前集合只有 [`HostCommand::Reboot`]。
@@ -37,6 +37,29 @@ pub fn execute(cmd: HostCommand) -> HostCommandReport {
             HostCommandOutcome::Unsupported,
             tr!("hostcmd.unsupported_session_close"),
         ),
+        // 应用目录查询（AppTile 数据链路②b）：读 apps.json 序列化进回执 payload。
+        // 目录损坏/缺失由 AppCatalog::list 容错为空目录（②a 口径），不另报错；
+        // 仅序列化失败（不应发生）才 Unsupported。
+        HostCommand::ListApps => match hermitix_core::AppCatalog::list() {
+            Ok(apps) => match serde_json::to_string(&apps) {
+                Ok(json) => {
+                    let mut report = HostCommandReport::new(
+                        HostCommandOutcome::Accepted,
+                        tr!("hostcmd.list_apps_accepted"),
+                    );
+                    report.payload = Some(json);
+                    report
+                }
+                Err(e) => HostCommandReport::new(
+                    HostCommandOutcome::Unsupported,
+                    trf!("hostcmd.list_apps_failed", &[("e", &e.to_string())]),
+                ),
+            },
+            Err(e) => HostCommandReport::new(
+                HostCommandOutcome::Unsupported,
+                trf!("hostcmd.list_apps_failed", &[("e", &e.to_string())]),
+            ),
+        },
         HostCommand::Reboot => {
             if reboot_machine() {
                 HostCommandReport::new(HostCommandOutcome::Accepted, tr!("hostcmd.reboot_accepted"))
@@ -86,6 +109,22 @@ fn reboot_machine() -> bool {
     false
 }
 
+/// 应用目录查询回执（AppTile 数据链路②b，io.rs 只读预门专用）：
+/// ListApps → 目录 → 序列化 → 既有指令回执通道回应。发送失败只记日志
+/// （查询类指令不拆会话）。
+pub(crate) fn respond_list_apps(
+    cmd_result_tx: &std::sync::Mutex<hermitix_transport::secure::SecureCommandSender>,
+    peer: &str,
+) {
+    let report = execute(HostCommand::ListApps);
+    let mut sender = cmd_result_tx
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Err(e) = sender.send_report(&report, peer) {
+        tracing::warn!("②b：应用目录回执发送失败: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +150,33 @@ mod tests {
     fn reboot_is_unsupported_off_windows() {
         let report = execute(HostCommand::Reboot);
         assert_eq!(report.outcome, HostCommandOutcome::Unsupported);
+    }
+
+    /// ②b：execute(ListApps) 读隔离数据根目录（TestHome 独占 HERMITIX_DATA_DIR，
+    /// 与全部 runtime 数据根测试串行）→ 先 add 再查，Accepted + payload 逐字段往返；
+    /// 空目录 → payload 为空数组（②a 容错口径，不报错）。
+    #[test]
+    #[cfg(windows)]
+    fn list_apps_report_payload_matches_catalog() {
+        use crate::runtime::tests_iso::TestHome;
+        let _home = TestHome::new();
+        let exe = std::env::current_dir()
+            .unwrap()
+            .join("game.exe")
+            .to_string_lossy()
+            .into_owned();
+        let a =
+            hermitix_core::AppCatalog::add("我的游戏", &exe, Some("Game Window".to_string()), None)
+                .unwrap();
+        let b = hermitix_core::AppCatalog::add("编辑器", &exe, None, None).unwrap();
+        let report = execute(HostCommand::ListApps);
+        assert_eq!(report.outcome, HostCommandOutcome::Accepted);
+        let payload = report.payload.expect("Accepted 回执必须带 payload");
+        let got: Vec<hermitix_core::AppEntry> = serde_json::from_str(&payload).unwrap();
+        assert_eq!(got, vec![a, b], "payload 必须与目录逐字段一致");
+        // 空目录：clear 后 payload 为空数组（目录损坏同走空目录口径）。
+        hermitix_core::AppCatalog::clear().unwrap();
+        let report = execute(HostCommand::ListApps);
+        assert_eq!(report.payload.as_deref(), Some("[]"));
     }
 }

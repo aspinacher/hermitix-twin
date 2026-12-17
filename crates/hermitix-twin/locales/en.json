@@ -1098,6 +1098,8 @@
   "hostcmd.unsupported_session_close": "Session-close notifications must be handled by the session-control flow; not executed in this action channel yet",
   "hostcmd.reboot_accepted": "The controlled machine is rebooting",
   "hostcmd.reboot_failed": "Reboot command execution failed; please reboot the controlled machine manually",
+  "hostcmd.list_apps_accepted": "App catalog returned",
+  "hostcmd.list_apps_failed": "App catalog query failed: {e}",
   "disp.fallback_ok": "\"{m}\" did not take effect after switching — safely fell back to \"{fb}\".",
   "disp.fallback_fail": "\"{m}\" did not take effect after switching, and the safe fallback to \"{fb}\" also did not take effect (error code {code}) — please adjust in Windows display settings manually.",
   "disp.reject_fallback_ok": "The system refused to switch to \"{m}\" (error code {code}) — fell back to \"{fb}\"; the display is unchanged.",
