@@ -1,12 +1,13 @@
 //! settings_page（P10：从 `ui.rs` 拆出，规则 22 单文件 ≤800 行）。
 //!
-//! 设置页：页头（标题 + 说明 + 保存）+ 错误行 + 四个子页签（通用/显示与采集/
-//! 观看与输入/安全与网络）+ 底部诊断区（§3.4：诊断并入设置页底部）；互信设备
-//! 管理（原设备页）并入安全页签——功能零删减口径。采集闭包机制（collectors →
+//! 设置页：页头（标题 + 说明 + 保存 + 诊断弹窗入口）+ 错误行 + 四个子页签
+//! （通用/显示与采集/观看与输入/安全与网络）；互信设备管理（原设备页）并入
+//! 安全页签——功能零删减口径。§3.4 修订（2026-12-18 用户裁决）：底部固定
+//! 诊断区移除 → 按需弹窗（页头「诊断」按钮）。采集闭包机制（collectors →
 //! 先全部校验再落盘）不变。
 use super::*;
 
-/// 设置页：页头（标题 + 说明 + 保存）+ 错误行 + 四个子页签 + 底部诊断区。
+/// 设置页：页头（标题 + 说明 + 保存 + 诊断弹窗入口）+ 错误行 + 四个子页签。
 pub(crate) fn build_settings_page(app: &AppRef) -> Box {
     let outer = Box::new(Orientation::Vertical, 16);
     outer.set_margin_start(24);
@@ -44,8 +45,6 @@ pub(crate) fn build_settings_page(app: &AppRef) -> Box {
     *app.set_sub_stack.borrow_mut() = Some(sub_stack.clone());
     outer.append(&tab_bar);
     outer.append(&sub_stack);
-    // P10 §3.4：诊断并入设置页底部（原独立弹窗下线；切页即刷新报告）。
-    outer.append(&build_diagnostics_section(app));
 
     // ① 通用：运行模式 / 更新 / 共享入口提示 / 静态主机
     sec_role(

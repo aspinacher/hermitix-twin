@@ -227,9 +227,10 @@ fn present_if_open(
     reused
 }
 
-/// P10 §3.4：诊断并入设置页底部（原独立弹窗下线）。自检版本/本机 IP/端口
+/// §3.4 修订（2026-12-18 用户裁决）：设置页底部固定诊断区移除 → 按需弹窗。
+/// 本函数 = 弹窗内容主体（原底部区内容零删减）。自检版本/本机 IP/端口
 /// 占用/防火墙规则/mDNS + 互信摘要；提供「一键放行防火墙」「密钥轮换」与
-/// 「重新检测」。报告标签弱引用挂 App（diag_report/diag_allow），切页刷新。
+/// 「重新检测」。报告标签弱引用挂 App（diag_report/diag_allow），弹窗打开/重检刷新。
 pub(crate) fn build_diagnostics_section(app: &AppRef) -> Box {
     let (card, _head, content) = section_card(app, "sec.diag");
     let report = Label::new(None);
@@ -343,13 +344,13 @@ pub(crate) fn build_diagnostics_section(app: &AppRef) -> Box {
     }
     btn_row.append(&recheck_btn);
     content.append(&btn_row);
-    // 弱引用登记（切页刷新报告的入口；设置页未构建时静默）。
+    // 弱引用登记（弹窗刷新报告的入口；弹窗未构建时静默）。
     *app.diag_report.borrow_mut() = Some(report.downgrade());
     *app.diag_allow.borrow_mut() = Some(allow_btn.downgrade());
     card
 }
 
-/// 刷新设置页底部诊断报告（进入设置页/「重新检测」调用；页面未构建静默）。
+/// 刷新诊断弹窗报告（弹窗打开/「重新检测」调用；弹窗未开静默）。
 pub(crate) fn run_diagnostics_section(app: &App) {
     let Some(report) = app.diag_report.borrow().as_ref().and_then(|w| w.upgrade()) else {
         return;
@@ -415,4 +416,64 @@ pub(crate) fn show_about(app: &AppRef) {
         close.connect_clicked(move |_| win.destroy());
     }
     win.present();
+}
+
+thread_local! {
+    static DIAG_WIN: std::cell::RefCell<Option<gtk4::Window>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 2026-12-18 用户裁决（规范 §3.4 修订）：设置页底部固定诊断区移除 →
+/// 按需弹窗。入口 = 设置页页头「诊断」按钮（settings_header.rs）；弹窗承载
+/// 原 build_diagnostics_section 内容（互信记录/防火墙放行/会话诊断/密钥轮换
+/// 全部保留，功能零删减）。已打开则仅置顶复用。
+pub(crate) fn show_diagnostics_dialog(app: &AppRef) {
+    if present_if_open(&DIAG_WIN) {
+        return;
+    }
+    let win = Window::builder()
+        .title(tr!("sec.diag"))
+        .modal(true)
+        .default_width(560)
+        .default_height(640)
+        .build();
+    if let Some(root) = app
+        .stack
+        .root()
+        .and_then(|o| o.downcast::<ApplicationWindow>().ok())
+    {
+        win.set_transient_for(Some(&root));
+    }
+    DIAG_WIN.with_borrow_mut(|slot| *slot = Some(win.clone()));
+    let row_box = Box::new(Orientation::Vertical, 12);
+    row_box.set_margin_start(16);
+    row_box.set_margin_end(16);
+    row_box.set_margin_top(16);
+    row_box.set_margin_bottom(16);
+    // 诊断卡片内容滚动承载（原底部区构建函数原样复用；弱引用登记不变）。
+    let scroll = ScrolledWindow::new();
+    scroll.set_child(Some(&build_diagnostics_section(app)));
+    scroll.set_vexpand(true);
+    row_box.append(&scroll);
+    let close = Button::new();
+    {
+        let b = close.clone();
+        app.tr_text(move || b.set_label(&tr!("btn.close")));
+    }
+    close.set_halign(Align::Center);
+    row_box.append(&close);
+    win.set_child(Some(&row_box));
+    {
+        let win = win.clone();
+        let app_c = app.clone();
+        close.connect_clicked(move |_| {
+            // 关闭即作废诊断弱引用（切页刷新=未开跳过，语义不变）。
+            *app_c.diag_report.borrow_mut() = None;
+            *app_c.diag_allow.borrow_mut() = None;
+            win.destroy();
+        });
+    }
+    win.present();
+    // 打开即自检（旧设计=切页触发；现改弹窗打开触发）。
+    run_diagnostics_section(app);
 }

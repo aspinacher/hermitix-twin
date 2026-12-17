@@ -177,8 +177,8 @@ fn connect_entry_is_single_across_app() {
 #[test]
 fn settings_tabs_are_four_grouped() {
     // 界面重构 R203：单列长滚动 → 四个子页签；每个分节恰好挂载一次。
-    // P10：build_settings_page 迁至 ui/settings_page.rs（规则 22），
-    // 并新增：底部诊断区（§3.4 诊断并入）+ 安全页签互信设备卡（原设备页并入）。
+    // P10：build_settings_page 迁至 ui/settings_page.rs（规则 22）+ 安全页签
+    // 互信设备卡（原设备页并入）；2026-12-18 裁决：底部固定诊断区移除 → 按需弹窗（§3.4 修订）。
     let ui = include_str!("ui/settings_page.rs");
     const TABS: [&str; 4] = [
         "set.tab.general",
@@ -216,26 +216,30 @@ fn settings_tabs_are_four_grouped() {
         !ui.contains("settings_group_header("),
         "旧单列组头残留 ✗ —— 页签是唯一层级 ✓（R203 ✓）✓"
     );
-    // P10：诊断区恰好挂载一次（设置页底部）；互信设备卡恰好挂载一次（安全页签）。
+    // 2026-12-18 用户裁决（规范 §3.4 修订）：底部固定诊断区移除 → 按需弹窗；
+    // 互信设备卡仍恰好挂载一次（安全页签）。
     assert_eq!(
-        ui.matches("build_diagnostics_section(app)").count(),
-        1,
-        "诊断区必须恰好挂载一次 ✓ —— 规范 §3.4「诊断并入设置页底部」✗"
+        ui.matches("build_diagnostics_section").count(),
+        0,
+        "设置页底部不得残留固定诊断区挂载 ✓ —— 2026-12-18 裁决改按需弹窗 ✗"
     );
     assert_eq!(
         ui.matches("section_card(app, \"sec.trusted\")").count(),
         1,
         "互信设备卡必须恰好挂载一次 ✓ —— 原设备页并入安全页签 ✗"
     );
+    let header = include_str!("ui/settings_header.rs");
+    assert_eq!(
+        header.matches("show_diagnostics_dialog").count(),
+        1,
+        "设置页页头诊断弹窗入口按钮必须恰好一次 ✓ —— 按需弹窗 ✗"
+    );
     let diag = include_str!("ui/diagnostics.rs");
     assert!(
         diag.contains("pub(crate) fn build_diagnostics_section")
-            && diag.contains("pub(crate) fn run_diagnostics_section"),
-        "diagnostics 缺设置页内嵌诊断区构建/刷新函数 ✓"
-    );
-    assert!(
-        !diag.contains("open_diagnostics"),
-        "旧独立诊断弹窗残留 ✗ —— 已并入设置页底部 ✓（§3.4 ✓）✓"
+            && diag.contains("pub(crate) fn run_diagnostics_section")
+            && diag.contains("pub(crate) fn show_diagnostics_dialog"),
+        "diagnostics 缺弹窗内容构建/刷新函数或弹窗入口 ✓"
     );
 }
 

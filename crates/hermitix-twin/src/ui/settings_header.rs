@@ -32,6 +32,20 @@ pub(crate) fn sec_header(app: &AppRef, outer: gtk4::Box) -> (gtk4::Button, gtk4:
     let head_spacer = Box::new(Orientation::Horizontal, 0);
     head_spacer.set_hexpand(true);
     head.append(&head_spacer);
+    // 诊断弹窗入口（2026-12-18 用户裁决：设置页底部固定诊断区移除 → 按需弹窗）。
+    let diag_btn = Button::new();
+    app.tr_text({
+        let b = diag_btn.clone();
+        move || b.set_label(&tr!("sec.diag"))
+    });
+    diag_btn.set_css_classes(&["flat"]);
+    diag_btn.set_valign(Align::Center);
+    diag_btn.set_widget_name("diag_open_btn");
+    {
+        let app_c = app.clone();
+        diag_btn.connect_clicked(move |_| show_diagnostics_dialog(&app_c));
+    }
+    head.append(&diag_btn);
     let save = Button::new();
     app.tr_text({
         let b = save.clone();

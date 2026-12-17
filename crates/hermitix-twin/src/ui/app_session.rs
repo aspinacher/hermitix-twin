@@ -448,7 +448,7 @@ impl App {
     }
 
     /// 图标轨导航切页（会话进行中不锁页；会话后台继续）。
-    /// P10：首页清反馈行并收配对卡；设置页清保存错误并刷新底部诊断区；
+    /// P10：首页清反馈行并收配对卡；设置页清保存错误（诊断仅弹窗打开时刷新）；
     /// 错误药丸驻留到「下一次操作」——切页即该操作的落点之一（§3.5）。
     pub(crate) fn switch_nav_page(&self, page: &'static str) {
         self.page.set(page);
@@ -465,7 +465,7 @@ impl App {
                     label.set_text("");
                 }
             }
-            // P10：诊断并入设置页底部——进页即刷新报告（页未构建时静默）。
+            // 2026-12-18 裁决：诊断区不再固定底部——仅弹窗打开时刷新（未开=弱引用 None 跳过）。
             run_diagnostics_section(self);
         }
         self.hide_status_pill();

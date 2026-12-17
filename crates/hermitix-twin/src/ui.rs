@@ -84,9 +84,9 @@ pub(crate) struct App {
     status_pill_label: Label,
     /// StatusPill 计时器世代号。
     pill_serial: Cell<u64>,
-    /// 设置页底部诊断区报告标签弱引用（切页刷新；页未构建 = None）。
+    /// 诊断弹窗报告标签弱引用（弹窗打开/切页/重检刷新；弹窗未开 = None）。
     diag_report: RefCell<Option<glib::WeakRef<Label>>>,
-    /// 设置页底部诊断区防火墙放行按钮弱引用（同上）。
+    /// 诊断弹窗防火墙放行按钮弱引用（同上）。
     diag_allow: RefCell<Option<glib::WeakRef<Button>>>,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
