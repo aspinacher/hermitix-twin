@@ -422,3 +422,166 @@ fn multi_round_rotation_keeps_client_senders_switched() {
         .expect("分发线程应回报退出结果");
     assert!(ok, "run_client_frames 应在 stop 后返回 Ok（而非看门狗拆会话）");
 }
+
+#[test]
+fn host_rekey_completion_resets_jump_mirror() {
+    // D2 发现 i 回归测试（P1c 条目 10）：客户端侧粘性跳变 churn。
+    // 缺口：rotation_jumps 镜像（client_frames.rs:195 每拍存 receiver.epoch_jump_count()）
+    // 由帧接收器跳变计数喂、只增不减——keepalive 触发（client_start.rs:431）读镜像 >0
+    // 每拍（2s）重复发起轮换 → 见一次跳变即连续 churn；正常轮换 timing（客户端 Ack
+    // 切换完成前收到新纪元包）也记跳变 → 粘性 → churn。修复（条目 9 同模式——
+    // 「完成」时重置）：两个轮换切换点重置跳变计数 + 立即回写镜像。
+    //
+    // 测试：先造跳变（发 epoch 超前帧包 → 客户端帧接收器计跳变、镜像 >0），再主机
+    // 发起一轮 Rekey → 客户端应答完成切换 → 断言镜像已重置为零（keepalive 触发源
+    // 清零）。修复前红（粘性计数 → 镜像 >0 滞留）。keepalive 线程不在本夹具内（与既有
+    // 测试同款），故断言镜像本身——hermitix-client 侧的真实 churn 行为见
+    // rotation_loopback::jump_count_reset_keeps_keepalive_silent。
+    let _slot_guard = ROTATION_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // ---- 真握手回环对：主机侧 = 测试模拟，客户端侧跑生产 run_client_frames ----
+    let host_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("host bind"));
+    let host_port = host_sock.local_addr().expect("local_addr").port();
+    let host_addr = format!("127.0.0.1:{host_port}");
+    let responder = HandshakeResponder::with_pin(ROT_TEST_PIN).expect("responder");
+    let (hs_tx, hs_rx) = std::sync::mpsc::channel();
+    {
+        let hs = host_sock.clone();
+        std::thread::spawn(move || {
+            let (ctx, peer, _name) = responder.accept(&hs).expect("host accept");
+            hs_tx.send((ctx, peer)).expect("交回主机会话");
+        });
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let client_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("client bind"));
+    let client_ctx = HandshakeInitiator::with_pin(ROT_TEST_PIN)
+        .expect("initiator")
+        .handshake(&client_sock, &host_addr, "churn 回环客户端")
+        .expect("客户端握手");
+    let (host_ctx, client_addr) = hs_rx.recv().expect("host accept 应完成");
+
+    let input_handle: InputHandle = Arc::new(Mutex::new(Some(SecureInputSender::shared(
+        client_sock.clone(),
+        client_ctx.clone(),
+    ))));
+    let display_handle: DisplayHandle = Arc::new(Mutex::new(Some(SecureDisplaySender::shared(
+        client_sock.clone(),
+        client_ctx.clone(),
+        DisplayFlow::Mode,
+    ))));
+    let command_handle: CommandHandle = Arc::new(Mutex::new(Some(SecureCommandSender::shared(
+        client_sock.clone(),
+        client_ctx.clone(),
+        CommandFlow::Command,
+    ))));
+    let stop = Arc::new(AtomicBool::new(false));
+    let rotation_packets = Arc::new(AtomicU64::new(0));
+    let rotation_jumps = Arc::new(AtomicU64::new(0));
+    let (tx, _tx_rx) = async_channel::unbounded::<UiMessage>();
+    let (res_tx, res_rx) = std::sync::mpsc::channel();
+    let client_thread = {
+        let stop = stop.clone();
+        let socket = client_sock.clone();
+        let ctx = client_ctx.clone();
+        let tx = tx.clone();
+        let input_handle = input_handle.clone();
+        let display_handle = display_handle.clone();
+        let command_handle = command_handle.clone();
+        let rotation_packets = rotation_packets.clone();
+        let rotation_jumps = rotation_jumps.clone();
+        let rekey_target = host_addr.clone();
+        std::thread::Builder::new()
+            .name("test-client-frames-churn".into())
+            .spawn(move || {
+                let r = run_client_frames(
+                    stop,
+                    socket,
+                    ctx,
+                    &tx,
+                    None,
+                    VideoDecoderChoice::default(),
+                    false,
+                    None,
+                    rotation_packets,
+                    rotation_jumps,
+                    input_handle,
+                    display_handle,
+                    Some(command_handle),
+                    Some(rekey_target),
+                );
+                let _ = res_tx.send(r.is_ok());
+            })
+            .expect("spawn 客户端分发线程")
+    };
+
+    let mut input_rx = SecureInputReceiver::detached(host_ctx.clone());
+    let mut cmd_rx = SecureCommandReceiver::detached(host_ctx.clone(), CommandFlow::Command);
+    let mut cmd_result_tx =
+        SecureCommandSender::shared(host_sock.clone(), host_ctx.clone(), CommandFlow::Result);
+    let mut frame_tx = SecureFrameSender::shared(host_sock.clone(), host_ctx.clone());
+    frame_tx
+        .send_frame(&rot_test_jpeg_frame(), &client_addr)
+        .expect("发送初始帧（看门狗保险）");
+
+    let grace = hermitix_crypto::KEY_ROTATION_GRACE;
+
+    // ---- 造跳变：发 epoch 2 帧包（客户端仍 epoch 1）→ 帧接收器 classify 计跳变 ----
+    // epoch 检查先于解密——包被 Jump 拒（不注入/不解码），但 jump_count 已计。
+    frame_tx.switch_to(2, host_ctx.av_key(), grace);
+    frame_tx
+        .send_frame(&rot_test_jpeg_frame(), &client_addr)
+        .expect("发送跳变帧包");
+    let jump_deadline = Instant::now() + Duration::from_secs(2);
+    while rotation_jumps.load(Ordering::Relaxed) == 0 && Instant::now() < jump_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        rotation_jumps.load(Ordering::Relaxed) > 0,
+        "epoch 超前帧包应使客户端帧接收器记跳变（镜像 >0）——否则测试前提不成立",
+    );
+
+    // ---- 主机发起一轮 Rekey（epoch 2）→ 客户端应答并完成切换 ----
+    let host_eph = hermitix_crypto::IdentityKeypair::generate().expect("主机轮换临时身份");
+    let payload = hermitix_transport::secure::rekey::RekeyPayload {
+        epoch: 2,
+        new_pub: host_eph.public_bytes(),
+        switch_at_seq: cmd_result_tx.seq().wrapping_add(1),
+    };
+    cmd_result_tx
+        .send_rekey_to_client(&payload.to_hex(), &client_addr)
+        .expect("发送主机 Rekey 请求");
+    let ack = recv_rekey_ack(&host_sock, &mut cmd_rx, Instant::now() + Duration::from_secs(5))
+        .expect("应收到客户端 RekeyAck");
+    let keys = hermitix_transport::secure::rotation::derive_rotation_keys(
+        host_ctx.session_id, &host_eph, ack.new_pub
+    )
+    .expect("主机侧轮换密钥派生");
+    let trio = wait_senders_at_epoch(
+        &input_handle,
+        &display_handle,
+        &command_handle,
+        2,
+        Instant::now() + Duration::from_secs(2),
+    );
+    assert_eq!(trio, (2, 2, 2), "客户端三发送器应切到 epoch 2（切换完成 = 重置点已过）");
+    input_rx.switch_to(2, keys.input, grace);
+    cmd_rx.switch_to(2, keys.input, grace);
+    cmd_result_tx.switch_to(2, keys.av, grace);
+
+    // ---- 断言（条目 10 判别子）：轮换完成后跳变镜像应重置为零 ----
+    // 重置点在切换处立即回写镜像；分发循环每拍也从 receiver 重存——给一拍时间保险。
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        rotation_jumps.load(Ordering::Relaxed),
+        0,
+        "轮换完成后跳变镜像应重置为零（keepalive 触发源——粘性计数会让 keepalive 每拍重复发起 → churn；发现 i）",
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    client_thread.join().expect("客户端分发线程 panic");
+    let ok = res_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("分发线程应回报退出结果");
+    assert!(ok, "run_client_frames 应在 stop 后返回 Ok");
+}
+

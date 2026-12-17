@@ -328,6 +328,12 @@ pub(crate) fn run_client_frames(
                                 switch_at_seq,
                             );
                             let _ = tx.send_blocking(UiMessage::Status(tr!("status.key_rotated")));
+                            // D2 发现 i 修复（P1c 条目 10）：轮换完成即重置跳变计数 +
+                            // 立即回写镜像——keepalive 触发（client_start.rs:431）读
+                            // rotation_jumps 镜像（分发循环每拍从 receiver 重存，但立即回写
+                            // 消除陈旧窗）；粘性计数会让 keepalive 每拍重复发起（churn）。
+                            receiver.reset_epoch_jump_count();
+                            rotation_jumps.store(receiver.epoch_jump_count(), Ordering::Relaxed);
                         }
                         hermitix_transport::secure::rotation::RotationStep::Reject { reason } => {
                             tracing::warn!("§10：轮换确认被拒（{reason}）");
@@ -436,6 +442,11 @@ pub(crate) fn run_client_frames(
                                     epoch,
                                     switch_at_seq,
                                 );
+                                // D2 发现 i 修复（P1c 条目 10）：轮换完成即重置跳变计数 +
+                                // 立即回写镜像——keepalive 触发（client_start.rs:431）读
+                                // rotation_jumps 镜像；粘性计数会让 keepalive 每拍重复发起（churn）。
+                                receiver.reset_epoch_jump_count();
+                                rotation_jumps.store(receiver.epoch_jump_count(), Ordering::Relaxed);
                             }
                             hermitix_transport::secure::rotation::RotationStep::Reject {
                                 reason,
