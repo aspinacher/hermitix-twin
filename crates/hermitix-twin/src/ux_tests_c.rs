@@ -336,9 +336,12 @@ fn page_header_band_governance_is_wired() {
         "设置页 22px 大标题样式被误删（G4 范围）✓"
     );
     let sh = include_str!("ui/settings_header.rs");
+    // G2 占位断言（原「设置页页头本波不动」）按其「G4 范围」标注同步为 G4 单行
+    // 状态；设置页头完整断言见下方 G4 测试。
     assert!(
-        sh.contains("set_css_classes(&[\"page-title\"])") && sh.contains("set.subtitle"),
-        "设置页页头被改动（G4 范围，本波不动）✓"
+        sh.contains("head.append(&page_header(app, \"set.title\")")
+            && !sh.contains("set.subtitle"),
+        "设置页页头未完成 G4 单行化（标题走共享 page_header + 副标题调用退役、键保留）✓"
     );
     // ⑤ 红线：副标题 locale 键只删调用不删键（双表仍在）。
     let zh = include_str!("../locales/zh-CN.json");
@@ -426,5 +429,93 @@ fn border_density_reduction_and_css_migration_are_wired() {
             && theme.contains(".host-row:hover {{ background-color: {surface_3};")
             && theme.contains("entry:focus-within {{ border-color: {accent};"),
         "磁贴/行/entry 状态边框接线缺失（R2：hover/focus/selected 可见反馈）✗"
+    );
+}
+
+/// 治理 wave G4（最后一环，割裂源⑤⑦）：设置页双带单行化 + 首页孤儿控件
+/// 归位/去重/扁平化。L1-L4 契约：设置页 chrome 收敛为单一 ≤40px 页头行
+/// （标题 + 四页签 + 保存 + 诊断）；首页无容器漂浮孤儿件、空状态文案唯一、
+/// 嵌套滚动扁平化且滚动能力零回归。G1/G2/G3 断言不删不改（见上三测；G2 的
+/// 设置页头占位断言按其「G4 范围」标注同步为 G4 状态）。
+#[test]
+fn settings_single_head_and_home_orphan_cleanup_are_wired() {
+    let sh = include_str!("ui/settings_header.rs");
+    let st = include_str!("ui/settings_tabs.rs");
+    let sp = include_str!("ui/settings_page.rs");
+    let cp = include_str!("ui/connect_panel.rs");
+    let dp = include_str!("ui/devices_panel.rs");
+    let wp = include_str!("ui/watch_panel.rs");
+    // ① 设置页 = 单 head 行装配：标题 + 页签 + 诊断 + 保存同在 head 行。
+    assert!(
+        sh.contains("head.append(&page_header(app, \"set.title\")")
+            && sh.contains("head.append(tab_bar)")
+            && sh.contains("head.append(&diag_btn)")
+            && sh.contains("head.append(&save)"),
+        "设置页单行页头装配不全（标题/页签/诊断/保存须同 head 行）✓"
+    );
+    // ② 诊断入口恰一次（diag-removal 成果零回退）：全 ui 目录扫描，唯一创建点。
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("ui");
+    let mut diag_hits = 0usize;
+    for e in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".rs") {
+            let src = std::fs::read_to_string(e.path()).unwrap();
+            diag_hits += src.matches("diag_open_btn").count();
+        }
+    }
+    assert_eq!(diag_hits, 1, "diag_open_btn 须恰一次 ✓ —— 诊断入口唯一");
+    // ③ 独立页签行零残留：页签栏不带带样式（下边距带退役），页容器不再裸挂
+    // 页签栏（tab_bar 由 sec_header 重 parent 入 head 行）。
+    assert!(
+        !st.contains("seg-bar") && !sp.contains("outer.append(&tab_bar)"),
+        "独立页签带残留 ✗ —— G4 单行化未达成"
+    );
+    // ④ 旧双带结构退役：页头无「标题 + 副标题」竖列；副标题键只删调用不删键。
+    assert!(
+        !sh.contains("page-subtitle") && !sh.contains("head_col"),
+        "旧「标题 + 副标题」两行页头残留 ✗"
+    );
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    assert!(
+        zh.contains("\"set.subtitle\"") && en.contains("\"set.subtitle\""),
+        "set.subtitle 键被误删（红线：只删调用不删键）✓"
+    );
+    // ⑤ 保存/诊断减重接线：紧凑档 .head-btn（仅版式零色值）+ accent 主按钮档保留。
+    assert!(
+        sh.contains("set_css_classes(&[\"suggested-action\", \"head-btn\"])")
+            && sh.contains("set_css_classes(&[\"flat\", \"head-btn\"])")
+            && wp.contains(".head-btn { padding: 4px 12px; min-height: 32px; }"),
+        "设置页按钮减重接线不全（.head-btn 紧凑档 + 色档分工）✓"
+    );
+    // ⑥ 首页孤儿归位：音频开关并入页头行（与刷新/视图分段同排）。
+    assert!(
+        cp.contains("head.append(&app.client_audio)"),
+        "首页音频开关未并入页头行 ✓ —— 容器漂浮孤儿未归位"
+    );
+    // ⑦ 首页内容容器：视图栈 + 空提示 + 错误行同容器（孤儿归位）。
+    assert!(
+        cp.contains("home_content")
+            && cp.contains("content.append(&view_stack)")
+            && cp.contains("content.append(&app.conn_empty_hint)")
+            && cp.contains("content.append(&app.client_error)"),
+        "首页空提示/错误行未归位内容容器 ✓"
+    );
+    // ⑧ 空状态去重：右上状态行空态不再重复（保留底部完整版唯一）。
+    assert!(
+        dp.contains("disc_text == tr!(\"discovery.none\")") && cp.contains("empty.devices"),
+        "空状态文案右上重复未去重 ✓ —— 保留底部完整版（conn_empty_hint）"
+    );
+    // ⑨ 嵌套滚动扁平化：视图栈不再带内层 ScrolledWindow（外层页级滚动已提供）。
+    assert!(
+        !cp.contains("grid_scroll"),
+        "首页视图栈内层 ScrolledWindow 残留 ✗ —— 嵌套滚动未扁平化"
+    );
+    // ⑩ R2 扁平化不丢滚动能力：页级滚动容器仍在位（home_bg_root = 滚动根）。
+    assert!(
+        cp.contains("ScrolledWindow::new()") && cp.contains("home_bg_root"),
+        "首页页级滚动容器缺失 ✓ —— 扁平化丢滚动能力"
     );
 }

@@ -11,8 +11,9 @@ const VIEW_TILE_GLYPH: &str = "▦";
 const VIEW_LIST_GLYPH: &str = "☰";
 
 /// 首页：页头工具行（治理 wave G2：单行 16px 标题 + 发现状态 + 刷新 +
-/// 视图切换分段，≤40px）+ 主机磁贴网格/列表（§3.1 v2.1 两态，默认平铺）
-/// + 居中配对卡。
+/// 视图切换分段；G4 音频开关并入同排，≤40px）+ 内容容器（主机磁贴网格/列表
+/// §3.1 v2.1 两态默认平铺 + 空提示 + 错误行；G4 扁平化：视图栈无内层滚动，
+/// 页级滚动单层）+ 居中配对卡。
 pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
     let overlay = Overlay::new();
     let page = Box::new(Orientation::Vertical, 16);
@@ -100,6 +101,10 @@ pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
         move || hl()
     });
     head.append(&view_seg);
+    // 音频开关（G4 孤儿归位，割裂源⑦）：并入页头行（与刷新/视图分段同排）；
+    // 会话中实时生效的 toggled 接线不变（见本函数尾部接线段）。
+    app.client_audio.set_valign(Align::Center);
+    head.append(&app.client_audio);
     page.append(&head);
     {
         let app = app.clone();
@@ -153,13 +158,18 @@ pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
     view_stack.set_widget_name("device_view_stack");
     view_stack.add_named(&grid, Some("grid"));
     view_stack.add_named(&list_box, Some("list"));
-    let grid_scroll = ScrolledWindow::new();
-    grid_scroll.set_child(Some(&view_stack));
-    grid_scroll.set_vexpand(true);
-    grid_scroll.set_hexpand(true);
-    page.append(&grid_scroll);
+
+    // ---- 内容容器（G4 割裂源⑦孤儿归位 + 扁平化）----
+    // 视图栈 + 空提示 + 错误行同容器——三件不再裸挂页 Box（消除无容器漂浮）。
+    // 视图栈不再带内层 ScrolledWindow：页级滚动（home_bg_root）为唯一滚动层，
+    // 长列表照常滚动（R2 零回归）。
+    let content = Box::new(Orientation::Vertical, 8);
+    content.set_widget_name("home_content");
+    content.set_vexpand(true);
+    content.append(&view_stack);
 
     // 空候选提示：一台候选都没有时显示（rebuild_host_tiles 驱动显隐）。
+    // G4 空状态去重：本行是空态文案的唯一完整版（右上状态行不再重复截断版）。
     app.conn_empty_hint.set_xalign(0.0);
     app.conn_empty_hint.set_wrap(true);
     app.conn_empty_hint.set_css_classes(&["muted"]);
@@ -168,16 +178,14 @@ pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
         let h = app.conn_empty_hint.clone();
         move || h.set_text(&tr!("empty.devices"))
     });
-    page.append(&app.conn_empty_hint);
-
-    // 音频开关（观看会话的播放开关；会话中实时生效）。
-    page.append(&app.client_audio);
+    content.append(&app.conn_empty_hint);
 
     // 反馈行：notice（muted）/ error（error-text）两档由 helper 显式设类。
     app.client_error.set_wrap(true);
     app.client_error.set_xalign(0.0);
     app.client_error.set_css_classes(&["muted"]);
-    page.append(&app.client_error);
+    content.append(&app.client_error);
+    page.append(&content);
 
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&page));

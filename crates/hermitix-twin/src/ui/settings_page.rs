@@ -1,13 +1,14 @@
 //! settings_page（P10：从 `ui.rs` 拆出，规则 22 单文件 ≤800 行）。
 //!
-//! 设置页：页头（标题 + 说明 + 保存 + 诊断弹窗入口）+ 错误行 + 四个子页签
-//! （通用/显示与采集/观看与输入/安全与网络）；互信设备管理（原设备页）并入
-//! 安全页签——功能零删减口径。§3.4 修订（2026-12-18 用户裁决）：底部固定
-//! 诊断区移除 → 按需弹窗（页头「诊断」按钮）。采集闭包机制（collectors →
+//! 设置页（治理 wave G4，割裂源⑤）：单行页头（标题 + 四页签 + 诊断 + 保存）
+//! + 错误行 + 四个子页签（通用/显示与采集/观看与输入/安全与网络）——旧「标题 +
+//! 说明两行页头 + 独立页签带」双带结构退役。互信设备管理（原设备页）并入安全
+//! 页签——功能零删减口径。§3.4 修订（2026-12-18 用户裁决）：底部固定诊断区
+//! 移除 → 按需弹窗（页头「诊断」按钮，G4 零回退）。采集闭包机制（collectors →
 //! 先全部校验再落盘）不变。
 use super::*;
 
-/// 设置页：页头（标题 + 说明 + 保存 + 诊断弹窗入口）+ 错误行 + 四个子页签。
+/// 设置页：单行页头（标题 + 四页签 + 诊断 + 保存）+ 错误行 + 四个子页签。
 pub(crate) fn build_settings_page(app: &AppRef) -> Box {
     let outer = Box::new(Orientation::Vertical, 16);
     outer.set_margin_start(24);
@@ -16,8 +17,6 @@ pub(crate) fn build_settings_page(app: &AppRef) -> Box {
     outer.set_margin_bottom(20);
 
     let mut collectors: Vec<SettingCollector> = Vec::new();
-    // 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）。
-    let (save, error_label) = sec_header(app, outer.clone());
 
     // ---- 四个子页：各带表单与滚动容器（页签切换互不牵动）----
     let form_general = Box::new(Orientation::Vertical, 16);
@@ -43,7 +42,9 @@ pub(crate) fn build_settings_page(app: &AppRef) -> Box {
     );
     // 调试专用视觉 QA 钩子（HT_UI_SHOT=setsec）：交出子页 stack 供截图切子页签。
     *app.set_sub_stack.borrow_mut() = Some(sub_stack.clone());
-    outer.append(&tab_bar);
+    // G4 单行页头：标题 + 四页签 + 诊断 + 保存同排（tab_bar 重 parent 入 head
+    // 行）；错误行仍紧跟页头。内容区（sub_stack）上移紧随页头。
+    let (save, error_label) = sec_header(app, outer.clone(), &tab_bar);
     outer.append(&sub_stack);
 
     // ① 通用：运行模式 / 更新 / 共享入口提示 / 静态主机

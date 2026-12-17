@@ -2,12 +2,15 @@
 //!
 //! 页签用自绘按钮组（不用 StackSwitcher）：标签走 i18n 登记可热切换，
 //! 选中高亮由 stack 当前 visible child 单一事实源驱动（点击与语言切换共用重绘）。
+//! 治理 wave G4（割裂源⑤）：页签栏并入页头行（sec_header 重 parent 进 head），
+//! 旧独立页签带（带下边距的带样式）退役；按钮组胶囊形态与高亮机制零改动。
 
 use super::*;
 use gtk4::prelude::*;
 
-/// 构建设置子页 stack + 页签栏。`pages`：(stack 名, i18n 词条键, 滚动容器)。
-/// 返回 (页签栏容器, stack)；stack 初始可见第一个子页。
+/// 构建设置子页 stack + 页签栏（G4：bar 由 sec_header 并入页头行）。`pages`：
+/// (stack 名, i18n 词条键, 滚动容器)。返回 (页签栏容器, stack)；stack 初始可见
+/// 第一个子页。
 pub(crate) fn build_settings_tabs(
     app: &AppRef,
     pages: &[(&'static str, &'static str, gtk4::ScrolledWindow)],
@@ -16,7 +19,6 @@ pub(crate) fn build_settings_tabs(
     stack.set_transition_type(StackTransitionType::Crossfade);
     stack.set_vexpand(true);
     let bar = Box::new(Orientation::Horizontal, 8);
-    bar.set_css_classes(&["seg-bar"]);
     let mut buttons: Vec<(gtk4::Button, &'static str)> = Vec::new();
     for page in pages {
         let (name, title_key, scroll) = page;

@@ -472,7 +472,8 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 /// 静态版式规则（P10 §2 字体阶梯 + §3 节奏令牌；一次挂载不再变动）。
 /// 全部色值移交 `crate::theme`（运行时物化）；本函数只含字体/间距/圆角/
 /// 过渡。字体阶梯（§2）：页标题 16 medium（治理 wave G2：工作区四页标题
-/// 并入 ≤40px 工具行）；H1 页标题 22 semibold 仅设置页保留（G4 范围）；
+/// 并入 ≤40px 工具行；G4 设置页同档）；H1 页标题 22 semibold 已退役使用
+/// （样式保留，G2 断言守卫）；
 /// 卡片标题 15-16 medium；正文 13-14 regular；辅助 11-12（text2 色由
 /// theme 给）；PIN 输入 24-28 等宽数字加字距。CJK 可读性下限：含中文
 /// 文字不低于 12px。
@@ -480,7 +481,9 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 /// 过渡全局 130ms ease；药丸圆角 999px。边框减密（治理 wave G3）：磁贴/行/卡片
 /// 不再声明常驻边框宽度（默认无框，状态边框颜色由 theme provider 给）；其余
 /// 带描边组件仍只声明宽度与线型。应用网格/占位砖的圆角与字号（G3 自一次性
-/// CSS 迁入）也在本层承载。
+/// CSS 迁入）也在本层承载。页头紧凑按钮（治理 wave G4）：.head-btn 只承载
+/// 版式（padding/min-height，零色值）——设置页页头保存/诊断等 ≤40px 行按钮
+/// 共用此档；色档仍由 theme provider 给（suggested-action/flat）。
 pub(crate) fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
@@ -489,6 +492,7 @@ pub(crate) fn load_css() {
         .page-title { font-size: 22px; font-weight: 600; letter-spacing: 0.2px; } \
          .page-head-title { font-size: 16px; font-weight: 500; letter-spacing: 0.2px; } \
         .page-subtitle { font-size: 12px; } \
+         .head-btn { padding: 4px 12px; min-height: 32px; } \
          .section-card { border-radius: 14px; padding: 16px 20px; } \
          .section-title { font-size: 15px; font-weight: 500; letter-spacing: 0.2px; } \
          .guide-card { padding: 20px 24px; border-radius: 14px; } \

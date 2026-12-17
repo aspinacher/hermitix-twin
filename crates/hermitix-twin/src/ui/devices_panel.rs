@@ -131,6 +131,14 @@ pub(crate) fn refresh_devices(app: &App) {
     // 变更守卫：3s 轮询恒走本函数，文本未变时不 set_text——避免每轮无意义
     // 重新排队重量排（GtkBox 0×0 预测量告警的来源之一）。
     let disc_text = ra_discovery_status(polls, devices.len(), None);
+    // G4 空状态去重（割裂源⑦）：「暂未发现主机」文案与底部空提示重复（右上
+    // 截断版 vs 底部完整版，同文）；保留底部完整版（conn_empty_hint），右上
+    // 状态行空态留白（仅发现中/已发现/失败三态显示）。
+    let disc_text = if disc_text == tr!("discovery.none") {
+        String::new()
+    } else {
+        disc_text
+    };
     if app.ra_disc_status.text().as_str() != disc_text.as_str() {
         app.ra_disc_status.set_text(&disc_text);
     }
