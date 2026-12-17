@@ -1012,6 +1012,7 @@
   "log.secure_grant_awaiting": "锁屏抓取授权已发起，等待 UAC 确认",
   "log.stats_save_failed": "保存统计显示开关失败",
   "log.theme_save_failed": "保存主题设置失败",
+  "log.view_save_failed": "保存视图偏好失败",
   "log.pin_rotation_save_failed": "保存配对码轮换周期失败",
   "log.perm_changed": "授权变更：{dev} · {bit} → {state}",
   "log.unrevoked": "已解除撤销：{dev}",
@@ -1201,5 +1202,7 @@
   "tile.tooltip": "{name} · {addr} · {status}",
   "tile.status.online": "在线",
   "tile.status.connected": "已连接",
-  "tile.status.offline": "离线"
+  "tile.status.offline": "离线",
+  "view.grid": "平铺视图",
+  "view.list": "列表视图"
 }

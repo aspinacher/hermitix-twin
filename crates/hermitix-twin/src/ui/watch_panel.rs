@@ -504,6 +504,12 @@ pub(crate) fn load_css() {
          .tile-name { font-size: 15px; font-weight: 500; } \
          .tile-addr { font-size: 12px; } \
          .tile-dot { font-size: 12px; } \
+         .host-row { border-radius: 10px; padding: 5px 12px; min-height: 34px; \
+           border-width: 2px; border-style: solid; \
+           transition: background-color 130ms ease, border-color 130ms ease; } \
+         .row-name { font-size: 13px; font-weight: 500; } \
+         .row-addr { font-size: 11px; } \
+         .row-entry { font-size: 12px; font-weight: 500; } \
          .stream-top { padding: 8px 16px; } \
          .stream-bottom { padding: 8px 16px; } \
          .stream-label { font-size: 12px; } \

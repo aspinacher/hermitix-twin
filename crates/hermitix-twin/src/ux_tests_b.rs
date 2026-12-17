@@ -531,3 +531,84 @@ fn status_messages_must_use_i18n() {
     }
     assert!(bad.is_empty(), "状态消息裸中文 {bad:?}（R-180 ✓）");
 }
+
+/// P10 v2.1（规范 §3.1 视图切换，用户要求 2026-12-17）：首页设备列表
+/// 平铺 ⇄ 列表——入口分段在位、双模式渲染接线、config 持久化 + 启动恢复、
+/// 双语词条在位。色板/布局口径由 theme_palette_tests 与静态 CSS 钉死；本测试
+/// 钉 twin 侧接线（源码文本断言，循主题分段测试同款风格）。
+#[test]
+fn device_list_view_toggle_segment_and_wiring() {
+    let cp = include_str!("ui/connect_panel.rs");
+    // ① 入口在位：页头右侧与刷新同行的两态分段（网格/列表字形 + 胶囊形态）。
+    assert!(
+        cp.contains("view_seg_tile") && cp.contains("view_seg_list"),
+        "首页缺视图切换分段（view_seg_tile/view_seg_list）✓"
+    );
+    assert!(
+        cp.contains("head.append(&view_seg)"),
+        "视图切换分段未置页头右侧（与刷新同行）✓"
+    );
+    assert!(
+        cp.contains("seg-btn-on")
+            && cp.contains("VIEW_TILE_GLYPH")
+            && cp.contains("VIEW_LIST_GLYPH"),
+        "分段未循 §3.4 胶囊形态（seg-btn-on）或缺网格/列表字形 ✓"
+    );
+    // ② 双模式渲染：stack 切换平铺 FlowBox / 行容器；模式进重建签名。
+    assert!(
+        cp.contains("device_view_stack") && cp.contains("device_rows"),
+        "首页缺平铺/列表双容器（device_view_stack/device_rows）✓"
+    );
+    assert!(
+        cp.contains("set_visible_child_name") && cp.contains("child_by_name(\"device_rows\")"),
+        "重建未按模式切换视图容器 ✓"
+    );
+    assert!(
+        cp.contains("host_row") && cp.contains("\"host-row\"") && cp.contains("row-entry"),
+        "列表模式缺行式控件（状态点+名称+地址+入口）✓"
+    );
+    // ③ 持久化接线：点击 → 写 config.device_list_tile + save（失败告警）+ 即时
+    //    重渲染；高亮单一事实源 = config（无第二份状态）；模式进签名（切换必重渲染）。
+    assert!(
+        cp.contains("cfg.device_list_tile = tile")
+            && cp.contains("cfg.save()")
+            && cp.contains("log.view_save_failed"),
+        "视图切换未写 config 或缺持久化失败提示 ✓"
+    );
+    assert!(
+        cp.contains("app_hl.config.borrow().device_list_tile"),
+        "分段高亮未由 config.device_list_tile 驱动 ✓"
+    );
+    assert!(
+        cp.contains("if list_mode { \"list\" } else { \"tile\" }"),
+        "重建签名未含视图模式（切换将不触发重渲染）✓"
+    );
+    // ④ 启动恢复：首轮重建读 config.device_list_tile 定初始模式；core 侧 serde
+    //    默认（旧配置缺字段 = 平铺）由 core config 测试钉死（缺字段默认 true）。
+    let core_cfg = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/hermitix-core/src/config.rs"),
+    )
+    .unwrap();
+    assert!(
+        core_cfg.contains("pub device_list_tile: bool")
+            && core_cfg.contains("default_device_list_tile"),
+        "core config 缺 device_list_tile 字段或默认函数 ✓"
+    );
+    let core_test = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/hermitix-core/src/config/config_tests.rs"),
+    )
+    .unwrap();
+    assert!(
+        core_test.contains("device_list_view_defaults_to_tile_and_roundtrips"),
+        "core 缺旧配置默认平铺测试 ✓"
+    );
+    // ⑤ zh+en 双表词条在位。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    for key in ["view.grid", "view.list", "log.view_save_failed"] {
+        assert!(zh.contains(&format!("\"{key}\"")), "zh 表缺 {key} ✓");
+        assert!(en.contains(&format!("\"{key}\"")), "en 表缺 {key} ✓");
+    }
+}

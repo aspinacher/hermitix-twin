@@ -1011,6 +1011,7 @@
   "log.secure_grant_awaiting": "Lock-screen capture authorization started; waiting for UAC confirmation",
   "log.stats_save_failed": "Failed to save the statistics-display switch",
   "log.theme_save_failed": "Failed to save the theme setting",
+  "log.view_save_failed": "Failed to save the view preference",
   "log.pin_rotation_save_failed": "Failed to save the pairing-code rotation interval",
   "log.perm_changed": "Permission changed: {dev} · {bit} → {state}",
   "log.unrevoked": "Unrevoked: {dev}",
@@ -1200,5 +1201,7 @@
   "tile.tooltip": "{name} · {addr} · {status}",
   "tile.status.online": "Online",
   "tile.status.connected": "Connected",
-  "tile.status.offline": "Offline"
+  "tile.status.offline": "Offline",
+  "view.grid": "Tile view",
+  "view.list": "List view"
 }

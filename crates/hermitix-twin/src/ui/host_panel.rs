@@ -26,7 +26,9 @@ fn driver_ready_row(app: &AppRef, name_key: &'static str) -> gtk4::Widget {
     let label = Label::new(None);
     {
         let l = label.clone();
-        app.tr_text(move || l.set_text(&tr!("driver.ready")));
+        // 可见文案 = 主语（虚拟鼠标/显示器驱动）+ 中点 + 就绪态——用户反馈
+        // （2026-12-17）：两枚绿胶囊同字「已就绪」无法区分；主语前缀即区分。
+        app.tr_text(move || l.set_text(&format!("{} · {}", tr!(name_key), tr!("driver.ready"))));
     }
     label.set_css_classes(&["bar-driver-label"]);
     chip.append(&label);

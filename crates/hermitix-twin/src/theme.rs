@@ -362,6 +362,14 @@ fn build_css(p: &Palette) -> String {
          .seg-btn:hover {{ background-color: {surface_3}; color: {text_1}; }} \
          .seg-btn-on {{ background-color: {brand_50}; color: {text_1}; \
            font-weight: 600; border-color: {brand_500}; }} \
+         .view-seg {{ margin-bottom: 0; }} \
+         .host-row {{ background-color: {surface_2}; border: 2px solid transparent; \
+           background-image: none; }} \
+         .host-row:hover {{ background-color: {surface_3}; \
+           border-color: {border_strong}; }} \
+         .row-name {{ color: {text_1}; }} \
+         .row-addr {{ color: {text_2}; }} \
+         .row-entry {{ color: {accent}; }} \
          .session-chip {{ min-height: 32px; padding: 8px 12px; border-radius: 8px; \
            background-color: {brand_50}; color: {text_1}; font-weight: 600; \
            border-color: {brand_200}; background-image: none; }} \

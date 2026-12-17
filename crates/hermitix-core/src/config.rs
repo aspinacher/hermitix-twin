@@ -140,6 +140,12 @@ pub struct Config {
     /// 客户端自动发现局域网主机（每 3 秒）。
     #[serde(default = "default_auto_discover")]
     pub auto_discover: bool,
+    /// 首页设备列表视图（P10 v2.1，规范 UI-moonlight-style §3.1）：true = 平铺
+    /// （HostTile 卡网格，默认）；false = 列表（行式：状态点+名称+地址+入口）。
+    /// 旧配置缺此字段按 serde 默认回平铺；切换入口 = 首页页头右侧分段（twin；
+    /// 壳端各用本地持久机制，语义一致）。
+    #[serde(default = "default_device_list_tile")]
+    pub device_list_tile: bool,
     /// 单实例模式：重复启动时聚焦已开窗口并退出新进程（设置页可关，便于测试多开）。
     #[serde(default = "default_single_instance")]
     pub single_instance: bool,
@@ -358,6 +364,9 @@ fn default_audio_volume() -> f32 {
 fn default_auto_discover() -> bool {
     true
 }
+fn default_device_list_tile() -> bool {
+    true
+}
 fn default_single_instance() -> bool {
     true
 }
@@ -483,6 +492,7 @@ impl Default for Config {
             audio_enabled: default_audio_enabled(),
             audio_volume: default_audio_volume(),
             auto_discover: default_auto_discover(),
+            device_list_tile: default_device_list_tile(),
             single_instance: default_single_instance(),
             approval_mode: false,
             jitter_ms: default_jitter_ms(),

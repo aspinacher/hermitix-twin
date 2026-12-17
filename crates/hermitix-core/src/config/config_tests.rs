@@ -765,4 +765,30 @@ mod immersive_migration_tests {
         migrate_immersive_on_connect(&mut cfg);
         assert_eq!(cfg.client_display.window_mode, crate::WindowMode::Window);
     }
+
+    /// P10 v2.1（规范 §3.1 视图切换）：首页设备列表视图字段——旧配置缺字段
+    /// 加载默认平铺（true）；显式列表模式往返不丢。
+    #[test]
+    fn device_list_view_defaults_to_tile_and_roundtrips() {
+        // 模拟旧配置：全表序列化后抽掉 device_list_tile 键（缺字段 = 旧配置形态）。
+        let full = Config {
+            device_name: "legacy-machine".into(),
+            port: 48010,
+            ..Default::default()
+        };
+        let mut value: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("device_list_tile");
+        let legacy_text = serde_json::to_string(&value).unwrap();
+        let parsed: Config = serde_json::from_str(&legacy_text).unwrap();
+        assert!(parsed.device_list_tile, "旧配置缺字段必须默认平铺（true）✓");
+        // 显式列表模式落盘往返不丢（false 不被默认值吞掉）。
+        let list_cfg = Config {
+            device_list_tile: false,
+            ..Default::default()
+        };
+        let back: Config =
+            serde_json::from_str(&serde_json::to_string(&list_cfg).unwrap()).unwrap();
+        assert!(!back.device_list_tile, "显式列表模式往返不丢 ✓");
+    }
 }
