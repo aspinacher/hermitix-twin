@@ -16,13 +16,13 @@ use std::path::PathBuf;
 /// 与授权记录「丢最旧」不同，静态主机是用户显式录入的数据）。
 pub const STATIC_HOSTS_MAX: usize = 16;
 
-/// 配对码自动轮换周期默认值（秒）。防「码被旁人看到/录屏」的默认强度：
-/// 短到不影响正常连接流程，长到不把「等对端输码」变成竞速。可配置化后
-pub const PIN_REFRESH_DEFAULT_SECS: u64 = 60;
+/// 配对码自动轮换周期默认值（秒）。用户裁决（2026-12-17）：默认 10 分钟——
+/// 正常输码流程体验与暴露窗口平衡；10..=3600 可配置（clamp 归一）。
+pub const PIN_REFRESH_DEFAULT_SECS: u64 = 600;
 
 /// （仅手动刷新，合法档位）；10..=3600 秒透传（下限防“每码一换”把
 /// 对端输入变成竞速，上限防“形同不轮换”）；其余值（含 1..9 与越界值）
-/// 回落默认 60——手改配置文件写入的野值不得把轮变换成没锁的门。
+/// 回落默认 600——手改配置文件写入的野值不得把轮变换成没锁的门。
 pub fn clamp_pin_refresh_secs(secs: u64) -> u64 {
     match secs {
         0 => 0,
@@ -279,7 +279,7 @@ pub struct Config {
     pub auto_boot_start: bool,
     /// 自动更换配对码（旧码对新连接立即失效；在途会话不受影响）。
     /// 0 = 不自动轮换（仅「刷新配对码」手动换）；合法范围 10..=3600，
-    /// 野值由 `clamp_pin_refresh_secs` 回落默认 60。旧配置缺字段 = 60
+    /// 野值由 `clamp_pin_refresh_secs` 回落默认 600。旧配置缺字段 = 600
     #[serde(default = "default_pin_refresh_secs")]
     pub pin_refresh_secs: u64,
     ///

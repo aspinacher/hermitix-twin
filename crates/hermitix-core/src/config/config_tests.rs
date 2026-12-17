@@ -340,7 +340,7 @@ mod tests {
     }
 
     /// 合法保留；10..=3600 透传；小于 10（「每码一换」竞速）与越界值
-    /// 回落默认 60——手改配置的野值不得把轮换变成没锁的门。
+    /// 回落默认 600——手改配置的野值不得把轮换变成没锁的门。
     #[test]
     fn clamp_pin_refresh_secs_locks_presets_and_rebounds_wilds() {
         assert_eq!(clamp_pin_refresh_secs(0), 0, "关闭轮换是合法档位");
@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn pin_refresh_secs_roundtrip_and_legacy_defaults_60() {
+    fn pin_refresh_secs_roundtrip_and_legacy_defaults_600() {
         assert_eq!(Config::default().pin_refresh_secs, PIN_REFRESH_DEFAULT_SECS);
         let cfg = Config {
             pin_refresh_secs: 0,
@@ -374,13 +374,16 @@ mod tests {
         assert_eq!(decoded.pin_refresh_secs, 0, "关闭轮换可序列化保持");
         let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
         let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.pin_refresh_secs, 60, "旧配置缺字段 = 历史固定行为");
+        assert_eq!(
+            decoded.pin_refresh_secs, 600,
+            "旧配置缺字段 = 默认 600（用户裁决 2026-12-17：10 分钟）"
+        );
         // load() 对野值归一（不走磁盘，直接复用 load 的归一表达式语义）。
         let wild: Config = serde_json::from_str(
             r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,"pin_refresh_secs":3}"#,
         )
         .unwrap();
-        assert_eq!(clamp_pin_refresh_secs(wild.pin_refresh_secs), 60);
+        assert_eq!(clamp_pin_refresh_secs(wild.pin_refresh_secs), 600);
     }
 
     #[test]
