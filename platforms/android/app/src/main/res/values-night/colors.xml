@@ -21,6 +21,8 @@
     <color name="danger">#FFE5534B</color>
     <color name="success">#FF57AB5A</color>
     <color name="warn">#FFD9A03C</color>
+    <!-- §3.6 背景图片 scrim：暗板 = 黑 45%（浅板对应值在 values/colors.xml，白 45%）。 -->
+    <color name="home_scrim">#73000000</color>
     <!-- derived -->
     <color name="overlay_scrim">#E0141414</color>
     <color name="overlay_text">#FFF2F2F2</color>

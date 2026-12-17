@@ -95,6 +95,75 @@
                 android:textColor="@color/text2"
                 android:textSize="13sp" />
         </LinearLayout>
+
+        <!-- P10 §3.6 背景图片行（用户要求 2026-12-17）：状态行（已设置：文件名/未设置——
+             文件存在 = 持久化单一事实源）+ 选择图片（GET_CONTENT image/*）/清除（删文件）。
+             存储 = 复制入 filesDir home-background.*（原路径失效不影响；仅作用于首页背景，
+             流化页不受影响）；与 twin settings_general 背景行同语义。接线在
+             SettingsDialogFragment（bgStatus/btnBgPick/btnBgClear）。 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="背景图片"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/bgStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="未设置（使用主题背景色）"
+                    android:textColor="@color/text2"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnBgPick"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_btn_ghost"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="7dp"
+                android:paddingBottom="7dp"
+                android:text="选择图片…"
+                android:textColor="@color/accent_text"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnBgClear"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_btn_ghost"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="7dp"
+                android:paddingBottom="7dp"
+                android:text="清除"
+                android:textColor="@color/text2"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- 分组：流化 -->

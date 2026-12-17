@@ -151,6 +151,7 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         setupGrid()
         setupAppGrid()
         wireControls()
+        HomeBackground.apply(this) // §3.6 首页背景：启动文件在位判定 + 物化（设置行选择/清除复用同一入口；HomeBackground.kt）
         setupVideoArea()
         videoRenderer = VideoRenderer(imageView, placeholderView)
         inputBridge = InputBridge(

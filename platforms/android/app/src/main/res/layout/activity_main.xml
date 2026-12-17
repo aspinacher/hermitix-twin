@@ -9,6 +9,28 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
+    <!-- ===== P10 §3.6 首页背景图片层（用户要求 2026-12-17，spec v3.1）=====
+         根级 ImageView（centerCrop 等比填满居中裁切）+ scrim 覆层（可读性保护；
+         @color/home_scrim 走 values/values-night 主题资源：浅板白 45%/深板黑 45%，
+         随 ThemeChoice 换板自动命中）。层可见性 = 文件在位（HomeBackground.apply，
+         MainActivity.onCreate 接线）；默认无图 = GONE = 现状 palette 零回归。
+         背景只在设备列表页露出：homeContent 内容层全透明底，appGridLayer/streamLayer
+         为不透明层盖住（spec §3.6 范围口径，同 twin 背景仅挂设备列表面板）。 -->
+    <ImageView
+        android:id="@+id/homeBackground"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/homeScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/home_scrim"
+        android:visibility="gone" />
+
     <!-- ===== 浏览页 ===== -->
     <LinearLayout
         android:id="@+id/homeContent"
@@ -189,10 +211,13 @@
          连接成功后替代流化页显示（管线已起、主机缺省采桌面、视频不上屏——UI 口径「不自动起桌面流」）；
          磁贴 = 首字母占位砖 + 应用名（item_app_tile.xml，AppGridAdapter）；「桌面」磁贴恒置首位。
          降级路径：目录查询失败 → 自动进流化 + StatusPill 驻留（MainActivity.enterGridMode）。 -->
+    <!-- §3.6：不透明底（= palette bg，视觉与现状零差异）——盖住根级背景图层，
+         背景图片只在设备列表页露出（spec 范围口径；流化页 streamLayer 黑底同理）。 -->
     <LinearLayout
         android:id="@+id/appGridLayer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="@color/bg"
         android:orientation="vertical"
         android:padding="16dp"
         android:visibility="gone">

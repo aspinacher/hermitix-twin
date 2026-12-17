@@ -1,15 +1,20 @@
 package com.hermitix.twin.shell
 
+import android.app.Activity
 import android.app.Dialog
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.Button
 import android.widget.Switch
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.DialogFragment
 import kotlin.math.min
 
@@ -20,7 +25,8 @@ import kotlin.math.min
  * 条目（D9）：音频输出热开关 = session.setAudioEnabled（bindings 既有 API、client_start.rs
  * 「audio=false 只关门控不撤线程，可开」——协议零改动）+ 显示统计（§3.2 v2：overlay 统计行
  * 默认关；MainActivity 持久化并热注入 StreamOverlay）+ 主题行（§1.2 v3：浅色默认/深色/
- * 跟随系统 三态胶囊分段）+ 关于（核心版本/当前会话）。
+ * 跟随系统 三态胶囊分段）+ 背景图片行（§3.6：选择图片/清除 + 状态行；复制入 filesDir
+ * home-background.*、文件存在 = 持久化单一事实源——同 twin 语义）+ 关于（核心版本/当前会话）。
  * 「3s 自动」留首页标题栏：gear 仅流化中存在，未连接时自动刷新必须可达。
  *
  * 失败回滚：onAudioToggle 抛错时 MainActivity 调 revertAudio() 还原开关并 pill 报错；
@@ -41,7 +47,23 @@ class SettingsDialogFragment : DialogFragment() {
     private lateinit var audioSwitch: Switch
     private var suppressToggle = false
 
+    /** §3.6 背景图片行状态（已设置：文件名/未设置；失败信息亦落此——设置行自足反馈，
+     *  不占 MainActivity StatusPill 接线）。 */
+    private var bgStatusView: TextView? = null
+
+    /** §3.6 选择图片：GET_CONTENT + image MIME 过滤（原生图片选择器无法程序化点击——验证走预置文件
+     *  trick；PickVisualMedia 需 activity 1.7+，本工程 fragment 1.6.2 传递依赖不保证 →
+     *  GET_CONTENT 同语义替代，lead 任务书口径）。取消 = 静默（同 twin response≠Ok 口径）。 */
+    private val pickImage = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.data?.let { onPicked(it) }
+        }
+    }
+
     companion object {
+        private const val TAG = "HermitixShell"
         private const val ARG_CORE_VERSION = "core_version"
         private const val ARG_SESSION_INFO = "session_info"
         private const val ARG_AUDIO_ON = "audio_on"
@@ -90,6 +112,7 @@ class SettingsDialogFragment : DialogFragment() {
         }
         // §1.2 v3：主题行（三态胶囊分段；着色/点击见 bindThemeSegments）。
         bindThemeSegments(view, ThemeChoice.fromId(arguments?.getString(ARG_THEME)))
+        bindBackgroundRow(view)
         view.findViewById<TextView>(R.id.setCoreVersion).text =
             arguments?.getString(ARG_CORE_VERSION).orEmpty()
         view.findViewById<TextView>(R.id.setSessionInfo).text =
@@ -115,6 +138,47 @@ class SettingsDialogFragment : DialogFragment() {
             tv.setOnClickListener {
                 if (choice != current) (activity as? Listener)?.onThemeChange(choice)
             }
+        }
+    }
+
+    /** §3.6 背景图片行：状态刷新 + 选择/清除接线（行+状态+两按钮，与主题/统计行同模式）。
+     *  复制/清除后复用 HomeBackground.apply 重物化首页层——gear 仅流化中存在，设置时
+     *  首页隐藏，层物化不依赖可见性，断开回首页即生效。 */
+    private fun bindBackgroundRow(view: View) {
+        bgStatusView = view.findViewById(R.id.bgStatus)
+        refreshBgStatus()
+        view.findViewById<Button>(R.id.btnBgPick).setOnClickListener {
+            pickImage.launch(
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "image/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                })
+        }
+        view.findViewById<Button>(R.id.btnBgClear).setOnClickListener {
+            // 无图 = false 不当错误（同 twin clear 口径：按「未设置」提示）。
+            HomeBackgroundStore.clear(requireContext())
+            refreshBgStatus()
+            HomeBackground.apply(requireActivity())
+        }
+    }
+
+    /** 状态行刷新：文件存在 = 单一事实源（建页/选择/清除各刷一次——同 twin bg_refresh）。 */
+    private fun refreshBgStatus() {
+        val name = HomeBackgroundStore.imageFile(requireContext().filesDir)?.name
+        bgStatusView?.text =
+            if (name != null) "已设置：$name" else "未设置（使用主题背景色）"
+    }
+
+    /** 复制结果处理：成功 → 状态行 + 首页层重物化；失败 → 状态行报错（细节仅日志）。 */
+    private fun onPicked(uri: Uri) {
+        try {
+            val target = HomeBackgroundStore.install(requireContext(), uri)
+            refreshBgStatus()
+            HomeBackground.apply(requireActivity())
+            Log.i(TAG, "background installed: ${target.name}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "background install failed", e)
+            bgStatusView?.text = "设置失败：${e.message}"
         }
     }
 
