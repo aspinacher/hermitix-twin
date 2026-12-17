@@ -99,6 +99,7 @@ pub fn build(app: &Application, config: Config) {
         guide_state: RefCell::new(None),
         host_pointer_hint: RefCell::new(None),
         host_pair_note: RefCell::new(None),
+        pin_lock_row: RefCell::new(None),
         pin_rotation_hint: Label::new(None),
         mirror_fill: std::cell::Cell::new(false),
         mirror_hint: Label::new(None),
@@ -648,6 +649,8 @@ pub fn build(app: &Application, config: Config) {
                     note.set_text(&pair_note);
                 }
             }
+            // P10：PIN 锁定警示行随既有 1s tick 同步（locked>0 显示/隐藏）。
+            refresh_pin_lock_banner(&app_pin);
             // 周期变更不追溯：锚点恒为「最后一次手动/自动刷新」，改档位只
             // 影响下一次到期判定（不会立刻换码，也不会少算已过时间）。
             if pin_refresh_due(anchor.elapsed(), last_secs) {

@@ -747,6 +747,8 @@
   "set.tab.security": "安全与网络",
   "watch.return": "回到观看",
   "host.pair_note": "对方点击本机磁贴、输入这 6 位配对码即可连接{desc}",
+  "host.pin_locked_warn": "配对码已临时锁定（{n} 个对端）——远程重试受限",
+  "host.pin_unlock_btn": "立即解锁",
   "status.driver_mouse_missing_title": "虚拟鼠标驱动未就绪",
   "status.driver_mouse_missing_body": "游戏内键鼠操作无法送达主机",
   "btn.install": "一键安装",

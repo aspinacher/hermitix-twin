@@ -423,6 +423,18 @@ impl App {
         self.apply_update_now();
     }
 
+    /// P10：一键解锁 PIN 限速（分享本机页「立即解锁」按钮）。进程内直调
+    /// Runtime::unlock_pin_locks（清全部锁定+计数，对端立即可再试）；远程
+    /// 对端无路径触发。解锁后立即刷新警示行（不等下一个 tick）。
+    pub(crate) fn unlock_pin_locks(&self) {
+        if let Some(rt) = self.runtime.borrow().as_ref() {
+            rt.unlock_pin_locks();
+        }
+        if let Some(app_rc) = self.self_ref.borrow().as_ref() {
+            refresh_pin_lock_banner(app_rc);
+        }
+    }
+
     /// 主机模式（投屏共享）开关：分享本机页/设置页开关的唯一入口。
     /// 开 = 启动主机（识别码卡展示配对码）；关 = 停止共享回连接页。幂等。
     pub(crate) fn toggle_host_mode(&self, on: bool) {

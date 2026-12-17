@@ -632,6 +632,9 @@ pub struct Runtime {
     /// 主机批准管理器（待批准清单+拒绝记忆+按 IP 限速）：accept 循环外建一次、Arc 共享。
     /// start_host 策略闭包调 decide() 登记陌生设备；批准 UI 读 pending_list() 并调 approve/reject。
     pub(crate) approval_mgr: Arc<Mutex<crate::runtime::approval::ApprovalManager>>,
+    /// P10：PIN 限速登记表（主机侧，按对端 IP）：Runtime 持有、跨连接共享——
+    /// UI 经 pin_lock_status()/unlock_pin_locks() 进程内直查锁定数并一键解锁。
+    pub(crate) host_pin_guard: Arc<Mutex<hermitix_core::PinGuardRegistry<std::net::IpAddr>>>,
 }
 
 ///

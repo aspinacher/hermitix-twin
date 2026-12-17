@@ -63,6 +63,9 @@ pub(crate) struct App {
     /// 设置页改轮换周期/ticker 现值刷新时同步重设该行（页面未构建 = None）。
     /// 与 host_pointer_hint 同款模式（低-7 H：周期文案响应化）。
     host_pair_note: RefCell<Option<Label>>,
+    /// 分享本机页 PIN 锁定警示行（P10 一键解锁）弱引用：既有 1s tick 按
+    /// 当前锁定数同步显隐与 {n} 计数（页面未构建 = None）。host_pair_note 同款模式。
+    pin_lock_row: RefCell<Option<Box>>,
     pin_rotation_hint: Label,
     /// R6 P2（v0.11）复制模式：客户端画面铺满开关（主机 FrameMeta.mirror
     /// 驱动；true = 铺满拉伸 + 输入映射同步切铺满算法）。

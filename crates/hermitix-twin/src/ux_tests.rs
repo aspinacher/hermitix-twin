@@ -669,3 +669,52 @@ fn stats_toggle_present_and_default_hidden_wired() {
         "settings_general 仍有 v1「默认显示」旧口径 ✓"
     );
 }
+
+/// P10：PIN 锁定一键解锁（主机侧）——警示行/按钮/接线结构断言。
+/// 安全语义：解锁入口只在本地 in-process 路径（App→Runtime 直调），
+/// 远程对端无路径触发；客户端侧（壳）倒计时 UX 不动。
+#[test]
+fn pin_lock_one_click_unlock_is_wired() {
+    let hp = include_str!("ui/host_panel.rs");
+    // ① 警示行 + 「立即解锁」按钮在配对码卡区域（警示行默认隐藏）。
+    assert!(
+        hp.contains("pin_lock_row") && hp.contains("lock_row.set_visible(false)"),
+        "分享本机页缺 PIN 锁定警示行（默认隐藏）✓"
+    );
+    assert!(
+        hp.contains("host.pin_unlock_btn") && hp.contains("btn-danger-quiet"),
+        "警示行缺「立即解锁」按钮（danger 幽灵，§3.4 与既有按钮一致）✓"
+    );
+    // ② 接线：按钮点击 → App::unlock_pin_locks → Runtime（进程内直调）。
+    assert!(
+        hp.contains("app_u.unlock_pin_locks()"),
+        "解锁按钮未接 App::unlock_pin_locks ✓"
+    );
+    let sess = include_str!("ui/app_session.rs");
+    assert!(
+        sess.contains("fn unlock_pin_locks") && sess.contains("rt.unlock_pin_locks()"),
+        "App 缺 Runtime::unlock_pin_locks 的进程内直调入口 ✓"
+    );
+    let rt = include_str!("runtime.rs");
+    assert!(
+        rt.contains("fn pin_lock_status") && rt.contains("fn unlock_pin_locks"),
+        "Runtime 缺 pin_lock_status/unlock_pin_locks ✓"
+    );
+    // ③ 刷新挂既有 1s tick（app_build），不新造定时器。
+    let ab = include_str!("ui/app_build.rs");
+    assert!(
+        ab.contains("refresh_pin_lock_banner(&app_pin)"),
+        "PIN 锁定警示行未挂既有轮询周期 ✓"
+    );
+    // ④ zh+en 双表词条在位。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    assert!(
+        zh.contains("\"host.pin_locked_warn\"") && en.contains("\"host.pin_locked_warn\""),
+        "zh/en 表缺 host.pin_locked_warn 词条 ✓"
+    );
+    assert!(
+        zh.contains("\"host.pin_unlock_btn\"") && en.contains("\"host.pin_unlock_btn\""),
+        "zh/en 表缺 host.pin_unlock_btn 词条 ✓"
+    );
+}

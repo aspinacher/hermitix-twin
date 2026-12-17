@@ -746,6 +746,8 @@
   "set.tab.security": "Security & network",
   "watch.return": "Back to session",
   "host.pair_note": "Your peer clicks this machine's tile and enters the 6-digit pairing code to connect. {desc}",
+  "host.pin_locked_warn": "Pairing code temporarily locked ({n} peer(s)) — remote retries are rate-limited",
+  "host.pin_unlock_btn": "Unlock now",
   "status.driver_mouse_missing_title": "Virtual mouse driver not ready",
   "status.driver_mouse_missing_body": "In-game keyboard/mouse input can't reach this machine",
   "btn.install": "Install",

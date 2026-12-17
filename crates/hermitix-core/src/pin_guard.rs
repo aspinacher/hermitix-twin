@@ -107,6 +107,16 @@ impl PinAttemptState {
         self.failures = 0;
         self.locked_until = None;
     }
+
+    /// P10：显式解锁（本地操作者动作）——锁定时长与失败计数一并清零。
+    ///
+    /// 语义区别于另两条恢复路径：到期恢复是自动的（时间驱动），record_success
+    /// 是凭据已证明正确；本方法是「操作者负责、立即恢复可试」的唯一入口，
+    /// 不设时间条件。
+    pub fn unlock(&mut self) {
+        self.locked_until = None;
+        self.failures = 0;
+    }
 }
 
 /// 多键 PIN 尝试登记表（主机按对端 IP、客户端按目标主机名）。
@@ -166,6 +176,23 @@ where
     /// 成功一次 → 清零该键的状态。
     pub fn record_success(&mut self, key: &K) {
         self.peers.entry(key.clone()).or_default().record_success();
+    }
+
+    /// 当前处于锁定中的对端数量（UI 状态查询；时间注入循本模块惯例）。
+    ///
+    /// 锁定窗口已过、尚未被惰性清理的条目**不计入**（过期即不再锁定）。
+    pub fn locked_peer_count(&self, now: Instant) -> usize {
+        self.peers
+            .values()
+            .filter(|s| s.locked_until.is_some_and(|until| now < until))
+            .count()
+    }
+
+    /// P10：一键解锁（本地操作者显式动作）——清空全部键（锁定时长+失败计数）。
+    ///
+    /// 远程对端无路径触发：仅 in-process UI 直调可达（twin 侧分享本机页）。
+    pub fn unlock_all(&mut self) {
+        self.peers.clear();
     }
 
     /// 该键累计失败次数（用于提示剩余尝试次数）。
@@ -325,5 +352,61 @@ mod tests {
     fn default_policy_matches_requirement() {
         assert_eq!(PIN_MAX_FAILURES, 5);
         assert_eq!(PIN_LOCK_SECS, 60);
+    }
+
+    /// P10：显式解锁后立即可再试（不等 60s 窗口）。
+    #[test]
+    fn unlock_clears_lock_and_failures() {
+        let t = now();
+        let mut s = PinAttemptState::new();
+        for _ in 0..5 {
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS));
+        }
+        assert!(s.is_locked(t));
+        s.unlock();
+        assert!(!s.is_locked(t), "显式解锁后不得仍处锁定");
+        assert_eq!(s.failures(), 0, "显式解锁后失败计数归零");
+        assert_eq!(
+            s.record_failure(t, PIN_MAX_FAILURES, Duration::from_secs(PIN_LOCK_SECS)),
+            PinAttemptOutcome::Allowed { attempts_left: 4 },
+            "解锁后必须立即可重试（不等窗口到期）"
+        );
+    }
+
+    /// P10：unlock_all 清全部键；到期恢复与显式解锁互不干扰（时间注入，免 sleep）。
+    #[test]
+    fn unlock_all_clears_every_peer_and_expiry_still_works() {
+        let t = now();
+        let mut g = PinGuardRegistry::<String>::new();
+        for _ in 0..5 {
+            g.record_failure(&"a".to_string(), t);
+            g.record_failure(&"b".to_string(), t);
+        }
+        assert_eq!(g.locked_peer_count(t), 2);
+        g.unlock_all();
+        assert_eq!(g.locked_peer_count(t), 0);
+        assert_eq!(g.tracked_keys(), 0, "unlock_all 清空全部键");
+        // 解锁后再锁定：到期自动恢复路径不受显式解锁影响。
+        for _ in 0..5 {
+            g.record_failure(&"a".to_string(), t);
+        }
+        assert_eq!(g.locked_peer_count(t), 1);
+        let after = t + Duration::from_secs(PIN_LOCK_SECS + 1);
+        assert_eq!(g.locked_peer_count(after), 0, "到期后不得计入锁定数");
+        assert!(g.lock_remaining(&"a".to_string(), after).is_none());
+    }
+
+    /// locked_peer_count 只数「当前锁定」：未达阈值的失败与已过期条目都不计。
+    #[test]
+    fn locked_peer_count_excludes_unlocked_and_expired() {
+        let t = now();
+        let mut g = PinGuardRegistry::<String>::new();
+        g.record_failure(&"a".to_string(), t); // 1 次失败：未锁定，不计
+        for _ in 0..5 {
+            g.record_failure(&"b".to_string(), t);
+        }
+        assert_eq!(g.locked_peer_count(t), 1, "只有 b 在锁定中");
+        let after = t + Duration::from_secs(PIN_LOCK_SECS + 1);
+        assert_eq!(g.locked_peer_count(after), 0, "b 到期后不计");
     }
 }

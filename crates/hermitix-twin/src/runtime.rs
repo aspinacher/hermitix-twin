@@ -37,6 +37,9 @@ impl Runtime {
             session_handles: Arc::new(Mutex::new(Vec::new())),
             host_clients: Arc::new(Mutex::new(BTreeMap::new())),
             approval_mgr: Arc::new(Mutex::new(approval::ApprovalManager::new())),
+            host_pin_guard: Arc::new(Mutex::new(hermitix_core::PinGuardRegistry::<
+                std::net::IpAddr,
+            >::new())),
         }
     }
 
@@ -121,6 +124,24 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// P10：当前被 PIN 限速锁定的对端数量（0 = 无锁定）。分享本机页警示行的
+    /// 数据源：UI 每秒 tick 进程内直查（不新造定时器）。
+    pub fn pin_lock_status(&self) -> usize {
+        self.host_pin_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .locked_peer_count(std::time::Instant::now())
+    }
+
+    /// P10：一键解锁（本地操作者显式动作）——清空全部锁定时长与失败计数，
+    /// 对端立即可再试。仅 in-process UI 直调可达；远程对端无路径触发。
+    pub fn unlock_pin_locks(&self) {
+        self.host_pin_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unlock_all();
     }
 
     /// UI 调用：发送一个输入事件（加密回传）。
@@ -217,6 +238,7 @@ impl Runtime {
         let host_clients = self.host_clients.clone();
         let producer_pool = self.producer_pool.clone();
         let approval_mgr = self.approval_mgr.clone();
+        let host_pin_guard = self.host_pin_guard.clone();
         // 监听端口 = 设备宣告端口（config.port；对端——发现主机或
         // 静态主机/NAT 转发——按此端口连接）。恒绑默认端口是老缺陷：
         // 自定义端口下「宣告 X 却听 48010」，对端全部连不上。
@@ -336,12 +358,11 @@ impl Runtime {
                         },
                     );
 
-                    // F-DIS-004：PIN 尝试限速登记表（按对端 IP 计数）——在 accept 循环外建一次、
-                    // 跨连接共享（每轮 clone 进 responder）。必须活过循环：若随 responder 每轮重建
-                    // 而清零，攻击者每次重连即重置计数、限速形同虚设（原代码误置于循环内，已修正）。
-                    let pin_guard = std::sync::Arc::new(std::sync::Mutex::new(
-                        hermitix_core::PinGuardRegistry::<std::net::IpAddr>::new(),
-                    ));
+                    // F-DIS-004：PIN 尝试限速登记表（按对端 IP 计数）——Runtime 持有
+                    // （host_pin_guard）、跨连接共享（每轮 clone 进 responder）；UI 经同一 Arc
+                    // 查锁定数并一键解锁（P10）。必须活过循环：若随 responder 每轮重建而清零，
+                    // 攻击者每次重连即重置计数、限速形同虚设（原代码误置于循环内，已修正）。
+                    let pin_guard = host_pin_guard.clone();
 
                     loop {
                         if stop_cap.load(Ordering::Relaxed) {

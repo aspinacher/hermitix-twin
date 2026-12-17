@@ -243,6 +243,29 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_pin.set_selectable(true);
     app.ra_host_pin.set_widget_name("ra_host_pin");
     code_box.append(&app.ra_host_pin);
+    // P10：PIN 锁定警示行（配对码卡内；默认隐藏，既有 1s tick 按锁定数显隐）。
+    // 「立即解锁」= 本地操作者显式动作（进程内直调 Runtime::unlock_pin_locks，
+    // 清全部锁定+计数、对端立即可再试）；远程对端无路径触发，客户端侧（壳）
+    // 倒计时 UX 不受影响。
+    let lock_row = Box::new(Orientation::Horizontal, 8);
+    lock_row.set_halign(Align::Center);
+    lock_row.set_visible(false);
+    let lock_label = Label::new(None);
+    lock_label.set_css_classes(&["error-text"]);
+    lock_label.set_wrap(true);
+    lock_label.set_justify(gtk4::Justification::Center);
+    let lock_btn = Button::with_label(&tr!("host.pin_unlock_btn"));
+    {
+        let b = lock_btn.clone();
+        app.tr_text(move || b.set_label(&tr!("host.pin_unlock_btn")));
+    }
+    lock_btn.set_css_classes(&["flat", "btn-danger-quiet"]);
+    lock_row.append(&lock_label);
+    lock_row.append(&lock_btn);
+    // 登记进 App 槽位（host_pair_note 同款模式）：app_build 既有 1s tick 调
+    // refresh_pin_lock_banner 按当前锁定数同步显隐与 {n} 文案（不新造定时器）。
+    *app.pin_lock_row.borrow_mut() = Some(lock_row.clone());
+    code_box.append(&lock_row);
     // 轮换周期取构建期快照供 tr_text 闭包使用（闭包内现读 config 需捕获 App，
     // 会与登记表构成引用环——tr_text 约定闭包不捕获 App）。周期变更的响应化
     // （低-7 H）：设置页 pin_combo 回调与 1s ticker 经 host_pair_note 槽位按
@@ -328,6 +351,12 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
         let app = app.clone();
         let btn = app.ra_host_refresh_pin.clone();
         btn.connect_clicked(move |_| app.refresh_host_pin());
+    }
+    // P10：一键解锁（本地操作者显式动作；远程对端无路径触发）。
+    {
+        let app_u = app.clone();
+        let btn = lock_btn.clone();
+        btn.connect_clicked(move |_| app_u.unlock_pin_locks());
     }
     // 复制配对码 / 复制地址：复制后按钮文案短暂反馈「已复制」（4s 还原，世代号防连点）。
     {
@@ -423,5 +452,35 @@ pub(crate) fn apply_role_visibility(app: &AppRef) {
     }
     if !show_host && app.ra_host_switch.is_active() {
         app.ra_host_switch.set_active(false);
+    }
+}
+
+/// P10：PIN 锁定警示行同步——挂 app_build 既有 1s tick（不新造定时器）。
+/// locked>0：显示警示行（含对端数）；=0：隐藏。Runtime 未启动（None）按 0。
+///
+/// 安全语义：本函数只读状态；解锁唯一入口是 App::unlock_pin_locks（本地
+/// 操作者显式动作），远程对端无路径触发。
+pub(crate) fn refresh_pin_lock_banner(app: &AppRef) {
+    let locked = app
+        .runtime
+        .borrow()
+        .as_ref()
+        .map(|rt| rt.pin_lock_status())
+        .unwrap_or(0);
+    // 先绑定 Ref 再取引用：let-else 里直接 borrow() 的临时值会在语句尾释放。
+    let row_borrow = app.pin_lock_row.borrow();
+    let Some(row) = row_borrow.as_ref() else {
+        return; // 页面未构建：静默。
+    };
+    row.set_visible(locked > 0);
+    if locked == 0 {
+        return;
+    }
+    // 行首子控件固定为警示 Label（build_host_page 构造顺序）；文案未变不重设。
+    if let Some(l) = row.first_child().and_then(|w| w.downcast::<Label>().ok()) {
+        let text = trf!("host.pin_locked_warn", &[("n", &locked.to_string())]);
+        if l.text() != text {
+            l.set_text(&text);
+        }
     }
 }

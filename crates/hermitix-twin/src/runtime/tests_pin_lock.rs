@@ -106,3 +106,29 @@ fn lock_expires_and_allows_retry_again() {
         PinAttemptOutcome::Allowed { attempts_left: 4 }
     );
 }
+
+/// P10：Runtime 侧锁定数查询与一键解锁（进程内 UI 直调入口）。
+/// 锁定经 host_pin_guard 登记表直接记录——start_host 注入 responder 的就是
+/// 同一 Arc，即真实路径；两个 Runtime 方法必须接在同一张表上。
+#[test]
+fn runtime_pin_lock_status_and_unlock_are_wired() {
+    let rt = crate::runtime::Runtime::new();
+    assert_eq!(rt.pin_lock_status(), 0, "新 Runtime 必须无锁定");
+    let peer: std::net::IpAddr = "10.0.0.9".parse().unwrap();
+    let t = Instant::now();
+    for _ in 0..5 {
+        rt.host_pin_guard.lock().unwrap().record_failure(&peer, t);
+    }
+    assert_eq!(rt.pin_lock_status(), 1, "5 次失败应锁定该对端");
+    rt.unlock_pin_locks();
+    assert_eq!(
+        rt.pin_lock_status(),
+        0,
+        "一键解锁后警示行必须立即消失（计数清零）"
+    );
+    // 解锁后该对端立即可再试（不受 60s 窗口约束）。
+    assert_eq!(
+        rt.host_pin_guard.lock().unwrap().record_failure(&peer, t),
+        PinAttemptOutcome::Allowed { attempts_left: 4 }
+    );
+}
