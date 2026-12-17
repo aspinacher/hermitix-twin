@@ -558,6 +558,11 @@ mod host_panel;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::host_panel::*;
 
+// B1 阶段2b：审批列表卡片 + PIN 可选化 UI（分享本机页消费；同 host_panel 登记模式）。
+mod approval_panel;
+#[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
+pub(crate) use self::approval_panel::*;
+
 // 首页背景图片（规范 §3.6 v3.1）：文件在位判定/复制/清除 + .home-bg 层物化（scrim 随主题）。
 pub(crate) mod background;
 

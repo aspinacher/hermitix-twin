@@ -48,6 +48,8 @@ mod updater;
 mod ux_tests;
 #[cfg(test)]
 mod ux_tests_b;
+#[cfg(test)]
+mod ux_tests_c;
 mod vdd_backend;
 mod vdd_channel;
 mod vdd_control;

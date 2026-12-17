@@ -245,6 +245,12 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_pin.set_selectable(true);
     app.ra_host_pin.set_widget_name("ra_host_pin");
     code_box.append(&app.ra_host_pin);
+    // B1 阶段2b PIN 可选化：「审批模式」复选框 + 空码提示行。勾选 = 空配对码
+    // （审批列表模式：新设备需在本机批准）；取消 = 恢复随机配对码（PIN 流程原样）。
+    // 两态显隐由 approval_panel::sync_pin_card_mode 驱动（启动/切换/Pin 消息三处调用）。
+    let (mode_chk, mode_hint) = approval_panel::build_approval_mode_row(app);
+    code_box.append(&mode_chk);
+    code_box.append(&mode_hint);
     // P10：PIN 锁定警示行（配对码卡内；默认隐藏，既有 1s tick 按锁定数显隐）。
     // 「立即解锁」= 本地操作者显式动作（进程内直调 Runtime::unlock_pin_locks，
     // 清全部锁定+计数、对端立即可再试）；远程对端无路径触发，客户端侧（壳）
@@ -340,6 +346,8 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     app.ra_host_status.set_text(&tr!("status.host_hint"));
     my_box.append(&app.ra_host_status);
     page.append(&card);
+    // B1 阶段2b：审批列表卡（pending_count==0 隐藏；既有 1s tick refresh_approvals 显隐）。
+    page.append(&approval_panel::build_approval_card(app));
 
     // ---- 接线（每个闭包各自克隆 owned App：'static 要求 + Rc 非 Copy）----
     // 停止共享。
@@ -424,6 +432,15 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
             box_deny.set_visible(false);
         });
     }
+    // 调试专用视觉 QA 钩子（B1 阶段2b 截图，与 HT_UI_SHOT 同族；仅调试构建存在）：
+    // HT_SHOT_APPROVAL=1 → 延后 1s 预勾「审批模式」并打开共享开关——审批卡形态
+    // （空码提示行 + 复选框 + 待批准行）由 approval_probe 示例客户端喂数据物化。
+    #[cfg(debug_assertions)]
+    if std::env::var_os("HT_SHOT_APPROVAL").is_some() {
+        // 构建期同步预勾（早于 app_build 启动期 idle 开共享开关）：start_host
+        // 读取本勾选态决定空码；开关本体由既有启动钩子打开，此处不碰。
+        mode_chk.set_active(true);
+    }
 
     let scroll = ScrolledWindow::new();
     scroll.set_child(Some(&page));
@@ -462,7 +479,10 @@ pub(crate) fn apply_role_visibility(app: &AppRef) {
 ///
 /// 安全语义：本函数只读状态；解锁唯一入口是 App::unlock_pin_locks（本地
 /// 操作者显式动作），远程对端无路径触发。
+/// B1 阶段2b：同车驱动审批列表卡刷新（审批卡有自身显隐逻辑，不依赖本函数
+/// 的 locked 早退——故置于函数最前）。
 pub(crate) fn refresh_pin_lock_banner(app: &AppRef) {
+    approval_panel::refresh_approvals(app);
     let locked = app
         .runtime
         .borrow()

@@ -15,6 +15,10 @@ pub struct HandshakeInitiator {
     /// 默认 Auto（跟随源）——与旧客户端行为一致（旧端不发此位=0=Auto）。
     hdr_request: HdrMode,
     cipher_caps: Option<u8>,
+    /// 批准挂起通知钩子（B1 阶段2b 客户端等待态）：收到 HOLD 帧时回调，
+    /// 参数 = 批准等待窗口（秒）。只要求 Send 不要求 Sync：回调在握手线程
+    /// 自身同步执行，钩子可持有 UI 通道（mpsc::Sender 非 Sync）。
+    hold_hook: Option<Arc<dyn Fn(u64) + Send>>,
 }
 
 impl HandshakeInitiator {
@@ -43,6 +47,7 @@ impl HandshakeInitiator {
             media_caps: 0,
             hdr_request: HdrMode::Auto,
             cipher_caps: None,
+            hold_hook: None,
         })
     }
 
@@ -79,6 +84,14 @@ impl HandshakeInitiator {
     /// 客户端的强制 ChaCha 选择。
     pub fn with_cipher_choice(mut self, choice: hermitix_core::CipherChoice) -> Self {
         self.cipher_caps = Some(choice_to_cipher_bitmap(choice));
+        self
+    }
+
+    /// 注入批准挂起通知钩子（阶段2b）：收到 HOLD 帧（主机批准挂起）时回调，
+    /// 参数 = 等待窗口秒数——主机应用据此向用户展示「等待主机批准」。
+    /// None = 静默等待（旧行为零变化；不走批准流程的主机永不发 HOLD 帧）。
+    pub fn with_hold_hook(mut self, hook: Arc<dyn Fn(u64) + Send>) -> Self {
+        self.hold_hook = Some(hook);
         self
     }
 
@@ -172,6 +185,10 @@ impl HandshakeInitiator {
                 }
             };
             if let Some(wait_secs) = parse_approval_hold_frame(&buf, n) {
+                // 阶段2b：HOLD 到达即通知调用方（UI 等待态展示；同步回调，勿阻塞）。
+                if let Some(hook) = &self.hold_hook {
+                    hook(wait_secs);
+                }
                 holding = true;
                 socket
                     .set_read_timeout(Some(

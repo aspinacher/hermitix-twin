@@ -629,9 +629,10 @@ pub struct Runtime {
     pub(crate) producer_pool: Arc<crate::runtime::producer_pool::ProducerPool>,
     pub(crate) session_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     pub(crate) host_clients: HostClients,
-    /// 主机批准管理器（待批准清单+拒绝记忆+按 IP 限速）：accept 循环外建一次、Arc 共享。
-    /// start_host 策略闭包调 decide() 登记陌生设备；批准 UI 读 pending_list() 并调 approve/reject。
-    pub(crate) approval_mgr: Arc<Mutex<crate::runtime::approval::ApprovalManager>>,
+    /// 主机批准管理器（阶段2a session 层）：accept 循环外建一次、Arc 共享。
+    /// accept 线程经 responder.with_approval_hold 路由陌生设备（挂起/唤醒）；
+    /// UI 经 approval_pending()/approval_approve()/approval_reject() 门面读写。
+    pub(crate) approval_mgr: Arc<hermitix_session::ApprovalManager>,
     /// P10：PIN 限速登记表（主机侧，按对端 IP）：Runtime 持有、跨连接共享——
     /// UI 经 pin_lock_status()/unlock_pin_locks() 进程内直查锁定数并一键解锁。
     pub(crate) host_pin_guard: Arc<Mutex<hermitix_core::PinGuardRegistry<std::net::IpAddr>>>,

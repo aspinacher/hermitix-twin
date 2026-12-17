@@ -307,6 +307,8 @@ impl App {
             UiMessage::Pin(p) => {
                 // 远程协助本机区同步（主机启动/刷新后的当前生效配对码）。
                 self.ra_host_pin.set_text(&p);
+                // B1 阶段2b PIN 可选化：空码 = 审批模式——配对码卡两态同步。
+                approval_panel::sync_pin_card_mode(self);
             }
             UiMessage::HostState(state) => {
                 // 不可用/未知 → 弹 M4-B 引导卡片；可用 → 确保不弹。

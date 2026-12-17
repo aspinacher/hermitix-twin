@@ -99,6 +99,9 @@ impl crate::runtime::Runtime {
                     // 配置只读一次：加密策略与客户端 HDR 请求同出一份快照，
                     // 避免同一握手里两次读盘拿到互相矛盾的值。
                     let cfg = Config::load();
+                    // B1 阶段2b 客户端等待态①：HOLD 帧（主机批准挂起）到达即落状态行——
+                    // 握手在握手线程内阻塞等继续帧，UI 无从知晓挂起开始，故由钩子精确通知。
+                    let tx_hook = tx.clone();
                     let initiator =
                         HandshakeInitiator::with_identity(DeviceIdentity::load_or_create()?, &pin)?
                             .with_trust_fast(true)
@@ -109,6 +112,14 @@ impl crate::runtime::Runtime {
                             // 哪几位。主机据此协商；本端强制档只报那一位，主机若
                             // 强制另一种会明确拒绝，而不是静默换算法。
                             .with_cipher_choice(cfg.cipher_choice)
+                            // B1 阶段2b 客户端等待态①：HOLD 到达 → 「等待主机批准」状态行
+                            // （窗口秒数来自帧；批准/拒绝/超时随后由握手结局覆盖）。
+                            .with_hold_hook(Arc::new(move |secs| {
+                                let _ = tx_hook.send_blocking(UiMessage::Status(trf!(
+                                    "rt.approval_waiting_hold",
+                                    &[("s", &secs.to_string())]
+                                )));
+                            }))
                             .with_client_caps(if hermitix_media::hevc_decode_available() {
                                 HELLO_CAP_FLAG_HEVC
                             } else {
@@ -158,7 +169,8 @@ impl crate::runtime::Runtime {
                     let handshake_result = {
                         // ③b：「待主机批准」→ 退避重试（approval_mode 关时休眠：此错永不出现）。
                         // 设备已进主机待批准清单，主机批准后本次握手即走互信快速通道（③c 始终请求）。
-                        // stop/超时（60×2s≈120s）→ 带错放弃。UI 反馈与本地化文案待④/⑤补（此处不新增 i18n 键）。
+                        // stop/超时（60×2s≈120s）→ 带错放弃。B1 阶段2b：每次重试落「等待主机批准」
+                        // 状态行（客户端等待态展示；挂起协议的精确通知见上方 HOLD 钩子）。
                         let mut approval_attempts = 0u32;
                         loop {
                             let result = initiator.handshake_full(&socket, &target, &device_name);
@@ -170,6 +182,10 @@ impl crate::runtime::Runtime {
                                 break result;
                             }
                             approval_attempts += 1;
+                            let _ = tx.send_blocking(UiMessage::Status(trf!(
+                                "rt.approval_waiting",
+                                &[("n", &approval_attempts.to_string())]
+                            )));
                             std::thread::sleep(std::time::Duration::from_secs(2));
                         }
                     };

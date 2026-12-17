@@ -36,7 +36,9 @@ impl Runtime {
             producer_pool: Arc::new(crate::runtime::producer_pool::ProducerPool::new()),
             session_handles: Arc::new(Mutex::new(Vec::new())),
             host_clients: Arc::new(Mutex::new(BTreeMap::new())),
-            approval_mgr: Arc::new(Mutex::new(approval::ApprovalManager::new())),
+            // B1 阶段2b：批准管理器在 accept 循环外建一次（session 层阶段2a API），
+            // Arc 共享——待批准记录跨连接/跨 responder 重建存活。
+            approval_mgr: Arc::new(hermitix_session::ApprovalManager::new()),
             host_pin_guard: Arc::new(Mutex::new(hermitix_core::PinGuardRegistry::<
                 std::net::IpAddr,
             >::new())),
@@ -110,20 +112,43 @@ impl Runtime {
     /// 写入后由 accept 循环在下一次握手前读取——**在途会话不受影响**
     /// （正在推流的客户端继续用旧码直到断开；下一个客户端必须用新码）。
     /// 非法值（非 6 位数字）拒绝写入，UI 按钮入口已由 random_pin6 保证合法。
+    /// B1 阶段2b PIN 可选化：空串 = 清空配对码 = 审批列表模式（approval_mode 开时
+    /// 下一个陌生设备走挂起协议进待批准清单，而非 PIN 流程）；非空仍强制 6 位。
     pub fn set_host_pin(&self, pin: &str) -> Result<()> {
-        let normalized =
-            normalize_pin6(pin).ok_or_else(|| HermitixError::Protocol(tr!("rt.pin_invalid")))?;
+        let pin = pin.trim();
+        let normalized = if pin.is_empty() {
+            String::new()
+        } else {
+            normalize_pin6(pin).ok_or_else(|| HermitixError::Protocol(tr!("rt.pin_invalid")))?
+        };
         *self.host_pin.lock().unwrap_or_else(|e| e.into_inner()) = normalized;
         Ok(())
     }
 
     /// 当前生效的主机配对码（诊断/测试查询用；客户端侧为空串）。
-    #[allow(dead_code)]
+    // B1 阶段2b：配对码卡两态展示（sync_pin_card_mode）与 e2e 均消费。
     pub fn host_pin(&self) -> String {
         self.host_pin
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// B1 阶段2b：UI 读待批准清单（最旧在前）——审批卡片数据源。
+    pub fn approval_pending(&self) -> Vec<hermitix_session::PendingApproval> {
+        self.approval_mgr.list_pending()
+    }
+
+    /// B1 阶段2b：UI 批准按钮——先互信落账再唤醒挂起握手；Err = 无记录（已超时
+    /// 移除等），条目保留可重试，UI 落错误反馈行。
+    pub fn approval_approve(&self, fingerprint: &str) -> Result<hermitix_session::PendingApproval> {
+        self.approval_mgr.approve(fingerprint)
+    }
+
+    /// B1 阶段2b：UI 拒绝按钮——拒绝记忆恒写（该指纹不再弹）；返回被摘除条目
+    /// （None = 本就不在清单，预拒同样生效）。
+    pub fn approval_reject(&self, fingerprint: &str) -> Option<hermitix_session::PendingApproval> {
+        self.approval_mgr.reject(fingerprint)
     }
 
     /// P10：当前被 PIN 限速锁定的对端数量（0 = 无锁定）。分享本机页警示行的
@@ -344,20 +369,6 @@ impl Runtime {
                         None
                     };
 
-                    // 主机批准策略（移除 PIN 的核心）：陌生设备（信任库不认其公钥）进 ApprovalManager
-                    // 待批准清单，返回 Pending/Rejected 给 responder 路由（发 REJECT+detail，accept 循环
-                    // 按错误臂继续）。仅 approval_mode 开启时注入（见 responder 构造处）；关则休眠。
-                    // 闭包只捕获 Arc（跨线程共享）；decide() 内含按 IP 限速 + 拒绝记忆。
-                    let approval_policy: hermitix_session::ApprovalPolicy = Arc::new(
-                        move |pubkey: &[u8; 32],
-                              name: &str,
-                              peer: std::net::SocketAddr|
-                              -> hermitix_session::ApprovalDecision {
-                            let mut m = approval_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                            m.decide(pubkey, name, peer, std::time::Instant::now()).0
-                        },
-                    );
-
                     // F-DIS-004：PIN 尝试限速登记表（按对端 IP 计数）——Runtime 持有
                     // （host_pin_guard）、跨连接共享（每轮 clone 进 responder）；UI 经同一 Arc
                     // 查锁定数并一键解锁（P10）。必须活过循环：若随 responder 每轮重建而清零，
@@ -394,10 +405,11 @@ impl Runtime {
                                 .with_admission_gate(viewer_cap_gate(host_clients.clone()))
                                 // F-DIS-004：注入 PIN 限速登记表（按对端 IP 计数）。
                                 .with_pin_guard(pin_guard.clone());
-                        // approval_mode 开 → 注入主机批准策略（陌生设备进待批准清单、REJECT+detail）；
-                        // 关 → 休眠（保持 PIN 路径，现有行为不变）。策略闭包在 accept 循环前建好、Arc 共享。
+                        // approval_mode 开 → 注入主机批准挂起注册表（阶段2a 挂起协议：陌生设备进
+                        // 待批准清单、握手挂起等 UI 裁决；拒绝记忆/按 IP 限速由注册表内建）；
+                        // 关 → 休眠（保持 PIN 路径，现有行为不变）。注册表在 accept 循环外建好、Arc 共享。
                         let responder = if host_cfg.approval_mode {
-                            responder.with_approval_policy(approval_policy.clone())
+                            responder.with_approval_hold(approval_mgr.clone())
                         } else {
                             responder
                         };
@@ -644,7 +656,6 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
-pub(crate) mod approval;
 mod frame_bus;
 mod host_session;
 mod producer_pool;
@@ -653,6 +664,8 @@ mod router;
 mod tests_a;
 #[cfg(test)]
 mod tests_admin_permission;
+#[cfg(test)]
+mod tests_approval_e2e;
 #[cfg(test)]
 mod tests_audio_permission;
 #[cfg(test)]

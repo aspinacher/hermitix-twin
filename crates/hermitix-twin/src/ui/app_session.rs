@@ -513,7 +513,13 @@ impl App {
         };
         let mut runtime = Runtime::new();
         runtime.set_volume(self.volume_scale.value() as f32);
-        let pin = random_pin6().unwrap_or_else(|_| "000000".into());
+        // B1 阶段2b PIN 可选化：「审批模式」勾选 = 空配对码（审批列表模式：陌生
+        // 设备走挂起协议进待批准清单，需在本机批准）；未勾选 = 随机配对码（PIN 流程原样）。
+        let pin = if approval_mode_checked() {
+            String::new()
+        } else {
+            random_pin6().unwrap_or_else(|_| "000000".into())
+        };
         let ip = local_ip()
             .map(|v| v.to_string())
             .unwrap_or_else(|| "127.0.0.1".into());
@@ -580,6 +586,8 @@ impl App {
                             ]
                         ));
                         self.ra_host_pin.set_text(&pin);
+                        // PIN 可选化：空码 = 审批模式——配对码卡切提示行（大字/刷新/复制隐藏）。
+                        approval_panel::sync_pin_card_mode(self);
                         // 双机等同自动化取码通道（HT_DUMP_PIN，仅调试构建；
                         // 正式构建中该调用整体剔除，配对码绝不落盘）。
                         #[cfg(debug_assertions)]
@@ -611,6 +619,9 @@ impl App {
     pub(crate) fn refresh_host_pin(&self) {
         if !self.host_mode.get() {
             return; // 共享未开：无码可刷（幂等）
+        }
+        if approval_mode_checked() {
+            return; // 审批模式（空配对码）：无码可轮换——自动轮换与手动刷新均空操作。
         }
         let Some(new_pin) = random_pin6().ok() else {
             self.ra_host_status.set_text(&tr!("status.pin_rng_failed"));
