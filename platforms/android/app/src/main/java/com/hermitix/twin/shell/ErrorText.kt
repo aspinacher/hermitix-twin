@@ -12,8 +12,12 @@ import uniffi.hermitix.HermitixFfiException
  * 见 platforms/android/app/build.gradle.kts 的 patchUniffiKotlin 注释（lead 批准的 Option A）。
  */
 object ErrorText {
-    /** 稳定错误码的展示形式（0x1003 等）。 */
-    fun hex(code: UShort): String = "0x%04X".format(code.toInt())
+    /**
+     * 稳定错误码的展示形式（纯 hex，如 1003）：调用方模板自带 0x 前缀
+     * （describe/reportSendError/handleSessionLost 均拼「0x${hex(...)}」），
+     * 此处再带前缀会出「0x0x1003」双前缀（阶段3b R4 缺陷修复）。
+     */
+    fun hex(code: UShort): String = "%04X".format(code.toInt())
 
     /** context：「连接」「发现」「启动媒体」等操作名，用于区分同一错误家族的不同场景。 */
     fun describe(e: HermitixFfiException, context: String): String = when (e) {

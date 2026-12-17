@@ -47,6 +47,13 @@ class MainActivity : Activity() {
     /** 输入发送失败提示的限速时间戳（ms）：高频事件不刷屏（同 macOS 2s 限速）。 */
     private var lastSendErrorAt = 0L
 
+    /**
+     * 轮询状态行保持窗口（ms，uptimeMillis 口径）：teardown（断开/会话终断）后设入，
+     * 窗口内轮询/刷新的状态写入让路——保证「会话已断开（0x…）…」这类可操作消息至少
+     * 可见数秒，不再被 3s 轮询的「未发现主机」瞬间冲掉（阶段3b R3 缺陷修复）。
+     */
+    private var statusHoldUntilMs = 0L
+
     // ---- 协作对象 ----
     private val audioOutput = AudioOutput()
     private var videoRenderer: VideoRenderer? = null
@@ -168,7 +175,7 @@ class MainActivity : Activity() {
     /** 刷新设备列表：listHosts 阻塞 1500ms（mDNS 轮询窗，核心钳制 250ms-10s），必须离开主线程。 */
     private fun refreshDevices(manual: Boolean) {
         if (isRefreshing || isShuttingDown) {
-            if (manual && session == null) setStatus("正在扫描，请稍候…")
+            if (manual && session == null) pollSetStatus("正在扫描，请稍候…")
             return
         }
         isRefreshing = true
@@ -198,7 +205,7 @@ class MainActivity : Activity() {
                         // 状态行留给会话事件（shell-statusline-fix）：已连接时轮询/刷新只更新
                         // 设备列表区——空结果的「未发现主机」不得冲掉已连接文案。未连接态行为不变。
                         if (session == null) {
-                            setStatus(
+                            pollSetStatus(
                                 if (list.isEmpty()) {
                                     "未发现主机：确认对方已选择「我要投屏」"
                                 } else {
@@ -208,7 +215,7 @@ class MainActivity : Activity() {
                     },
                     onFailure = { e ->
                         if (session == null) {
-                            setStatus(
+                            pollSetStatus(
                                 if (e is HermitixFfiException) {
                                     ErrorText.describe(e, "发现")
                                 } else {
@@ -281,6 +288,8 @@ class MainActivity : Activity() {
                 result.fold(
                     onSuccess = { s -> onConnected(s) },
                     onFailure = { e ->
+                        // 连接失败（含 PinMismatch 0x1003）同属可操作消息：保持窗口防轮询瞬冲。
+                        statusHoldUntilMs = android.os.SystemClock.uptimeMillis() + 6000L
                         setStatus(
                             if (e is HermitixFfiException) {
                                 ErrorText.describe(e, "连接")
@@ -358,7 +367,11 @@ class MainActivity : Activity() {
         audioOutput.stop()
         disconnectButton.isEnabled = false
         pinField.isEnabled = true
-        if (finalStatus != null) setStatus(finalStatus)
+        if (finalStatus != null) {
+            // 保持窗口 6s：断开/终断的可操作消息不被 3s 轮询瞬间冲掉（阶段3b R3 修复）。
+            statusHoldUntilMs = android.os.SystemClock.uptimeMillis() + 6000L
+            setStatus(finalStatus)
+        }
     }
 
     // MARK: - 错误提示
@@ -381,6 +394,12 @@ class MainActivity : Activity() {
     private fun setStatus(text: String) {
         if (isShuttingDown) return
         statusView.text = text
+    }
+
+    /** 轮询/刷新专用状态写入：保持窗口内让路（会话事件文案不被冲掉）。 */
+    private fun pollSetStatus(text: String) {
+        if (android.os.SystemClock.uptimeMillis() < statusHoldUntilMs) return
+        setStatus(text)
     }
 
     // MARK: - 生命周期

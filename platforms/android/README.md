@@ -101,6 +101,10 @@ class InvalidArgument(
   状态行留给会话事件（连接成功/断开/Nack/lost/错误）——空结果的「未发现主机」不再冲掉已连接文案；
   未连接态行为不变（仍刷新状态行）。macOS 壳有同坑（ShellController 轮询空结果覆盖状态行），
   随用户 Mac 反馈迭代时按同法修（轮询分支加会话态门）。e2e 观察建议仍含统计日志与截图兜底。
+- **状态保持窗口**（阶段3b R3/R4 修复）：teardown（断开/会话终断）与连接失败（含 PinMismatch）
+  等可操作消息设 6s 保持窗口（`statusHoldUntilMs` + `pollSetStatus` 让路），窗口内轮询不冲掉；
+  窗口后轮询恢复接管。错误码话术单前缀（`0x1003` 样式；`ErrorText.hex` 返回纯 hex，调用方模板
+  自带 `0x`——修复前出 `0x0x1003` 双前缀）。
 
 ## v1 已知假设（实机可调项）
 
