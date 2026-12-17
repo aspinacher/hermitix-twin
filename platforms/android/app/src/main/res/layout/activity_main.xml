@@ -48,6 +48,15 @@
         android:layout_marginTop="6dp"
         android:layout_weight="2" />
 
+    <EditText
+        android:id="@+id/addr"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:hint="手动地址 ip:port（可选，绕过 mDNS；如 10.0.2.2:48010）"
+        android:inputType="textUri"
+        android:textSize="13sp" />
+
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

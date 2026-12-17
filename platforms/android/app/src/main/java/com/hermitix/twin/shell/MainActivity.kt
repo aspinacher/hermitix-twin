@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var refreshButton: Button
     private lateinit var autoRefreshCheck: CheckBox
     private lateinit var deviceList: ListView
+    private lateinit var addrField: EditText
     private lateinit var pinField: EditText
     private lateinit var connectButton: Button
     private lateinit var disconnectButton: Button
@@ -103,6 +104,7 @@ class MainActivity : Activity() {
         refreshButton = findViewById(R.id.refresh)
         autoRefreshCheck = findViewById(R.id.autoRefresh)
         deviceList = findViewById(R.id.deviceList)
+        addrField = findViewById(R.id.addr)
         pinField = findViewById(R.id.pin)
         connectButton = findViewById(R.id.connect)
         disconnectButton = findViewById(R.id.disconnect)
@@ -237,10 +239,22 @@ class MainActivity : Activity() {
 
     private fun connectClicked() {
         if (isBusy || session != null) return
-        val device = devices.firstOrNull { it.id == selectedDeviceID }
-        if (device == null) {
-            setStatus("请先在左侧列表点击选择一台主机")
-            return
+        // 手动地址优先（绕过 mDNS——模拟器 slirp 不过组播；真机 mDNS 失效场景同样需要）。
+        val manualAddr = addrField.text.toString().trim()
+        val targetAddr: String
+        if (manualAddr.isNotEmpty()) {
+            if (!manualAddr.matches(Regex("^[A-Za-z0-9_.\\-]+:\\d{1,5}$"))) {
+                setStatus("手动地址格式应为 ip:port（如 10.0.2.2:48010）")
+                return
+            }
+            targetAddr = manualAddr
+        } else {
+            val device = devices.firstOrNull { it.id == selectedDeviceID }
+            if (device == null) {
+                setStatus("请先在左侧列表点击选择一台主机（或填手动地址）")
+                return
+            }
+            targetAddr = device.addr
         }
         val pin = pinField.text.toString()
         if (pin.length != 6 || pin.any { !it.isDigit() }) {
@@ -250,10 +264,10 @@ class MainActivity : Activity() {
         }
         isBusy = true
         connectButton.isEnabled = false
-        setStatus("正在连接 ${device.addr} …")
+        setStatus("正在连接 $targetAddr …")
         Thread {
             // connect = 同步握手（X25519 + PIN 校验往返；不可达约 3s 超时归 Network 域）。
-            val result = runCatching { connect(device.addr, pin) }
+            val result = runCatching { connect(targetAddr, pin) }
             uiHandler.post {
                 if (isShuttingDown) return@post
                 isBusy = false

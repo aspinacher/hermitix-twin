@@ -52,11 +52,16 @@ class VideoRenderer(
 
     private var lastDisplayMs = 0L
 
+    // e2e 统计（阶段3 证据要求：帧流计数）：submit=到达 Rust 分发的帧数，displayed=实际上屏帧数。
+    private var submittedCount = 0L
+    private var displayedCount = 0L
+
     /** 由 Rust 分发线程调用（MediaSink.onVideoFrame）。有界非阻塞。 */
     fun submit(frameId: ULong, width: UInt, height: UInt, data: ByteArray) {
         val w = width.toInt()
         val h = height.toInt()
         if (w <= 0 || h <= 0 || data.size != w * h * 4) return
+        submittedCount++
         synchronized(lock) {
             pendingFrame = Frame(frameId, w, h, data)
             // 至多调度一次渲染：已在队列上的块会取到最新槽（丢旧留新）。
@@ -81,6 +86,10 @@ class VideoRenderer(
         }
         lastDisplayMs = now
         val bmp = makeBitmap(frame) ?: return
+        displayedCount++
+        if (displayedCount % 30 == 0L) {
+            Log.i(TAG, "video stats: submitted=$submittedCount displayed=$displayedCount")
+        }
         imageView.post {
             placeholder?.visibility = View.GONE
             imageView.setImageBitmap(bmp)

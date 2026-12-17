@@ -23,9 +23,17 @@ class AudioOutput {
 
     @Volatile private var running = false
 
+    // e2e 统计（阶段3 证据要求：音频帧流计数）：submitted=Rust 音频线程推入帧数，underrun=欠载补零次数。
+    private var submittedCount = 0L
+    private var underrunCount = 0L
+
     /** 由 Rust 音频线程调用：写入一帧 PCM（48kHz 立体声 i16 LE，1920B/10ms）。 */
     fun submit(pcm: ByteArray) {
         ring.push(pcm)
+        submittedCount++
+        if (submittedCount % 100 == 0L) {
+            Log.i(TAG, "audio stats: submitted=$submittedCount underrun=$underrunCount")
+        }
     }
 
     /** 启动播放；返回 null = 成功，否则为错误文案。 */
@@ -65,6 +73,7 @@ class AudioOutput {
                         data
                     } else {
                         // 欠载补零静音（core 语义：欠载 = 全零静音帧）。
+                        underrunCount++
                         val z = ByteArray(chunk)
                         data.copyInto(z)
                         z

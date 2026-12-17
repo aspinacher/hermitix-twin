@@ -82,6 +82,24 @@ class InvalidArgument(
 
 上游 issue 草稿见 `UPSTREAM-ISSUE-draft.md`（含最小复现，待提交 mozilla/uniffi-rs）。
 
+## 手动主机地址与 e2e 统计（2026-12-17 阶段3 增量，已 e2e 实跑验证）
+
+- **手动地址栏**（`addr` 输入框，连接按钮优先读它）：绕过 mDNS——模拟器 slirp 不过组播、真机 mDNS
+  失效或跨网段时同样需要；格式校验 `host:port`（如 `10.0.2.2:48010`，10.0.2.2 = 模拟器看宿主机的
+  网关地址）。mDNS 发现与手动地址可共存：填了地址就用地址，没填才用列表选中项。
+- **e2e 统计日志**（logcat tag `HermitixShell`）：`video stats: submitted=N displayed=M`（每 30 上屏帧
+  一条；submitted = 到达 Rust 分发、displayed = 实际上屏）、`audio stats: submitted=N underrun=M`
+  （每 100 入环帧一条；underrun = 欠载补零次数，core 语义=全零静音帧）。
+- **e2e 实跑结论**（2026-12-17，Windows 主机 × 模拟器客户端）：配对/会话/视频上屏/音频入环/
+  输入回传拒收/拆链全链通过。主机侧视频编码需 `video_encoder=jpegsw`（Android 无 H.264 解码器，
+  仅 Windows Media Foundation 路径；auto 档在 Windows 主机会选 H.264）。
+- **配对安全语义**（e2e 必知）：配对成功即写信任库且新设备权限位为全位（DEFAULT_PERMISSIONS=0x1f，
+  含 INPUT）；且**客户端 X25519 密钥每次 connect 新生成**（指纹逐次变化）。发输入测试前必须用主机
+  `trust perms <指纹> view,audio` 收窄（去 INPUT 后主机只回 Nack 不注入，见 hermitix-twin
+  runtime/io.rs R-13 日志）。
+- **轮询状态行覆盖**：3s 轮询空结果会把状态行刷成「未发现主机」，连接/断开/Nack 的瞬时状态文案
+  存活 <3s——e2e 观察请用统计日志与截图，勿依赖状态行。
+
 ## v1 已知假设（实机可调项）
 
 - 视频字节序：UDL 声明 BGRA8 非预乘；Android ARGB_8888 内存字节序恰为 B,G,R,A → 免通道交换。若红蓝互换 = 对端实际 RGBA。
