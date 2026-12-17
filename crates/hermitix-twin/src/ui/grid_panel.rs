@@ -155,9 +155,10 @@ fn build_grid_tile(app_id: &str, name: &str, brick: GridBrick) -> FlowBoxChild {
     child
 }
 
-/// 网格页（两级导航第二级，§3.0）：页头（标题/说明 + 主机名）+ 状态行 +
-/// 磁贴网格（可滚动）。页在 app_build 注册进 stack（PAGE_GRID）；内容随目录
-/// 回执重建（[`App::render_app_catalog`]）。
+/// 网格页（两级导航第二级，§3.0）：页头工具行（治理 wave G2：单行 16px 标题
+/// + 主机名 + 出口，≤40px）+ 状态行（独立功能行：长错误文案不被带高截断，
+/// R2）+ 磁贴网格（可滚动）。页在 app_build 注册进 stack（PAGE_GRID）；
+/// 内容随目录回执重建（[`App::render_app_catalog`]）。
 pub(crate) fn build_grid_page(app: &AppRef) -> gtk4::Widget {
     ensure_grid_css();
     let page = Box::new(Orientation::Vertical, 12);
@@ -166,9 +167,9 @@ pub(crate) fn build_grid_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_top(20);
     page.set_margin_bottom(20);
 
-    // ---- 页头：标题 + 说明（左），主机名（右，与首页发现状态同排）----
+    // ---- 页头工具行（G2 L2）：标题 + 主机名 + 列表页出口，同排单行 ----
     let head = Box::new(Orientation::Horizontal, 10);
-    head.append(&page_header(app, "grid.title", "grid.subtitle"));
+    head.append(&page_header(app, "grid.title"));
     let spacer = Box::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     head.append(&spacer);

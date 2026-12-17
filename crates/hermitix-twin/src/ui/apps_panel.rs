@@ -391,7 +391,7 @@ pub(crate) fn build_apps_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_end(24);
     page.set_margin_top(20);
     page.set_margin_bottom(20);
-    page.append(&page_header(app, "apps.title", "apps.subtitle"));
+    page.append(&page_header(app, "apps.title"));
 
     // ---- 添加/编辑表单卡（一行一项；名称限长前置提示在标签文案）----
     let (add_card, _add_head, add_content) = section_card(app, "apps.add_title");

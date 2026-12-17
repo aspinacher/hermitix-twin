@@ -10,8 +10,9 @@ use super::*;
 const VIEW_TILE_GLYPH: &str = "▦";
 const VIEW_LIST_GLYPH: &str = "☰";
 
-/// 首页：页头（标题/说明 + 发现状态 + 刷新 + 视图切换分段）+ 主机磁贴网格/
-/// 列表（§3.1 v2.1 两态，默认平铺）+ 居中配对卡。
+/// 首页：页头工具行（治理 wave G2：单行 16px 标题 + 发现状态 + 刷新 +
+/// 视图切换分段，≤40px）+ 主机磁贴网格/列表（§3.1 v2.1 两态，默认平铺）
+/// + 居中配对卡。
 pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
     let overlay = Overlay::new();
     let page = Box::new(Orientation::Vertical, 16);
@@ -20,9 +21,9 @@ pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_top(20);
     page.set_margin_bottom(20);
 
-    // ---- 页头：标题 + 说明（左），发现状态 + 刷新（右，同排省垂直空间）----
+    // ---- 页头工具行（G2 L2）：标题 + 发现状态 + 刷新 + 视图分段，同排单行 ----
     let head = Box::new(Orientation::Horizontal, 10);
-    head.append(&page_header(app, "conn.title", "conn.subtitle"));
+    head.append(&page_header(app, "conn.title"));
     let spacer = Box::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     head.append(&spacer);

@@ -471,9 +471,11 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 
 /// 静态版式规则（P10 §2 字体阶梯 + §3 节奏令牌；一次挂载不再变动）。
 /// 全部色值移交 `crate::theme`（运行时物化）；本函数只含字体/间距/圆角/
-/// 过渡。字体阶梯（§2）：H1 页标题 22 semibold；卡片标题 15-16 medium；
-/// 正文 13-14 regular；辅助 11-12（text2 色由 theme 给）；PIN 输入 24-28
-/// 等宽数字加字距。CJK 可读性下限：含中文文字不低于 12px。
+/// 过渡。字体阶梯（§2）：页标题 16 medium（治理 wave G2：工作区四页标题
+/// 并入 ≤40px 工具行）；H1 页标题 22 semibold 仅设置页保留（G4 范围）；
+/// 卡片标题 15-16 medium；正文 13-14 regular；辅助 11-12（text2 色由
+/// theme 给）；PIN 输入 24-28 等宽数字加字距。CJK 可读性下限：含中文
+/// 文字不低于 12px。
 /// 节奏（§3）：卡片 padding 16px 20px、圆角 14px；磁贴圆角 14；配对卡 16；
 /// 过渡全局 130ms ease；药丸圆角 999px。描边只声明宽度与线型，颜色由
 /// theme provider 给。
@@ -482,8 +484,9 @@ pub(crate) fn load_css() {
     css.load_from_data(
         " \
          window { font-family: 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC',sans-serif; } \
-         .page-title { font-size: 22px; font-weight: 600; letter-spacing: 0.2px; } \
-         .page-subtitle { font-size: 12px; } \
+        .page-title { font-size: 22px; font-weight: 600; letter-spacing: 0.2px; } \
+         .page-head-title { font-size: 16px; font-weight: 500; letter-spacing: 0.2px; } \
+        .page-subtitle { font-size: 12px; } \
          .section-card { border-width: 1px; border-style: solid; border-radius: 14px; \
            padding: 16px 20px; } \
          .section-title { font-size: 15px; font-weight: 500; letter-spacing: 0.2px; } \

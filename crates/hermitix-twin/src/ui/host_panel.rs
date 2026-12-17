@@ -195,7 +195,7 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     page.set_margin_end(24);
     page.set_margin_top(20);
     page.set_margin_bottom(20);
-    page.append(&page_header(app, "host.title", "host.subtitle"));
+    page.append(&page_header(app, "host.title"));
 
     let (card, my_head, my_box) = section_card(app, "sec.my");
     // 标题（左）与开关（右）同处卡片头：开关不再是独立内容行，

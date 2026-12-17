@@ -189,34 +189,19 @@ pub(crate) fn copy_to_clipboard(text: &str) {
     }
 }
 
-/// 侧边栏导航行：图标 + 文案。
-/// 顶部贯穿排放（远程协助/设备/设置共用同一层级语言）。
-/// 页头：标题 + 副标题。文案经 i18n 登记（R2 P1：语言切换即时重设）。
-pub(crate) fn page_header(
-    app: &AppRef,
-    title_key: &'static str,
-    subtitle_key: &'static str,
-) -> Box {
-    let col = Box::new(Orientation::Vertical, 2);
+/// 页头：单行页标题（治理 wave G2，割裂源② L2 页头带治理——旧 22px 大标题
+/// + 副标题两行结构退役，降为 16px medium 并入工具行；设置页页头属 G4
+/// 范围仍用旧大标题样式，本波不动）。文案经 i18n 登记（R2 P1：语言切换即时重设）。
+pub(crate) fn page_header(app: &AppRef, title_key: &'static str) -> Label {
     let t = Label::new(None);
-    t.set_css_classes(&["page-title"]);
+    t.set_css_classes(&["page-head-title"]);
     t.set_xalign(0.0);
+    t.set_valign(Align::Center);
     app.tr_text({
         let t = t.clone();
         move || t.set_text(&tr!(title_key))
     });
-    col.append(&t);
-    let s = Label::new(None);
-    s.set_css_classes(&["page-subtitle"]);
-    s.set_xalign(0.0);
-    s.set_wrap(true);
-    s.set_max_width_chars(76);
-    app.tr_text({
-        let s = s.clone();
-        move || s.set_text(&tr!(subtitle_key))
-    });
-    col.append(&s);
-    col
+    t
 }
 
 /// `Frame::new(Some(title))` 分区样式。返回 `(card, head, content)`：

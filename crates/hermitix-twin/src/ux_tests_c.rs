@@ -275,3 +275,83 @@ fn workspace_shell_collapse_and_restore_are_wired() {
         "日志面板最小高度未走 LOG_HEIGHT_MIN 常量 ✓"
     );
 }
+
+/// 治理 wave G2（割裂源②）：页头带治理——工作区四页 22px 大标题 + 副标题
+/// 两行页头退役，降为单行 16px medium 标题并入工具行（≤40px，L2 契约）。
+/// 红线口径：副标题 locale 键只删调用不删键；设置页页头 = G4 范围本波不动；
+/// 观看页 overlay 制（审计判 L2 合规）本波不动。G1 断言见上测，本测试不删不改。
+#[test]
+fn page_header_band_governance_is_wired() {
+    let widgets = include_str!("ui/widgets.rs");
+    // ① 降格单点：page_header 只收标题参、用紧凑标题类；旧两行结构（page-title
+    // 大标题 + page-subtitle）在共用件零残留。
+    assert!(
+        widgets.contains("fn page_header(app: &AppRef, title_key: &'static str) -> Label")
+            && widgets.contains("set_css_classes(&[\"page-head-title\"])")
+            && !widgets.contains("set_css_classes(&[\"page-title\"])")
+            && !widgets.contains("set_css_classes(&[\"page-subtitle\"])"),
+        "page_header 未降格为单行紧凑标题（L2）✓"
+    );
+    // ② 工作区四页：全部切单参调用；旧副标题键零引用（只删调用）。
+    let conn = include_str!("ui/connect_panel.rs");
+    assert!(
+        conn.contains("page_header(app, \"conn.title\")") && !conn.contains("conn.subtitle"),
+        "首页页头带未并入工具行 ✓"
+    );
+    let host = include_str!("ui/host_panel.rs");
+    assert!(
+        host.contains("page_header(app, \"host.title\")") && !host.contains("host.subtitle"),
+        "主机页页头带未并入工具行 ✓"
+    );
+    let apps = include_str!("ui/apps_panel.rs");
+    assert!(
+        apps.contains("page_header(app, \"apps.title\")") && !apps.contains("apps.subtitle"),
+        "应用页页头带未并入工具行 ✓"
+    );
+    let grid = include_str!("ui/grid_panel.rs");
+    assert!(
+        grid.contains("page_header(app, \"grid.title\")") && !grid.contains("grid.subtitle"),
+        "网格页页头带未并入工具行 ✓"
+    );
+    // ③ 并带结构（标题与既有控件同排）：首页标题 + 发现状态同 head 行；
+    // 网格页标题 + 主机名同 head 行。
+    assert!(
+        conn.contains("head.append(&page_header")
+            && conn.contains("head.append(&app.ra_disc_status)"),
+        "首页发现状态未与标题同排 ✓"
+    );
+    assert!(
+        grid.contains("head.append(&page_header")
+            && grid.contains("head.append(&app.grid_host)"),
+        "网格页主机名未与标题同排 ✓"
+    );
+    // ④ 样式源：16px medium 紧凑类在位；22px 大标题样式仅设置页保留（G4 范围）。
+    let wp = include_str!("ui/watch_panel.rs");
+    assert!(
+        wp.contains(".page-head-title { font-size: 16px; font-weight: 500;"),
+        "紧凑页标题样式（16px medium）缺失 ✓"
+    );
+    assert!(
+        wp.contains(".page-title { font-size: 22px;"),
+        "设置页 22px 大标题样式被误删（G4 范围）✓"
+    );
+    let sh = include_str!("ui/settings_header.rs");
+    assert!(
+        sh.contains("set_css_classes(&[\"page-title\"])") && sh.contains("set.subtitle"),
+        "设置页页头被改动（G4 范围，本波不动）✓"
+    );
+    // ⑤ 红线：副标题 locale 键只删调用不删键（双表仍在）。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    for key in [
+        "conn.subtitle",
+        "host.subtitle",
+        "apps.subtitle",
+        "grid.subtitle",
+    ] {
+        assert!(
+            zh.contains(&format!("\"{key}\"")) && en.contains(&format!("\"{key}\"")),
+            "副标题键被误删（红线：只删调用不删键）{key} ✓"
+        );
+    }
+}
