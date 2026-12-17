@@ -12,8 +12,8 @@ use super::*;
 fn identity_write_must_be_atomic() {
     let src = include_str!("identity_store.rs");
     let at = src
-        .find("pub fn store_secret(")
-        .expect("identity_store.rs 应含 store_secret");
+        .find("pub fn store_secret_at(")
+        .expect("identity_store.rs 应含 store_secret_at");
     // 切片终点必须落在 UTF-8 字符边界：源码含中文注释，固定字节偏移可能
     // 切进多字节字符内部（R203 全工作区门禁实证：fcb64f8 清注释移动偏移后
     // 终点落在「式」字中间 panic）→ floor_char_boundary 回退到边界，守卫意图不变。
@@ -21,12 +21,12 @@ fn identity_write_must_be_atomic() {
     let seg = &src[at..end];
     assert!(
         seg.contains(".tmp") && seg.contains("rename"),
-        "store_secret 必须原子写（.tmp + rename）✓ —— 非原子写在半途崩溃时会毁掉身份文件,
+        "store_secret_at 必须原子写（.tmp + rename）✓ —— 非原子写在半途崩溃时会毁掉身份文件,
              进而让全部互信设备失效 ✗"
     );
     assert!(
         !seg.contains("生产路径不走这里"),
-        "store_secret 的注释不得再声称「生产路径不走这里」✗ —— 生产确实走这里 ✓"
+        "store_secret_at 的注释不得再声称「生产路径不走这里」✗ —— 生产确实走这里 ✓"
     );
 }
 use crate::identity_store;

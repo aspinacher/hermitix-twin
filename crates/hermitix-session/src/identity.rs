@@ -33,15 +33,33 @@ impl DeviceIdentity {
     /// - 文件损坏（长度不符 / 密文解不开）：按换机语义重建覆盖——不静默复用可疑字节。
     /// - 落盘失败不致命：内存身份本会话可用，重启后降级为换机语义
     ///   （设计 §5.4「磁盘不可写」行的身份层对应）。
+    ///
+    /// 等价于 `Self::load_or_create_at`(&hermitix_core::paths::app_data_dir())；
+    /// 平台壳要注入自己的存储位时用后者。
     pub fn load_or_create() -> Result<Self> {
-        let path = hermitix_core::paths::identity_path();
+        Self::load_or_create_at(&hermitix_core::paths::app_data_dir())
+    }
+
+    /// 从**指定目录**加载长期身份（`dir/identity.key`）；不存在则生成并落盘。
+    ///
+    /// 语义与 `Self::load_or_create` 完全一致（同一容错口径），仅存储位由
+    /// 调用方注入——Android（应用 files 目录）/ macOS（Application Support）
+    /// 壳没有「exe 所在目录」可绑，阶段 1b 由 bindings 传入平台存储路径。
+    ///
+    /// - 文件存在且可还原私钥：加载复用（重启不换密钥）；
+    /// - 文件损坏（长度不符 / 密文解不开）：告警并按换机语义重建覆盖——
+    ///   不静默复用可疑字节，也不报错打断连接；
+    /// - 目录不存在：落盘时自动创建（含嵌套）；
+    /// - 落盘失败不致命：内存身份本会话可用，重启后降级为换机语义。
+    pub fn load_or_create_at(dir: &std::path::Path) -> Result<Self> {
+        let path = dir.join(crate::identity_store::IDENTITY_FILE);
         if let Ok(bytes) = std::fs::read(&path) {
             match crate::identity_store::unprotect(&bytes) {
                 Ok(Some(key)) => {
                     if !crate::identity_store::is_protected(&bytes)
                         && crate::identity_store::backend_protects()
                     {
-                        crate::identity_store::migrate_legacy_plaintext(&key);
+                        crate::identity_store::migrate_legacy_plaintext_at(dir, &key);
                     }
                     return Ok(Self {
                         inner: IdentityKeypair::from_bytes(key),
@@ -66,7 +84,7 @@ impl DeviceIdentity {
         }
         let inner = IdentityKeypair::generate()
             .map_err(|e| HermitixError::Protocol(format!("生成设备身份失败: {e}")))?;
-        if let Err(e) = crate::identity_store::store_secret(&inner.secret_bytes()) {
+        if let Err(e) = crate::identity_store::store_secret_at(dir, &inner.secret_bytes()) {
             // 不阻断：会话照常建立（内存身份生效），仅重启后需重新配对。
             tracing::warn!(error = %e, "identity.key 写入失败（重启后需重新配对）");
         }
@@ -166,5 +184,134 @@ mod tests {
         let a = DeviceIdentity::ephemeral();
         let b = DeviceIdentity::ephemeral();
         assert_ne!(a.public_bytes(), b.public_bytes());
+    }
+
+    /// `load_or_create_at` 专用临时目录（按用例名区分，防并行互踩）。
+    /// 该 API 不读环境变量、不触进程级全局 → 无需 TEST_DATA_DIR_LOCK。
+    fn with_at_dir<T>(name: &str, f: impl FnOnce(&std::path::Path) -> T) -> T {
+        let dir = std::env::temp_dir().join(format!(
+            "hermitix-identity-at-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = f(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// round-trip + 「重启不换」：二次加载必须还原同一身份；落盘形式与
+    /// load_or_create 同口径（Windows = DPAPI 受保护，其余 = 32 字节明文回落）。
+    #[test]
+    fn load_or_create_at_round_trip_same_key() {
+        with_at_dir("roundtrip", |dir| {
+            let first = DeviceIdentity::load_or_create_at(dir).unwrap();
+            let second = DeviceIdentity::load_or_create_at(dir).unwrap();
+            assert_eq!(
+                first.public_bytes(),
+                second.public_bytes(),
+                "重启不换密钥：二次加载必须是同一身份"
+            );
+            let path = dir.join(crate::identity_store::IDENTITY_FILE);
+            assert!(path.is_file(), "identity.key 应落盘: {path:?}");
+            let blob = std::fs::read(&path).unwrap();
+            if crate::identity_store::backend_protects() {
+                assert!(
+                    crate::identity_store::is_protected(&blob),
+                    "Windows 下 identity.key 应为受保护形式（魔数 + DPAPI blob）"
+                );
+                assert_ne!(blob.len(), 32, "受保护形式的落盘内容不应恰好是 32 字节明文");
+            } else {
+                assert_eq!(blob.len(), 32, "非 Windows 回落明文（已知偏差）");
+            }
+        });
+    }
+
+    /// 目录隔离：两个目录 = 两个身份，各落各的盘；删除一个不影响另一个。
+    #[test]
+    fn load_or_create_at_isolates_two_dirs() {
+        with_at_dir("isolate", |dir| {
+            let dir_a = dir.join("a");
+            let dir_b = dir.join("b");
+            let a = DeviceIdentity::load_or_create_at(&dir_a).unwrap();
+            let b = DeviceIdentity::load_or_create_at(&dir_b).unwrap();
+            assert_ne!(
+                a.public_bytes(),
+                b.public_bytes(),
+                "两目录 = 两身份（互不串盘）"
+            );
+            assert!(dir_a.join(crate::identity_store::IDENTITY_FILE).is_file());
+            assert!(dir_b.join(crate::identity_store::IDENTITY_FILE).is_file());
+            assert!(
+                !dir.join(crate::identity_store::IDENTITY_FILE).exists(),
+                "父目录不得被写入"
+            );
+            let _ = std::fs::remove_dir_all(&dir_a);
+            let b2 = DeviceIdentity::load_or_create_at(&dir_b).unwrap();
+            assert_eq!(
+                b.public_bytes(),
+                b2.public_bytes(),
+                "删除 dir_a 不得影响 dir_b 的身份"
+            );
+        });
+    }
+
+    /// 坏文件容错：与 load_or_create 同一口径——不报错，告警重建（换机语义），
+    /// 损坏文件被覆盖，重建后身份稳定。
+    #[test]
+    fn load_or_create_at_corrupted_file_is_rebuilt() {
+        with_at_dir("corrupt", |dir| {
+            let path = dir.join(crate::identity_store::IDENTITY_FILE);
+            std::fs::write(&path, [7u8; 8]).unwrap(); // 损坏：长度不符
+            let regenerated = DeviceIdentity::load_or_create_at(dir).unwrap();
+            let rewritten = std::fs::read(&path).unwrap();
+            assert_ne!(
+                rewritten.as_slice(),
+                &[7u8; 8][..],
+                "损坏文件必须被重建覆盖（换机语义）"
+            );
+            let again = DeviceIdentity::load_or_create_at(dir).unwrap();
+            assert_eq!(
+                regenerated.public_bytes(),
+                again.public_bytes(),
+                "重建后身份稳定"
+            );
+        });
+    }
+
+    /// 目录不存在（平台壳首次启动的常见形态）：自动创建（含嵌套）并落盘。
+    #[test]
+    fn load_or_create_at_creates_missing_directory() {
+        with_at_dir("mkdir", |dir| {
+            let nested = dir.join("platform").join("files"); // 不存在
+            let ident = DeviceIdentity::load_or_create_at(&nested).unwrap();
+            assert!(
+                nested.join(crate::identity_store::IDENTITY_FILE).is_file(),
+                "嵌套目录应被自动创建并落盘"
+            );
+            let again = DeviceIdentity::load_or_create_at(&nested).unwrap();
+            assert_eq!(
+                ident.public_bytes(),
+                again.public_bytes(),
+                "自动建目录后二次加载同密钥"
+            );
+        });
+    }
+
+    /// 委托等价：load_or_create()（HERMITIX_DATA_DIR 口径）必须与
+    /// load_or_create_at(app_data_dir()) 同身份——钉死 IDENTITY_FILE 与
+    /// hermitix_core::paths::identity_path() 的文件名同步。
+    #[test]
+    fn load_or_create_delegates_to_load_or_create_at() {
+        with_isolated_dir(|| {
+            let via_env = DeviceIdentity::load_or_create().unwrap();
+            let via_dir =
+                DeviceIdentity::load_or_create_at(&hermitix_core::paths::app_data_dir()).unwrap();
+            assert_eq!(
+                via_env.public_bytes(),
+                via_dir.public_bytes(),
+                "load_or_create 必须等价于 load_or_create_at(app_data_dir)"
+            );
+        });
     }
 }

@@ -38,6 +38,11 @@ pub const SECRET_LEN: usize = 32;
 
 pub const PROTECTED_MAGIC: &[u8; 8] = b"HXDPAPI1";
 
+/// 身份文件名。必须与 `hermitix_core::paths::identity_path()` 的文件名一致
+/// （identity.rs 的委托等价测试钉死这一点）：`load_or_create_at(dir)` 落
+/// `dir/IDENTITY_FILE`，与旧 `identity_path()` 同目录同文件名。
+pub const IDENTITY_FILE: &str = "identity.key";
+
 /// 当前平台是否提供系统级保护。
 ///
 /// `false` = 明文落盘（其他平台尚未接系统密钥环，**已知偏差**）。
@@ -105,10 +110,19 @@ pub fn local_secret() -> Result<Option<[u8; SECRET_LEN]>> {
 /// 写入本机身份私钥（按平台保护后落盘）。
 ///
 pub fn store_secret(secret: &[u8; SECRET_LEN]) -> Result<()> {
-    let path = hermitix_core::paths::identity_path();
+    store_secret_at(&hermitix_core::paths::app_data_dir(), secret)
+}
+
+/// 把私钥写入**指定目录**的 `identity.key`（原子写：.tmp + rename）。
+///
+/// 与 `store_secret` 同一落盘逻辑，仅存储位由调用方注入——Android/macOS
+/// 壳没有「exe 所在目录」可绑，阶段 1b 由 bindings 传入平台存储路径。
+/// 目录不存在时自动创建（含嵌套）。
+pub fn store_secret_at(dir: &std::path::Path, secret: &[u8; SECRET_LEN]) -> Result<()> {
+    let path = dir.join(IDENTITY_FILE);
     let blob = protect(secret)?;
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
     let mut tmp = path.clone().into_os_string();
     tmp.push(".tmp");
@@ -128,10 +142,15 @@ pub fn store_secret(secret: &[u8; SECRET_LEN]) -> Result<()> {
 ///
 /// 返回是否迁移成功（失败只告警——身份仍可用，只是私钥还在明文文件里）。
 pub fn migrate_legacy_plaintext(secret: &[u8; SECRET_LEN]) -> bool {
+    migrate_legacy_plaintext_at(&hermitix_core::paths::app_data_dir(), secret)
+}
+
+/// 目录注入变体：把 `dir/identity.key` 的旧版明文迁移到受保护形式。
+pub fn migrate_legacy_plaintext_at(dir: &std::path::Path, secret: &[u8; SECRET_LEN]) -> bool {
     if !backend_protects() {
         return false;
     }
-    match store_secret(secret) {
+    match store_secret_at(dir, secret) {
         Ok(()) => true,
         Err(e) => {
             tracing::warn!(
