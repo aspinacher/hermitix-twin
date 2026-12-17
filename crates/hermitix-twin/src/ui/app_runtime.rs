@@ -53,20 +53,38 @@ impl App {
         self.win.present();
     }
 
+    /// X 关闭的退化分支：托盘不可用（未启用/启动失败）时最小化到任务栏。
+    /// 透明化：退化是用户可感知的形态变化，logsink 留一行（循托盘启用提示
+    /// 同模式），避免「点了 X 像没反应」的观感；窗口未关闭，随时可恢复。
+    pub(crate) fn minimize_to_taskbar_fallback(&self) {
+        self.win.minimize();
+        logsink::push_ui(
+            LogLevel::Warn,
+            "托盘不可用，已最小化到任务栏（窗口未关闭，可随时恢复）",
+        );
+    }
+
     /// 真正退出应用（菜单「退出」/托盘「退出」共用）：同步落盘 → 停会话 →
     /// 拆托盘 → 退出 GApplication。
+    ///
+    /// quit 取 GApplication 走 `self.win` 直引用（restore_from_tray 同模式）：
+    /// 旧实现经 stack.root() 层级绕行，链中任一步 None 都会让 quit 静默落空
+    /// ——托盘已拆而窗口/任务栏按钮残留（「退出后任务栏图标残留」根修）；
+    /// 直引用恒可用，且 quit 前后各留一行 tracing 供日后诊断。
     pub(crate) fn exit_app(&self) {
         write_log_panel_height(self);
         write_window_size(self);
         self.stop_session();
         self.shutdown_tray();
-        if let Some(gapp) = self
-            .stack
-            .root()
-            .and_then(|root| root.downcast::<gtk4::Window>().ok())
-            .and_then(|window| window.application())
-        {
-            gapp.quit();
+        tracing::info!("退出：已落盘/停会话/拆托盘，经窗口直引用取 GApplication");
+        match self.win.application() {
+            Some(gapp) => {
+                gapp.quit();
+                tracing::info!("退出：quit 已下发，主循环即将结束");
+            }
+            None => {
+                tracing::warn!("退出：窗口未挂在 GApplication 上，quit 落空——进程滞留");
+            }
         }
     }
 

@@ -690,8 +690,8 @@ pub fn build(app: &Application, config: Config) {
                         "已最小化到通知区域（托盘）；左键单击图标或右键菜单可恢复窗口",
                     );
                 } else {
-                    // 未启用/启动失败：退化为任务栏最小化（原行为）。
-                    win.minimize();
+                    // 未启用/启动失败：退化任务栏最小化 + 日志反馈（透明化）。
+                    app.minimize_to_taskbar_fallback();
                 }
                 glib::Propagation::Stop
             } else {

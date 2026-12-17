@@ -335,6 +335,21 @@ fn window_size_must_persist() {
         close_body.contains("write_window_size"),
         "close_request 真退出分支未落盘窗口尺寸 ✗（R-169 ✓）"
     );
+    // 「退出后任务栏图标残留」根修：exit_app 必须走 win 直引用取 GApplication，
+    // 不得再经 stack.root() 层级绕行（链中任一步 None → quit 静默落空且无日志）。
+    assert!(
+        exit_body.contains("self.win.application()"),
+        "exit_app 未用窗口直引用取 GApplication ✗（任务栏图标残留根修）"
+    );
+    assert!(
+        !exit_body.contains("stack") && !exit_body.contains("downcast"),
+        "exit_app 仍走 stack.root() 绕行 ✗（任务栏图标残留根修）"
+    );
+    // 退化透明化：托盘不可用的 X 关闭分支必须留用户可见反馈（logsink 一行）。
+    assert!(
+        close_body.contains("minimize_to_taskbar_fallback"),
+        "close_request 退化分支缺用户反馈 ✗（透明化：托盘不可用→最小化需留痕）"
+    );
     let wp = include_str!("ui/watch_panel.rs");
     assert!(
         wp.contains("fn write_window_size"),
