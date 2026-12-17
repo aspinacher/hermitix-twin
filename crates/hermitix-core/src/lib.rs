@@ -1,6 +1,7 @@
 //! Hermitix Twin 共享核心：常量、错误、模型、配置。
 //! 本 crate 不依赖任何 UI / 网络 / 系统库，保持纯数据层。
 
+pub mod catalog;
 pub mod cipher_policy;
 pub mod config;
 pub mod consts;
@@ -19,6 +20,7 @@ pub mod pin_guard;
 pub mod port_policy;
 pub mod replay_window;
 
+pub use catalog::{artwork_missing, AppCatalog, AppEntry, APP_NAME_MAX};
 pub use cipher_policy::CipherChoice;
 pub use config::{
     clamp_pin_refresh_secs, clamp_update_interval_min, CaptureBackend, Config, ScreenMode,

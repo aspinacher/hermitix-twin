@@ -82,6 +82,11 @@ pub fn history_path() -> PathBuf {
 pub fn topology_snapshot_path() -> PathBuf {
     app_data_dir().join("topology-snapshot.json")
 }
+/// 应用目录路径：`应用根/apps.json`（AppTile 数据链路②a，见 `catalog` 模块）。
+pub fn apps_json_path() -> PathBuf {
+    app_data_dir().join("apps.json")
+}
+
 pub fn legacy_config_path() -> PathBuf {
     legacy_home().join("config.json")
 }
@@ -177,7 +182,13 @@ mod tests {
     #[test]
     fn sub_paths_live_under_data_root() {
         let root = app_data_dir();
-        for p in [config_path(), trust_path(), history_path(), identity_path()] {
+        for p in [
+            config_path(),
+            trust_path(),
+            history_path(),
+            identity_path(),
+            apps_json_path(),
+        ] {
             assert_eq!(p.parent(), Some(root.as_path()), "{p:?} 必须位于数据根下");
         }
     }
