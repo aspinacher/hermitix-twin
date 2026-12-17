@@ -2,6 +2,7 @@ PRODUCT_CODE {F4B6FE41-F646-44E0-BB11-66AAD935F335}
 v0.17.0 (0.17.0.0) per-user x64
 来源：dist/hermitix-twin-v0.17.0-x64.msi 构建时由 WiX v4 自动生成（wix msi decompile 回读存证；scripts/build_msi.sh 复建同值不变——每次 build 仍会变）
 历史记录（保留）：
+- v0.17.1 (0.17.1.0): {8F378C26-11CD-4F1D-9B2E-CC9592CD5CD7}（MSI 独立构建存证；publish MSI 阶段回读迁移）
 - v0.17.0 (0.17.0.0)：{9FED7FF5-FA3E-48EB-BA8D-54F3963C5F62}（wix msi decompile 回读存证）
 - v0.16.31 (0.16.31.0)：{90C6C83B-0E81-4A46-BEF8-4E9BB1DE7F86}（wix msi decompile 回读存证）
 v0.16.19 (0.16.19.0) 閳ユ柡鈧?{4763EEEC-8644-41E6-B303-5492C0997ED6}
