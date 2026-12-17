@@ -8,6 +8,8 @@
  *   4. 错误返回（connect 非法 PIN / 不可达 Host）：错误缓冲
  *      [i32 variant][u16 code][string] 布局解析与码段正确性
  *   5. RustBuffer 分配/释放闭环（rustbuffer_alloc -> Rust free）
+ *   6. connect 签名校验和哨兵（checksum_func_connect == HERMITIX_CHECKSUM_FUNC_CONNECT；
+ *      参数个数类 ABI 漂移不改变合同版本，故单独校验，不匹配即早退）
  *
  * 编译（Windows / MinGW）：
  *   gcc -O1 -o cabi_probe.exe scripts/cabi_probe.c \
@@ -90,8 +92,12 @@ int main(int argc, char **argv) {
     hermitix_RustBuffer (*fn_list_hosts)(uint64_t, hermitix_RustCallStatus *) =
         (hermitix_RustBuffer (*)(uint64_t, hermitix_RustCallStatus *))probe_sym(
             lib, "uniffi_hermitix_bindings_fn_func_list_hosts");
-    void *(*fn_connect)(hermitix_RustBuffer, hermitix_RustBuffer, hermitix_RustCallStatus *) =
-        (void *(*)(hermitix_RustBuffer, hermitix_RustBuffer, hermitix_RustCallStatus *))probe_sym(
+    /* connect 3 参 ABI（b1-1b 再生；权威 = bindings/swift/hermitixFFI.h 的 fn_func_connect）：
+     * void* 返回 + (addr, pin, identity_dir, status)；identity_dir 空串 = Rust 侧回落默认身份目录。 */
+    void *(*fn_connect)(hermitix_RustBuffer, hermitix_RustBuffer, hermitix_RustBuffer,
+                        hermitix_RustCallStatus *) =
+        (void *(*)(hermitix_RustBuffer, hermitix_RustBuffer, hermitix_RustBuffer,
+                   hermitix_RustCallStatus *))probe_sym(
             lib, "uniffi_hermitix_bindings_fn_func_connect");
     hermitix_RustBuffer (*rustbuffer_alloc)(uint64_t, hermitix_RustCallStatus *) =
         (hermitix_RustBuffer (*)(uint64_t, hermitix_RustCallStatus *))probe_sym(
@@ -103,6 +109,22 @@ int main(int argc, char **argv) {
     if (!contract_version || !fn_core_version || !fn_list_hosts || !fn_connect ||
         !rustbuffer_alloc || !rustbuffer_free) {
         fprintf(stderr, "符号缺失：合同版本/函数/分配器 未全部导出\n");
+        return 2;
+    }
+
+    /* connect 签名校验和哨兵（循 harmony napi 胶水层 Init 同款模式）：参数个数类 ABI 漂移
+     *（如 connect 2 参 → 3 参）不改变合同版本，故在此单独校验；不匹配或缺符号时后续 connect
+     * 调用即属 ABI 失配 UB，尽早失败退出。 */
+    uint16_t (*fn_checksum_connect)(void) =
+        (uint16_t (*)(void))probe_sym(lib, "uniffi_hermitix_bindings_checksum_func_connect");
+    if (!fn_checksum_connect) {
+        fprintf(stderr, "符号缺失：uniffi_hermitix_bindings_checksum_func_connect 未导出（旧版 connect 库？）\n");
+        return 2;
+    }
+    uint16_t csum = fn_checksum_connect();
+    if (csum != HERMITIX_CHECKSUM_FUNC_CONNECT) {
+        fprintf(stderr, "connect 签名校验和不匹配：%u != %d（ABI 漂移，重编 libhermitix_bindings）\n",
+                (unsigned)csum, HERMITIX_CHECKSUM_FUNC_CONNECT);
         return 2;
     }
 
@@ -158,12 +180,13 @@ int main(int argc, char **argv) {
     {
         char errbuf[512];
         int err = 0;
-        hermitix_RustBuffer addr_buf, pin_buf;
+        hermitix_RustBuffer addr_buf, pin_buf, id_buf;
         hx_string_to_buffer("127.0.0.1:48010", strlen("127.0.0.1:48010"), rustbuffer_alloc,
                             &addr_buf, &err);
         hx_string_to_buffer("12", 2, rustbuffer_alloc, &pin_buf, &err);
+        hx_string_to_buffer("", 0, rustbuffer_alloc, &id_buf, &err);
         hermitix_RustCallStatus st = {0, {0, 0, NULL}};
-        void *sess = fn_connect(addr_buf, pin_buf, &st);
+        void *sess = fn_connect(addr_buf, pin_buf, id_buf, &st);
         CHECK(sess == NULL && st.code == HERMITIX_CALL_ERROR,
               "调用返回错误（status=%d, handle=%p）", st.code, sess);
         hx_ffi_error_t ferr;
@@ -183,11 +206,12 @@ int main(int argc, char **argv) {
         char hostbuf[128];
         snprintf(hostbuf, sizeof hostbuf, "%s", closed);
         int err = 0;
-        hermitix_RustBuffer addr_buf, pin_buf;
+        hermitix_RustBuffer addr_buf, pin_buf, id_buf;
         hx_string_to_buffer(hostbuf, strlen(hostbuf), rustbuffer_alloc, &addr_buf, &err);
         hx_string_to_buffer("", 0, rustbuffer_alloc, &pin_buf, &err);
+        hx_string_to_buffer("", 0, rustbuffer_alloc, &id_buf, &err);
         hermitix_RustCallStatus st = {0, {0, 0, NULL}};
-        void *sess = fn_connect(addr_buf, pin_buf, &st);
+        void *sess = fn_connect(addr_buf, pin_buf, id_buf, &st);
         CHECK(sess == NULL && st.code == HERMITIX_CALL_ERROR,
               "调用返回错误（status=%d, handle=%p）", st.code, sess);
         hx_ffi_error_t ferr;
@@ -207,11 +231,12 @@ int main(int argc, char **argv) {
             if (!strcmp(argv[i], "--pin") && i + 1 < argc) pin = argv[++i];
         }
         int err = 0;
-        hermitix_RustBuffer addr_buf, pin_buf;
+        hermitix_RustBuffer addr_buf, pin_buf, id_buf;
         hx_string_to_buffer(host, strlen(host), rustbuffer_alloc, &addr_buf, &err);
         hx_string_to_buffer(pin, strlen(pin), rustbuffer_alloc, &pin_buf, &err);
+        hx_string_to_buffer("", 0, rustbuffer_alloc, &id_buf, &err);
         hermitix_RustCallStatus st = {0, {0, 0, NULL}};
-        void *sess = fn_connect(addr_buf, pin_buf, &st);
+        void *sess = fn_connect(addr_buf, pin_buf, id_buf, &st);
         if (sess && st.code == HERMITIX_CALL_SUCCESS) {
             printf("  [PASS] connect(%s) 成功，handle=%p\n", host, sess);
             void (*fn_free_session)(void *) =
