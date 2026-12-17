@@ -159,3 +159,119 @@ fn approval_mode_ui_persistence_is_wired() {
         "双表缺 log.approval_mode_save_failed ✓"
     );
 }
+
+/// 治理 wave G1（割裂源①③）：工作区页三层常驻壳收束 + 列表页还原 + 日志面板
+/// 高度上限。L1/L3 契约：watch/grid 窗口态收 HeaderBar+图标轨+状态栏（三带不再
+/// 包围主内容，主内容 ≥70% 视口）；列表页还原三件；沉浸态既有逻辑未被破坏
+/// （既有断言继续生效，本测试不删旧断言）。
+fn g1_fn_body(src: &str, needle: &str) -> String {
+    let at = src
+        .find(needle)
+        .unwrap_or_else(|| panic!("缺 {needle} ✓ —— 结构断言前提不成立 ✗"));
+    let end = src[at..]
+        .find("\n    }")
+        .map(|e| at + e)
+        .unwrap_or(src.len());
+    src[at..end].to_string()
+}
+
+#[test]
+fn workspace_shell_collapse_and_restore_are_wired() {
+    let sess = include_str!("ui/app_session.rs");
+    let panel = include_str!("ui/app_panel.rs");
+    let widgets = include_str!("ui/widgets.rs");
+    let grid = include_str!("ui/grid_panel.rs");
+    let conn = include_str!("ui/app_connect.rs");
+    let game = include_str!("ui/settings_game.rs");
+    // ① 统一壳收束入口：单函数由状态计算三层带可见性（幂等，R2 无不可逆状态）。
+    let sync_fn = g1_fn_body(panel, "fn sync_shell_chrome");
+    assert!(
+        sync_fn.contains("self.page.get() == PAGE_WATCH || self.page.get() == PAGE_GRID"),
+        "壳收束未覆盖 watch/grid 工作区页 ✓"
+    );
+    assert!(
+        sync_fn.contains("header.set_visible")
+            && sync_fn.contains("set_rail_visible")
+            && sync_fn.contains("status_bar.set_visible"),
+        "壳收束未同时管理三层带（HeaderBar + 图标轨 + 状态栏）✓"
+    );
+    // ② 观看页进入路径：收壳接线恰好一次。
+    assert_eq!(
+        g1_fn_body(sess, "fn enter_watch_page")
+            .matches("sync_shell_chrome")
+            .count(),
+        1,
+        "enter_watch_page 收壳接线应恰好一次 ✓"
+    );
+    // ③ 网格页进入路径：收壳接线恰好一次。
+    assert_eq!(
+        g1_fn_body(grid, "fn show_grid_page")
+            .matches("sync_shell_chrome")
+            .count(),
+        1,
+        "show_grid_page 收壳接线应恰好一次 ✓"
+    );
+    // ④ 列表页恢复：switch_nav_page 接线恰好一次（恢复 = 同一入口，状态驱动）。
+    assert_eq!(
+        g1_fn_body(sess, "fn switch_nav_page")
+            .matches("sync_shell_chrome")
+            .count(),
+        1,
+        "switch_nav_page 列表页恢复接线应恰好一次 ✓"
+    );
+    // ⑤ 其余回列表页路径（停会话 / 连接失败 / 游戏模式退出）同样接线。
+    assert!(
+        g1_fn_body(sess, "fn stop_session").contains("sync_shell_chrome"),
+        "stop_session 回首页未还原三层带 ✓"
+    );
+    assert!(
+        g1_fn_body(conn, "fn on_failed").contains("sync_shell_chrome"),
+        "on_failed 回首页未还原三层带 ✓"
+    );
+    assert!(
+        game.contains("sync_shell_chrome"),
+        "游戏模式退出回首页未还原三层带 ✓"
+    );
+    // ⑥ 沉浸态逻辑未被破坏：set_immersive 三层带交 sync 单点（不得残留直接
+    // header/status_bar set_visible）；浮动退出条与 F11/消息泵退出路径仍在位。
+    let imm_fn = g1_fn_body(panel, "fn set_immersive");
+    assert!(
+        imm_fn.contains("sync_shell_chrome") && !imm_fn.contains("header.set_visible"),
+        "set_immersive 未把三层带交 sync_shell_chrome 单点 ✓ —— 沉浸退出路径断裂 ✗"
+    );
+    assert!(
+        imm_fn.contains("immersive_hint.set_visible(immersive)"),
+        "沉浸态浮动退出条丢失 ✓ —— 鼠标用户无沉浸退出路径 ✗"
+    );
+    let build = include_str!("ui/app_build.rs");
+    assert!(
+        build.contains("set_immersive(ImmersiveMode::Windowed)"),
+        "消息泵「离页复位沉浸」兜底丢失 ✓"
+    );
+    let wp = include_str!("ui/watch_panel.rs");
+    assert!(
+        wp.contains("set_immersive(ImmersiveMode::Windowed)"),
+        "观看页 overlay gear/退出条沉浸退出接线丢失 ✓"
+    );
+    // ⑦ 图标轨按名定位（App 不持轨字段，app_build 零改动）；fail-open 保持可见。
+    assert!(
+        widgets.contains("RAIL_WIDGET_NAME") && widgets.contains("fn set_rail_visible"),
+        "图标轨缺名锚点或显隐 helper ✓"
+    );
+    // ⑧ 禁止死胡同：网格页页头有常驻列表页出口（gear，复用既有词条键）。
+    assert!(
+        grid.contains("emblem-system-symbolic") && grid.contains("tip.stream_settings"),
+        "网格页缺常驻列表页出口 ✓ —— 壳收束后成死胡同 ✗"
+    );
+    // ⑨ 日志面板高度上限收窄至 G1 算式值：204 = 760 − 24 − 70%×760（L1 预算）。
+    let ui = include_str!("ui.rs");
+    assert!(
+        ui.contains("const LOG_HEIGHT_MAX: i32 = 204"),
+        "日志面板高度上限未收窄至 G1 算式值（204）✓"
+    );
+    // ⑩ 下限单源：app_build 的 min_content_height 用 LOG_HEIGHT_MIN 常量（去魔数）。
+    assert!(
+        build.contains("set_min_content_height(LOG_HEIGHT_MIN)"),
+        "日志面板最小高度未走 LOG_HEIGHT_MIN 常量 ✓"
+    );
+}

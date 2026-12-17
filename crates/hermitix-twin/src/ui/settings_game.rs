@@ -87,6 +87,7 @@ pub(crate) fn sec_game(
                 app_exit.stack.set_visible_child_name(PAGE_HOME);
                 app_exit.sync_nav_selection();
                 app_exit.sync_session_chip();
+                app_exit.sync_shell_chrome(); // G1：游戏模式退出回首页 → 还原三层带。
                 app_exit
                     .header_status
                     .set_text(&tr!("status.game_exit_done"));

@@ -91,6 +91,23 @@ impl App {
         self.set_log_area_visible(!self.log_area_visible.get());
     }
 
+    // ---- 治理 wave G1（割裂源①③）：工作区页三层常驻壳收束/还原 ----
+
+    /// 壳收束统一入口：三层带（HeaderBar + 图标轨 + 状态栏）可见性由状态
+    /// 单点计算——沉浸态（set_immersive 管理）或工作区页（watch/grid 窗口态）
+    /// → 收束；列表页（首页/主机/应用/设置）→ 还原三件。
+    /// 幂等且纯状态驱动（R2）：重复/乱序调用不产生不可逆状态；图标轨锚点
+    /// 未找到时保持可见（fail-open，宁可多显不可死锁）。L1/L3 契约：收束后
+    /// 观看页不再被三带包围（「多窗口感」主因消除）；退出路径仍可用——观看页
+    /// 自带薄工具条（鼠标唤起 3s 自隐）与 overlay gear，网格页页头常驻 gear。
+    pub(crate) fn sync_shell_chrome(&self) {
+        let workspace = self.page.get() == PAGE_WATCH || self.page.get() == PAGE_GRID;
+        let show = !self.immersive.get().is_immersive() && !workspace;
+        self.header.set_visible(show);
+        set_rail_visible(self, show);
+        self.status_bar.set_visible(show);
+    }
+
     /// 切换沉浸态：窗口形态 + 界面 chrome 同步收束/还原 + 状态播报。
     /// 中途态（从全屏到无边框）也走同一路径，避免两条切换路径行为漂移。
     pub(crate) fn set_immersive(self: &AppRef, mode: ImmersiveMode) {
@@ -123,9 +140,10 @@ impl App {
             },
         }
         let immersive = mode.is_immersive();
-        self.header.set_visible(!immersive);
-        // 字段随之删除）：收起日志不等于收起状态栏。
-        self.status_bar.set_visible(!immersive);
+        // G1：三层带可见性交 sync_shell_chrome 单点计算（沉浸 ∨ 工作区页 → 收）——
+        // 沉浸退出时若仍在 watch/grid 页保持收束（不还原三带），其余页照常还原；
+        // 沉浸态本身行为口径不变（header/状态栏随沉浸隐藏、退出还原）。
+        self.sync_shell_chrome();
         // P10 §3.2：观看页顶/底 overlay 条改由 wake_stream_chrome 统一管理
         // （鼠标唤起 3s 自隐）；沉浸态先随 chrome 一起收起，退出沉浸时
         // 还原并安排一次自隐（避免常驻遮挡画面）。

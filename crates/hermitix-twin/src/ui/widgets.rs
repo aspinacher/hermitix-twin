@@ -268,6 +268,28 @@ pub(crate) fn rail_row(
     }
     row
 }
+/// 图标轨整轨锚点（治理 wave G1 壳收束按名定位轨：App 不持轨弱引用，避免
+/// 给 app_build 加字段；定位路径 = log_pane.start_child = content（[轨, 页栈]））。
+pub(crate) const RAIL_WIDGET_NAME: &str = "nav:rail.root";
+
+/// 图标轨整轨显隐（G1 壳收束/还原共用入口）。Fail-open（R2）：锚点未找到
+/// （构建期内容区未挂载/布局异常）时保持现状并记日志——宁可多显不可死锁。
+pub(crate) fn set_rail_visible(app: &App, visible: bool) {
+    let Some(content) = app.log_pane.start_child().and_then(|w| w.downcast::<gtk4::Box>().ok()) else {
+        return; // 内容区未挂载（构建期 0ms 延时挂载前）：不动作。
+    };
+    // 子件遍历 = Widget::first_child/next_sibling（diagnostics.rs walk 同款）。
+    let mut child = content.first_child();
+    while let Some(w) = child {
+        if w.widget_name() == RAIL_WIDGET_NAME {
+            w.set_visible(visible);
+            return;
+        }
+        child = w.next_sibling();
+    }
+    tracing::warn!("壳收束：图标轨锚点 {RAIL_WIDGET_NAME} 未找到，保持现状（R2 fail-open）");
+}
+
 /// P10 左侧图标轨（§3.4，替换旧文字侧栏）：分享 / 观看 / 应用 / 设置四项
 /// + 底部「回到观看」chip（图标化）。
 ///
@@ -275,6 +297,7 @@ pub(crate) fn rail_row(
 /// 隐藏任意行）。会话进行中不锁页：会话后台继续，chip 一键回到观看页。
 pub(crate) fn build_icon_rail(app: &AppRef) -> Box {
     let root = Box::new(Orientation::Vertical, 0);
+    root.set_widget_name(RAIL_WIDGET_NAME); // G1 壳收束按名定位整轨。
     let nav = app.nav_list.clone();
     nav.set_css_classes(&["nav-rail"]);
     nav.set_selection_mode(SelectionMode::Single);

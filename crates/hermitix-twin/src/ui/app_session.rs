@@ -399,6 +399,7 @@ impl App {
         self.hide_pair_card();
         self.sync_nav_selection();
         self.sync_session_chip();
+        self.sync_shell_chrome(); // G1：停会话回首页（列表页）→ 还原三层带。
         self.header_status.set_text(&tr!("status.ready"));
         // 表单启用口径 = 是否选中了主机（与 build_home_page 同口径）——
         // 纯主机用户从未选过 peer 时按钮/输入框不应可点；原先无条件 true
@@ -470,6 +471,7 @@ impl App {
         }
         self.hide_status_pill();
         self.sync_session_chip();
+        self.sync_shell_chrome(); // G1：列表页 → 还原三层带（与收束同一入口，状态驱动）。
     }
 
     /// 把图标轨选中态同步到当前页（程序置位；回调借 nav_syncing 防重入）。
@@ -487,6 +489,9 @@ impl App {
             self.nav_list.select_row(Some(&row));
         }
         self.nav_syncing.set(false);
+        // G1 兜底：一切切页路径（含 HT_UI_SHOT 调试钩子等程序侧直切）都经本
+        // 函数——此处同步壳可见性（幂等；与显式调用点重复执行无副作用）。
+        self.sync_shell_chrome();
     }
 
     /// 「回到观看」chip 可见性（R203）：会话进行中且不在观看页时显示。
@@ -503,6 +508,7 @@ impl App {
         self.wake_stream_chrome();
         self.sync_nav_selection();
         self.sync_session_chip();
+        self.sync_shell_chrome(); // G1：进观看页（窗口态）→ 收三层带（L3 整壳隐藏）。
     }
 
     /// 启动主机角色（分享本机页「共享本机屏幕」开关 / 设置页投屏共享开关）。

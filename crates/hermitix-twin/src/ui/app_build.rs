@@ -413,7 +413,7 @@ pub fn build(app: &Application, config: Config) {
     // 统计行初始可见性随 config.show_stats（默认隐藏）；设置页开关即时改写同一字段。
     app.host_stats.set_visible(show_stats_init);
     app.watch_stats.set_visible(show_stats_init);
-    app.log_panel.set_min_content_height(180);
+    app.log_panel.set_min_content_height(LOG_HEIGHT_MIN);
     status_bar.append(&app.log_panel);
     {
         // 收起按钮与设置页「显示日志区域」开关共用 toggle_log_area。

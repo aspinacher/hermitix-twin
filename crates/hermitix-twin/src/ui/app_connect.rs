@@ -201,6 +201,7 @@ impl App {
         self.stack.set_visible_child_name(PAGE_HOME);
         self.sync_nav_selection();
         self.sync_session_chip();
+        self.sync_shell_chrome(); // G1：连接失败回首页（列表页）→ 还原三层带。
         self.header_status.set_text(&tr!("status.client_failed"));
         let prefix = match kind {
             FailKind::PinMismatch => "❌",

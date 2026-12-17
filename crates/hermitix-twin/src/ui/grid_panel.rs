@@ -178,6 +178,16 @@ pub(crate) fn build_grid_page(app: &AppRef) -> gtk4::Widget {
     app.grid_host.set_max_width_chars(28);
     app.grid_host.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     head.append(&app.grid_host);
+    // G1 禁止死胡同（R2）：壳收束后网格页须留常驻列表页出口——与流化页
+    // overlay gear 同形态同语义（会话后台继续；复用既有词条键，零新增文案）。
+    let gear = Button::from_icon_name("emblem-system-symbolic");
+    gear.set_css_classes(&["flat"]);
+    gear.set_tooltip_text(Some(&tr!("tip.stream_settings")));
+    {
+        let app_g = app.clone();
+        gear.connect_clicked(move |_| app_g.switch_nav_page(PAGE_SET));
+    }
+    head.append(&gear);
     page.append(&head);
 
     // ---- 状态行：查询中/空目录提示/启动失败原因（错误档驻留，§3.5）----
@@ -249,6 +259,7 @@ impl App {
         self.stack.set_visible_child_name(PAGE_GRID);
         self.sync_nav_selection();
         self.sync_session_chip();
+        self.sync_shell_chrome(); // G1：进网格页（窗口态）→ 收三层带（L3 整壳隐藏）。
     }
 
     /// ②e：发起目录查询（ListApps）。发送失败/无运行时会话 = 立即降级；

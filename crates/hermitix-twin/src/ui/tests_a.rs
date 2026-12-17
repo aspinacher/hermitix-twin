@@ -312,14 +312,15 @@ mod tests {
 
     #[test]
     fn log_panel_height_clamped_to_usable_range() {
-        // 拖动分隔条得到的任何像素高度都必须落在 [180, 640]：
-        // 小于最小高度（ScrolledWindow min_content_height）或大到喧宾夺主都不接受。
+        // 拖动分隔条得到的任何像素高度都必须落在 [180, LOG_HEIGHT_MAX]：
+        // 小于最小高度（ScrolledWindow min_content_height）或超过上限都不接受。
+        // G1 治理 wave：上限 640 → 204（算式 760 − 24 − 70%×760，见 ui.rs 常量注）。
         assert_eq!(clamp_log_height(-5), LOG_HEIGHT_MIN as u32);
         assert_eq!(clamp_log_height(0), LOG_HEIGHT_MIN as u32);
         assert_eq!(clamp_log_height(179), LOG_HEIGHT_MIN as u32);
         assert_eq!(clamp_log_height(180), 180);
-        assert_eq!(clamp_log_height(321), 321);
-        assert_eq!(clamp_log_height(640), LOG_HEIGHT_MAX as u32);
+        assert_eq!(clamp_log_height(200), 200);
+        assert_eq!(clamp_log_height(205), LOG_HEIGHT_MAX as u32);
         assert_eq!(clamp_log_height(4_000), LOG_HEIGHT_MAX as u32);
     }
 
