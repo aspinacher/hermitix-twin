@@ -93,7 +93,8 @@ fn css_carries_the_spec_palette_verbatim() {
 }
 
 /// 双板钉死（P10 三期，规范 §1/§1.1）：暗板 = v2 值原样、亮板 = §1.1
-/// 规范给值；旧浅色板（#f4f6fb/#ececfb 系）回流哨兵两板都保留——死板不得复活。
+/// 规范给值（danger 为校准值 #CC3E37，理由见函数内注）；旧浅色板（#f4f6fb/
+/// ececfb 系）回流哨兵两板都保留——死板不得复活。
 #[test]
 fn palettes_pin_dark_and_light_values() {
     // 常量断言走 const 块（clippy::assertions_on_constants 口径）。
@@ -116,7 +117,10 @@ fn palettes_pin_dark_and_light_values() {
     assert_eq!(P_MOONLIGHT_LIGHT.brand_50, "#EEEBFC");
     assert_eq!(P_MOONLIGHT_LIGHT.brand_200, "#6E5FD0");
     assert_eq!(P_MOONLIGHT_LIGHT.brand_300, "#6354C9");
-    assert_eq!(P_MOONLIGHT_LIGHT.danger_fg, "#D9433B");
+    // danger 哨兵同步更新（校准=合法改动，对比度统一校准波 2026-12-17）：§1.1 原值
+    // #D9433B 白底仅 4.36:1 低于 4.5 红线 → #CC3E37（白底 4.87/bg 4.51，ΔH=0.2° 保色相）。
+    // 哨兵目的不变 = 防旧浅色板 #f4f6fb/#ececfb 回流（见下 assert_ne）；暗板 danger 不动。
+    assert_eq!(P_MOONLIGHT_LIGHT.danger_fg, "#CC3E37");
     assert_eq!(P_MOONLIGHT_LIGHT.success_fg, "#4A9B52");
     assert_eq!(P_MOONLIGHT_LIGHT.warning_fg, "#B8862E");
     // 旧浅色板回流哨兵：两板 bg 都不得是死板值。
@@ -143,7 +147,8 @@ fn light_css_carries_the_spec_palette_verbatim() {
         ("text-accent", "#6354C9"),
         ("accent-dim", "#6E5FD0"),
         ("brand_50", "#EEEBFC"),
-        ("danger", "#D9433B"),
+        // danger = 校准值（非 §1.1 原文；理由见钉死哨兵注）。
+        ("danger", "#CC3E37"),
         ("success", "#4A9B52"),
         ("warn", "#B8862E"),
     ] {
@@ -152,8 +157,9 @@ fn light_css_carries_the_spec_palette_verbatim() {
 }
 
 /// 亮板对比度门（规范 §1.1）：正文 ≥4.5:1；语义色在白卡（日志/卡片实际
-/// 承托面）≥3:1。已知取舍（记录、不作门）：白字 on danger #D9433B ≈4.4
-/// （该色相上限）、warn on bg ≈3.0（白卡上 3.2 达标）。
+/// 承托面）≥3:1。已知取舍（记录、不作门）：warn on bg ≈3.0（白卡上 3.2 达标）。
+/// 旧取舍「白字 on danger ≈4.4（该色相上限）」由校准波解除：#D9433B→#CC3E37，
+/// 白字/danger 与 danger/bg 双双进入 ≥4.5 门（body 表校准门两行）。
 #[test]
 fn light_color_pairs_meet_wcag() {
     let p = &P_MOONLIGHT_LIGHT;
@@ -166,6 +172,10 @@ fn light_color_pairs_meet_wcag() {
         ("btn_fg/btn_bg", p.btn_fg, p.btn_bg),
         ("btn_fg/btn_hover", p.btn_fg, p.btn_hover),
         ("text_1/brand_50（选中底）", p.text_1, p.brand_50),
+        // 对比度统一校准门（2026-12-17 波）：亮板 danger #D9433B→#CC3E37——
+        // 白字/danger 4.87、danger/bg 4.51，均 ≥4.5，防旧值回流。
+        ("白字/danger_fg（校准门）", "#FFFFFF", p.danger_fg),
+        ("danger_fg/bg（校准门）", p.danger_fg, p.bg),
     ];
     for (name, fg, bg) in body {
         let ratio = contrast(fg, bg);
@@ -344,6 +354,18 @@ fn css_contains_all_surface_and_semantic_rules() {
     ] {
         assert!(css.contains(key), "CSS 缺规则 {key}");
     }
+    // StatusPill 可感知边界（对比度统一校准波 2026-12-17 跟进）：pill 必须带 1px
+    // border_strong 描边——elevated 底对背景对比弱（亮板 1.10:1），描边是组件的
+    // 可感知边界；两板同构（暗板 border/fill 1.32:1 同档约定，不硬凑 3:1）。
+    let pill_rule = css
+        .split(".status-pill {")
+        .nth(1)
+        .and_then(|r| r.split('}').next())
+        .unwrap_or("");
+    assert!(
+        pill_rule.contains("border: 1px solid"),
+        "status-pill 缺 1px border（elevated 底弱对比的可感知边界）"
+    );
     assert!(css.contains(p_danger()) && css.contains(p_brand50()));
     // 旧主题色不得回流（单一色板纪律）。
     assert!(!css.contains("#7c6cf5"), "旧品牌色残留");

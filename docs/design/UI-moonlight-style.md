@@ -36,7 +36,7 @@
 ### 1.1 浅色板（v3 新增·默认·「舒服」裁决）
 - 基调=柔和暖白低眩光（避免纯白刺眼）：bg #F7F6F3 / bg_subtle #EFEEEA / surface_2 #FFFFFF（卡片）/ surface_3 #ECEBE7（hover/选中底）/ border #E3E1DB、border_strong #D5D2CA / text #1F1E1C、text2 #6B6862。
 - accent 不变（品牌一致）：accent #8B7CF6 仅限大元素/选中底；**文字级 accent=#6354C9**（链接/焦点文字，白底≥4.5:1）；accent-dim #6E5FD0（按下）；brand_50 选中底=#EEEBFC。
-- danger/success/warn 同 hue 加深一档（白底对比）：danger #D9433B、success #4A9B52、warn #B8862E——校准以 WCAG AA 门为准（正文 ≥4.5:1、大元素 ≥3:1）。
+- danger/success/warn 同 hue 加深一档（白底对比）：danger #CC3E37（2026-12-17 校准：旧 #D9433B 白底 4.36/#F7F6F3 底 4.03 不过门→新值 4.87/4.51、三端同值）、success #4A9B52、warn #B8862E——校准以 WCAG AA 门为准（正文 ≥4.5:1、大元素 ≥3:1）。
 - 暗板=v2 表值原样保留（可切换；旧浅色板 #f4f6fb/#ececfb 系已死、不得复活——palette_is_dark_only 的哨兵精神保留为「旧板不得回流」断言）。
 
 ### 1.2 主题选择（v3）

@@ -123,7 +123,9 @@ pub const P_MOONLIGHT: Palette = Palette {
 /// - btn_fg = text #1F1E1C on accent ≈ 5.0:1（暗板「亮 accent 上深字」同规则；
 ///   白字 on accent 仅 ≈3.3:1，弃用）；btn_hover = accent 提亮一档 #A396F7（6.5:1）。
 /// - info_fg = 文字级 accent #6354C9（日志 info 档，bg 上 5.3:1）。
-/// - danger/success/warn 为 §1.1 规范值（同 hue 加深一档）；canvas 纯黑两板共用。
+/// - success/warn 为 §1.1 规范值（同 hue 加深一档）；canvas 纯黑两板共用。
+///   danger = 校准值 #CC3E37（对比度统一校准波 2026-12-17：§1.1 原值 #D9433B
+///   白底仅 4.36:1 低于 4.5 红线；新值白底 4.87:1、bg 4.51:1，ΔH=0.2° 保色相）。
 pub const P_MOONLIGHT_LIGHT: Palette = Palette {
     dark: false,
     bg: "#F7F6F3",
@@ -143,7 +145,7 @@ pub const P_MOONLIGHT_LIGHT: Palette = Palette {
     text_dim: "#8B8880",
     success_fg: "#4A9B52",
     warning_fg: "#B8862E",
-    danger_fg: "#D9433B",
+    danger_fg: "#CC3E37",
     info_fg: "#6354C9",
     canvas: "#000000",
     btn_hover: "#A396F7",
@@ -245,7 +247,8 @@ fn accent(p: &Palette) -> &'static str {
 }
 
 /// destructive 按钮前景：暗板 = 暗字（#141414 on #E5534B ≈ 5.0）；亮板 = 白字
-/// （#FFFFFF on #D9433B ≈ 4.4——§1.1 规范值下的上限；正文红字场景同档，取舍记录在案）。
+/// （#FFFFFF on #CC3E37 ≈ 4.87 达标——§1.1 原值 #D9433B ≈4.36 校准而来，见文件头；
+/// 旧「白字 on danger ≈4.4 上限」取舍由校准解除）。
 pub(crate) fn destructive_fg(p: &Palette) -> &'static str {
     if p.dark {
         p.btn_fg
