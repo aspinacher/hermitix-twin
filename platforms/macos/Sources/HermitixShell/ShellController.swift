@@ -41,8 +41,8 @@ final class ShellController: NSObject, NSWindowDelegate {
     // ---- FFI 会话状态（仅主线程读写）----
     private var session: Session?
     private var mediaSink: ShellMediaSink?
-    private var devices: [DeviceEntry] = []
-    private var selectedDeviceID: String?
+    var devices: [DeviceEntry] = [] // v2.1：视图模式扩展读（HostListView.swift，循 Theme 先例）
+    var selectedDeviceID: String? // v2.1：同上
     private var isRefreshing = false
     private var isBusy = false
     private var isShuttingDown = false
@@ -63,7 +63,7 @@ final class ShellController: NSObject, NSWindowDelegate {
     // ---- UI ----
     // v3：7 属性（window/coreVersionLabel/gridView/placeholderLabel/overlay/
     // statusPill/gridPage）private→internal——Theme.swift applyTheme 扩展重着色需读；
-    // headerTitle 新增（原 buildUI 局部变量）。语义不变。
+    // headerTitle 新增（原 buildUI 局部变量）；v2.1：devices/selectedDeviceID/tileTapped/tileDoubleTapped/setStatus 放开（HostListView.swift 视图模式扩展读）。语义不变。
     var window: NSWindow?
     var headerTitle: NSTextField!
     var coreVersionLabel: NSTextField!
@@ -73,6 +73,8 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var browseContainer: NSView!
     private var deviceScroll: NSScrollView!
     var gridView: HostGridView!
+    var deviceListView: HostListView!
+    var viewSegment: NSSegmentedControl!
     private var videoFocusView: VideoFocusView!
     private var imageView: NSImageView!
     var placeholderLabel: NSTextField!
@@ -185,6 +187,13 @@ final class ShellController: NSObject, NSWindowDelegate {
         refreshButton.autoresizingMask = [.minXMargin]
         header.addSubview(refreshButton)
 
+        // v2.1 §3.1：视图切换入口——两态分段（网格/列表图标；与刷新控件同行、置其左侧）。
+        viewSegment = makeViewSegment()
+        viewSegment.frame = NSRect(x: contentW - 20 - 88 - 12 - 84 - 12 - 100 - 12 - 80,
+                                   y: headerH / 2 - 12, width: 80, height: 24)
+        viewSegment.autoresizingMask = [.minXMargin]
+        header.addSubview(viewSegment)
+
         deviceScroll = NSScrollView(frame: NSRect(x: 0, y: 0,
                                                   width: contentW, height: contentH - headerH))
         deviceScroll.autoresizingMask = [.width, .height]
@@ -248,8 +257,8 @@ final class ShellController: NSObject, NSWindowDelegate {
         proxy.onChange = { [weak self] in self?.themeAppearanceChanged() }
         content.addSubview(proxy)
 
-        gridView.reload(devices: [], selectedID: nil, connectedID: nil,
-                        viewportHeight: deviceScroll.contentView.bounds.height)
+        // v2.1 §3.1：初始视图模式=持久值（缺省=平铺）；空态重建在 applyDeviceViewMode 内。
+        applyDeviceViewMode()
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
@@ -337,10 +346,7 @@ final class ShellController: NSObject, NSWindowDelegate {
                     let connectedID: String? = self.session.flatMap { sess in
                         self.devices.first(where: { $0.addr == sess.peerAddr() })?.id
                     }
-                    self.gridView.reload(devices: list,
-                                         selectedID: self.selectedDeviceID,
-                                         connectedID: connectedID,
-                                         viewportHeight: self.deviceScroll.contentView.bounds.height)
+                    self.reloadDeviceList(list, connectedID: connectedID)
                     if self.session == nil {
                         if list.isEmpty {
                             self.setStatus("未发现主机：确认对方已选择「我要投屏」")
@@ -359,19 +365,19 @@ final class ShellController: NSObject, NSWindowDelegate {
 
     // MARK: - 磁贴交互（§3.1：单击选中 / 双击配对）
 
-    private func tileTapped(_ id: String) {
+    func tileTapped(_ id: String) {
         guard session == nil else { return }
         selectedDeviceID = id
-        gridView.setSelection(id)
+        setDeviceSelection(id)
         if let d = devices.first(where: { $0.id == id }) {
             setStatus("已选择 \(d.name)（\(d.addr)）：双击磁贴或点「连接」输入配对码")
         }
     }
 
-    private func tileDoubleTapped(_ id: String) {
+    func tileDoubleTapped(_ id: String) {
         guard session == nil, !isBusy else { return }
         selectedDeviceID = id
-        gridView.setSelection(id)
+        setDeviceSelection(id)
         guard let d = devices.first(where: { $0.id == id }) else { return }
         openPairingCard(device: d)
     }
@@ -746,7 +752,7 @@ final class ShellController: NSObject, NSWindowDelegate {
     }
 
     /// 主线程专用：更新 StatusPill（§3.5）。persistent = 错误/关键会话事件驻留。
-    private func setStatus(_ text: String, persistent: Bool = false) {
+    func setStatus(_ text: String, persistent: Bool = false) {
         guard !isShuttingDown else { return }
         statusPill.show(text, persistent: persistent)
     }

@@ -3,7 +3,7 @@
 > 由来（2026-12-17）：README.md 超出「一般文档 ≤15,360B」尺寸红线，按验收任务拆分。
 > 本文件 = 甲部：P10 Moonlight 风格化修订记录（原 README §0.5；设计规范唯一事实源 = docs/design/UI-moonlight-style.md）。
 > 乙部（P8 时代存档：原 README §0/§4/§5）已于 v3 双板任务整体迁至 [README-P8-ARCHIVE.md](README-P8-ARCHIVE.md)（内容原样、原节号保留）。
-> README.md 保留用户首编必需内容。代码仍为盲写未验证：首编风险见 README.md 首编检查清单第 11-19 条。
+> README.md 保留用户首编必需内容。代码仍为盲写未验证：首编风险见 README.md 首编检查清单第 11-20 条。
 ## P10 一期 Moonlight 风格化修订记录（原 README §0.5 · 2026-12-17）
 
 
@@ -106,4 +106,24 @@ stop_media（幂等）✓ / 输入采集（InputBridge 零改动）✓ / 音频�
 - **新文件**：FFIError.swift（asFFIError + codeForDisplay 自 ShellController.swift 拆出——800 行上限，语义零
   改动，private→internal 同模块）；ShellController 7 个 UI 属性放开 private（Theme.swift applyTheme 扩展用）。
 - **零回归**：②e 网格/统计开关/accent 紫化/FFI 调用点与线程纪律不变。门 = verify_p10_theme_macos.mjs。
+
+### A.7 v2.1 设备列表视图切换（2026-12-17 · 规范 §3.1「视图切换」· 用户要求）
+
+- **入口**：浏览页头右侧两态分段（与刷新控件同行、置其左侧；NSSegmentedControl 图标
+  square.grid.2x2/list.bullet——循主题行先例 4c59f18；SF Symbols nil → 空图兜底，README 第 20 条）。
+  默认=平铺（现状 HostGridView 零改动）。
+- **列表模式**：新 HostListView.swift（301 行）——HostRowView 自绘行（状态点+名称+地址小字+右侧
+  chevron 连接入口；行高 44；hover/选中=elevated 底+选中 2px accent 描边同磁贴语义；底部 Theme.border
+  发丝分隔线）。非 NSCollectionView（盲写纪律：循 HostTileView 自绘风格）。单击选中/双击配对/页头
+  「连接」钮语义与网格完全一致（连接入口=chevron 示能+双击+页头钮三通道）。
+- **持久化**：UserDefaults 键 `deviceListTile`（循 themeChoice/showOverlayStats 先例；缺省=integer 0=
+  平铺）；启动读持久值（buildUI 尾 applyDeviceViewMode）+切换即时重渲染（文档视图切换+全量重建）。
+- **拆分纪律**：ShellController 791→797 行（接线足迹=2 属性+分段构建 7 行+4 处调用点替换；余量 3 行）；
+  视图模式逻辑全部在 HostListView.swift 扩展（循 FFIError.swift 拆分先例）；devices/selectedDeviceID/
+  tileTapped/tileDoubleTapped/setStatus 放开 private→internal（循 4c59f18 七属性先例）。Theme.applyTheme
+  增 deviceListView?.applyTheme() 重着色（Theme.swift 200 行）。
+- **零回归**：网格/刷新/轮询/配对/连接生命周期不变；applyDeviceViewMode 的 connectedID 给 nil（浏览页
+  session 恒 nil——showBrowse 仅在 teardownSession 置 nil 后；极端时序由 3s 轮询补连接态）。
+  门 = verify_p10_viewtoggle_macos.mjs（括号配平 lexer+字节级行数 ≤800+README ≤15360B+范围=
+  platforms/macos+色值哨兵）。
 

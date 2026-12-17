@@ -7,7 +7,7 @@
 > 工程纪律：只用 macOS 13+ 长期稳定 API，不碰私有 API；签名以生成物
 > bindings/swift/hermitix.swift 为准（对照清单已迁至 README-P8-ARCHIVE.md），严禁凭记忆猜测。
 
-> 📦 章节拆分（2026-12-17·文档尺寸红线；v3 双板任务二次拆分）：原 §0 二审修订记录 / §4 架构线程模型 / §5 生成签名对照清单 → [README-P8-ARCHIVE.md](README-P8-ARCHIVE.md)；原 §0.5 P10 修订记录（规范对照 + 决策 D1-D10 + 零回归对照 + v3 A.6 双板）→ [README-P10-MOONLIGHT.md](README-P10-MOONLIGHT.md)。本文件只保留用户首编必需内容（前置/运行/工程结构/首编检查清单 1-19/已知限制/排障速查）；其余节号沿用原 README，历史引用不受影响。
+> 📦 章节拆分（2026-12-17·文档尺寸红线；v3 双板任务二次拆分）：原 §0 二审修订记录 / §4 架构线程模型 / §5 生成签名对照清单 → [README-P8-ARCHIVE.md](README-P8-ARCHIVE.md)；原 §0.5 P10 修订记录（规范对照 + 决策 D1-D10 + 零回归对照 + v3 A.6 双板）→ [README-P10-MOONLIGHT.md](README-P10-MOONLIGHT.md)。本文件只保留用户首编必需内容（前置/运行/工程结构/首编检查清单 1-20/已知限制/排障速查）；其余节号沿用原 README，历史引用不受影响。
 
 ## 1. 前置条件
 
@@ -66,6 +66,7 @@ platforms/macos/
     ├── Theme.swift               # v3 双板唯一源（浅色默认 §1.1 / 暗板=v2 保留；Theme.* 计算属性自动跟随）+ 外观代理 + 重着色编排扩展
     ├── StatusPill.swift          # §3.5 底部居中状态 pill（3-4s 自隐，错误可驻留）
     ├── HostTileView.swift        # §3.1 HostTile 磁贴 + 自适应网格（自定义 NSView+CALayer）
+    ├── HostListView.swift        # v2.1 §3.1 设备列表行视图（列表模式）+ 视图模式接线扩展（平铺 ⇄ 列表、默认平铺）
     ├── AppGridView.swift         # ②e AppTile 应用网格（首字母占位砖+名；桌面磁贴恒首位；页面=主机标签/断开幽灵钮/加载提示）
     ├── StreamingOverlay.swift    # §3.2 流化 overlay（顶主机名+统计默认隐，v2 开关/底断开+gear，3s 自隐）
     ├── CardWindows.swift         # §3.3/3.4 无边框子卡片窗口基建（canBecomeKey、居中、圆角）
@@ -162,6 +163,10 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
     （nil=跟随系统；NSAppearance(named:) optional 跳过保留）；NSSegmentedControl
     selectedSegment ↔ ThemeChoice.rawValue 映射（0/1/2）；viewDidChangeEffectiveAppearance
     于系统外观变化时触发（跟随系统兜底）。首编若主题不跟随/分段位置错 → 先查这三点。
+20. **视图切换**（HostListView.swift/ShellController.swift）：SF Symbols
+    systemSymbolName（macOS 11+）"square.grid.2x2"/"list.bullet" 返回 optional——nil 或编译错 →
+    退 setLabel("平铺"/"列表")；行视图自绘（非 NSCollectionView），行点击不触发 → 查
+    NSTrackingArea/mouseDown 链（同第 18 条）；视图模式持久键 = deviceListTile（缺省=平铺）。
 
 ## 8. 排障速查
 

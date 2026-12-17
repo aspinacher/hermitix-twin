@@ -1,7 +1,7 @@
 // P10 v3 双板（spec v3 §1.1/§1.2/§3.4；用户裁决 2026-12-17：整个界面都是黑色的看着
 // 太难受了 → **默认=浅色**）。唯一事实源 = docs/design/UI-moonlight-style.md：浅色板 =
 // §1.1 基准值（柔和暖白低眩光）；暗板 = v2 §1 表值原样保留。全部 UI 颜色消费点
-// （HostTileView/AppGridView/StreamingOverlay/SettingsPanel/PairingCard/StatusPill/
+// （HostTileView/HostListView/AppGridView/StreamingOverlay/SettingsPanel/PairingCard/StatusPill/
 // ShellController）只读 Theme.*——本文件 = 全壳唯一色值定义点（grep 复核：本文件之外
 // 零 6 位 hex 字面量；videoFocusView 黑底=视频 letterbox 语义保留，非主题色）。
 //
@@ -185,6 +185,7 @@ extension ShellController {
         coreVersionLabel.textColor = Theme.text2
         placeholderLabel.textColor = Theme.text2
         gridView.applyTheme()
+        deviceListView?.applyTheme()
         gridPage.applyTheme()
         overlay.applyTheme()
         statusPill.applyTheme()
