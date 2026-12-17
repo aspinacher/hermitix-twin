@@ -7,7 +7,8 @@ import android.widget.TextView
 import java.util.Locale
 
 /**
- * P10 §3.2 流化页 overlay 控制器：触摸/动作显示、3s 自动隐藏；顶 = 主机名 + 会话统计小字，
+ * P10 §3.2 流化页 overlay 控制器：触摸/动作显示、3s 自动隐藏；顶 = 主机名 + 会话统计小字
+ * （v2 §3.2：统计行默认隐藏，「显示统计」开关经 statsEnabled 注入，MainActivity 持久化），
  * 底 = 断开（danger 幽灵）+ 设置 gear（布局在 activity_main，动作由 MainActivity 接线）。
  *
  * 统计口径（D10）：fps = VideoRenderer 上屏帧数 1Hz 差分（≤30fps 上限内）；MB/s = 上屏字节差分；
@@ -24,6 +25,17 @@ class StreamOverlay(
 )
 {
     private var hideRunnable: Runnable? = null
+
+    /**
+     * §3.2 v2：统计行（fps/字节率/epoch）可见性。默认 false（隐藏）；MainActivity 启动时注入
+     * 持久值、设置面板「显示统计」开关热切（流化中即时生效）。tick 照常采样——仅控制呈现。
+     */
+    var statsEnabled: Boolean = false
+        set(value) {
+            field = value
+            statsView.visibility = if (value) View.VISIBLE else View.GONE
+        }
+
     private var lastFrames = 0L
     private var lastBytes = 0L
     private var lastTickMs = 0L

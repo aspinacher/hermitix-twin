@@ -71,6 +71,11 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
     /** 音频热开关最近成功值（设置面板初始态）。 */
     private var lastAudioOn = true
 
+    /** §3.2 v2：overlay 统计行开关持久化（SharedPreferences 平台既有机制，默认关）。 */
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+
+    private fun overlayStatsVisible(): Boolean = prefs.getBoolean(KEY_OVERLAY_STATS, false)
+
     // ---- 协作对象 ----
     private val audioOutput = AudioOutput()
     private var videoRenderer: VideoRenderer? = null
@@ -117,6 +122,9 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
             findViewById(R.id.overlayHost),
             findViewById(R.id.overlayStats),
             uiHandler)
+        // §3.2 v2：统计行默认隐藏；持久值注入（设置面板「显示统计」开关热切）。configChanges
+        // 已声明（R1）旋转不重建，无需 savedInstanceState 分支。
+        overlay.statsEnabled = overlayStatsVisible()
         pill = StatusPill(findViewById(R.id.statusPill), uiHandler)
         // 版本自检（循鸿蒙 demo aboutToAppear / macOS 壳 start）：dylib 缺失、
         // JNA/jnidispatch 加载失败、契约/校验和失配都会在此暴露——捕获后仍展示 UI（便于排障）。
@@ -470,7 +478,7 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
             "-"
         }
         SettingsDialogFragment.newInstance(
-            coreVersionCache ?: "-", info, lastAudioOn
+            coreVersionCache ?: "-", info, lastAudioOn, overlayStatsVisible()
         ).show(supportFragmentManager, TAG_SETTINGS_DIALOG)
     }
 
@@ -490,6 +498,12 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
                     "音频开关失败：${e.message}"
                 })
         }
+    }
+
+    /** §3.2 v2：「显示统计」开关——持久化 + 热注入 overlay（流化中即时生效；纯呈现，无回滚）。 */
+    override fun onStatsToggle(on: Boolean) {
+        prefs.edit().putBoolean(KEY_OVERLAY_STATS, on).apply()
+        overlay.statsEnabled = on
     }
 
     // MARK: - P10 overlay 统计采样（1Hz，纯呈现）
@@ -586,5 +600,9 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
 
         /** P10 overlay 统计采样周期（1Hz）。 */
         private const val STATS_TICK_MS = 1000L
+
+        /** §3.2 v2：壳设置持久化（SharedPreferences 默认文件；统计开关 = 布尔，默认关）。 */
+        private const val PREFS_NAME = "twin_shell"
+        private const val KEY_OVERLAY_STATS = "overlay_stats_visible"
     }
 }

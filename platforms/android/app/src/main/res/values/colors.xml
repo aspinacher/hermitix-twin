@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- P10 Moonlight 规范 §1 色板（仅深色）——唯一事实源 docs/design/UI-moonlight-style.md。
-     资源名与规范角色一一对应（bg/surface/elevated/accent/...），derived 项为派生色。 -->
+     资源名与规范角色一一对应（bg/surface/elevated/accent/...），derived 项为派生色。
+     v2（2026-12-17 §1 修订）：accent/accent_dim = 紫（F4 实测选中态 #8B7CF6 + 加深紫 #6E5FD0）；
+     drawable/布局/themes 均引用 @color 资源，色值单点改、全量自动跟随。 -->
 <resources>
     <color name="bg">#FF141414</color>
     <color name="surface">#FF1F1F1F</color>
     <color name="elevated">#FF2A2A2A</color>
-    <color name="accent">#FF4C8DFF</color>
-    <color name="accent_dim">#FF2F5FCC</color>
+    <color name="accent">#FF8B7CF6</color>
+    <color name="accent_dim">#FF6E5FD0</color>
     <color name="text">#FFF2F2F2</color>
     <color name="text2">#FF9E9E9E</color>
     <color name="danger">#FFE5534B</color>

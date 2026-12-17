@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- P10 Moonlight 风格主界面（单 Activity 三层，根 FrameLayout 叠放）：
      homeContent = 浏览页（§3.1：标题栏 + 手动地址行 + HostTile 磁贴网格 GridLayoutManager）
-     streamLayer = 流化页（§3.2：视频全屏优先 + overlay 触摸显 3s 自隐；顶=主机名+统计，底=断开 danger 幽灵 + gear）
+     streamLayer = 流化页（§3.2：视频全屏优先 + overlay 触摸显 3s 自隐；顶=主机名（统计行默认隐藏，v2 §3.2 可开关），底=断开 danger 幽灵 + gear）
      statusPill  = §3.5 非模态状态 pill（底部居中 elevated 底 + text；显隐时序在 StatusPill/MainActivity）
      功能语义零回归：发现/刷新/3s 自动/手动地址/连接/断开/输入采集全部保留（见 MainActivity）。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -199,6 +199,8 @@
                     android:textColor="@color/text"
                     android:textSize="13sp" />
 
+                <!-- §3.2 v2：统计行（fps/字节率/epoch）默认隐藏；显隐由 StreamOverlay.statsEnabled
+                     （设置面板「显示统计」开关，MainActivity 注入持久值）控制。 -->
                 <TextView
                     android:id="@+id/overlayStats"
                     android:layout_width="match_parent"
@@ -207,7 +209,8 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textColor="@color/text2"
-                    android:textSize="11sp" />
+                    android:textSize="11sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <LinearLayout

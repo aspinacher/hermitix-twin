@@ -35,7 +35,10 @@ val jniStage = File(
 // 可逆：-Phermitix.skipKtPatch → 不补丁、原样使用仓库根真相源（上游修复后一键撤销）。
 // wire 格式不受影响：纯 Kotlin 侧属性声明修复，FFI lift/lower 不动。
 // ---------------------------------------------------------------------------
-val expectedHermitixKtSha256 = "0E95BDE90DD740160E6A040E6ABCB36A5FB8E12A51CAC7BE15A462490D561793"
+// 2026-12-17 重钉（按上方注释的「源有意更新→重跑锚定重钉」流程）：②c 332cd1d 绑定再生
+// （+82 纯增；错误模板形态不变——ctor/bodyBlock/getter 锚定实测 13/13/13，补丁语义零变化）。
+// 旧值 0E95BDE9…D561793（f4e71f5 时代）。
+val expectedHermitixKtSha256 = "D9D2F2C3922DBBBDD771FF7D608A0E8A23376C29FE24331C266FFE68E0BFE538"
 val skipKtPatch = project.hasProperty("hermitix.skipKtPatch")
 
 val patchUniffiKotlin by tasks.registering {

@@ -17,15 +17,20 @@ import kotlin.math.min
  * 分组卡片（surface）一行一项，开关用 accent（主题 colorControlActivated）。
  *
  * 条目（D9）：音频输出热开关 = session.setAudioEnabled（bindings 既有 API、client_start.rs
- * 「audio=false 只关门控不撤线程，可开」——协议零改动）+ 关于（核心版本/当前会话）。
+ * 「audio=false 只关门控不撤线程，可开」——协议零改动）+ 显示统计（§3.2 v2：overlay 统计行
+ * 默认关；MainActivity 持久化并热注入 StreamOverlay）+ 关于（核心版本/当前会话）。
  * 「3s 自动」留首页标题栏：gear 仅流化中存在，未连接时自动刷新必须可达。
  *
- * 失败回滚：onAudioToggle 抛错时 MainActivity 调 revertAudio() 还原开关并 pill 报错。
+ * 失败回滚：onAudioToggle 抛错时 MainActivity 调 revertAudio() 还原开关并 pill 报错；
+ * 统计开关无 FFI 副作用（纯呈现 + 持久化），无需回滚。
  */
 class SettingsDialogFragment : DialogFragment() {
 
     interface Listener {
         fun onAudioToggle(on: Boolean)
+
+        /** §3.2 v2：「显示统计」开关（MainActivity 持久化 + 热注入 overlay）。 */
+        fun onStatsToggle(on: Boolean)
     }
 
     private lateinit var audioSwitch: Switch
@@ -35,13 +40,20 @@ class SettingsDialogFragment : DialogFragment() {
         private const val ARG_CORE_VERSION = "core_version"
         private const val ARG_SESSION_INFO = "session_info"
         private const val ARG_AUDIO_ON = "audio_on"
+        private const val ARG_STATS_ON = "stats_on"
 
-        fun newInstance(coreVersion: String, sessionInfo: String, audioOn: Boolean): SettingsDialogFragment =
+        fun newInstance(
+            coreVersion: String,
+            sessionInfo: String,
+            audioOn: Boolean,
+            statsOn: Boolean,
+        ): SettingsDialogFragment =
             SettingsDialogFragment().apply {
                 arguments = Bundle().apply {
                     putString(ARG_CORE_VERSION, coreVersion)
                     putString(ARG_SESSION_INFO, sessionInfo)
                     putBoolean(ARG_AUDIO_ON, audioOn)
+                    putBoolean(ARG_STATS_ON, statsOn)
                 }
             }
     }
@@ -62,6 +74,11 @@ class SettingsDialogFragment : DialogFragment() {
         audioSwitch.isChecked = arguments?.getBoolean(ARG_AUDIO_ON) ?: true
         audioSwitch.setOnCheckedChangeListener { _, checked ->
             if (!suppressToggle) (activity as? Listener)?.onAudioToggle(checked)
+        }
+        val statsSwitch = view.findViewById<Switch>(R.id.setStats)
+        statsSwitch.isChecked = arguments?.getBoolean(ARG_STATS_ON) ?: false
+        statsSwitch.setOnCheckedChangeListener { _, checked ->
+            (activity as? Listener)?.onStatsToggle(checked)
         }
         view.findViewById<TextView>(R.id.setCoreVersion).text =
             arguments?.getString(ARG_CORE_VERSION).orEmpty()
