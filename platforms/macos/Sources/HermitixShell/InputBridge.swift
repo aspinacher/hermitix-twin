@@ -140,6 +140,9 @@ final class InputBridge {
             // 符号键主机表未收录——跳过，避免无谓 Nack）。
             guard let chars = event.charactersIgnoringModifiers,
                   chars.count == 1 else { return nil }
+            // 二审 M1：空格是主机 key_from_name 接受集成员（lib.rs:427 "space"），
+            // 原 allowed 集只有 a-z0-9 → 空格永远发不出（远程桌面高频键）。
+            if chars == " " { return "space" }
             let lower = chars.lowercased()
             let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789")
             return allowed.contains(lower.first!) ? lower : nil

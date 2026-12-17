@@ -7,6 +7,18 @@
 > 工程纪律：只用 macOS 13+ 长期稳定 API，不碰私有 API；签名以生成物
 > bindings/swift/hermitix.swift 为准（对照清单见第 5 节），严禁凭记忆猜测。
 
+## 0. 二审修订记录（2026-12-17）
+
+独立二审（macos-shell-reviewer：对照生成物逐行 + SDK 细节外部权威源核验）发现并已修复：
+
+- **B1/B2** AudioOutput render 闭包：bufferList 导入为非可选（去条件绑定）；AudioBuffer 字段名 `.data` → `.mData`；
+- **B3** Package.swift：裸 `-rpath` 被 swiftc 拒 → `-Xlinker -rpath -Xlinker`；
+- **B4** modulemap `use "_Builtin_std*"` 在 Xcode 26/27 击穿 canImport（uniffi #2917、0.33 未修）→ 脚本复制时剥离该两行（**需真机首编验证**——盲审唯一不能闭环项；若首编仍报 `cannot find type 'RustBuffer'` 级联 → 走备选 B：删复制行、让 SwiftPM 自动合成 modulemap）；
+- **M1** InputBridge：空格键永不发送 → `chars == " "` 映射 `"space"`（主机接受集成员 lib.rs:427）；
+- **MINOR** #1 activate 弃用分支、#2 关窗竞态 stopMedia 清理、#3 PIN 仅收 ASCII 数字。
+
+其余文件零发现或仅 MINOR（ShellController 全部 FFI 签名与生成物相符；ErrorText/AudioRing/MediaSinkBridge/VideoRenderer 零发现）；线程纪律与生命周期审查通过。修复后预期首编通过概率高——仍报错请照清单原样发回。
+
 ## 1. 前置条件
 
 - macOS 13（Ventura）及以上；

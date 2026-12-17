@@ -298,7 +298,8 @@ final class ShellController: NSObject, NSWindowDelegate {
             return
         }
         let pin = pinField.stringValue
-        guard pin.count == 6, pin.allSatisfy({ $0.isNumber }) else {
+        // 二审 MINOR#3：只收 ASCII 数字（½/全角５会被主机 InvalidArgument 拒）。
+        guard pin.count == 6, pin.allSatisfy({ $0.isNumber && $0.isASCII }) else {
             // 循鸿蒙 demo：6 位数字校验（无 PIN 模式需改此处，见 README）。
             setStatus("请输入主机界面展示的 6 位数字配对码")
             return
@@ -310,12 +311,17 @@ final class ShellController: NSObject, NSWindowDelegate {
             // connect = 同步握手（X25519 + PIN 校验往返；不可达约 3s 超时归 Network 域）。
             let result = Result { try connect(addr: device.addr, pin: pin) }
             DispatchQueue.main.async {
-                guard let self = self, !self.isShuttingDown else { return }
+                guard let self = self else { return }
                 self.isBusy = false
                 self.connectButton.isEnabled = true
                 switch result {
                 case .success(let s):
-                    self.onConnected(s)
+                    // 二审 MINOR#2：握手期间关窗——已建会话须 stopMedia 清理再丢弃。
+                    if self.isShuttingDown {
+                        try? s.stopMedia()
+                    } else {
+                        self.onConnected(s)
+                    }
                 case .failure(let error):
                     self.setStatus(ErrorText.describe(error, context: "连接"))
                 }

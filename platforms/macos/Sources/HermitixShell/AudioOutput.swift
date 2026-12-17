@@ -33,13 +33,15 @@ final class AudioOutput {
         }
         let ring = self.ring
         let node = AVAudioSourceNode(format: fmt) { [weak ring] _, _, frameCount, bufferList -> OSStatus in
-            guard let ring = ring, let bufferList = bufferList else { return noErr }
+            // 二审 B1：AVAudioSourceNode.h（NS_ASSUME_NONNULL）第 4 参导入为非可选——去条件绑定。
+            guard let ring = ring else { return noErr }
             let abl = UnsafeMutableAudioBufferListPointer(bufferList)
             let frames = Int(frameCount)
             guard frames > 0, abl.count >= 2 else { return noErr }
             // 从环形缓冲拉 i16 LE 交织字节（每采样帧 2ch×2B=4B）；不足部分留零=静音。
             let raw = ring.pop(maxBytes: frames * 4)
-            guard let lRaw = abl[0].data, let rRaw = abl[1].data else { return noErr }
+            // 二审 B2：AudioBuffer 为 C 结构体、字段按 C 原名（mData）；stdlib Element 是值类型、下标直返。
+            guard let lRaw = abl[0].mData, let rRaw = abl[1].mData else { return noErr }
             let lp = lRaw.assumingMemoryBound(to: Float.self)
             let rp = rRaw.assumingMemoryBound(to: Float.self)
             var off = 0

@@ -62,7 +62,11 @@ mkdir -p "$PKG/Sources/hermitixFFI/include" "$PKG/Sources/HermitixShell" "$PKG/L
 cp "$REPO/bindings/swift/hermitix.swift" "$PKG/Sources/HermitixShell/hermitix.swift"
 cp "$REPO/bindings/swift/hermitixFFI.h" "$PKG/Sources/hermitixFFI/include/hermitixFFI.h"
 # modulemap 在 SwiftPM 里必须叫 module.modulemap（内容中的模块名 hermitixFFI 不变）。
-cp "$REPO/bindings/swift/hermitixFFI.modulemap" "$PKG/Sources/hermitixFFI/include/module.modulemap"
+# 二审 B4：剥离 use "_Builtin_stdbool/_Builtin_stdint"——Xcode 26/27 clang 默认
+# -fbuiltin-headers-in-system-modules、独立 _Builtin_* 模块不复存在 → canImport 击穿 →
+# 数百条级联错误（uniffi upstream issue #2917、0.33 未修）。剥离对 Xcode 16 亦安全
+# （头文件自带 #include <stdint.h>）。效果需真机首编验证（README 修订记录含备选方案 B）。
+grep -v '_Builtin_' "$REPO/bindings/swift/hermitixFFI.modulemap" > "$PKG/Sources/hermitixFFI/include/module.modulemap"
 
 echo "==> [3/4] 复制 dylib 到包内 Libs/（Package.swift -L + rpath 指向该目录）"
 cp "$DYLIB" "$PKG/Libs/libhermitix_bindings.dylib"

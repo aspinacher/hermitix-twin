@@ -39,7 +39,8 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
-                .unsafeFlags(["-L\(libDir)", "-lhermitix_bindings", "-rpath", libDir]),
+                // 二审 B3：swiftc 驱动不认裸 -rpath——必须 -Xlinker 包裹（swift 论坛 59501）。
+                .unsafeFlags(["-L\(libDir)", "-lhermitix_bindings", "-Xlinker", "-rpath", "-Xlinker", libDir]),
             ]
         ),
     ]

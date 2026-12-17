@@ -24,5 +24,10 @@ let delegate = AppDelegate()
 app.delegate = delegate
 // .regular：Dock 显示并前台（窗口型应用）。
 app.setActivationPolicy(.regular)
-app.activate(ignoringOtherApps: true)
+// 二审 MINOR#1：ignoringOtherApps 在 macOS 14 弃用（仅警告）——按版本分支。
+if #available(macOS 14, *) {
+    app.activate()
+} else {
+    app.activate(ignoringOtherApps: true)
+}
 app.run()
