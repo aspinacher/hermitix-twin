@@ -526,3 +526,54 @@ fn e2e_controls_have_stable_widget_names() {
         );
     }
 }
+
+#[test]
+fn apps_page_is_catalog_management_ui() {
+    // 二期②d：应用页 = 应用目录管理 UI（列表渲染 + 添加表单 + 行内删除）。
+    // 一期占位卡随升级退役；功能断言不缩水（数据链路走 hermitix_core::AppCatalog）。
+    let ap = include_str!("ui/apps_panel.rs");
+    // ① 列表渲染：AppCatalog::list 唯一数据源 + artwork_missing 缺封面告警
+    //    + 首字母占位砖（§3.1 AppTile 口径）。
+    assert!(
+        ap.contains("AppCatalog::list()"),
+        "apps 页缺 AppCatalog::list() 渲染 ✓ —— 目录是唯一数据源"
+    );
+    assert!(
+        ap.contains("artwork_missing"),
+        "apps 列表缺 artwork_missing 封面告警 ✓ —— §3.1 AppTile 缺图口径"
+    );
+    assert!(
+        ap.contains("app-tile-fb"),
+        "apps 列表缺首字母占位砖 ✓ —— 无图应用必须有可视标识（§3.1）"
+    );
+    // ② 添加表单：GTK4 原生文件对话框选择 + AppCatalog::add 提交（校验错不崩）。
+    //    （gtk4 features=v4_6+v4_8 下 FileDialog 未导出——FileChooserNative 是
+    //    等价原生对话框，见 apps_panel::pick_file 注释。）
+    assert!(
+        ap.contains("FileChooserNative") && ap.contains("AppCatalog::add("),
+        "apps 页缺添加表单（原生文件对话框 + AppCatalog::add）✓"
+    );
+    // ③ 删除交互：行内 AppCatalog::remove。
+    assert!(
+        ap.contains("AppCatalog::remove("),
+        "apps 页缺行内删除（AppCatalog::remove）✓"
+    );
+    // ④ 一期占位文案退役（「磁贴网格开发中」不得残留在管理 UI 里）。
+    assert!(
+        !ap.contains("磁贴网格开发中"),
+        "一期占位文案仍在 apps 页 ✓ —— 必须被管理 UI 替换"
+    );
+    // ⑤ 稳定控件名（e2e/测试按名定位；与 host_panel 同口径）。
+    for needle in [
+        "apps_list",
+        "apps_name_entry",
+        "apps_exe_entry",
+        "apps_add_btn",
+        "apps_status",
+    ] {
+        assert!(
+            ap.contains(&format!("set_widget_name(\"{needle}\")")),
+            "apps 页缺稳定控件名 {needle} ✓"
+        );
+    }
+}
