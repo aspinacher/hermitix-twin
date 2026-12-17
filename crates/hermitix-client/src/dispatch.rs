@@ -299,6 +299,7 @@ pub(crate) fn run_dispatch(p: DispatchParams) -> Result<()> {
                     &buf[..n],
                     &ctx,
                     &rotation,
+                    &rotation_jumps,
                     &command_handle,
                     &rekey_target,
                     &mut SwitchTargets {
@@ -328,6 +329,7 @@ fn handle_command_result(
     pkt: &[u8],
     ctx: &SessionContext,
     rotation: &RotationState,
+    rotation_jumps: &Arc<AtomicU64>,
     command_handle: &Arc<Mutex<Option<SecureCommandSender>>>,
     rekey_target: &str,
     targets: &mut SwitchTargets,
@@ -363,6 +365,11 @@ fn handle_command_result(
                         }
                     };
                     apply_switch(targets, epoch, &keys);
+                    // D2 发现 i 修复（P1c 条目 10）：轮换完成即重置跳变计数 + 立即回写
+                    // 镜像——keepalive 触发（keepalive.rs:62）读 rotation_jumps 镜像；分发
+                    // 循环每 200ms 从 receiver 重存，立即回写消除陈旧窗（粘性计数 → churn）。
+                    targets.video.reset_epoch_jump_count();
+                    rotation_jumps.store(targets.video.epoch_jump_count(), Ordering::Relaxed);
                     tracing::info!(
                         "§10：客户端已切换会话密钥（纪元 {} → {}，切换点 seq {}）",
                         ctx.epoch,
@@ -429,6 +436,11 @@ fn handle_command_result(
                             return;
                         }
                         apply_switch(targets, epoch, &keys);
+                        // D2 发现 i 修复（P1c 条目 10）：轮换完成即重置跳变计数 + 立即回写
+                        // 镜像——keepalive 触发（keepalive.rs:62）读 rotation_jumps 镜像；分发
+                        // 循环每 200ms 从 receiver 重存，立即回写消除陈旧窗（粘性计数 → churn）。
+                        targets.video.reset_epoch_jump_count();
+                        rotation_jumps.store(targets.video.epoch_jump_count(), Ordering::Relaxed);
                         tracing::info!(
                             "§10：客户端已响应主机轮换请求（纪元 {} → {}，切换点 seq {}）",
                             ctx.epoch,
