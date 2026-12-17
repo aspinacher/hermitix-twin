@@ -182,7 +182,13 @@ pub fn stray_script_files(root: &std::path::Path) -> Vec<String> {
                 let ok = rel.starts_with("scripts/")
                     || rel.starts_with(".driver/")
                     || rel.starts_with("target/updater-test/")
-                    || rel.starts_with("dist/");
+                    || rel.starts_with("dist/")
+                    // 2026-12-17：.localdata/ = gitignore 的调试/工具链区（规则认可落点；
+                    // Android SDK/NDK/gradle dist 及其自带 .py/.sh 落此——审计跳过；
+                    // 调试脚本「用完即删」维持为操作纪律：任务书+验收双重把关）。
+                    || rel.starts_with(".localdata/")
+                    // gradle wrapper 官方入库件（gradle 约定：gradlew/gradlew.bat 必须在工程根）。
+                    || rel == "platforms/android/gradlew.bat";
                 if !ok {
                     out.push(rel);
                 }
