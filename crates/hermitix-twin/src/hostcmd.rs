@@ -272,10 +272,15 @@ mod tests {
             .join("game.exe")
             .to_string_lossy()
             .into_owned();
-        let a =
-            hermitix_core::AppCatalog::add("我的游戏", &exe, Some("Game Window".to_string()), None)
-                .unwrap();
-        let b = hermitix_core::AppCatalog::add("编辑器", &exe, None, None).unwrap();
+        let a = hermitix_core::AppCatalog::add(
+            "我的游戏",
+            &exe,
+            None,
+            Some("Game Window".to_string()),
+            None,
+        )
+        .unwrap();
+        let b = hermitix_core::AppCatalog::add("编辑器", &exe, None, None, None).unwrap();
         let report = execute(HostCommand::ListApps);
         assert_eq!(report.outcome, HostCommandOutcome::Accepted);
         let payload = report.payload.expect("Accepted 回执必须带 payload");
@@ -343,7 +348,7 @@ mod tests {
             .join("__never_running__.exe")
             .to_string_lossy()
             .into_owned();
-        let entry = hermitix_core::AppCatalog::add("未运行应用", &exe, None, None).unwrap();
+        let entry = hermitix_core::AppCatalog::add("未运行应用", &exe, None, None, None).unwrap();
         let report = execute(HostCommand::CaptureTarget {
             app_id: entry.id.clone(),
         });
@@ -380,8 +385,9 @@ mod tests {
         for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(200));
             if crate::window_capture::find_window_for_exe(notepad, None).is_some() {
-                entry =
-                    Some(hermitix_core::AppCatalog::add("记事本", notepad, None, None).unwrap());
+                entry = Some(
+                    hermitix_core::AppCatalog::add("记事本", notepad, None, None, None).unwrap(),
+                );
                 break;
             }
         }

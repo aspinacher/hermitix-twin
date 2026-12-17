@@ -455,6 +455,8 @@ pub(crate) fn debug_render_grid_shot(app: &AppRef, with_pill: bool) {
         AppEntry {
             id: "app-qa-1".into(),
             name: "Notepad".into(),
+            command: None,
+            working_dir: None,
             exe_path: "C:\\Windows\\System32\\notepad.exe".into(),
             window_title_hint: None,
             artwork_path: None,
@@ -462,6 +464,8 @@ pub(crate) fn debug_render_grid_shot(app: &AppRef, with_pill: bool) {
         AppEntry {
             id: "app-qa-2".into(),
             name: "Calculator".into(),
+            command: None,
+            working_dir: None,
             exe_path: "C:\\Windows\\System32\\calc.exe".into(),
             window_title_hint: None,
             artwork_path: None,
@@ -469,6 +473,8 @@ pub(crate) fn debug_render_grid_shot(app: &AppRef, with_pill: bool) {
         AppEntry {
             id: "app-qa-3".into(),
             name: "Paint".into(),
+            command: None,
+            working_dir: None,
             exe_path: "C:\\Windows\\System32\\mspaint.exe".into(),
             window_title_hint: None,
             artwork_path: None,
@@ -476,6 +482,8 @@ pub(crate) fn debug_render_grid_shot(app: &AppRef, with_pill: bool) {
         AppEntry {
             id: "app-qa-4".into(),
             name: "Edge".into(),
+            command: None,
+            working_dir: None,
             exe_path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe".into(),
             window_title_hint: None,
             artwork_path: None,

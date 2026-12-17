@@ -91,20 +91,28 @@ fn list_apps_returns_catalog_field_by_field() {
         .expect("client local_addr")
         .to_string();
     let cwd = std::env::current_dir().unwrap();
+    let game_exe = cwd.join("game.exe").to_string_lossy().into_owned();
+    let editor_exe = cwd.join("editor.exe").to_string_lossy().into_owned();
+    let art_png = cwd.join("art.png").to_string_lossy().into_owned();
     let apps = vec![
         AppEntry {
             id: "app-1".into(),
             name: "我的游戏".into(),
-            exe_path: cwd.join("game.exe").to_string_lossy().into_owned(),
+            // P10-A：command 与 exe_path 镜像恒同值（add/update 写入纪律）。
+            command: Some(game_exe.clone()),
+            working_dir: None,
+            exe_path: game_exe,
             window_title_hint: Some("Game Window".into()),
             artwork_path: None,
         },
         AppEntry {
             id: "app-2".into(),
             name: "编辑器".into(),
-            exe_path: cwd.join("editor.exe").to_string_lossy().into_owned(),
+            command: Some(editor_exe.clone()),
+            working_dir: None,
+            exe_path: editor_exe,
             window_title_hint: None,
-            artwork_path: Some(cwd.join("art.png").to_string_lossy().into_owned()),
+            artwork_path: Some(art_png.clone()),
         },
     ];
     spawn_fake_host(

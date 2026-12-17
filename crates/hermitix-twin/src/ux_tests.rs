@@ -626,7 +626,10 @@ fn apps_page_is_catalog_management_ui() {
     for needle in [
         "apps_list",
         "apps_name_entry",
-        "apps_exe_entry",
+        "apps_cmd_entry",
+        "apps_wd_entry",
+        "apps_artwork_entry",
+        "apps_cancel_btn",
         "apps_add_btn",
         "apps_status",
     ] {
@@ -635,6 +638,15 @@ fn apps_page_is_catalog_management_ui() {
             "apps 页缺稳定控件名 {needle} ✓"
         );
     }
+    // ⑥ P10-A（应用目录对齐 Moonlight）：编辑接线 + command/工作目录表单字段。
+    assert!(
+        ap.contains("AppCatalog::update("),
+        "apps 页缺 P10-A 编辑提交（AppCatalog::update）✓"
+    );
+    assert!(
+        ap.contains("apps_cmd_entry") && ap.contains("apps_wd_entry"),
+        "apps 表单缺 P10-A command/工作目录字段 ✓"
+    );
 }
 
 /// v2 修正波②：流化统计行默认隐藏 + 设置页「显示统计」开关在位且接线

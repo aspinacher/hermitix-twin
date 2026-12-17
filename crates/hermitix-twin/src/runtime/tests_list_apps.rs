@@ -52,9 +52,16 @@ mod windows_only {
             .to_string_lossy()
             .into_owned();
         let seeded = vec![
-            hermitix_core::AppCatalog::add("我的游戏", &exe, Some("Game Window".to_string()), None)
+            hermitix_core::AppCatalog::add(
+                "我的游戏",
+                &exe,
+                None,
+                Some("Game Window".to_string()),
+                None,
+            )
+            .expect("目录种子写入失败"),
+            hermitix_core::AppCatalog::add("编辑器", &exe, None, None, None)
                 .expect("目录种子写入失败"),
-            hermitix_core::AppCatalog::add("编辑器", &exe, None, None).expect("目录种子写入失败"),
         ];
 
         let mk_device = |name: &str| DeviceInfo {
