@@ -168,7 +168,7 @@ class MainActivity : Activity() {
     /** 刷新设备列表：listHosts 阻塞 1500ms（mDNS 轮询窗，核心钳制 250ms-10s），必须离开主线程。 */
     private fun refreshDevices(manual: Boolean) {
         if (isRefreshing || isShuttingDown) {
-            if (manual) setStatus("正在扫描，请稍候…")
+            if (manual && session == null) setStatus("正在扫描，请稍候…")
             return
         }
         isRefreshing = true
@@ -195,20 +195,26 @@ class MainActivity : Activity() {
                             selectedDeviceID = null
                         }
                         reloadDeviceList()
-                        setStatus(
-                            if (list.isEmpty()) {
-                                "未发现主机：确认对方已选择「我要投屏」"
-                            } else {
-                                "发现 ${list.size} 台主机：点击列表行选中，输入配对码后「连接」"
-                            })
+                        // 状态行留给会话事件（shell-statusline-fix）：已连接时轮询/刷新只更新
+                        // 设备列表区——空结果的「未发现主机」不得冲掉已连接文案。未连接态行为不变。
+                        if (session == null) {
+                            setStatus(
+                                if (list.isEmpty()) {
+                                    "未发现主机：确认对方已选择「我要投屏」"
+                                } else {
+                                    "发现 ${list.size} 台主机：点击列表行选中，输入配对码后「连接」"
+                                })
+                        }
                     },
                     onFailure = { e ->
-                        setStatus(
-                            if (e is HermitixFfiException) {
-                                ErrorText.describe(e, "发现")
-                            } else {
-                                "发现失败：${e.message}"
-                            })
+                        if (session == null) {
+                            setStatus(
+                                if (e is HermitixFfiException) {
+                                    ErrorText.describe(e, "发现")
+                                } else {
+                                    "发现失败：${e.message}"
+                                })
+                        }
                     })
             }
         }.start()
