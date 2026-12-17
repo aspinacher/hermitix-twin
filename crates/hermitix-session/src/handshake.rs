@@ -150,9 +150,43 @@ impl HandshakeInitiator {
             .set_read_timeout(Some(std::time::Duration::from_millis(HANDSHAKE_TIMEOUT_MS)))
             .map_err(|e| HermitixError::Network(e.to_string()))?;
         let mut buf = [0u8; 256];
-        let (n, _) = socket
-            .recv_from(&mut buf)
-            .map_err(|e| HermitixError::Network(format!("等待 ACK 失败: {e}")))?;
+        // 阶段2a 主机批准挂起：批准模式主机可能回 HOLD 帧（已进待批准清单、
+        // 等待主机裁决）——收到后按帧携带的窗口延长等待，等继续帧（ACK 或最终
+        // REJECT）。不走批准流程的主机永不发该帧：此路径行为零变化。
+        let mut holding = false;
+        let n = loop {
+            let (n, _) = match socket.recv_from(&mut buf) {
+                Ok(v) => v,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return Err(if holding {
+                        HermitixError::Protocol("待主机批准超时（等待确认期间主机无响应）".into())
+                    } else {
+                        HermitixError::Network(format!("等待 ACK 失败: {e}"))
+                    });
+                }
+                Err(e) => {
+                    return Err(HermitixError::Network(format!("等待 ACK 失败: {e}")));
+                }
+            };
+            if let Some(wait_secs) = parse_approval_hold_frame(&buf, n) {
+                holding = true;
+                socket
+                    .set_read_timeout(Some(
+                        std::time::Duration::from_secs(wait_secs)
+                            + std::time::Duration::from_secs(HOLD_CLIENT_MARGIN_SECS),
+                    ))
+                    .map_err(|e| HermitixError::Network(e.to_string()))?;
+                continue;
+            }
+            break n;
+        };
+        // 回归常规握手节奏：后续 VERIFY/TRUST_OK 往返有自己的重试预算。
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_millis(HANDSHAKE_TIMEOUT_MS)))
+            .map_err(|e| HermitixError::Network(e.to_string()))?;
         if n >= 5 && buf[..4] == FRAME_MAGIC && buf[4] == CIPHER_FAIL_TAG {
             return Err(HermitixError::Protocol(
                 "加密算法协商失败：主机与本机没有共同支持的加密套件".into(),

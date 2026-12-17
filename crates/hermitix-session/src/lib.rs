@@ -64,6 +64,11 @@ const PIN_LOCKED_TAG: u8 = b'L';
 /// 旧客户端不认识该 tag → 当未知包忽略（行为退化为等超时，不更坏）；
 /// 新客户端据此把「已被撤销」如实呈现给用户，而不是只看到一个超时。
 const REJECT_TAG: u8 = b'X';
+/// 主机批准挂起帧（tag=W，阶段2a）：陌生设备已进待批准清单、主机窗口内等待裁决。
+/// 尾 2 字节 = 批准等待窗口（u16 秒，小端）。客户端收到此帧后按窗口延长等待
+/// 继续帧（ACK 或最终 REJECT）；旧客户端不认识该 tag → 按非法握手响应处理
+/// （挂起流程是新主机配置，旧客户端不会连到批准模式主机）。
+const APPROVAL_HOLD_TAG: u8 = b'W';
 /// 旧格式 HELLO 长度（无设备名）。
 const HELLO_LEN: usize = 4 + 1 + 32 + 16;
 /// 含 name_len 字节的最小 HELLO 长度。
@@ -256,6 +261,10 @@ fn reject_frame(code: u16) -> Vec<u8> {
 pub const REJECT_DETAIL_APPROVAL_PENDING: u8 = 0x01;
 pub const REJECT_DETAIL_HOST_REJECTED: u8 = 0x02;
 
+/// REJECT detail：批准等待超时——主机在挂起窗口内未收到裁决（阶段2a）。
+/// 客户端消息含「待主机批准」：twin 客户端的退避重试仍视其为可重试。
+pub const REJECT_DETAIL_APPROVAL_TIMEOUT: u8 = 0x03;
+
 /// 带 detail 字节的 REJECT 帧（8 字节）：code + detail。见 [`REJECT_DETAIL_APPROVAL_PENDING`]。
 fn reject_frame_with_detail(code: u16, detail: u8) -> Vec<u8> {
     let mut frame = Vec::with_capacity(8);
@@ -285,6 +294,27 @@ fn parse_reject_detail(buf: &[u8], n: usize) -> Option<u8> {
     }
 }
 
+/// 客户端收到 HOLD 帧后的等待余量（秒）：覆盖窗口结束后的 ACK/最终 REJECT 往返。
+const HOLD_CLIENT_MARGIN_SECS: u64 = 10;
+
+/// 构造主机批准挂起帧：`FRAME_MAGIC | 'W' | 窗口秒数(u16 LE)`。
+fn approval_hold_frame(wait_secs: u64) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(7);
+    frame.extend_from_slice(&FRAME_MAGIC);
+    frame.push(APPROVAL_HOLD_TAG);
+    frame.extend_from_slice(&(wait_secs.min(u64::from(u16::MAX)) as u16).to_le_bytes());
+    frame
+}
+
+/// 解析主机批准挂起帧 → 批准等待窗口（秒）；不是该帧则 None。
+fn parse_approval_hold_frame(buf: &[u8], n: usize) -> Option<u64> {
+    if n >= 7 && buf[..4] == FRAME_MAGIC && buf[4] == APPROVAL_HOLD_TAG {
+        Some(u64::from(u16::from_le_bytes([buf[5], buf[6]])))
+    } else {
+        None
+    }
+}
+
 ///
 /// 0x9002（DeviceRevoked）→ `TrustRevoked`（SEC 域，指向「重新配对/联系主机」）；
 /// 其余码 → 协议错误并原样带上码（不猜语义）。
@@ -306,6 +336,9 @@ fn reject_to_error_with_detail(code: u16, detail: Option<u8>) -> HermitixError {
         }
         Some(REJECT_DETAIL_HOST_REJECTED) => {
             HermitixError::Protocol("主机已拒绝此设备（主机不再提示）".into())
+        }
+        Some(REJECT_DETAIL_APPROVAL_TIMEOUT) => {
+            HermitixError::Protocol("待主机批准超时（主机未在时限内确认此设备）".into())
         }
         _ => reject_to_error(code),
     }
@@ -526,13 +559,18 @@ pub struct HandshakeOutcome {
 }
 
 // 以下模块按规则 22（单代码文件 ≤800 行）拆出；父模块私有项对子模块可见。
+mod approval;
 mod handshake;
 mod handshake_responder;
 pub use self::handshake_responder::*;
+// 阶段2a 主机审批协议：待批准清单状态机（主机应用 UI 直接消费；模块文档见 approval.rs）。
+pub use self::approval::{ApprovalManager, PendingApproval, DEFAULT_APPROVAL_TIMEOUT};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_admission;
+#[cfg(test)]
+mod tests_approval;
 #[cfg(test)]
 mod tests_cipher;
 #[cfg(test)]

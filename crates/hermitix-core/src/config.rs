@@ -150,9 +150,12 @@ pub struct Config {
     #[serde(default = "default_single_instance")]
     pub single_instance: bool,
     /// 主机批准模式（移除 PIN 的核心）：开启后陌生设备连接走「主机批准」（待批准清单）而非 PIN，
-    /// 客户端随之放行空 PIN（进主机批准、无需配对码）。默认 false（保持现有 PIN 行为）；
-    /// 仅在第⑤步（激活 + 移除 PIN + 适配 e2e）整体就绪后翻开。
-    #[serde(default)]
+    /// 客户端随之放行空 PIN（进主机批准、无需配对码）。
+    /// 默认 **true**（2026-12-17 用户裁决：主机审批列表为默认路径）；旧配置缺此字段
+    /// 亦按 serde 默认读 true；显式 false = PIN 回落流程原样保留。
+    /// 注意：审批路由仅对 PIN 为空的主机生效（见 session handshake_responder）——
+    /// 仍显示 PIN 的主机保持 PIN 配对流程。
+    #[serde(default = "default_approval_mode")]
     pub approval_mode: bool,
     /// 客户端音频起播缓冲（毫秒，10 的倍数；容量=4×）。默认 30ms（3 帧）。
     #[serde(default = "default_jitter_ms")]
@@ -355,6 +358,12 @@ fn migrate_legacy_keybindings(cfg: &mut Config) -> usize {
     skipped
 }
 
+/// approval_mode 默认：true（2026-12-17 用户裁决：主机审批列表为默认路径）。
+/// 旧配置缺字段经 serde 默认亦读 true；显式 false = PIN 回落流程原样保留。
+fn default_approval_mode() -> bool {
+    true
+}
+
 fn default_audio_enabled() -> bool {
     true
 }
@@ -494,7 +503,7 @@ impl Default for Config {
             auto_discover: default_auto_discover(),
             device_list_tile: default_device_list_tile(),
             single_instance: default_single_instance(),
-            approval_mode: false,
+            approval_mode: default_approval_mode(),
             jitter_ms: default_jitter_ms(),
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,
@@ -679,3 +688,7 @@ impl Config {
 mod config_tests;
 #[cfg(test)]
 mod config_tests_split;
+// approval_mode 默认翻开（阶段2a ③）专用断言：config_tests.rs 并行任务在用，
+// 不碰；新断言落独立文件。
+#[cfg(test)]
+mod config_approval_mode;

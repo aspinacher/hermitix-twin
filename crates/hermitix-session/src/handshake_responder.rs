@@ -38,6 +38,10 @@ pub struct HandshakeResponder {
     /// 主机侧批准策略钩子：「陌生设备」（trust_gate 不认其公钥）连接时改走主机批准，
     /// 不再走 PIN 引导。None = 旧 PIN 行为。与 admission_gate 同为 `Arc<dyn Fn>`（读改 ApprovalManager 运行期状态）。
     approval_policy: Option<ApprovalPolicy>,
+    /// 主机批准挂起注册表（阶段2a）：注入且本机 PIN 为空（批准模式主机=已移除 PIN）时，
+    /// 陌生设备走「待批准清单 + 握手挂起」协议（见 [`ApprovalManager`]）。
+    /// None = 旧行为（策略钩子立即 REJECT 或 PIN 路径）。
+    approval_hold: Option<Arc<ApprovalManager>>,
 }
 
 fn is_wait_timeout(e: &HermitixError) -> bool {
@@ -73,6 +77,7 @@ impl HandshakeResponder {
             // `with_pin_guard` 注入共享登记表。
             pin_guard: None,
             approval_policy: None,
+            approval_hold: None,
         })
     }
 
@@ -95,6 +100,13 @@ impl HandshakeResponder {
     /// 注入批准策略（生产主机挂 ApprovalManager）。未注入时维持旧 PIN 行为。
     pub fn with_approval_policy(mut self, policy: ApprovalPolicy) -> Self {
         self.approval_policy = Some(policy);
+        self
+    }
+
+    /// 注入主机批准挂起注册表（阶段2a，生产主机挂 [`ApprovalManager`]）。
+    /// 仅本机 PIN 为空（批准模式主机=已移除 PIN）时生效；PIN 非空时 PIN 流程原样保留。
+    pub fn with_approval_hold(mut self, hold: Arc<ApprovalManager>) -> Self {
+        self.approval_hold = Some(hold);
         self
     }
 
@@ -194,7 +206,7 @@ impl HandshakeResponder {
 
         // 快速通道判定：客户端请求 **且** 本机信任库认这个公钥（Mutual）。
         // 伪造标志无意义——密钥路径由主机选定（§6.2-2）。
-        let fast_path = hello_flags & HELLO_FLAG_TRUST_REQ != 0
+        let mut fast_path = hello_flags & HELLO_FLAG_TRUST_REQ != 0
             && self.trust_gate.is_some_and(|g| g(&client_pub));
 
         // 被撤销的设备不得靠 PIN 重新配对回来；主机如实回 REJECT + 0x9002，
@@ -219,28 +231,112 @@ impl HandshakeResponder {
             }
         }
 
-        // 主机侧批准：陌生设备（信任库不认其公钥）且注入了批准策略 → 走批准，
-        // 不再走 PIN 引导。未注入策略 → 落回旧 PIN 路径（既有测试零影响）。
-        // 放在准入门之后、PIN 限速之前：批准接管后不再消耗 PIN 限速额度（防骚扰限速由 ApprovalManager 负责）。
+        // 主机侧批准：陌生设备（信任库不认其公钥）→ 主机审批路由。
+        // **仅本机 PIN 为空时生效**（批准模式主机=已移除 PIN）：PIN 非空则 PIN 流程
+        // 原样保留（旧主机/既有测试/twin 现行 e2e 不受影响）。
+        // 放在准入门之后、PIN 限速之前：批准接管后不再消耗 PIN 限速额度。
         let device_trusted = self.trust_gate.is_some_and(|g| g(&client_pub));
-        if !device_trusted {
-            if let Some(policy) = &self.approval_policy {
-                let sec_generic =
-                    hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SEC);
-                match policy(&client_pub, &client_name, from) {
-                    ApprovalDecision::Pending => {
-                        let _ = src.send(
-                            &reject_frame_with_detail(sec_generic, REJECT_DETAIL_APPROVAL_PENDING),
-                            from,
-                        );
-                        return Err(HermitixError::Protocol("新设备待主机批准".into()));
-                    }
-                    ApprovalDecision::Rejected => {
+        if !device_trusted && self.pin.is_empty() {
+            let sec_generic =
+                hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SEC);
+            // ① 批准挂起（阶段2a，注入注册表时）：待批准条目 + 握手挂起——
+            // 客户端收 HOLD 帧等待继续；批准→握手继续/拒绝→拒绝/超时→超时拒绝。
+            let mut approval_held = false;
+            if let Some(hold) = &self.approval_hold {
+                // 策略钩子优先（若注入）：Rejected → 立即拒（限速/拒绝记忆路由不变）；
+                // Pending（或无策略）→ 进挂起注册表等待。
+                if let Some(policy) = &self.approval_policy {
+                    if policy(&client_pub, &client_name, from) == ApprovalDecision::Rejected {
                         let _ = src.send(
                             &reject_frame_with_detail(sec_generic, REJECT_DETAIL_HOST_REJECTED),
                             from,
                         );
                         return Err(HermitixError::Protocol("主机拒绝该设备连接".into()));
+                    }
+                }
+                match hold.route(&client_pub, &client_name, from) {
+                    crate::approval::HoldRoute::Rejected => {
+                        // 拒绝记忆/限速：不弹，直接拒。
+                        let _ = src.send(
+                            &reject_frame_with_detail(sec_generic, REJECT_DETAIL_HOST_REJECTED),
+                            from,
+                        );
+                        return Err(HermitixError::Protocol("主机拒绝该设备连接".into()));
+                    }
+                    crate::approval::HoldRoute::Wait(rx) => {
+                        // HOLD 帧：告知客户端「已进待批准清单，窗口内等待主机裁决」
+                        // （客户端按窗口延长 ACK 等待，不在 3 秒处超时）。
+                        let _ = src.send(&approval_hold_frame(hold.timeout().as_secs()), from);
+                        let outcome = match rx.recv_timeout(hold.timeout()) {
+                            Ok(o) => o,
+                            // 超时 / 条目被其他路径清掉（断连）→ 均按批准超时收场。
+                            Err(_) => crate::approval::HoldOutcome::TimedOut,
+                        };
+                        // 超时/断连：摘除待批准条目（不写拒绝记忆——可重试再弹）。
+                        if matches!(outcome, crate::approval::HoldOutcome::TimedOut) {
+                            hold.expire(&client_pub);
+                        }
+                        match outcome {
+                            crate::approval::HoldOutcome::Approved => {
+                                // 互信已落账：快速通道重评（TRUST_REQ + 信任门；
+                                // 库已含新记录——客户端请求快速通道即命中）。
+                                fast_path = hello_flags & HELLO_FLAG_TRUST_REQ != 0
+                                    && self.trust_gate.is_some_and(|g| g(&client_pub));
+                                tracing::info!(
+                                    peer = %from,
+                                    client = %client_name,
+                                    "主机批准陌生设备：握手继续，互信已落账"
+                                );
+                                approval_held = true;
+                            }
+                            crate::approval::HoldOutcome::Rejected => {
+                                let _ = src.send(
+                                    &reject_frame_with_detail(
+                                        sec_generic,
+                                        REJECT_DETAIL_HOST_REJECTED,
+                                    ),
+                                    from,
+                                );
+                                return Err(HermitixError::Protocol("主机拒绝该设备连接".into()));
+                            }
+                            crate::approval::HoldOutcome::TimedOut => {
+                                let _ = src.send(
+                                    &reject_frame_with_detail(
+                                        sec_generic,
+                                        REJECT_DETAIL_APPROVAL_TIMEOUT,
+                                    ),
+                                    from,
+                                );
+                                return Err(HermitixError::Protocol(
+                                    "新设备待主机批准超时（主机未在时限内确认）".into(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            // ② 旧路径（未注入挂起注册表——twin 现状）：策略钩子立即 REJECT
+            // （Pending → +0x01 待批准 detail，客户端退避重试；Rejected → +0x02）。零行为变化。
+            if !approval_held {
+                if let Some(policy) = &self.approval_policy {
+                    match policy(&client_pub, &client_name, from) {
+                        ApprovalDecision::Pending => {
+                            let _ = src.send(
+                                &reject_frame_with_detail(
+                                    sec_generic,
+                                    REJECT_DETAIL_APPROVAL_PENDING,
+                                ),
+                                from,
+                            );
+                            return Err(HermitixError::Protocol("新设备待主机批准".into()));
+                        }
+                        ApprovalDecision::Rejected => {
+                            let _ = src.send(
+                                &reject_frame_with_detail(sec_generic, REJECT_DETAIL_HOST_REJECTED),
+                                from,
+                            );
+                            return Err(HermitixError::Protocol("主机拒绝该设备连接".into()));
+                        }
                     }
                 }
             }

@@ -244,15 +244,19 @@ fn reject_detail_maps_to_distinct_errors() {
     assert!(matches!(revoked, HermitixError::TrustRevoked(_)));
 }
 
-/// 激活路径验证（⑤ 激活的前置）：主机配了批准策略后，陌生设备（临时身份、信任库不认）
-/// 连接 → 进待批准：主机 accept_from 单次返回「新设备待主机批准」+ 发 REJECT+detail=0x01；
-/// 客户端 handshake_full 在等 ACK 处（③a detail 解析）收到 REJECT → 「待主机批准」。
+/// 激活路径验证（⑤ 激活的前置）：批准模式主机（**PIN 空**——阶段2a 契约：审批路由
+/// 仅对已移除 PIN 的主机生效）配了批准策略（仅策略钩子、无挂起注册表=twin 现状）后，
+/// 陌生设备（临时身份、信任库不认）连接 → 进待批准：主机 accept_from 单次返回
+/// 「新设备待主机批准」+ 发 REJECT+detail=0x01；客户端 handshake_full 在等 ACK 处
+/// （③a detail 解析）收到 REJECT → 「待主机批准」。
 /// 证明主机批准路由真能端到端工作（不只是休眠编译过）；twin 侧 approval_mode 门控注入另由接线覆盖。
+/// 挂起协议（approve/reject/超时）的回环验收见 tests_approval.rs。
 #[test]
 fn approval_policy_pending_rejects_unknown_device() {
     let policy: ApprovalPolicy =
         std::sync::Arc::new(|_pubkey, _name, _peer| ApprovalDecision::Pending);
-    let responder = HandshakeResponder::with_pin("123456")
+    // 批准模式主机：PIN 空（阶段2a 契约——PIN 非空则审批路由不激活，PIN 流程原样）。
+    let responder = HandshakeResponder::with_pin("")
         .unwrap()
         .with_approval_policy(policy);
     // 绑 0 端口（OS 分配空闲口）再取实际端口——避免固定端口被占/冲突（49231 实测绑失败）。
