@@ -14,12 +14,22 @@
 - Xcode Command Line Tools（swift/swift build）：xcode-select --install；
 - 测试用 Host：另一台装了 Hermitix Twin 桌面端的机器，处于「我要投屏」状态。
 
+### 1.5 把仓库弄到 Mac
+
+仓库当前在 Windows 开发机（未推送远端）。两种途径：
+1. **目录复制**（最简）：把 `hermitix-twin` 整目录拷到 Mac，**排除 `target/` 与 `.localdata/`**
+   （构建产物与 Android 工具链，合计十几 GB，无需带走）；
+2. **远端推送**：若配置了远端仓库，push 后在 Mac clone。
+
+> 注意：git 将本仓库全部文件记为 644（Windows 约定）——复制/克隆后脚本无执行位，
+> **凡脚本调用一律用 `bash scripts/...` 前缀**。
+
 ## 2. 运行（脚本方式，推荐）
 
 ```bash
 # 仓库根目录；首次会自动 cargo build + 同步绑定 + 起窗口
-scripts/run-macos-shell.sh            # debug
-scripts/run-macos-shell.sh --release  # release
+bash scripts/run-macos-shell.sh            # debug
+bash scripts/run-macos-shell.sh --release  # release
 ```
 
 脚本做四件事：① cargo build -p hermitix-bindings（宿主默认 target；arm64/x86_64
@@ -170,7 +180,7 @@ pageup/pagedown/insert/delete/printscreen、kp_0-kp_9；表外键壳侧跳过（
    以及 Package.swift target 名 = 模块名 = hermitixFFI。
 5. **dylib 链接/版本**：library not found for -lhermitix_bindings → 没跑脚本（Libs/ 缺失）；
    运行期 UniFFI contract version mismatch / API checksum mismatch fatalError →
-   先 scripts/gen-bindings.sh 重新生成再跑本脚本（UDL 与生成物版本必须一致）。
+   先 bash scripts/gen-bindings.sh 重新生成再跑本脚本（UDL 与生成物版本必须一致）。
 6. **鼠标归一化方向**：ny 按「左上原点」翻转（AppKit 左下 → 主机屏幕约定）。若主机光标
    上下镜像，去掉 InputBridge.normalizedCoords 里的 1.0 - 。
 7. **滚轮格数换算**：scrollingDelta 四舍五入到格（触控板连续值近似）。若格数偏差大，
