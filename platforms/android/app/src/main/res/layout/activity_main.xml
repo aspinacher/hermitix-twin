@@ -61,6 +61,47 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content" />
 
+            <!-- §3.1 v2.1 视图切换两态分段（用户要求 2026-12-17）：字形与 twin 对齐（▦ 平铺 /
+                 ☰ 列表，语言无关）；胶囊形态循 §3.4 F5（选中 = accent 底 + on_accent 白字、
+                 未选中 = elevated 底 + text2 灰字），着色与切换逻辑在 DeviceViewToggle。 -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/segViewTile"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_segment_unselected"
+                    android:gravity="center"
+                    android:minWidth="34dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingTop="5dp"
+                    android:paddingBottom="5dp"
+                    android:text="▦"
+                    android:textColor="@color/text2"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/segViewList"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_segment_unselected"
+                    android:gravity="center"
+                    android:minWidth="34dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingTop="5dp"
+                    android:paddingBottom="5dp"
+                    android:text="☰"
+                    android:textColor="@color/text2"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
             <Button
                 android:id="@+id/refresh"
                 android:layout_width="wrap_content"

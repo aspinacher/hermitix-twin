@@ -203,17 +203,13 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         appGrid = findViewById(R.id.appGrid)
     }
 
-    /// §3.1 磁贴网格：GridLayoutManager + HostAdapter；列数自适应 2-6（按容器宽度）。
+    /// §3.1 网格 + §3.1 v2.1 视图切换接线：分段 UI/持久化/布局换装（平铺 Grid ⇄ 列表行）
+    /// 全在 DeviceViewToggle；此处仅建 adapter 与一行 attach（configChanges R1 语义不变：
+    /// 旋转不重建、span 不重算；窗口尺寸变化罕见——遗留风险记录）。
     private fun setupGrid() {
         hostAdapter = HostAdapter { d -> deviceTileClicked(d) }
-        deviceGrid.layoutManager = GridLayoutManager(this, 2)
         deviceGrid.adapter = hostAdapter
-        // configChanges 已声明（R1）：旋转不重建、span 不重算；窗口尺寸变化罕见（遗留风险记录）。
-        deviceGrid.post {
-            val widthDp = deviceGrid.width / resources.displayMetrics.density
-            val span = (widthDp / MIN_TILE_DP).toInt().coerceIn(2, 6)
-            (deviceGrid.layoutManager as GridLayoutManager).spanCount = span
-        }
+        DeviceViewToggle.attach(this, deviceGrid, hostAdapter, MIN_TILE_DP)
     }
 
     /// ②e AppTile 网格：GridLayoutManager + AppGridAdapter；列数自适应 2-6（比主机磁贴窄——
