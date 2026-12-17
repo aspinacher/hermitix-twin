@@ -40,6 +40,8 @@ pub(crate) fn build_settings_page(app: &AppRef) -> Box {
             ("security", "set.tab.security", scroll_security.clone()),
         ],
     );
+    // 调试专用视觉 QA 钩子（HT_UI_SHOT=setsec）：交出子页 stack 供截图切子页签。
+    *app.set_sub_stack.borrow_mut() = Some(sub_stack.clone());
     outer.append(&tab_bar);
     outer.append(&sub_stack);
     // P10 §3.4：诊断并入设置页底部（原独立弹窗下线；切页即刷新报告）。

@@ -7,8 +7,10 @@
 //!   但 UI 一期忽略该选择、一律物化同一套 Moonlight 深色板（apply_theme 的
 //!   choice 入参不使用），旧配置文件不需要迁移，二期恢复主题切换只改本文件。
 //! - 对比度红线（规范 §1）：text/bg ≥ 4.5:1；accent 只用于可交互元素。
-//!   按钮前景用深色字（#141414 on #4C8DFF ≈ 5.7:1）——白字在 accent 上只有
-//!   ≈3.2:1，不达标，故弃用「accent 底白字」的常规做法，记录为取舍。
+//!   按钮前景用深色字（#141414 on #8B7CF6 ≈ 5.5:1）——白字在 accent 上只有
+//!   ≈3.0:1，不达标，故弃用「accent 底白字」的常规做法，记录为取舍。
+//! - v2 修正（2026-12-17，规范 §1）：accent 蓝→紫 #4C8DFF→#8B7CF6、accent-dim
+//!   #2F5FCC→#6E5FD0；派生档（选中底/按下/hover/日志 info）按同 hue 调整。
 //! - 视频画布（canvas）规范未给值：取纯黑 #000000（视频优先，信箱边缘不抢戏）。
 //! - 描边/边框色规范未给值：按 bg/surface 阶梯派生（border #2E2E2E、
 //!   border_strong #3D3D3D），不与十角色冲突。
@@ -43,13 +45,13 @@ pub struct Palette {
     pub border: &'static str,
     /// 强描边（派生）。
     pub border_strong: &'static str,
-    /// 选中底（accent 深混：选中态不用大面积 accent，规范 §1）。
+    /// 选中底（accent 深混：选中态不用大面积 accent，规范 §1；v2 紫色相）。
     pub brand_50: &'static str,
-    /// accent-dim #2F5FCC：按下态。
+    /// accent-dim #6E5FD0：按下态。
     pub brand_200: &'static str,
-    /// accent #4C8DFF：焦点环/滚动条档。
+    /// accent #8B7CF6：焦点环/滚动条档。
     pub brand_300: &'static str,
-    /// accent #4C8DFF：基准档。
+    /// accent #8B7CF6：基准档。
     pub brand_500: &'static str,
     /// 主按钮底 = accent。
     pub btn_bg: &'static str,
@@ -91,11 +93,11 @@ pub const P_MOONLIGHT: Palette = Palette {
     surface_3: "#2A2A2A",
     border: "#2E2E2E",
     border_strong: "#3D3D3D",
-    brand_50: "#1A2233",
-    brand_200: "#2F5FCC",
-    brand_300: "#4C8DFF",
-    brand_500: "#4C8DFF",
-    btn_bg: "#4C8DFF",
+    brand_50: "#221F38",
+    brand_200: "#6E5FD0",
+    brand_300: "#8B7CF6",
+    brand_500: "#8B7CF6",
+    btn_bg: "#8B7CF6",
     btn_fg: "#141414",
     text_1: "#F2F2F2",
     text_2: "#9E9E9E",
@@ -103,9 +105,9 @@ pub const P_MOONLIGHT: Palette = Palette {
     success_fg: "#57AB5A",
     warning_fg: "#D9A03C",
     danger_fg: "#E5534B",
-    info_fg: "#6FA1FF",
+    info_fg: "#AAA0F8",
     canvas: "#000000",
-    btn_hover: "#669DFF",
+    btn_hover: "#A396F7",
     danger_hover: "#EF6A62",
 };
 
@@ -431,8 +433,8 @@ mod tests {
             ("bg", "#141414"),
             ("surface", "#1F1F1F"),
             ("elevated", "#2A2A2A"),
-            ("accent", "#4C8DFF"),
-            ("accent-dim", "#2F5FCC"),
+            ("accent", "#8B7CF6"),
+            ("accent-dim", "#6E5FD0"),
             ("text", "#F2F2F2"),
             ("text2", "#9E9E9E"),
             ("danger", "#E5534B"),
@@ -577,6 +579,11 @@ mod tests {
         // 旧主题色不得回流（单一色板纪律）。
         assert!(!css.contains("#7c6cf5"), "旧品牌色残留");
         assert!(!css.contains("#d64545"), "旧错误红残留");
+        // v2 修正波：v1 蓝 accent 不得回流（规范 §1 v2 紫）。
+        assert!(
+            !css.contains("#4C8DFF") && !css.contains("#2F5FCC"),
+            "v1 蓝 accent 残留（应为 v2 紫 #8B7CF6/#6E5FD0）"
+        );
         assert!(!css.contains("/*") && !css.contains("*/"), "GTK CSS 禁注释");
         // Default 主题按钮/开关的 background-image 渐变必须被 image:none 盖掉。
         assert!(

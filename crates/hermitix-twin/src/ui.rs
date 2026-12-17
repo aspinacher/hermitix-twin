@@ -30,6 +30,10 @@ pub(crate) struct App {
     game_exit_combo: RefCell<String>,
     /// 当前页（供发现定时器与键鼠回传门控）。
     page: Cell<&'static str>,
+    /// 调试专用视觉 QA 钩子（HT_UI_SHOT=setsec）：设置子页 stack（截图切子页签）；
+    /// release 构建无消费方 → 显式 dead_code 豁免。
+    #[allow(dead_code)]
+    pub set_sub_stack: RefCell<Option<gtk4::Stack>>,
     /// 主机模式（共享本机屏幕）是否开启：分享本机页开关的唯一事实源
     /// （设置页只放导航提示，不再放第二个开关）。会话级、不持久化——重启后默认仍是观看端。
     host_mode: Cell<bool>,

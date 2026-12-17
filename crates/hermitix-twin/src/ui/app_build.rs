@@ -86,6 +86,7 @@ pub fn build(app: &Application, config: Config) {
         game_mode_on: Cell::new(false),
         game_exit_combo: RefCell::new(String::new()),
         page: Cell::new(PAGE_HOME),
+        set_sub_stack: RefCell::new(None),
         host_mode: Cell::new(false),
         guide_card: Box::new(Orientation::Vertical, 10),
         guide_title: Label::new(None),
@@ -400,7 +401,7 @@ pub fn build(app: &Application, config: Config) {
     // 面板藏在状态栏内部，收起 = 状态栏只剩一行「摘要 + 显示日志 ▾」。
     app.log_panel.set_visible(log_area_init);
     app.log_panel.set_vexpand(log_area_init);
-    // 统计行初始可见性随 config.show_stats（默认显示）；设置页开关即时改写同一字段。
+    // 统计行初始可见性随 config.show_stats（默认隐藏）；设置页开关即时改写同一字段。
     app.host_stats.set_visible(show_stats_init);
     app.watch_stats.set_visible(show_stats_init);
     app.log_panel.set_min_content_height(180);
@@ -704,6 +705,10 @@ pub fn build(app: &Application, config: Config) {
             "apps" => Some(PAGE_APPS),
             "settings" => Some(PAGE_SET),
             "watch" => Some(PAGE_WATCH),
+            // v2 修正波截图钩子：homesel = 首页 + 首磁贴选中态（紫描边）；
+            // setsec = 设置页「安全与网络」子页签（统计开关在其 sec.general 卡）。
+            "homesel" => Some(PAGE_HOME),
+            "setsec" => Some(PAGE_SET),
             _ => None,
         };
         if let Some(target) = target {
@@ -718,6 +723,30 @@ pub fn build(app: &Application, config: Config) {
                     app_shot.wake_stream_chrome();
                     glib::ControlFlow::Break
                 });
+            }
+        }
+        if shot == "homesel" {
+            // 程序化 select_child 不触发 child-activated（不弹配对卡）；磁贴由
+            // 3s 节拍构建，轮询等待出现后选中（纯视觉，不副作用）。
+            let app_sel = app.clone();
+            let mut tries = 0u32;
+            glib::timeout_add_local(Duration::from_millis(300), move || {
+                tries += 1;
+                if let Some(first) = app_sel.host_tiles.first_child() {
+                    if let Ok(child) = first.clone().downcast::<gtk4::FlowBoxChild>() {
+                        app_sel.host_tiles.select_child(&child);
+                        return glib::ControlFlow::Break;
+                    }
+                }
+                if tries >= 40 {
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+        if shot == "setsec" {
+            if let Some(st) = app.set_sub_stack.borrow().as_ref() {
+                st.set_visible_child_name("security");
             }
         }
         if shot == "pair" {

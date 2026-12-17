@@ -577,3 +577,36 @@ fn apps_page_is_catalog_management_ui() {
         );
     }
 }
+
+/// v2 修正波②：流化统计行默认隐藏 + 设置页「显示统计」开关在位且接线
+/// （规范 §3.2/§4）：开关状态经 config.show_stats 持久化（core 默认=false 由 core
+/// 单测钉死），本测试钉 twin 侧接线——设置页开关、初始可见性、双 Label 联动。
+#[test]
+fn stats_toggle_present_and_default_hidden_wired() {
+    let sg = include_str!("ui/settings_general.rs");
+    // ① 设置页开关存在且改写 config.show_stats + 驱动双 Label 显隐。
+    assert!(
+        sg.contains("chk.stats") && sg.contains("cfg.show_stats = show"),
+        "设置页缺统计开关（chk.stats → config.show_stats）✓"
+    );
+    assert!(
+        sg.contains("host_stats.set_visible(show)") && sg.contains("watch_stats.set_visible(show)"),
+        "统计开关缺 host/watch 双 Label 显隐联动 ✓"
+    );
+    // ② 初始可见性随 config（默认隐藏来自 core default=false）。
+    let ab = include_str!("ui/app_build.rs");
+    assert!(
+        ab.contains("config.show_stats") && ab.contains("set_visible(show_stats_init)"),
+        "初始可见性缺 config.show_stats 取样 ✓"
+    );
+    // ③ 双语词条在位（zh+en 双表 chk.stats）。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    assert!(zh.contains("\"chk.stats\""), "zh 表缺 chk.stats ✓");
+    assert!(en.contains("\"chk.stats\""), "en 表缺 chk.stats ✓");
+    // ④ 默认隐藏口径：twin 侧不得残留「默认显示」旧口径文案。
+    assert!(
+        !sg.contains("默认显示"),
+        "settings_general 仍有 v1「默认显示」旧口径 ✓"
+    );
+}

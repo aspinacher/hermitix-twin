@@ -187,9 +187,9 @@ pub(crate) fn sec_general(
         });
         general_box.append(&secure_btn);
     }
-    // 默认显示；关闭后主机页「↑ fps·Mbps·片/s」与观看页「↓ fps·Mbps·丢帧·音频水位」
-    // 两处统计 Label 隐藏（数据照常统计，只影响展示）。沉浸态本就整体隐藏观看页
-    // 标题行（含统计），不受本开关影响。
+    // 默认隐藏（UI 规范 v2 §3.2 干净视频）；开启后主机页「↑ fps·Mbps·片/s」与观看页
+    // 「↓ fps·Mbps·丢帧·音频水位」两处统计 Label 显示（数据照常统计，只影响展示）。
+    // 沉浸态本就整体隐藏观看页标题行（含统计），不受本开关影响。
     let stats_check = CheckButton::new();
     {
         let c = stats_check.clone();
