@@ -285,7 +285,7 @@ pub fn build(app: &Application, config: Config) {
     let app_title = Label::new(Some("Hermitix Twin"));
     app_title.set_css_classes(&["app-title"]);
     app_title.set_valign(Align::Center);
-    let app_title_ver = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    let app_title_ver = Label::new(Some(&format!("v{}", updater::version_display())));
     app_title_ver.set_css_classes(&["app-title-version"]);
     app_title_ver.set_valign(Align::Center);
     title_row.append(&app_title);
@@ -568,7 +568,7 @@ pub fn build(app: &Application, config: Config) {
     updater::log_event("info", "app start");
     logsink::push_ui(
         LogLevel::Info,
-        &trf!("st.app_started", &[("v", env!("CARGO_PKG_VERSION"))]),
+        &trf!("st.app_started", &[("v", &updater::version_display())]),
     );
     let startup_summary = updater::reconcile_history(env!("CARGO_PKG_VERSION"));
     if let Some(summary) = &startup_summary {

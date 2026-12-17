@@ -17,7 +17,7 @@ pub(crate) fn sec_update(
     // 置顶后打开设置即可见「立即检查更新」与全部更新配置项。
     let cfg = app.config.borrow();
     let (update_card, _update_head, update_box) = section_card(app, "sec.update");
-    let current_label = Label::new(Some(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    let current_label = Label::new(Some(&format!("v{}", updater::version_display())));
     setting_row(&update_box, &tr!("lbl.current_version"), &current_label);
     let latest_label = Label::new(None);
     {

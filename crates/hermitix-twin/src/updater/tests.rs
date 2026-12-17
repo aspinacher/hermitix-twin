@@ -87,6 +87,38 @@ fn phase_known_latest_covers_every_version_bearing_state() {
 }
 
 #[test]
+fn version_display_marks_debug_builds_with_dev_suffix() {
+    // 版本号撞车根治：debug 构建（cargo test/cargo build 均为 debug）的版本显示
+    // 必须带 -dev 后缀；release 构建原样。两种形态分别在本构建下钉死。
+    let raw = env!("CARGO_PKG_VERSION");
+    if cfg!(debug_assertions) {
+        assert_eq!(version_display(), format!("{raw}-dev"));
+    } else {
+        assert_eq!(version_display(), raw);
+    }
+    // 原始版本号仍独立可得：比较路径用 raw，-dev 显示串不得进入比较/解析。
+    assert!(version_display().starts_with(&format!("{raw}")));
+}
+
+#[test]
+fn format_version_pins_both_build_forms() {
+    // 正式构建形态：版本号原样，零变化。
+    assert_eq!(format_version("0.17.0", false), "0.17.0");
+    // 开发构建形态：追加 -dev。
+    assert_eq!(format_version("0.17.0", true), "0.17.0-dev");
+    // version_display_of 对外来原始版本号应用同一规则（cargo test=debug 形态）。
+    assert_eq!(version_display_of("0.16.31"), "0.16.31-dev");
+}
+
+#[test]
+fn version_newer_rejects_dev_suffixed_display_string() {
+    // 红线守卫：-dev 显示串若误入比较路径，version_newer 解析不可比 → false
+    // （静默漏检更新）。比较调用点全部持原始版本号；本断言钉死该后果。
+    assert!(!version_newer("0.18.0", "0.17.0-dev"));
+    assert!(version_newer("0.18.0", "0.17.0"));
+}
+
+#[test]
 fn http_failures_map_to_actionable_reasons() {
     let not_found = describe_http_failure("下载 hermitix-twin-v0.3.5-win64-portable.zip", 404);
     assert!(not_found.contains("404"), "应保留状态码: {not_found}");

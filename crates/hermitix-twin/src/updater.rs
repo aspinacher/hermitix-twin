@@ -333,7 +333,7 @@ impl UpdatePhase {
             UpdatePhase::Idle => tr!("upd.idle"),
             UpdatePhase::Checking => tr!("upd.checking"),
             UpdatePhase::UpToDate => {
-                trf!("upd.uptodate", &[("v", env!("CARGO_PKG_VERSION"))])
+                trf!("upd.uptodate", &[("v", &version_display())])
             }
             UpdatePhase::UnsupportedVersion {
                 current,
@@ -341,13 +341,13 @@ impl UpdatePhase {
             } => {
                 trf!(
                     "upd.unsupported",
-                    &[("cur", current), ("min", min_supported)]
+                    &[("cur", &version_display_of(current)), ("min", min_supported)]
                 )
             }
             UpdatePhase::NewAvailable { latest } => {
                 trf!(
                     "upd.new_avail",
-                    &[("latest", latest), ("cur", env!("CARGO_PKG_VERSION"))]
+                    &[("latest", latest), ("cur", &version_display())]
                 )
             }
             UpdatePhase::Downloading { recv, total } => {
@@ -439,6 +439,38 @@ pub fn check_update(current: &str) -> UpdatePhase {
 
 pub fn version_older(a: &str, b: &str) -> bool {
     version_newer(b, a)
+}
+
+/// 版本显示字符串（**仅显示层**）：debug 构建追加 `-dev` 后缀（如 `0.17.0-dev`），
+/// release 构建原样返回版本号（零变化）。
+///
+/// 版本号撞车根治（2026-12-17 事故）：本机 target/debug 开发构建与另一台机器的
+/// 正式构建同显版本号 0.16.31 但界面不同、无从分辨。此后开发制品显示恒带 `-dev`，
+/// 两类制品永不再同版本号显示。
+///
+/// 红线：**只供显示，不得进入比较/解析**。自动更新的版本比较路径——check_update
+/// 实参、version_newer/version_older、apply_update、reconcile_history、
+/// phase_known_latest → latest_known 缓存——一律使用原始版本号
+/// `env!("CARGO_PKG_VERSION")`。（version_newer 的解析对 "0.17.0-dev" 这类串
+/// 判不可比 → false，静默破坏更新检测——这正是显示与比较必须拆源的原因。）
+pub(crate) fn version_display() -> String {
+    version_display_of(env!("CARGO_PKG_VERSION"))
+}
+
+/// 对任意原始版本号应用同一显示规则（如 UpdatePhase::UnsupportedVersion 的 current
+/// 字段——由调用方以原始值传入，不一定是本 crate 版本）。cfg 判定点仅此一处。
+pub(crate) fn version_display_of(raw: &str) -> String {
+    format_version(raw, cfg!(debug_assertions))
+}
+
+/// 纯函数：两种构建形态的期望由单元测试钉死（debug 形态在 cargo test 下
+/// 经 cfg!(debug_assertions)=true 钉死）。
+fn format_version(version: &str, dev: bool) -> String {
+    if dev {
+        format!("{version}-dev")
+    } else {
+        version.to_string()
+    }
 }
 
 ///

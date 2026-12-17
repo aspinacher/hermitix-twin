@@ -163,7 +163,7 @@ pub(crate) fn run_diagnostics(
     lines.push(trf!(
         "diag.version_line",
         &[
-            ("version", env!("CARGO_PKG_VERSION")),
+            ("version", &updater::version_display()),
             ("port", &consts::DEFAULT_PORT.to_string()),
         ]
     ));
@@ -394,7 +394,7 @@ pub(crate) fn show_about(app: &AppRef) {
     name.set_css_classes(&["role-title"]);
     let ver = Label::new(Some(&trf!(
         "about.version",
-        &[("v", env!("CARGO_PKG_VERSION"))]
+        &[("v", &updater::version_display())]
     )));
     ver.set_css_classes(&["muted"]);
     let desc = Label::new(Some(&tr!("about.author")));
