@@ -13,6 +13,10 @@
  *     HERMITIX_ERR_*）+ u16 code + i32 长度 + UTF-8 message；
  *   - code==2（Unexpected/panic）：直接抛通用错误。
  *
+ * ABI 同步（b1-1b）：connect 为 3 参（addr, pin, identity_dir，均为 RustBuffer
+ * 字符串）；identity_dir 空串 = Rust 侧回落默认身份目录（b1 契约）。模块加载期
+ * 另校验 connect 签名校验和（checksum_func_connect），把参数个数类 ABI 漂移
+ * 变成加载期尽早失败。
  * 协议语义（2026-11-28 HXP1 升级）：PIN 不一致在握手期即被拒绝，
  * ArkTS 侧收到的错误为 PinMismatch 族 code=0x1003（DIS 域）。
  */
@@ -283,24 +287,33 @@ napi_value fn_list_hosts(napi_env env, napi_callback_info info) {
 }
 
 napi_value fn_connect(napi_env env, napi_callback_info info) {
-    size_t argc = 2;
-    napi_value argv[2] = {nullptr, nullptr};
+    size_t argc = 3;
+    napi_value argv[3] = {nullptr, nullptr, nullptr};
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 2) {
-        napi_throw_type_error(env, nullptr, "connect(addr, pin) 需要两个参数");
+        napi_throw_type_error(env, nullptr,
+                              "connect(addr, pin[, identityDir]) 至少需要两个参数");
         return nullptr;
     }
-    char addr[128] = {0}, pin[32] = {0};
-    size_t addr_len = 0, pin_len = 0;
+    /* identity_dir 可选：缺省/空串 = Rust 侧回落默认身份目录（b1 契约）。 */
+    char addr[128] = {0}, pin[32] = {0}, identity_dir[256] = {0};
+    size_t addr_len = 0, pin_len = 0, identity_dir_len = 0;
     napi_get_value_string_utf8(env, argv[0], addr, sizeof addr, &addr_len);
     napi_get_value_string_utf8(env, argv[1], pin, sizeof pin, &pin_len);
+    if (argc >= 3) {
+        napi_get_value_string_utf8(env, argv[2], identity_dir,
+                                   sizeof identity_dir, &identity_dir_len);
+    }
 
     hermitix_RustBuffer addr_buf = pack_string(addr);
     hermitix_RustBuffer pin_buf = pack_string(pin);
+    hermitix_RustBuffer identity_buf = pack_string(identity_dir);
     hermitix_RustCallStatus st{};
-    void *handle = uniffi_hermitix_bindings_fn_func_connect(addr_buf, pin_buf, &st);
+    void *handle = uniffi_hermitix_bindings_fn_func_connect(
+        addr_buf, pin_buf, identity_buf, &st);
     free_buffer(addr_buf);
     free_buffer(pin_buf);
+    free_buffer(identity_buf);
     if (check_status(env, st)) {
         return nullptr;
     }
@@ -341,6 +354,14 @@ napi_value Init(napi_env env, napi_value exports) {
     if (contract != HERMITIX_UNIFFI_CONTRACT_VERSION) {
         napi_throw_error(env, nullptr,
                          "UNIFFI 合同版本不匹配（重编 libhermitix_bindings.a）");
+        return exports;
+    }
+    /* connect 签名校验和哨兵：参数个数类 ABI 漂移（如 connect 2 参 → 3 参）
+     * 不改变合同版本，故另按 UDL 派生校验和核验。 */
+    uint16_t connect_checksum = uniffi_hermitix_bindings_checksum_func_connect();
+    if (connect_checksum != HERMITIX_CHECKSUM_FUNC_CONNECT) {
+        napi_throw_error(env, nullptr,
+                         "connect 签名校验和不匹配（ABI 漂移，重编 libhermitix_bindings.a）");
         return exports;
     }
     napi_define_properties(env, exports,

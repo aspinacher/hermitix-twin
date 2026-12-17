@@ -46,11 +46,14 @@ export function listHosts(timeoutMs?: number): DeviceEntry[];
 
 /**
  * 与指定 Host 建立会话（X25519 + PIN 派生 + 校验往返，端口默认 48010）。
- * @param addr 形如 "192.168.1.5:48010"
- * @param pin  主机界面展示的 6 位数字配对码（错误 → Error.code === 0x1003）
+ * @param addr        形如 "192.168.1.5:48010"
+ * @param pin         主机界面展示的 6 位数字配对码（错误 → Error.code === 0x1003）
+ * @param identityDir 可选；持久设备身份目录（b1 契约）：非空 = 从该目录加载/保存
+ *                    设备身份；缺省/空串 = Rust 侧回落默认身份目录（应用数据目录）。
+ *                    建议传应用沙箱 files 目录（见 demo：getContext(this).filesDir）。
  * @throws HermitixError
  */
-export function connect(addr: string, pin: string): Session;
+export function connect(addr: string, pin: string, identityDir?: string): Session;
 
 /** Rust core 版本（供原生壳展示与排障）。 */
 export function coreVersion(): string;

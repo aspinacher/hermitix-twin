@@ -10,6 +10,7 @@
  */
 import hermitix, { DeviceEntry, Session, HermitixError } from 'libhermitix_napi.so';
 import { promptAction } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 
 @Entry
 @Component
@@ -23,6 +24,19 @@ struct HermitixClientDemo {
   aboutToAppear(): void {
     // 版本自检：库加载失败/合同版本不匹配会在此暴露。
     this.version = hermitix.coreVersion();
+  }
+
+  /**
+   * connect 的 identity_dir（b1 契约）：应用沙箱 files 目录（common.Context.filesDir），
+   * 持久设备身份存放于此；上下文不可用时回落空串 = Rust 侧使用默认身份目录。
+   */
+  private sandboxFilesDir(): string {
+    try {
+      const ctx = getContext(this) as common.Context;
+      return ctx && ctx.filesDir ? ctx.filesDir : '';
+    } catch (e) {
+      return '';
+    }
   }
 
   /** 刷新设备列表（绑定「刷新」按钮；建议每 3 秒定时调用）。 */
@@ -49,7 +63,7 @@ struct HermitixClientDemo {
     }
     this.connecting = true;
     try {
-      const session: Session = hermitix.connect(addr, this.pin);
+      const session: Session = hermitix.connect(addr, this.pin, this.sandboxFilesDir());
       // 走到这里 = 配对校验往返已通过（PIN 错误会直接抛 Error.code 0x1003）。
       this.sessionInfo =
         `已连接 ${session.peerAddr()} · 会话 ${session.sessionIdHex()} · epoch ${session.epoch()}`;

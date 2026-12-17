@@ -7,6 +7,10 @@
  * 使用。符号与布局经本机 `objdump -p target/{profile}/libhermitix_bindings.dll`
  * 逐一核对（uniffi_hermitix_bindings_fn_func_* / ffi_hermitix_bindings_rustbuffer_*）。
  *
+ * b1-1b 再生同步：connect 由 2 参变 3 参（addr, pin, identity_dir，均为
+ * RustBuffer 字符串）；权威签名 = uniffi 生成头
+ * bindings/swift/hermitixFFI.h 的 fn_func_connect。identity_dir 空串 = Rust 侧
+ * 回落默认身份目录（b1 契约，见 hermitix-bindings/src/lib.rs）。
  * 与 Rust 端 crates/hermitix-bindings/src/hermitix.udl 的对应关系：
  *   namespace 函数 list_hosts/connect/core_version  -> fn_func_*
  *   interface Session 的方法                     -> fn_method_session_*
@@ -49,6 +53,12 @@ typedef struct hermitix_RustCallStatus {
 
 /* ---- UNIFFI 合同版本（uniffi 0.29.x 系列值 29） ---- */
 #define HERMITIX_UNIFFI_CONTRACT_VERSION 29
+
+/* ---- connect 签名校验和（u16，UDL 派生；b1-1b 的 3 参 connect） ----
+ * 参数个数类 ABI 漂移不改变合同版本（仍 29），故胶水层在模块加载期
+ * 单独校验该哨兵。取值与 uniffi 生成绑定一致
+ * （bindings/swift/hermitix.swift 与 bindings/kotlin/.../hermitix.kt）。 */
+#define HERMITIX_CHECKSUM_FUNC_CONNECT 60870
 
 /* ---- FFI 错误族（与 hermitix.udl 的 [Error] interface 变体顺序一致，1 起） ---- */
 #define HERMITIX_ERR_INVALID_ARGUMENT 1
@@ -97,8 +107,11 @@ void ffi_hermitix_bindings_rustbuffer_free(hermitix_RustBuffer buf,
 /* namespace 函数。 */
 hermitix_RustBuffer uniffi_hermitix_bindings_fn_func_list_hosts(uint64_t timeout_ms,
                                                                 hermitix_RustCallStatus *status);
+/* connect(addr, pin, identity_dir)：b1-1b 再生后 3 参 ABI（权威 = uniffi 生成头
+ * hermitixFFI.h）；identity_dir 空串 = Rust 侧回落默认身份目录（b1 契约）。 */
 void *uniffi_hermitix_bindings_fn_func_connect(hermitix_RustBuffer addr,
                                                hermitix_RustBuffer pin,
+                                               hermitix_RustBuffer identity_dir,
                                                hermitix_RustCallStatus *status);
 hermitix_RustBuffer uniffi_hermitix_bindings_fn_func_core_version(hermitix_RustCallStatus *status);
 
@@ -116,6 +129,9 @@ void uniffi_hermitix_bindings_fn_free_session(void *handle);
 
 /* 合同版本校验：应等于 HERMITIX_UNIFFI_CONTRACT_VERSION。 */
 uint32_t ffi_hermitix_bindings_uniffi_contract_version(void);
+
+/* connect 签名校验和：应等于 HERMITIX_CHECKSUM_FUNC_CONNECT。 */
+uint16_t uniffi_hermitix_bindings_checksum_func_connect(void);
 
 #ifdef __cplusplus
 }
