@@ -21,21 +21,24 @@ RANDOM=$(( ( $(date +%s%N) + $$ * 2654435761 ) & 0x7FFF ))
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 [[ -d $BUNDLE ]] || { echo "bundle 不存在: $BUNDLE（先跑 scripts/make_windows_bundle.sh）" >&2; exit 1; }
 
-new_guid() { # 32 hex 位；全走 bash 内建（printf -v / $RANDOM / 大小写转换），零 fork。
-    # 旧版每次调用 8 次 $(printf) + 1 次 tr = 9 次 fork；912 个组件共约 8200 次，
-    # 单次 MSI 构建实测被拖到 516 秒。改内建后 GUID 形态不变、无子进程。
-    local p1 p2 p3 p4 p5 p6 p7 p8
-    printf -v p1 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p2 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p3 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p4 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p5 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p6 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p7 '%04x' $((RANDOM & 0xFFFF))
-    printf -v p8 '%04x' $((RANDOM & 0xFFFF))
-    local hex="$p1$p2$p3$p4$p5$p6$p7$p8"
-    hex=${hex^^}
-    echo "${hex:0:8}-${hex:8:4}-${hex:12:4}-${hex:16:4}-${hex:20:12}"
+# GUID 池（2026-12-18 修 ✗→✓）：$RANDOM 序列在单次运行内自撞（r11/r12 连续两轮 WIX0369 重复 GUID 实测）
+# → 改 /dev/urandom 一次性预生成：48000B = 3000 个 GUID，new_guid 零 fork 从池取，性能等同旧内建版。
+GUID_POOL=()
+GUID_IDX=0
+_hexall=$(head -c 48000 /dev/urandom | od -An -tx1 -v | tr -d ' \n')
+_hexall=${_hexall^^}
+for ((gi = 0; gi + 32 <= ${#_hexall}; gi += 32)); do
+    h=${_hexall:gi:32}
+    GUID_POOL+=("${h:0:8}-${h:8:4}-${h:12:4}-${h:16:4}-${h:20:12}")
+done
+new_guid() { # 零 fork：从池顺序取（调用方自带外层 {}）
+    if ((GUID_IDX >= ${#GUID_POOL[@]})); then
+        echo "GUID 池耗尽（${#GUID_POOL[@]} 个不够）——检查 bundle 文件数" >&2
+        exit 1
+    fi
+    local g=${GUID_POOL[GUID_IDX]}
+    GUID_IDX=$((GUID_IDX + 1))
+    printf '%s' "$g"
 }
 
 # UpgradeCode：固定存证（保证同一产品的升级链稳定）
