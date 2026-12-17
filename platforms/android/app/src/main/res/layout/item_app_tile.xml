@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 ②e AppTile（spec v2 §3.1 v1 形态）：首字母占位砖（accent-dim 紫底 + 大首字）+ 名称下方。
+     封面图 = backlog（artwork 传输协议缺）；运行中 success 徽标 = backlog（AppEntry 无 running 字段）。
+     间距 14dp（margin 7dp ×2，§3.1 区间 12-16 中值）；砖 radius 14（bg_app_tile_brick）。
+     名称居中 13sp（形态细节 = 待验证 V1，真机/用户素材校准）。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/appTile"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_margin="7dp"
+    android:descendantFocusability="blocksDescendants"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:id="@+id/appTileBrick"
+        android:layout_width="match_parent"
+        android:layout_height="76dp"
+        android:background="@drawable/bg_app_tile_brick">
+
+        <TextView
+            android:id="@+id/appTileLetter"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:maxLines="1"
+            android:textColor="@color/text"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/appTileName"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/text"
+        android:textSize="13sp" />
+</LinearLayout>

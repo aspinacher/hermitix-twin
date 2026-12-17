@@ -16,6 +16,7 @@ import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import uniffi.hermitix.AppEntry
 import uniffi.hermitix.DeviceEntry
 import uniffi.hermitix.HermitixFfiException
 import uniffi.hermitix.Session
@@ -36,6 +37,11 @@ import uniffi.hermitix.listHosts
  * 状态行 → StatusPill。fc10077 健壮性语义原样保留：statusHoldUntilMs 6s 保持窗 + pollSetStatus
  * 让路（pill 是呈现、hold 是时序）、单前缀 0x 话术、configChanges R1 语义（manifest 未动）。
  *
+ * P10 ②e（spec v2 §3.0 两级导航，契约修正版 lead 裁决 2026-12-17）：连接成功 → 立即 startMedia
+ * （管线起；list_apps/start_app 有 started 门——命令回执需分发线程在线）→ 视频不上屏、显示应用
+ * 网格页（「桌面」磁贴首位 + 目录条目）→ 点磁贴 start_app 成功才进流化；目录查询失败 = 自动
+ * 串流桌面 + 降级 pill。音频门控网格期关、进流化按用户设置开。
+ *
  * 线程纪律：本类全部状态与 UI 只在主线程读写；阻塞型 FFI（listHosts/connect，秒级）
  * 一律后台线程执行，结果 marshal 回主线程。
  */
@@ -50,6 +56,9 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
     private var isBusy = false
     private var isShuttingDown = false
     private var pollRunnable: Runnable? = null
+
+    /** ②e：start_app 在途旗标——核心单槽后到覆盖无请求关联（client lib.rs 并发口径），防双击串扰。 */
+    private var isSwitchingApp = false
 
     /** 输入发送失败提示的限速时间戳（ms）：高频事件不刷屏（同 macOS 2s 限速）。 */
     private var lastSendErrorAt = 0L
@@ -96,6 +105,12 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
     private lateinit var imageView: ImageView
     private lateinit var placeholderView: TextView
     private lateinit var hostAdapter: HostAdapter
+    // ②e 应用网格页（appGridLayer，activity_main.xml）
+    private lateinit var gridLayer: View
+    private lateinit var appGridSubtitle: TextView
+    private lateinit var appGridProgress: TextView
+    private lateinit var appGrid: RecyclerView
+    private lateinit var appGridAdapter: AppGridAdapter
     private lateinit var overlay: StreamOverlay
     private lateinit var pill: StatusPill
     private var statsRunnable: Runnable? = null
@@ -111,6 +126,7 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         setContentView(R.layout.activity_main)
         bindViews()
         setupGrid()
+        setupAppGrid()
         wireControls()
         setupVideoArea()
         videoRenderer = VideoRenderer(imageView, placeholderView)
@@ -158,6 +174,10 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         videoArea = findViewById(R.id.streamLayer)
         imageView = findViewById(R.id.video)
         placeholderView = findViewById(R.id.videoPlaceholder)
+        gridLayer = findViewById(R.id.appGridLayer)
+        appGridSubtitle = findViewById(R.id.appGridSubtitle)
+        appGridProgress = findViewById(R.id.appGridProgress)
+        appGrid = findViewById(R.id.appGrid)
     }
 
     /// §3.1 磁贴网格：GridLayoutManager + HostAdapter；列数自适应 2-6（按容器宽度）。
@@ -170,6 +190,29 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
             val widthDp = deviceGrid.width / resources.displayMetrics.density
             val span = (widthDp / MIN_TILE_DP).toInt().coerceIn(2, 6)
             (deviceGrid.layoutManager as GridLayoutManager).spanCount = span
+        }
+    }
+
+    /// ②e AppTile 网格：GridLayoutManager + AppGridAdapter；列数自适应 2-6（比主机磁贴窄——
+    /// 无地址行，MIN_APP_TILE_DP 更小）。返回键 = 断开回主机列表（网格页必有会话；无会话放行，
+    /// 与流化页返回语义一致）。焦点：enterGridMode 时 requestFocus（键监听承接返回键，videoArea 同法）。
+    private fun setupAppGrid() {
+        appGridAdapter = AppGridAdapter { e -> appTileClicked(e) }
+        appGrid.layoutManager = GridLayoutManager(this, 2)
+        appGrid.adapter = appGridAdapter
+        appGrid.post {
+            val widthDp = appGrid.width / resources.displayMetrics.density
+            val span = (widthDp / MIN_APP_TILE_DP).toInt().coerceIn(2, 6)
+            (appGrid.layoutManager as GridLayoutManager).spanCount = span
+        }
+        gridLayer.isFocusable = true
+        gridLayer.isFocusableInTouchMode = true
+        gridLayer.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && session != null) {
+                disconnectClicked()
+                return@setOnKeyListener true
+            }
+            false
         }
     }
 
@@ -393,8 +436,14 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         audioOutput.start()?.let { msg ->
             setStatusSticky("音频引擎启动失败（仅视频）：$msg")
         }
+        // ②e 契约修正版（lead 裁决 2026-12-17，与 macOS 端一致）：握手成功立即起管线——
+        // list_apps/start_app 均有 started 门（命令回执需分发线程在线，hermitix-client
+        // lib.rs:333/419），网格页查询与磁贴切换都依赖管线在场。音频门控 = 关（网格浏览
+        // 期间不出声），进流化时按用户设置开（set_audio_enabled 热切）。主机缺省采桌面、
+        // 视频不上屏——「不自动起桌面流」按 UI 口径成立。带宽代价（网格期主机在采桌面编码）
+        // = v1 接受（暂停采集优化 = backlog）。
         try {
-            s.startMedia(sink, true)
+            s.startMedia(sink, false)
         } catch (e: Throwable) {
             // 启动媒体失败：会话保留（可再 start），v1 简化为提示后由用户断开重连。
             setStatusSticky(
@@ -407,25 +456,114 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
             return
         }
         inputBridge?.updateSession(s)
-        inputBridge?.setEnabled(true)
-        enterStreamMode()
-        setStatus("已连接 ${s.peerAddr()} · 会话 ${s.sessionIdHex()} · epoch ${s.epoch()}——点击视频区即可回传键鼠")
-        startStatsTicker()
+        inputBridge?.setEnabled(false) // 输入仅流化期有意义：进流化时开（②e 网格页不回传输入）
+        enterGridMode()
+        setStatus("已连接 ${s.peerAddr()} · 会话 ${s.sessionIdHex()}——选择应用或桌面开始串流")
     }
 
-    /// §3.2 全屏优先：streamLayer 覆盖全屏、homeContent 隐藏；overlay 立即显示、3s 自隐。
+    /// §3.2 全屏优先 + ②e：streamLayer 覆盖全屏、home/grid 隐藏；overlay 立即显示、3s 自隐。
+    /// 音频门控在此按用户设置开（网格期关；set_audio_enabled 热切语义，client lib.rs:287——
+    /// 关门期间分发不填缓冲、音频线程不投递，开门下一帧生效）。统计采样随进流化启动。
     private fun enterStreamMode() {
         homeContent.visibility = View.GONE
+        gridLayer.visibility = View.GONE
         streamLayer.visibility = View.VISIBLE
         overlay.onConnected(sessionHostLabel, session?.epoch() ?: 0u)
         videoArea.requestFocus()
+        session?.let { s ->
+            runCatching { s.setAudioEnabled(lastAudioOn) }
+                .onFailure { Log.w(TAG, "setAudioEnabled(stream enter) failed", it) }
+        }
+        startStatsTicker()
     }
 
+    /// teardown 共用（断开/会话终断/销毁）：回浏览页；②e 网格层一并收起（会话终断可能发生在网格页）。
     private fun exitStreamMode() {
         overlay.stop()
         stopStatsTicker()
         streamLayer.visibility = View.GONE
+        gridLayer.visibility = View.GONE
         homeContent.visibility = View.VISIBLE
+    }
+
+    // MARK: - ②e 应用网格（spec v2 §3.0 两级导航二级；契约修正版 lead 裁决 2026-12-17）
+
+    /** 网格页显示：home/stream 隐藏、网格显示；后台查目录（listApps 阻塞 ≤5s，必须离开主线程）。
+     *  降级路径（契约第 4 条）：查询失败（旧主机/超时/异常）→ 自动进流化（管线缺省采桌面）
+     *  + 驻留 pill「应用目录不可用，已直接串流桌面」；错误细节仅日志，不阻塞用户。 */
+    private fun enterGridMode() {
+        homeContent.visibility = View.GONE
+        streamLayer.visibility = View.GONE
+        gridLayer.visibility = View.VISIBLE
+        appGridSubtitle.text = "主机 $sessionHostLabel · 点磁贴开始串流（返回键回主机列表）"
+        appGridProgress.text = APP_GRID_LOADING_TEXT
+        appGridProgress.visibility = View.VISIBLE
+        appGridAdapter.submit(emptyList())
+        gridLayer.requestFocus()
+        // ②e 列数自适应重算：onCreate 时本层 GONE（宽 0 → span 回落 2），层可见后才有真宽。
+        appGrid.post {
+            val widthDp = appGrid.width / resources.displayMetrics.density
+            val span = (widthDp / MIN_APP_TILE_DP).toInt().coerceIn(2, 6)
+            (appGrid.layoutManager as GridLayoutManager).spanCount = span
+        }
+        val s = session ?: return
+        Thread {
+            // 降级调试钩子（DebugAppListFail，adb 门控、默认关 = release 零影响）：模拟旧主机目录不可用。
+            val result = runCatching {
+                if (DebugAppListFail.enabled(applicationContext)) {
+                    throw IllegalStateException("debug: fake app catalog failure (DebugAppListFail hook)")
+                }
+                s.listApps()
+            }
+            uiHandler.post {
+                if (isShuttingDown || session == null) return@post // 查询期间销毁/会话终断
+                result.fold(
+                    onSuccess = { apps ->
+                        appGridProgress.visibility = View.GONE
+                        appGridAdapter.submit(apps)
+                        setStatus(
+                            if (apps.isEmpty()) "目录为空：仅「桌面」可串流（主机端可添加应用）"
+                            else "发现 ${apps.size} 个应用 · 点磁贴开始串流")
+                    },
+                    onFailure = { e ->
+                        Log.w(TAG, "listApps failed, fallback to desktop stream", e)
+                        enterStreamMode()
+                        setStatusSticky(DEGRADED_PILL_TEXT)
+                    })
+            }
+        }.start()
+    }
+
+    /** ②e 磁贴点击 = start_app(id)（契约第 3 条）：成功才进流化；失败（应用未运行/无窗/超时/
+     *  旧对端）= 驻留提示 + 留网格页不起流。桌面磁贴同路（id="desktop"，主机幂等切换受理，
+     *  hostcmd.rs:87-90）。isSwitchingApp 防双击（核心单槽后到覆盖）。 */
+    private fun appTileClicked(e: AppEntry) {
+        val s = session ?: return
+        if (isSwitchingApp || isShuttingDown) return
+        isSwitchingApp = true
+        pill.clear() // §3.5：用户动作清除驻留错误
+        setStatusSticky("正在切换采集目标…")
+        Thread {
+            val result = runCatching { s.startApp(e.id) }
+            uiHandler.post {
+                isSwitchingApp = false
+                if (isShuttingDown || session == null) return@post
+                result.fold(
+                    onSuccess = {
+                        enterStreamMode()
+                        setStatus("已连接 ${s.peerAddr()} · 会话 ${s.sessionIdHex()} · epoch ${s.epoch()}——点击视频区即可回传键鼠")
+                    },
+                    onFailure = { ex -> setStatusSticky(describeStartAppError(ex)) })
+            }
+        }.start()
+    }
+
+    /** start_app 失败话术：主机拒收文案直出（②c 口径：应用未运行/无可见窗口等可操作文案）。
+     *  不复用 ErrorText.describe——其 Protocol 分支后缀（组合键/触摸 v2 门）不适用本操作。
+     *  单前缀 0x（R4）。 */
+    private fun describeStartAppError(e: Throwable): String = when (e) {
+        is HermitixFfiException -> "启动应用失败（0x${ErrorText.hex(ErrorText.codeForDisplay(e))}）：${e.message}"
+        else -> "启动应用失败：${e.message}"
     }
 
     private fun disconnectClicked() {
@@ -597,6 +735,15 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
 
         /** §3.1：磁贴列数自适应 2-6 —— 最小列宽（dp，磁贴+间距）。392dp 容器 → 2 列。 */
         private const val MIN_TILE_DP = 172f
+
+        /** ②e：应用磁贴最小列宽（dp）——比主机磁贴窄（无地址行）；360dp 容器 → 3 列。 */
+        private const val MIN_APP_TILE_DP = 120f
+
+        /** ②e 降级路径驻留文案（契约第 4 条原文，勿改字面量）。 */
+        private const val DEGRADED_PILL_TEXT = "应用目录不可用，已直接串流桌面"
+
+        /** ②e 目录查询进行中占位文案。 */
+        private const val APP_GRID_LOADING_TEXT = "正在查询应用目录…" 
 
         /** P10 overlay 统计采样周期（1Hz）。 */
         private const val STATS_TICK_MS = 1000L

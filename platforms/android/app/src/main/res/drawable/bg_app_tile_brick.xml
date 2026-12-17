@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 ②e AppTile 首字母占位砖底（spec v2 §3.1 v1 形态）：默认 accent-dim 紫底；
+     pressed = accent 亮紫（§1 accent-dim = accent 加深紫，按下态取更亮侧作可见反馈）。
+     radius 14 = 网格 radius（§3.1 沿用 v1）。色值单点改：引用 @color 资源（v2 修正波 e7ac153 口径）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/accent" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/accent_dim" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+</selector>

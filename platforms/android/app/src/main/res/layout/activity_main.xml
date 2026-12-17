@@ -144,6 +144,61 @@
         </FrameLayout>
     </LinearLayout>
 
+    <!-- ===== 应用网格页（P10 ②e，spec v2 §3.0 两级导航二级）=====
+         连接成功后替代流化页显示（管线已起、主机缺省采桌面、视频不上屏——UI 口径「不自动起桌面流」）；
+         磁贴 = 首字母占位砖 + 应用名（item_app_tile.xml，AppGridAdapter）；「桌面」磁贴恒置首位。
+         降级路径：目录查询失败 → 自动进流化 + StatusPill 驻留（MainActivity.enterGridMode）。 -->
+    <LinearLayout
+        android:id="@+id/appGridLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/appGridTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="应用"
+            android:textColor="@color/text"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/appGridSubtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="…"
+            android:textColor="@color/text2"
+            android:textSize="12sp" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="12dp"
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/appGrid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingBottom="48dp"
+                android:scrollbars="vertical" />
+
+            <TextView
+                android:id="@+id/appGridProgress"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:text="正在查询应用目录…"
+                android:textColor="@color/text2"
+                android:textSize="13sp" />
+        </FrameLayout>
+    </LinearLayout>
+
     <!-- ===== 流化页 ===== -->
     <FrameLayout
         android:id="@+id/streamLayer"
