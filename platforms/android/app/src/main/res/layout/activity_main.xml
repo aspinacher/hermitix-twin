@@ -115,7 +115,7 @@
                 android:paddingTop="9dp"
                 android:paddingBottom="9dp"
                 android:text="连接"
-                android:textColor="@color/accent"
+                android:textColor="@color/accent_text"
                 android:textSize="13sp" />
         </LinearLayout>
 
@@ -220,7 +220,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:text="等待视频流…"
-            android:textColor="@color/text2"
+            android:textColor="@color/overlay_text2"
             android:textSize="13sp" />
 
         <!-- overlay：根 clickable=false → 非按钮区域触摸穿透至视频区（输入采集零回归）；
@@ -251,7 +251,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:textColor="@color/text"
+                    android:textColor="@color/overlay_text"
                     android:textSize="13sp" />
 
                 <!-- §3.2 v2：统计行（fps/字节率/epoch）默认隐藏；显隐由 StreamOverlay.statsEnabled
@@ -263,7 +263,7 @@
                     android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:textColor="@color/text2"
+                    android:textColor="@color/overlay_text2"
                     android:textSize="11sp"
                     android:visibility="gone" />
             </LinearLayout>

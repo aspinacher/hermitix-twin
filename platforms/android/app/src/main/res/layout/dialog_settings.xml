@@ -3,7 +3,9 @@
      容器 = bg r16（bg_card_dark），分组卡片 = surface（bg_card_group，§3.4「分组卡片（surface）」），
      一行一项，开关用 accent（主题 colorControlActivated，D9b：容器取 bg 使 surface 分组卡对比成立）。
      条目：音频输出热开关（session.setAudioEnabled —— bindings 既有 API，协议零改动）+
-     显示统计开关（§3.2 v2：overlay 统计行默认关，SharedPreferences 持久化）+ 关于（核心版本/当前会话）。
+     显示统计开关（§3.2 v2：overlay 统计行默认关，SharedPreferences 持久化）+ 主题行
+     （§1.2 v3：浅色默认/深色/跟随系统 三态胶囊分段，ThemeStore 持久化 + recreate 生效）+
+     关于（核心版本/当前会话）。
      「3s 自动」留首页标题栏：gear 仅流化中存在，未连接时自动刷新必须可达（D9）。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -19,12 +21,87 @@
         android:textColor="@color/text"
         android:textSize="16sp"
         android:textStyle="bold" />
+    <!-- 分组：通用（§1.2 v3 主题行 = 三态分段；§3.4 F5 胶囊口径：选中 = accent 底 + on_accent
+         白字、未选中 = elevated 底 + text2 灰字，着色在 SettingsDialogFragment.bindThemeSegments）。
+         切换 = ThemeStore 持久化 + MainActivity recreate（attachBaseContext 重跑 uiMode 覆写）。 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:background="@drawable/bg_card_group"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="通用"
+            android:textColor="@color/text2"
+            android:textSize="11sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="主题"
+                android:textColor="@color/text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/segThemeLight"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_segment_unselected"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
+                android:text="浅色"
+                android:textColor="@color/text2"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/segThemeDark"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_segment_unselected"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
+                android:text="深色"
+                android:textColor="@color/text2"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/segThemeAuto"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_segment_unselected"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
+                android:text="跟随系统"
+                android:textColor="@color/text2"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- 分组：流化 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="10dp"
         android:background="@drawable/bg_card_group"
         android:orientation="vertical"
         android:padding="14dp">

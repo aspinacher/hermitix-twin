@@ -1,5 +1,7 @@
 package com.hermitix.twin.shell
 
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -116,6 +118,26 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
     private var statsRunnable: Runnable? = null
 
     // MARK: - 启动
+
+    /**
+     * §1.2 v3 主题物化（资源层，先于 onCreate）：读持久三态 → 覆写 uiMode。
+     * LIGHT → NIGHT_NO（values/ 浅板）；DARK → NIGHT_YES（values-night/ 暗板）；
+     * AUTO → 不覆写，跟随系统深色模式（values-night 自动命中）。
+     * 生效路径：设置行切换 → ThemeStore.set → recreate()（本方法带新值重跑）。
+     * 仅改资源配置——FFI/生命周期/会话语义零影响（onDestroy 既有 teardown 兜底）。 */
+    override fun attachBaseContext(newBase: Context) {
+        val choice = ThemeStore.get(newBase)
+        if (choice == ThemeChoice.AUTO) {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val nightFlag =
+            if (choice == ThemeChoice.LIGHT) Configuration.UI_MODE_NIGHT_NO
+            else Configuration.UI_MODE_NIGHT_YES
+        val conf = Configuration(newBase.resources.configuration)
+        conf.uiMode = (conf.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightFlag
+        super.attachBaseContext(newBase.createConfigurationContext(conf))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -616,7 +638,8 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
             "-"
         }
         SettingsDialogFragment.newInstance(
-            coreVersionCache ?: "-", info, lastAudioOn, overlayStatsVisible()
+            coreVersionCache ?: "-", info, lastAudioOn, overlayStatsVisible(),
+            ThemeStore.get(this).id
         ).show(supportFragmentManager, TAG_SETTINGS_DIALOG)
     }
 
@@ -642,6 +665,15 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
     override fun onStatsToggle(on: Boolean) {
         prefs.edit().putBoolean(KEY_OVERLAY_STATS, on).apply()
         overlay.statsEnabled = on
+    }
+
+    /** §1.2 v3：主题行三态切换——持久化 + recreate 生效（attachBaseContext 重跑 uiMode 覆写；
+     *  流化中切换亦安全：onDestroy 走既有 teardown（stopMedia join），不遗留会话）。 */
+    override fun onThemeChange(choice: ThemeChoice) {
+        ThemeStore.set(this, choice)
+        (supportFragmentManager.findFragmentByTag(TAG_SETTINGS_DIALOG) as? SettingsDialogFragment)
+            ?.dismissAllowingStateLoss()
+        recreate()
     }
 
     // MARK: - P10 overlay 统计采样（1Hz，纯呈现）
@@ -748,8 +780,9 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         /** P10 overlay 统计采样周期（1Hz）。 */
         private const val STATS_TICK_MS = 1000L
 
-        /** §3.2 v2：壳设置持久化（SharedPreferences 默认文件；统计开关 = 布尔，默认关）。 */
-        private const val PREFS_NAME = "twin_shell"
+        /** §3.2 v2：壳设置持久化（SharedPreferences 默认文件；统计开关 = 布尔，默认关）。
+         *  internal：ThemeStore（主题行持久化，§1.2 v3）同源共用本文件名。 */
+        internal const val PREFS_NAME = "twin_shell"
         private const val KEY_OVERLAY_STATS = "overlay_stats_visible"
     }
 }

@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- P10 §4 Android 映射：深色主题。windowBackground/statusBar/navBar = bg #141414（任务书口径）。
-     parent = 平台 Theme.Material（深色，API21+ ≥ minSdk24）——不引 AppCompat，主题面最小。
+<!-- P10 §1.2/§4 浅色主题（v3 默认）：parent = 平台 Theme.Material.Light（API21+ ≥ minSdk24）。
+     暗色主题 = values-night/themes.xml（AppTheme 同名覆写，v2 深色值原样）。
+     三态切换（ThemeChoice）：MainActivity.attachBaseContext 按持久值覆写 uiMode——
+     LIGHT=NIGHT_NO / DARK=NIGHT_YES / AUTO=不覆写（跟随系统，values-night 自动命中）。
+     windowLightStatusBar=true：浅状态栏 → 深图标。windowLightNavigationBar（API27+）未设：
+     minSdk24 下避免未知主题属性；手势导航不可见，3 键设备为已知轻微项（导航栏图标浅底白字）。
      colorAccent/colorControlActivated = accent → Switch/Button 等控件 tint 循 §3.4「开关用 accent」。 -->
 <resources>
-    <style name="AppTheme" parent="@android:style/Theme.Material">
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light">
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:colorBackground">@color/bg</item>
         <item name="android:statusBarColor">@color/bg</item>
         <item name="android:navigationBarColor">@color/bg</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightStatusBar">true</item>
         <!-- P10：去系统 ActionBar（§0 chrome 极少化；旧 Theme.Material.Light 亦带 ActionBar，与布局内
         title 重复——Moonlight 风格不留系统标题栏）。标题由布局 title 22sp 承担。 -->
         <item name="android:windowActionBar">false</item>

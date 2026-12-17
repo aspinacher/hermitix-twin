@@ -1,22 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- P10 Moonlight 规范 §1 色板（仅深色）——唯一事实源 docs/design/UI-moonlight-style.md。
-     资源名与规范角色一一对应（bg/surface/elevated/accent/...），derived 项为派生色。
-     v2（2026-12-17 §1 修订）：accent/accent_dim = 紫（F4 实测选中态 #8B7CF6 + 加深紫 #6E5FD0）；
-     drawable/布局/themes 均引用 @color 资源，色值单点改、全量自动跟随。 -->
+<!-- P10 Moonlight 规范 §1.1 浅色板（v3 默认——2026-12-17 用户裁决「默认更舒服的颜色，设置里支持切换」）。
+     唯一事实源 docs/design/UI-moonlight-style.md §1.1/§1.2；暗板 = values-night/colors.xml（v2 表值原样）。
+     切换机制：ThemeChoice（三态）+ MainActivity.attachBaseContext uiMode 覆写 + recreate。
+     WCAG AA（本文件口径）：text/bg=15.4:1、text2/bg=5.1:1（正文 ≥4.5 过门）；accent 文字级 =
+     accent_text #6354C9（对 bg 5.3:1）；accent #8B7CF6 仅限大元素/选中底（§1.1）；
+     on_accent = §3.4 F5 选中分段白字。overlay_* = 视频上恒值（视频内容恒暗，不随亮暗板——
+     浅色板下深字在暗视频上不可见）。derived 项为派生色。资源名与规范角色一一对应，
+     drawable/布局/themes 均引用 @color，色值单点改、全量自动跟随。 -->
 <resources>
-    <color name="bg">#FF141414</color>
-    <color name="surface">#FF1F1F1F</color>
-    <color name="elevated">#FF2A2A2A</color>
+    <color name="bg">#FFF7F6F3</color>
+    <color name="bg_subtle">#FFEFEEEA</color>
+    <color name="surface">#FFFFFFFF</color>
+    <color name="elevated">#FFECEBE7</color>
+    <color name="border">#FFE3E1DB</color>
+    <color name="border_strong">#FFD5D2CA</color>
+    <color name="text">#FF1F1E1C</color>
+    <color name="text2">#FF6B6862</color>
     <color name="accent">#FF8B7CF6</color>
+    <color name="accent_text">#FF6354C9</color>
     <color name="accent_dim">#FF6E5FD0</color>
-    <color name="text">#FFF2F2F2</color>
-    <color name="text2">#FF9E9E9E</color>
-    <color name="danger">#FFE5534B</color>
-    <color name="success">#FF57AB5A</color>
-    <color name="warn">#FFD9A03C</color>
+    <color name="tint">#FFEEEBFC</color>
+    <color name="on_accent">#FFFFFFFF</color>
+    <color name="danger">#FFD9433B</color>
+    <color name="success">#FF4A9B52</color>
+    <color name="warn">#FFB8862E</color>
     <!-- derived -->
     <color name="overlay_scrim">#E0141414</color>
-    <color name="danger_ghost_fill">#26E5534B</color>
-    <color name="ghost_stroke">#3DF2F2F2</color>
+    <color name="overlay_text">#FFF2F2F2</color>
+    <color name="overlay_text2">#FF9E9E9E</color>
+    <color name="danger_ghost_fill">#26D9433B</color>
+    <color name="ghost_stroke">#3D1F1E1C</color>
     <color name="video_black">#FF000000</color>
 </resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- §3.4 F5 胶囊分段选中态：accent 紫底（文字 on_accent 白字，SettingsDialogFragment 代码着色）。
+     radius 999dp = 渲染时钳制为胶囊（半高圆角）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/accent" />
+    <corners android:radius="999dp" />
+</shape>

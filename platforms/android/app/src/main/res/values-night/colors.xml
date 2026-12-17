@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 Moonlight 规范 §1 暗板（values-night = 深色；v2 表值原样——「暗板=现值原样」裁决）。
+     浅板（默认）= values/colors.xml。v2 修订（2026-12-17）：accent/accent_dim = 紫
+     （F4 实测选中态 #8B7CF6 + 加深紫 #6E5FD0）。v3 新增角色名（bg_subtle/border/border_strong/
+     accent_text/tint/on_accent/overlay_*）暗板值为 derived（v2 表无此项，按暗板语义派生，待校准）：
+     accent_text 暗底 5.5:1 直接用品牌紫；tint = elevated（F4 选中态语义）；on_accent = text。 -->
+<resources>
+    <color name="bg">#FF141414</color>
+    <color name="bg_subtle">#FF1A1A1A</color>
+    <color name="surface">#FF1F1F1F</color>
+    <color name="elevated">#FF2A2A2A</color>
+    <color name="border">#FF2E2E2E</color>
+    <color name="border_strong">#FF3D3D3D</color>
+    <color name="text">#FFF2F2F2</color>
+    <color name="text2">#FF9E9E9E</color>
+    <color name="accent">#FF8B7CF6</color>
+    <color name="accent_text">#FF8B7CF6</color>
+    <color name="accent_dim">#FF6E5FD0</color>
+    <color name="tint">#FF2A2A2A</color>
+    <color name="on_accent">#FFF2F2F2</color>
+    <color name="danger">#FFE5534B</color>
+    <color name="success">#FF57AB5A</color>
+    <color name="warn">#FFD9A03C</color>
+    <!-- derived -->
+    <color name="overlay_scrim">#E0141414</color>
+    <color name="overlay_text">#FFF2F2F2</color>
+    <color name="overlay_text2">#FF9E9E9E</color>
+    <color name="danger_ghost_fill">#26E5534B</color>
+    <color name="ghost_stroke">#3DF2F2F2</color>
+    <color name="video_black">#FF000000</color>
+</resources>
