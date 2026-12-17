@@ -200,7 +200,7 @@ pub fn install_is_upgrade(
 fn sha256_hex16(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(bytes);
-    d.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    hex::encode(&d[..8])
 }
 
 /// 从 INF 文本里取 DriverVer 行的版本串。

@@ -217,7 +217,7 @@ pub fn verify_asset(path: &Path, expected_sha256: &str) -> Result<()> {
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(bytes)
 }
 
 ///

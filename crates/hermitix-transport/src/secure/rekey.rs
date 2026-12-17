@@ -55,26 +55,11 @@ impl RekeyPayload {
     }
 
     pub fn to_hex(&self) -> String {
-        self.encode()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+        hex::encode(self.encode())
     }
 
     pub fn from_hex(hex: &str) -> Option<Self> {
-        if hex.len() != REKEY_PAYLOAD_LEN * 2 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(REKEY_PAYLOAD_LEN);
-        let raw = hex.as_bytes();
-        let mut i = 0;
-        while i < raw.len() {
-            let hi = (raw[i] as char).to_digit(16)?;
-            let lo = (raw[i + 1] as char).to_digit(16)?;
-            bytes.push((hi * 16 + lo) as u8);
-            i += 2;
-        }
-        Self::decode(&bytes)
+        Self::decode(&hex::decode(hex).ok()?)
     }
 
     pub fn epoch_is_forward(&self, current_epoch: u32) -> bool {

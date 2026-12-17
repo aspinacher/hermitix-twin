@@ -49,3 +49,5 @@ gtk4 = { version = "0.11", features = ["v4_6", "v4_8"] }
 glib = "0.22"
 async-channel = "2"
 socket2 = "0.5"
+# 十六进制编解码（造轮子审计 W1：替换手写 hex 编解码）。
+hex = "0.4"
