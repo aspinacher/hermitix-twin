@@ -46,8 +46,8 @@ pub struct AppEntry {
     /// Deserialize）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// 工作目录（可选；给了必须绝对路径）。P10-A 新增；启动语义（B 范围，后续
-    /// 任务）落地后由主机进程启动使用，当前仅存储 + UI 配置面。
+    /// 工作目录（可选；给了必须绝对路径）。P10-A 新增；B 启动语义已落地：主机
+    /// 启动条目进程时作为工作目录（hostcmd launch.rs launch_and_wait）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
     /// **弃用兼容镜像**（P10-A）：与 [`command`] 同值（add/update 同步写入）。
@@ -554,7 +554,8 @@ mod tests {
                 text.contains("\"exe_path\""),
                 "线格式必须保留 exe_path（旧对端兼容）：{text}"
             );
-            // exe_path 镜像 = 完整命令（②c 窗口匹配对带参条目自然失配，属 B 范围语义）。
+            // exe_path 镜像 = 完整命令（B 后窗口匹配按 command 解析出的程序路径，
+            // 带参条目不再自然失配——见 hostcmd launch.rs）。
             assert_eq!(e.exe_path, "game.exe --args --full");
             assert_eq!(AppCatalog::list().unwrap(), vec![e]);
         });

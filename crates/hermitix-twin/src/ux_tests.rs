@@ -286,8 +286,12 @@ fn app_grid_page_is_two_level_navigation_second_level() {
         gp.contains("grid_fallback_to_desktop") && gp.contains("grid.fallback_pill"),
         "缺目录降级路径（list_apps 失败 → 直串桌面 + 药丸）✓"
     );
-    // 回执等待超时与②b/②c 同口径（5s，hermitix-client 同名常量）。
+    // 回执等待超时：目录查询 5s（②b 口径）；启动 15s（B 启动语义覆盖主机等窗 ≤10s）。
     assert!(gp.contains("GRID_ACK_TIMEOUT_SECS"), "缺回执超时常量 ✓");
+    assert!(
+        gp.contains("GRID_LAUNCH_TIMEOUT_SECS"),
+        "缺启动回执超时常量（B）✓"
+    );
     // 门控：网格流只路由客户端连接路径；主机侧 Secured/回执不受扰。
     let rt = include_str!("ui/app_runtime.rs");
     assert!(

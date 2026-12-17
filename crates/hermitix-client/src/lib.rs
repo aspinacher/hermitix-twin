@@ -51,9 +51,10 @@ const AUDIO_PREFILL_FRAMES: usize = 3;
 ///（旧版本对端静默丢弃未知指令 / 丢包）按网络失败处理。
 const LIST_APPS_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// start_app 回执等待上限（AppTile 数据链路②c）：与 list_apps 同口径
-///（窗口匹配 + 采集源切换是主机侧毫秒级动作，5s 足够；超时归网络域）。
-const START_APP_TIMEOUT: Duration = Duration::from_secs(5);
+/// start_app 回执等待上限（AppTile 数据链路②c + B 启动语义）：B 后主机侧
+/// 附加或启动 + 等窗可达 10s（hostcmd LAUNCH_WINDOW_TIMEOUT），15s = 主机最坏
+/// 情况 + 5s 余量；超时仍归网络域。（②c 纯附加口径原为 5s。）
+const START_APP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 媒体会话门面：一条已握手会话的完整客户端管线。
 ///
@@ -398,9 +399,10 @@ impl MediaSession {
             .map_err(|e| HermitixError::Protocol(format!("应用目录载荷解析失败: {e}")))
     }
 
-    /// 应用窗口采集目标切换（AppTile 数据链路②c）：发
-    /// [`HostCommand::CaptureTarget`] → 主机按目录条目 exe_path 匹配进程可见
-    /// 窗口 → PrintWindow 采集；`app_id = "desktop"`（
+    /// 应用窗口采集目标切换（AppTile 数据链路②c + B 启动语义）：发
+    /// [`HostCommand::CaptureTarget`] → 主机**附加或启动**：条目已有可见窗口 →
+    /// 切采集源到该窗口（PrintWindow 采集）；无窗口 → 主机按条目 command 启动
+    /// 进程并等窗 ≤10s 后切换；`app_id = "desktop"`（
     /// [`hermitix_core::CAPTURE_TARGET_DESKTOP`]）= 回桌面采集（默认态）。
     /// 主机侧切换于下一帧边界生效（帧循环每帧读采集源原子，不拆管线）。
     ///
@@ -408,9 +410,9 @@ impl MediaSession {
     /// - 管线未启动（分发线程不在线，无人收回执）→ InvalidArgument；
     /// - 对端协议版本低于当前（旧版本不识别本指令，发了也只会被丢弃）→
     ///   Protocol（显式拒绝不空等）；
-    /// - 等待 [`START_APP_TIMEOUT`] 无应答 → Network；
-    /// - 回执照旧（outcome 非 Accepted：应用未运行/无可见窗口/目录无此条目
-    ///   等，主机文案直出）→ Protocol；
+    /// - 等待 [`START_APP_TIMEOUT`] 无应答 → Network（15s 覆盖主机启动等窗 ≤10s）；
+    /// - 回执照旧（outcome 非 Accepted：启动失败/进程即退/超窗不见/目录无此
+    ///   条目等，主机文案直出）→ Protocol；
     /// - 等待期间会话终断 → Network。
     ///
     /// 并发口径：单槽后到覆盖（与 list_apps 同）——两个并发 start_app 可能串扰；

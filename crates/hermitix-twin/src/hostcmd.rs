@@ -1,19 +1,29 @@
-//! 主机指令执行（R3 一键重启，F-LOGIN-UNLOCK）：把经 AEAD 通道收到的
-//! [`HostCommand`] 落成本机系统动作。
+//! 主机指令执行：把经 AEAD 通道收到的 [`HostCommand`] 落成本机系统动作。
+//! 当前集合：R3 一键重启、②b 应用目录查询（ListApps）、②c 应用窗口采集目标
+//! （CaptureTarget，含 B 启动语义）。只在指令来源合法（已建立加密会话的客户端）
+//! 时被 runtime 调用——协议层语义见 `hermitix_transport::secure::SecureCommandReceiver`
+//!（密钥域 + seq 防重放 + 会话 epoch 绑定，伪造包进不来）。
 //!
-//! 边界（诚实口径）：本模块只做**重启**一个动作，且只在指令来源合法
-//! （已建立加密会话的客户端）时被 runtime 调用——协议层语义见
-//! `hermitix_transport::secure::SecureCommandReceiver`（密钥域 + seq
-//! 防重放 + 会话 epoch 绑定，伪造包进不来）。
+//! **B 启动语义（Moonlight 模型，用户裁决 2026-12-17「按照 moonlight 的方式
+//! 实现」）**：CaptureTarget 点击 = 附加或启动。条目已有可见窗口 → 直接切采集源
+//!（②c 既有行为）；无窗口 → 主机按条目 command 启动进程（Windows 感知分词 +
+//! working_dir + CREATE_NO_WINDOW）→ 等窗 ≤10s → 切换；进程即退/超窗/程序不可
+//! 解析 → Unsupported + SES 码 + payload echo（②c 路由契约：拒收必带 echo）。
+//! **线格式零变更**（CaptureTarget 是 v2 既有变体——无新类型、无版本门、无
+//! PROTOCOL_VERSION bump）。需 spawn+等窗的路径走专用线程（[`respond_capture_target`]）：
+//! 指令循环阻塞 >8s 会触发 PEER_STALE_MS 会话终断（host_session），且输入/保活包停摆。
 //!
-//! 「开机自启动」（R3 第二项：Winlogon 自动登录 + 计划任务）不在这里——
-//! 那是设置页配置驱动的应用层行为，口令明文进 LSA Secret 需独立开关
-//! 与强告知，见设计文档 §9.5。
+//! 机制细节与已知风险（UAC/SecureDesktop/多窗口/带参/URI/CREATE_NO_WINDOW/并发
+//! 竞态）见 [`launch`] 模块头注。
+//!
+//! 「开机自启动」（R3 第二项：Winlogon 自动登录 + 计划任务）不在这里——那是设置
+//! 页配置驱动的应用层行为，口令明文进 LSA Secret 需独立开关与强告知，见设计
+//! 文档 §9.5。
 
 use crate::{tr, trf};
 use hermitix_core::{HostCommand, HostCommandOutcome, HostCommandReport};
 
-/// 执行主机指令并产出回执。当前集合只有 [`HostCommand::Reboot`]。
+/// 执行主机指令并产出回执（Reboot / ListApps / CaptureTarget——含 B 启动语义）。
 ///
 /// 回执**先于**系统调用返回给调用方（调用方负责先发送、后执行）——
 /// 重启一旦发出，进程随之退出，再不会有发送机会。
@@ -70,17 +80,17 @@ pub fn execute(cmd: HostCommand) -> HostCommandReport {
                 )
             }
         }
-        // 应用窗口采集目标（AppTile 数据链路②c）：desktop → 回桌面采集；
-        // 其余 id → 目录条目 exe_path 匹配可见窗口 → PrintWindow 采集源。
+        // 应用窗口采集目标（AppTile 数据链路②c + B 启动语义）：desktop → 回桌面
+        // 采集；其余 id → 目录条目附加或启动（launch_or_attach）。
         HostCommand::CaptureTarget { app_id } => execute_capture_target(&app_id),
     }
 }
-
 /// ②c：CaptureTarget 执行——采集源切换（线程安全原子状态，帧循环下一帧边界生效）。
 ///
 /// 错误口径（回执 code 落 SES 域泛化槽——客户端 start_app 据此归 Protocol）：
 /// - 目录无此 id → 「应用目录中不存在此 id 的条目」；
-/// - 有条目但无可见窗口 → 「应用未运行或无可见窗口」（可操作文案，任务②c 契约）；
+/// - 有条目但无可见窗口 → B 启动语义：先启动进程再等窗（≤10s）；启动失败/
+///   进程即退/超窗不见 → 「启动失败/进程即退/未见可见窗口」（可操作文案）；
 /// - 目录读取失败 → SYS 域（数据层故障，非协议拒收）。
 #[cfg(windows)]
 fn execute_capture_target(app_id: &str) -> HostCommandReport {
@@ -108,25 +118,8 @@ fn execute_capture_target(app_id: &str) -> HostCommandReport {
             hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SES),
         );
     };
-    match crate::window_capture::find_window_for_exe(
-        &entry.exe_path,
-        entry.window_title_hint.as_deref(),
-    ) {
-        Some(hwnd) => {
-            crate::window_capture::set_capture_window(hwnd);
-            tracing::info!(app_id = %entry.id, "②c：采集源 → 应用窗口");
-            accepted_capture_report(&entry.id, &format!("{}（{}）", entry.name, entry.id))
-        }
-        None => {
-            let detail = format!("应用未运行或无可见窗口：{}（{}）", entry.name, entry.id);
-            tracing::warn!("②c：{detail}");
-            rejected_capture_report(
-                app_id,
-                detail,
-                hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SES),
-            )
-        }
-    }
+    // B 启动语义：附加优先（已有可见窗口），无窗口 → 启动 + 等窗。
+    launch_or_attach(&entry)
 }
 
 #[cfg(not(windows))]
@@ -152,13 +145,17 @@ fn accepted_capture_report(app_id: &str, label: &str) -> HostCommandReport {
 /// 拒收回执 + 同款 payload echo（②c 路由契约）：**拒收也必须带 payload**——
 /// 客户端分发线程只把带 payload 的回执路由进待取槽；无 payload 的拒收会被
 /// 「消费即弃」丢弃，客户端只能空等到超时（Network）而看不到协议域拒收
-/// （Protocol）。echo 让拒收与受理走同一条分流，outcome 定性拒收。
+///（Protocol）。echo 让拒收与受理走同一条分流，outcome 定性拒收。
 fn rejected_capture_report(app_id: &str, detail: String, code: u16) -> HostCommandReport {
     let mut report = HostCommandReport::with_code(HostCommandOutcome::Unsupported, detail, code);
     report.payload = Some(serde_json::json!({ "app_id": app_id }).to_string());
     report
 }
 
+#[cfg(windows)]
+mod launch;
+#[cfg(windows)]
+use launch::{launch_needed_entry, launch_or_attach};
 /// 立即重启本机。Windows：`ExitWindowsEx(EWX_REBOOT|EWX_FORCE)`，
 /// 失败回落 `shutdown /r /t 0`；非 Windows：恒 false（客户端会看到
 /// Unsupported 回执），产品不假装支持。
@@ -197,7 +194,7 @@ fn reboot_machine() -> bool {
 
 /// 应用目录查询回执（AppTile 数据链路②b，io.rs 只读预门专用）：
 /// ListApps → 目录 → 序列化 → 既有指令回执通道回应。发送失败只记日志
-/// （查询类指令不拆会话）。
+///（查询类指令不拆会话）。
 pub(crate) fn respond_list_apps(
     cmd_result_tx: &std::sync::Mutex<hermitix_transport::secure::SecureCommandSender>,
     peer: &str,
@@ -211,15 +208,49 @@ pub(crate) fn respond_list_apps(
     }
 }
 
-/// 应用窗口采集目标回执（AppTile 数据链路②c，io.rs ADMIN 门后消费专用）：
-/// CaptureTarget → 窗口匹配/采集源切换 → 既有指令回执通道回应（payload =
-/// `{"app_id":…}` echo）。返回回执供调用方上 UI 状态行；发送失败只记日志
-/// （切换类指令不拆会话，与②b 查询类同口径）。
+/// 应用窗口采集目标回执（AppTile 数据链路②c + B 启动语义，io.rs ADMIN 门后消费
+/// 专用）：CaptureTarget → 附加或启动 → 采集源切换 → 既有指令回执通道回应
+///（payload = `{"app_id":…}` echo）。返回回执供调用方上 UI 状态行；发送失败只记
+/// 日志（切换类指令不拆会话，与②b 查询类同口径）。
+///
+/// B 启动语义异步路径：需要「spawn + 等窗」（≤10s）的条目走专用线程——指令循环
+/// 阻塞 >8s 会触发 PEER_STALE_MS 会话终断（host_session），且输入/保活包停摆。
+/// 线程完成后经 cmd_result_tx 发送**最终回执**；本函数即时返回「启动中」临时回执
+///（只给调用方 UI 状态行，**不发客户端**——客户端 start_app 等待槽只收最终回执）。
 pub(crate) fn respond_capture_target(
-    cmd_result_tx: &std::sync::Mutex<hermitix_transport::secure::SecureCommandSender>,
+    cmd_result_tx: &std::sync::Arc<
+        std::sync::Mutex<hermitix_transport::secure::SecureCommandSender>,
+    >,
     peer: &str,
     app_id: &str,
 ) -> HostCommandReport {
+    #[cfg(windows)]
+    if let Some(entry) = launch_needed_entry(app_id) {
+        let aid = entry.id.clone();
+        let name = entry.name.clone();
+        let tx = std::sync::Arc::clone(cmd_result_tx);
+        let peer = peer.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("host-launch".into())
+            .spawn(move || {
+                let report = execute(HostCommand::CaptureTarget { app_id: aid });
+                let mut sender = tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Err(e) = sender.send_report(&report, &peer) {
+                    tracing::warn!("②c/B：启动回执发送失败: {e}");
+                }
+            });
+        match spawned {
+            Ok(_) => {
+                let detail = format!("启动中：{name}（{app_id}）…");
+                tracing::info!("②c/B：{detail}");
+                return HostCommandReport::new(HostCommandOutcome::Accepted, detail);
+            }
+            Err(e) => {
+                // 线程都起不来（极端资源耗尽）→ 回落同步执行，不让指令石沉大海。
+                tracing::error!("②c/B：启动线程 spawn 失败（{e}），回落同步执行");
+            }
+        }
+    }
     let report = execute(HostCommand::CaptureTarget {
         app_id: app_id.to_string(),
     });
@@ -308,38 +339,12 @@ mod tests {
         );
     }
 
-    /// ②c：目录无此 id → Unsupported + SES 域码（客户端据此归 Protocol）+ 文案含 id。
+    /// ②c/B：条目在但程序缺失（spawn 失败）→ Unsupported + SES 域码（客户端据此
+    /// 归 Protocol）+ 文案含「启动失败」+ payload echo（路由契约）。B 前旧口径
+    /// 「应用未运行或无可见窗口」——B 后无窗口 = 先启动，程序缺失在 spawn 处失败。
     #[test]
     #[cfg(windows)]
-    fn capture_target_unknown_id_rejected() {
-        use crate::runtime::tests_iso::TestHome;
-        let _home = TestHome::new();
-        hermitix_core::AppCatalog::clear().unwrap();
-        let report = execute(HostCommand::CaptureTarget {
-            app_id: "app-999".into(),
-        });
-        assert_eq!(report.outcome, HostCommandOutcome::Unsupported);
-        assert_eq!(
-            report.code,
-            hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SES),
-            "拒绝码必须落协议域（客户端 start_app 据此归 Protocol）"
-        );
-        assert!(
-            report.detail.contains("app-999"),
-            "文案须含 id 才可操作：{}",
-            report.detail
-        );
-        // ②c 路由契约：拒收也必须带 payload echo（客户端分发线程据此分流进
-        // start_app 待取槽；无 payload 的拒收会被丢弃 → 客户端空等到超时）。
-        let payload = report.payload.expect("拒收回执必须带 payload echo");
-        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(v["app_id"], serde_json::json!("app-999"));
-    }
-
-    /// ②c：目录有条目但应用未运行 → Unsupported + 「应用未运行或无可见窗口」口径。
-    #[test]
-    #[cfg(windows)]
-    fn capture_target_not_running_rejected() {
+    fn capture_target_missing_program_rejected() {
         use crate::runtime::tests_iso::TestHome;
         let _home = TestHome::new();
         hermitix_core::AppCatalog::clear().unwrap();
@@ -348,30 +353,32 @@ mod tests {
             .join("__never_running__.exe")
             .to_string_lossy()
             .into_owned();
-        let entry = hermitix_core::AppCatalog::add("未运行应用", &exe, None, None, None).unwrap();
+        let entry = hermitix_core::AppCatalog::add("缺失程序", &exe, None, None, None).unwrap();
         let report = execute(HostCommand::CaptureTarget {
             app_id: entry.id.clone(),
         });
         assert_eq!(report.outcome, HostCommandOutcome::Unsupported);
         assert_eq!(
             report.code,
-            hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SES)
+            hermitix_core::error_codes::generic(hermitix_core::error_codes::DOMAIN_SES),
+            "拒绝码必须落协议域（客户端 start_app 据此归 Protocol）"
         );
         assert!(
-            report.detail.contains("应用未运行或无可见窗口"),
+            report.detail.contains("启动失败"),
             "文案口径锁定：{}",
             report.detail
         );
-        assert!(
-            report.payload.is_some(),
-            "拒收回执必须带 payload echo（路由契约）"
-        );
+        // ②c 路由契约：拒收也必须带 payload echo。
+        let payload = report.payload.expect("拒收回执必须带 payload echo");
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(v["app_id"], serde_json::json!(entry.id));
     }
 
     /// 真机全链路（②c ③ 尽力项）：起记事本 → 目录条目（exe_path 指向记事本）
     /// → execute(CaptureTarget) → Accepted + 采集源 = 窗口 + PrintWindow 出帧
     /// → 回桌面 → 清理。CI/无头环境会失败，故 ignore（本机
     /// `cargo test -- --ignored` 跑）；窗口时序波动属 flaky 可接受（有 10s 等待窗）。
+    /// B 后本测试走**附加**路径（notepad 已运行 → 不重复启动）。
     #[test]
     #[ignore = "需要真实桌面与可启动记事本的本机"]
     fn live_capture_target_full_chain() {

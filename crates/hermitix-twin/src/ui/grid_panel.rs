@@ -8,9 +8,10 @@
 //!    Secured 早于 command_handle 注册，故查询挂在此处而非 Secured）；
 //!    成功 → 重建网格（桌面磁贴首位 + 目录每条目一磁贴）；失败/超时（5s，与②b
 //!    同口径）→ 自动进流化页 + 状态药丸「应用目录不可用，已直接串流桌面」（不阻塞）；
-//! 4. 点磁贴 → CaptureTarget(app_id)（start_app 先）→ 回执照旧受理 → 才进
-//!    enter_watch_page（showStreaming 后；②c live 已证流中切源安全）；拒收/超时
-//!    （5s，与②c 同口径）/发送失败 → 状态提示驻留 + 留网格页不起流。
+//! 4. 点磁贴 → CaptureTarget(app_id)（start_app 先；B 启动语义 = 主机附加或
+//!    启动 + 等窗）→ 回执照旧受理 → 才进 enter_watch_page（showStreaming 后；
+//!    ②c live 已证流中切源安全）；拒收/超时（15s，GRID_LAUNCH_TIMEOUT_SECS）/
+//!    发送失败 → 状态提示驻留 + 留网格页不起流。
 //!
 //! 磁贴形态（v1，§3.1）：首字母占位砖（accent-dim 底 + 大首字，色值取
 //! theme::current_palette——与②d apps_panel 同款纪律，不硬编码）+ 名称下方；
@@ -26,9 +27,14 @@ use super::*;
 
 use hermitix_core::{AppEntry, HostCommandReport, CAPTURE_TARGET_DESKTOP};
 
-/// 回执等待上限（秒）：与②b/②c 同口径（hermitix-client LIST_APPS_TIMEOUT /
-/// START_APP_TIMEOUT 均为 5s）。
+/// 目录查询回执等待上限（秒）：②b 口径（hermitix-client LIST_APPS_TIMEOUT
+/// 同值 5s）。
 const GRID_ACK_TIMEOUT_SECS: u64 = 5;
+
+/// 启动回执等待上限（秒）：B 启动语义下主机附加或启动 + 等窗 ≤10s
+///（hostcmd LAUNCH_WINDOW_TIMEOUT）+ 5s 余量；与 hermitix-client
+/// START_APP_TIMEOUT 同口径。
+const GRID_LAUNCH_TIMEOUT_SECS: u64 = 15;
 
 /// 应用磁贴砖边长（px）：v1 首字母占位砖（§3.1；横版封面对待 V1 校准）。
 const GRID_BRICK_PX: i32 = 88;
@@ -345,9 +351,9 @@ impl App {
         );
     }
 
-    /// ②e：点磁贴 → start_app（CaptureTarget）→ 受理才进流化（修正契约第 3
-    /// 条：start_app 先、showStreaming 后；②c live 已证流中切源安全）。
-    /// 发送失败/拒收/超时 → 状态提示驻留 + 留网格页不起流。
+    /// ②e：点磁贴 → start_app（CaptureTarget；B 启动语义 = 主机附加或启动 +
+    /// 等窗 ≤10s）→ 受理才进流化（修正契约第 3 条：start_app 先、showStreaming
+    /// 后）。发送失败/拒收/超时 → 状态提示驻留 + 留网格页不起流。
     pub(crate) fn launch_grid_app(&self, app_id: &str) {
         if !self.grid_pending.get() {
             return; // 流程已解（降级/已进流化）：磁贴不再是发起入口
@@ -375,12 +381,13 @@ impl App {
         self.grid_status.set_css_classes(&["muted"]);
         self.grid_status.set_text(&tr!("grid.launching"));
         self.grid_status.set_visible(true);
-        // 回执等待 5s（②c 同口径）：无应答 = 旧对端丢包/网络异常 → 驻留提示。
+        // 回执等待 15s（GRID_LAUNCH_TIMEOUT_SECS：B 启动语义主机等窗 ≤10s +
+        // 余量）：无应答 = 旧对端丢包/网络异常 → 驻留提示。
         let serial = self.grid_serial.get();
         let Some(app) = self.self_ref.borrow().clone() else {
             return;
         };
-        glib::timeout_add_local(Duration::from_secs(GRID_ACK_TIMEOUT_SECS), move || {
+        glib::timeout_add_local(Duration::from_secs(GRID_LAUNCH_TIMEOUT_SECS), move || {
             if app.grid_serial.get() != serial
                 || app.grid_launching.borrow().is_none()
                 || !app.grid_pending.get()
