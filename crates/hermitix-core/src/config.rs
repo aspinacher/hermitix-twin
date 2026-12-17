@@ -157,6 +157,14 @@ pub struct Config {
     /// 仍显示 PIN 的主机保持 PIN 配对流程。
     #[serde(default = "default_approval_mode")]
     pub approval_mode: bool,
+    /// 审批模式 UI 勾选态（阶段2b 遗留②修复）：配对码卡「审批模式」复选框的持久化。
+    /// true = 用户显式勾选（审批模式意图）——重启后预勾恢复，start_host 直接走空
+    /// 配对码（审批列表模式）；false = PIN 流程（默认）。旧配置缺此字段经 serde
+    /// 默认读 false（= 修复前行为，保持 PIN 流程）。与 `approval_mode`（session 层
+    /// 审批路由开关，默认 true）分工：彼字段只决定「主机 PIN 为空时陌生设备走哪条
+    /// 路」，本字段决定「主机 PIN 是否为空」（twin 配对码卡复选框消费）。
+    #[serde(default)]
+    pub approval_mode_ui: bool,
     /// 客户端音频起播缓冲（毫秒，10 的倍数；容量=4×）。默认 30ms（3 帧）。
     #[serde(default = "default_jitter_ms")]
     pub jitter_ms: u32,
@@ -504,6 +512,7 @@ impl Default for Config {
             device_list_tile: default_device_list_tile(),
             single_instance: default_single_instance(),
             approval_mode: default_approval_mode(),
+            approval_mode_ui: false,
             jitter_ms: default_jitter_ms(),
             capture_backend: CaptureBackend::Cpu,
             gpu_adapter: 0,

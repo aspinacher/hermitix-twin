@@ -7,6 +7,9 @@
 //! - 配对码卡两态（PIN 可选化）：空 PIN = 审批列表模式（提示行替代配对码大字，刷新/
 //!   复制/轮换提示隐藏）；非空 = PIN 流程原样。「审批模式」复选框 = 模式切换唯一入口
 //!   （勾选 = set_host_pin("") 清码；取消 = 复用刷新配对码入口生成新码）。
+//!   勾选态持久化（阶段2b 遗留②修复）：config.approval_mode_ui——切换写盘（失败告警
+//!   不阻断）；启动构建期在接回调**前**预勾恢复（零副作用），start_host 读勾选态直接
+//!   空码 = 启动自动清码。语义：用户显式勾选 = 审批模式意图 = 跨重启保持。
 //!
 //! 刷新挂钩：app_build 既有 1s tick（与 refresh_pin_lock_banner 同车，不新造定时器）。
 //! 控件引用经 thread_local 登记——app_build.rs 行预算满（800/800）不能加 App 槽位，
@@ -110,10 +113,26 @@ pub(crate) fn build_approval_mode_row(app: &AppRef) -> (CheckButton, Label) {
         let c = chk.clone();
         app.tr_text(move || c.set_tooltip_text(Some(&tr!("host.approval_mode_hint"))));
     }
+    // 启动恢复（阶段2b 遗留②修复）：用户此前显式勾选过审批模式 → 接回调**前**预勾。
+    // set_active 仅在状态变化时发 toggled，预置不触发回调 = 零副作用；start_host
+    // 读取勾选态直接空配对码（审批列表模式）= 启动自动清码。
+    if app.config.borrow().approval_mode_ui {
+        chk.set_active(true);
+    }
     chk.connect_toggled({
         let app_c = app.clone();
         move |chk| {
             let on = chk.is_active();
+            // 勾选态持久化（审批模式意图单一事实源；启动恢复读 config 本字段）。
+            // 置于 runtime 早退之前：共享未开启时切换同样落盘（启动恢复依赖它）。
+            // 保存失败只告警不阻断——会话内模式变更已生效，仅丢失重启恢复
+            // （与 connect_panel 视图偏好持久化同口径）。
+            if let Ok(mut cfg) = app_c.config.try_borrow_mut() {
+                cfg.approval_mode_ui = on;
+                if cfg.save().is_err() {
+                    logsink::push_ui(LogLevel::Warn, &tr!("log.approval_mode_save_failed"));
+                }
+            }
             // 先绑定 Ref 再取引用：let-else 里直接 borrow() 的临时值会在语句尾释放。
             let rt_guard = app_c.runtime.borrow();
             let Some(rt) = rt_guard.as_ref() else {

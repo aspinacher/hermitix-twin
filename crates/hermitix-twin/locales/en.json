@@ -1039,6 +1039,7 @@
   "log.stats_save_failed": "Failed to save the statistics-display switch",
   "log.theme_save_failed": "Failed to save the theme setting",
   "log.view_save_failed": "Failed to save the view preference",
+  "log.approval_mode_save_failed": "Failed to save the approval-mode setting",
   "log.pin_rotation_save_failed": "Failed to save the pairing-code rotation interval",
   "log.perm_changed": "Permission changed: {dev} · {bit} → {state}",
   "log.unrevoked": "Unrevoked: {dev}",

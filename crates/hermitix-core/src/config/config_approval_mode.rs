@@ -1,5 +1,6 @@
-//! approval_mode 默认翻开（阶段2a ③，2026-12-17 用户裁决——主机审批列表为默认路径）
-//! 专用断言：config_tests.rs 并行任务在用、不碰，新断言落独立文件。
+//! approval_mode 默认翻开（阶段2a ③，2026-12-17 用户裁决——主机审批列表为默认路径）与
+//! approval_mode_ui 勾选态持久化（阶段2b 遗留②修复）专用断言：
+//! config_tests.rs 并行任务在用、不碰，新断言落独立文件。
 //!
 //! 纯 serde 断言（无盘/无 env）：默认值 + 旧配置缺字段回兼容 + 显式值保留 + 序列化往返。
 
@@ -64,5 +65,43 @@ mod tests {
         );
         let back: Config = serde_json::from_str(&text).unwrap();
         assert!(!back.approval_mode, "读回应保留显式 false");
+    }
+
+    /// approval_mode_ui（阶段2b 遗留②修复）：勾选态持久化。默认 false——PIN 流程为
+    /// 默认，审批模式须用户显式勾选（配对码卡复选框）才进入。
+    #[test]
+    fn approval_mode_ui_default_is_false() {
+        assert!(
+            !Config::default().approval_mode_ui,
+            "默认应 approval_mode_ui=false（审批模式须显式勾选）"
+        );
+    }
+
+    /// 旧配置缺 approval_mode_ui → serde 默认 false（升级路径不断：存量安装保持 PIN 流程）。
+    #[test]
+    fn approval_mode_ui_missing_field_reads_false() {
+        let legacy =
+            r#"{"device_name":"old-box","port":48010,"role":"Dual","fps":20,"jpeg_quality":72}"#;
+        let cfg: Config = serde_json::from_str(legacy).unwrap();
+        assert!(
+            !cfg.approval_mode_ui,
+            "旧配置缺 approval_mode_ui 应按 serde 默认读 false"
+        );
+    }
+
+    /// 显式勾选持久化（序列化往返）：重启后复选框据此恢复勾选（审批模式意图不丢）。
+    #[test]
+    fn approval_mode_ui_roundtrips() {
+        let cfg = Config {
+            approval_mode_ui: true,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(
+            text.contains("\"approval_mode_ui\":true"),
+            "显式 true 应进序列化产物：{text}"
+        );
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert!(back.approval_mode_ui, "读回应保留显式 true");
     }
 }

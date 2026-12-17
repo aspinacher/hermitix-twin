@@ -103,3 +103,59 @@ fn approval_ui_and_pin_optional_are_wired() {
         assert!(en.contains(&format!("\"{key}\"")), "en 表缺新键 {key} ✓");
     }
 }
+
+/// 阶段2b 遗留②修复：审批模式复选框态持久化接线（config.approval_mode_ui）。
+/// 切换 → 写 config + save（失败告警）；启动 → 接回调前从 config 预勾恢复
+/// （start_host 读勾选态直接空码 = 启动自动清码）。
+#[test]
+fn approval_mode_ui_persistence_is_wired() {
+    let ap = include_str!("ui/approval_panel.rs");
+    // ① 切换持久化：写 config.approval_mode_ui + save（失败告警，与视图偏好同口径）。
+    assert!(
+        ap.contains("cfg.approval_mode_ui = on") && ap.contains("cfg.save()"),
+        "审批模式复选框未写 config 或缺持久化 ✓"
+    );
+    assert!(
+        ap.contains("log.approval_mode_save_failed"),
+        "审批模式持久化失败缺告警 ✓"
+    );
+    // ② 持久化先于 runtime 早退：共享未开启时切换同样落盘（启动恢复依赖它）。
+    let persist_pos = ap
+        .find("cfg.approval_mode_ui = on")
+        .expect("持久化写入应在位");
+    let early_return_pos = ap
+        .find("主机未启动：只记住勾选态")
+        .expect("主机未启动分支应在位");
+    assert!(
+        persist_pos < early_return_pos,
+        "持久化必须先于主机未启动早退，否则未开共享时勾选不落盘 ✓"
+    );
+    // ③ 启动恢复：接回调前从 config 预勾（零副作用）；start_host 读勾选态走空码。
+    assert!(
+        ap.contains("app.config.borrow().approval_mode_ui"),
+        "审批模式复选框缺启动恢复（重启回 PIN 模式即此缺口）✓"
+    );
+    let sess = include_str!("ui/app_session.rs");
+    assert!(
+        sess.contains("if approval_mode_checked()"),
+        "start_host 缺审批模式 = 空配对码分支（恢复勾选靠它生效）✓"
+    );
+    // ④ core config 字段在位（serde 默认 false 由 core config_approval_mode 测试钉死）。
+    let core_cfg = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/hermitix-core/src/config.rs"),
+    )
+    .unwrap();
+    assert!(
+        core_cfg.contains("pub approval_mode_ui: bool"),
+        "core config 缺 approval_mode_ui 字段 ✓"
+    );
+    // ⑤ zh+en 双表同键（新增持久化告警键）。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    assert!(
+        zh.contains("\"log.approval_mode_save_failed\"")
+            && en.contains("\"log.approval_mode_save_failed\""),
+        "双表缺 log.approval_mode_save_failed ✓"
+    );
+}
