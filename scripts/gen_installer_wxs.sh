@@ -24,20 +24,25 @@ VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 # GUID 池（2026-12-18 修 ✗→✓）：$RANDOM 序列在单次运行内自撞（r11/r12 连续两轮 WIX0369 重复 GUID 实测）
 # → 改 /dev/urandom 一次性预生成：48000B = 3000 个 GUID，new_guid 零 fork 从池取，性能等同旧内建版。
 GUID_POOL=()
-GUID_IDX=0
+# 子 shell 安全索引（r13 实测教训：$(new_guid) 在命令替换子 shell 里跑，变量自增不回传父进程 → 912 组件全拿 pool[0]）→ 文件即共享状态；read/printf 全内建，零 fork。
+GUID_STATE="${OUT}.guididx"
+printf '0\n' > "$GUID_STATE"
+trap 'rm -f "$TMP_OUT" "$GUID_STATE"' EXIT
 _hexall=$(head -c 48000 /dev/urandom | od -An -tx1 -v | tr -d ' \n')
 _hexall=${_hexall^^}
 for ((gi = 0; gi + 32 <= ${#_hexall}; gi += 32)); do
     h=${_hexall:gi:32}
     GUID_POOL+=("${h:0:8}-${h:8:4}-${h:12:4}-${h:16:4}-${h:20:12}")
 done
-new_guid() { # 零 fork：从池顺序取（调用方自带外层 {}）
-    if ((GUID_IDX >= ${#GUID_POOL[@]})); then
+new_guid() { # 零 fork：状态文件读索引 → 池中取 → 索引写回（子 shell 安全）
+    local idx g
+    IFS= read -r idx < "$GUID_STATE" 2>/dev/null || idx=0
+    if ((idx >= ${#GUID_POOL[@]})); then
         echo "GUID 池耗尽（${#GUID_POOL[@]} 个不够）——检查 bundle 文件数" >&2
         exit 1
     fi
-    local g=${GUID_POOL[GUID_IDX]}
-    GUID_IDX=$((GUID_IDX + 1))
+    g=${GUID_POOL[idx]}
+    printf '%s\n' "$((idx + 1))" > "$GUID_STATE"
     printf '%s' "$g"
 }
 
