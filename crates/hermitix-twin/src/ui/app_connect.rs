@@ -124,6 +124,10 @@ impl App {
             jitter_ms,
         ) {
             Ok(()) => {
+                // ②e 两级导航：客户端连接发起即网格流生效——握手成功后不直接
+                // 进流化页，先经应用网格页选桌面/应用（目录查询挂 Phase::Watching，
+                // 指令通道彼时必在线；连接失败由 on_failed 清标志兜底）。
+                self.grid_pending.set(true);
                 *self.runtime.borrow_mut() = Some(runtime);
                 *self.input_handle.borrow_mut() =
                     Some(self.runtime.borrow().as_ref().unwrap().input_handle());
@@ -183,7 +187,12 @@ impl App {
         self.connect_spinner.stop();
         // 不该被下一次连接（可能是连别的机器）误发。
         *self.pending_monitor.borrow_mut() = None;
-        if self.page.get() == PAGE_WATCH {
+        // ②e：网格流随连接失败终止（过期目录/启动回执与超时不再被路由）。
+        self.grid_pending.set(false);
+        *self.grid_launching.borrow_mut() = None;
+        // GRID 页 = 握手后（游戏模式钩子已在 Secured 装好）——与 WATCH 同口径
+        // 失败必须硬卸载；否则钩子残留吞本机按键（end_watch_session 文档）。
+        if self.page.get() == PAGE_WATCH || self.page.get() == PAGE_GRID {
             self.end_watch_session();
         }
         // 失败必须被看见：回到首页（配对卡开着就留在卡内红字就地重试；

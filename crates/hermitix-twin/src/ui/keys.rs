@@ -63,13 +63,17 @@ pub(crate) use std::sync::Arc;
 pub(crate) use std::time::Duration;
 
 /// P10 Moonlight 风格化：首页磁贴网格（home）/ 分享本机（host）/ 应用
-/// （apps，二期占位）/ 设置（set）四页 + 观看（watch，会话态）。旧连接页的
+/// （apps，二期管理页）/ 设置（set）四页 + 观看（watch，会话态）+ ②e 应用
+/// 网格（grid，两级导航第二级：连接后选桌面/应用再流化，视频页隐藏）。旧连接页的
 /// 候选下拉+配对码表单升级为磁贴网格+居中配对卡；设备管理并入设置页。
 pub(crate) const PAGE_HOME: &str = "home";
 pub(crate) const PAGE_HOST: &str = "host";
 pub(crate) const PAGE_APPS: &str = "apps";
 pub(crate) const PAGE_SET: &str = "set";
 pub(crate) const PAGE_WATCH: &str = "watch";
+/// ②e 两级导航第二级（规范 v2 §3.0）：连接主机后的应用网格页——选桌面/应用
+/// 再流化（视频页隐藏、管线已后台起流；见 ui/grid_panel.rs）。
+pub(crate) const PAGE_GRID: &str = "grid";
 
 /// 客户端侧页面（首页磁贴/设置）：设备发现定时器只在这两页生效
 /// （首页刷新磁贴；设置页刷新底部并入的互信设备列表）。

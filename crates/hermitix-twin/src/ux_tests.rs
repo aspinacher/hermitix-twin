@@ -113,6 +113,7 @@ fn ui_labels_are_human_readable() {
         include_str!("ui/app_connect.rs"),
         include_str!("ui/app_runtime.rs"),
         include_str!("ui/app_session.rs"),
+        include_str!("ui/grid_panel.rs"),
         include_str!("ui/host_clients.rs"),
         include_str!("ui/permission_switch.rs"),
         include_str!("ui/diagnostics.rs"),
@@ -261,6 +262,64 @@ fn home_page_is_tile_grid_with_pair_card() {
         hp.contains("set_widget_name(\"ra_host_switch\")")
             && hp.contains("set_widget_name(\"ra_host_pin\")"),
         "分享本机页缺共享开关或配对码控件 ✓"
+    );
+}
+
+#[test]
+fn app_grid_page_is_two_level_navigation_second_level() {
+    // ②e 规范 v2 §3.0/§3.1：二级 = 应用网格页——桌面磁贴首位 + 条目磁贴 +
+    // 点击起流（start_app 受理才进流化页；失败留网格页不起流）。
+    let gp = include_str!("ui/grid_panel.rs");
+    assert!(
+        gp.contains("CAPTURE_TARGET_DESKTOP") && gp.contains("grid.desktop"),
+        "网格页缺桌面磁贴（保留 id = 现有整屏串流语义）✓"
+    );
+    assert!(
+        gp.contains("brand_200") && !gp.contains("#6E5FD0") && !gp.contains("#8B7CF6"),
+        "占位砖色值必须取 theme::current_palette（accent-dim），不得硬编码 ✓"
+    );
+    assert!(
+        gp.contains("CaptureTarget") && gp.contains("enter_watch_page"),
+        "点磁贴必须经 start_app（CaptureTarget）且受理才进流化页 ✓"
+    );
+    assert!(
+        gp.contains("grid_fallback_to_desktop") && gp.contains("grid.fallback_pill"),
+        "缺目录降级路径（list_apps 失败 → 直串桌面 + 药丸）✓"
+    );
+    // 回执等待超时与②b/②c 同口径（5s，hermitix-client 同名常量）。
+    assert!(gp.contains("GRID_ACK_TIMEOUT_SECS"), "缺回执超时常量 ✓");
+    // 门控：网格流只路由客户端连接路径；主机侧 Secured/回执不受扰。
+    let rt = include_str!("ui/app_runtime.rs");
+    assert!(
+        rt.contains("route_grid_report") && rt.contains("grid_pending"),
+        "握手/观看/指令回执必须经 grid_pending 门控网格流 ✓"
+    );
+    let conn = include_str!("ui/app_connect.rs");
+    assert!(
+        conn.contains("grid_pending.set(true)"),
+        "客户端连接路径必须置位 grid_pending ✓"
+    );
+    // 两级导航落地：PAGE_GRID 注册进 stack + 导航选中与观看同组 +
+    // 失败/停会话清网格流（残留路由 = 误伤下一会话）。
+    let keys = include_str!("ui/keys.rs");
+    assert!(keys.contains("PAGE_GRID"), "缺 PAGE_GRID 页常量 ✓");
+    let build = include_str!("ui/app_build.rs");
+    assert!(
+        build.contains("PAGE_GRID") && build.contains("build_grid_page"),
+        "网格页未注册进 stack ✓"
+    );
+    let sess = include_str!("ui/app_session.rs");
+    assert!(
+        sess.contains("PAGE_HOME | PAGE_WATCH | PAGE_GRID"),
+        "网格页导航选中必须与观看同组 ✓"
+    );
+    assert!(
+        sess.contains("grid_pending.set(false)"),
+        "stop_session 未清 grid_pending ✓"
+    );
+    assert!(
+        conn.contains("grid_pending.set(false)"),
+        "on_failed 未清 grid_pending ✓"
     );
 }
 

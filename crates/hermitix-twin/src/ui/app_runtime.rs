@@ -224,9 +224,18 @@ impl App {
                 self.watch_title.set_text(&tr!("status.watching"));
                 self.watch_stats
                     .set_text(&tr!("status.waiting_first_frame"));
-                // P10：enter_watch_page 统一承担进页 + overlay 唤起 + 导航选中。
-                self.enter_watch_page();
-                self.apply_window_mode_on_connect();
+                // ②e 两级导航（规范 v2 §3.0 修正契约）：网格流激活时不自动进
+                // 流化页——视频页保持隐藏、网格页接管；管线已后台起流（主机
+                // 缺采桌面 = startMedia 立即），目录查询挂在此处发起（指令通道
+                // 在握手线程注册后必在线；Secured 早于 command_handle 注册）。
+                if self.grid_pending.get() {
+                    self.show_grid_page();
+                    self.query_app_catalog();
+                } else {
+                    // P10：enter_watch_page 统一承担进页 + overlay 唤起 + 导航选中。
+                    self.enter_watch_page();
+                    self.apply_window_mode_on_connect();
+                }
             }
             UiMessage::Phase(Phase::HostWaiting) => {
                 // 客户端断开、主机回到等待态：无真实对端流量，会话标志置假
@@ -367,6 +376,12 @@ impl App {
                 }
             }
             UiMessage::HostCommandReport(report) => {
+                // ②e：网格回执路由——网格流激活时按 payload 形状分流（数组 =
+                // ②b 目录、{"app_id"} = ②c 启动 echo）；已消费 → 不落通用
+                // 「主机指令」状态行（那是流化中会话的语义）。
+                if self.route_grid_report(&report) {
+                    return;
+                }
                 // R3 一键重启回执（Host 受理后回传 / 主机侧自身留痕）：
                 // 观看页/日志面板均提示「主机正在重启，几秒后断开，将自动重连」
                 // ——断线由既有 1s→8s 退避自动重连承接，不需要用户操作。
@@ -467,6 +482,11 @@ impl App {
                             }
                         }
                     }
+                }
+                // ②e 两级导航：客户端握手完成后不直接进流化——网格页接管
+                // （grid_pending 只在客户端连接路径置位；主机侧 Secured 不进）。
+                if self.grid_pending.get() {
+                    self.show_grid_page();
                 }
             }
             UiMessage::Stats(s) => {

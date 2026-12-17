@@ -180,6 +180,23 @@ pub(crate) struct App {
     /// App 与窗口同生命周期，刻意形成的 Rc 环在退出时随进程释放。
     self_ref: RefCell<Option<Rc<App>>>,
 
+    // ---- ②e 应用网格页控件（两级导航第二级：连接后选桌面/应用再流化）----
+    /// 网格磁贴容器（FlowBox）：桌面磁贴首位 + 目录每条目一磁贴（目录回执重建）。
+    grid_flow: FlowBox,
+    /// 网格页状态行（查询中/空目录提示/启动失败原因；错误档 = error-text）。
+    grid_status: Label,
+    /// 网格页主机名（页头右侧；与 selected_host 同源）。
+    grid_host: Label,
+    /// 网格流激活：客户端连接发起（connect_to_host）置位；流程解（进流化页/
+    /// 降级直串桌面/连接失败/会话停止）清零。Secured/Phase::Watching/
+    /// HostCommandReport 走网格路由的唯一门控——主机侧消息永不进。
+    grid_pending: Cell<bool>,
+    /// 网格等待世代号：目录查询/启动回执的超时闭包与回执竞态，只有最新
+    /// 世代有效（与 pill_serial/feedback_serial 同手法）。
+    grid_serial: Cell<u64>,
+    /// 在途 CaptureTarget 的 app_id（Some = 等回执 echo；None = 无在途启动）。
+    grid_launching: RefCell<Option<String>>,
+
     // ---- 观看页控件 ----
     watch_title: Label,
     watch_stats: Label,
@@ -547,6 +564,10 @@ mod status_pill;
 pub(crate) use self::status_pill::*;
 mod apps_panel;
 pub(crate) use self::apps_panel::*;
+// ②e 应用网格页（两级导航第二级；按规则 22 拆出，公开路径经 re-export 不变）。
+mod grid_panel;
+#[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
+pub(crate) use self::grid_panel::*;
 
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 mod settings_helpers;

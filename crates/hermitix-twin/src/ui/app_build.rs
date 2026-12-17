@@ -118,6 +118,12 @@ pub fn build(app: &Application, config: Config) {
         hdr_state: Label::new(None),
 
         host_tiles: FlowBox::new(),
+        grid_flow: FlowBox::new(),
+        grid_status: Label::new(None),
+        grid_host: Label::new(None),
+        grid_pending: Cell::new(false),
+        grid_serial: Cell::new(0),
+        grid_launching: RefCell::new(None),
         pair_dim: Box::new(Orientation::Vertical, 0),
         pair_card: Box::new(Orientation::Vertical, 10),
         pair_host: Label::new(None),
@@ -324,11 +330,13 @@ pub fn build(app: &Application, config: Config) {
     let apps_page = build_apps_page(&app);
     let settings_page = build_settings_page(&app);
     let watch_page = build_watch_page(&app);
+    let grid_page = build_grid_page(&app);
     stack.add_named(&home_page, Some(PAGE_HOME));
     stack.add_named(&host_page, Some(PAGE_HOST));
     stack.add_named(&apps_page, Some(PAGE_APPS));
     stack.add_named(&settings_page, Some(PAGE_SET));
     stack.add_named(&watch_page, Some(PAGE_WATCH));
+    stack.add_named(&grid_page, Some(PAGE_GRID));
     stack.set_visible_child_name(PAGE_HOME);
     // 驱动状态胶囊填充（状态栏常驻；装卸动作后由 refresh_driver_banner 刷新）。
     #[cfg(windows)]
@@ -695,8 +703,8 @@ pub fn build(app: &Application, config: Config) {
         });
     }
     // 调试专用视觉 QA 钩子（P10 一期截图）：HT_UI_SHOT=<home|host|apps|settings|
-    // watch|pair> 设定初始页/弹配对卡。release 构建整体剔除；与 HT_ALLOW_MULTI/
-    // HT_SHOW_LOOPBACK 同族（仅调试构建存在）。
+    // watch|pair|grid|gridpill> 设定初始页/弹配对卡。release 构建整体剔除；与
+    // HT_ALLOW_MULTI/HT_SHOW_LOOPBACK 同族（仅调试构建存在）。
     #[cfg(debug_assertions)]
     {
         let shot = std::env::var("HT_UI_SHOT").unwrap_or_default();
@@ -709,6 +717,8 @@ pub fn build(app: &Application, config: Config) {
             // setsec = 设置页「安全与网络」子页签（统计开关在其 sec.general 卡）。
             "homesel" => Some(PAGE_HOME),
             "setsec" => Some(PAGE_SET),
+            "grid" => Some(PAGE_GRID),
+            "gridpill" => Some(PAGE_GRID),
             _ => None,
         };
         if let Some(target) = target {
@@ -751,6 +761,9 @@ pub fn build(app: &Application, config: Config) {
         }
         if shot == "pair" {
             app.open_pair_card("DEMO-HOST", false);
+        }
+        if shot == "grid" || shot == "gridpill" {
+            debug_render_grid_shot(&app, shot == "gridpill");
         }
     }
 

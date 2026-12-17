@@ -345,6 +345,9 @@ impl App {
 
     pub(crate) fn stop_session(&self) {
         self.session_active.set(false);
+        // ②e：网格流随会话终止（过期目录/启动回执与超时不再被路由）。
+        self.grid_pending.set(false);
+        *self.grid_launching.borrow_mut() = None;
         // 按键映射 P4 组合工具条预提示：断开后复位主机能力位——下一主机
         // 可能支持全部组合，不复用上一会话的置灰（工具条按钮全恢复可点、
         // tooltip 回落原始说明）。
@@ -461,7 +464,8 @@ impl App {
     /// 首页与观看页同属「观看」项（观看入口）。
     pub(crate) fn sync_nav_selection(&self) {
         let name = match self.page.get() {
-            PAGE_HOME | PAGE_WATCH => "nav:rail.watch",
+            // ②e：网格页与首页/观看页同属「观看」项（两级导航同一层语义）。
+            PAGE_HOME | PAGE_WATCH | PAGE_GRID => "nav:rail.watch",
             PAGE_HOST => "nav:rail.share",
             PAGE_APPS => "nav:rail.apps",
             _ => "nav:rail.settings",

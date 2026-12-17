@@ -325,7 +325,12 @@ fn window_size_must_persist() {
     let close_at = build
         .find("connect_close_request")
         .expect("缺 close_request ✓");
-    let close_body = &build[close_at..(close_at + 3000).min(build.len())];
+    // 3000B 窗口收在字符边界上（字节切片落进多字节字符内会 panic——UTF-8 安全收口）。
+    let mut close_end = (close_at + 3000).min(build.len());
+    while close_end > close_at && !build.is_char_boundary(close_end) {
+        close_end -= 1;
+    }
+    let close_body = &build[close_at..close_end];
     assert!(
         close_body.contains("write_window_size"),
         "close_request 真退出分支未落盘窗口尺寸 ✗（R-169 ✓）"
@@ -463,6 +468,20 @@ fn p10_new_copy_keys_present_in_both_tables() {
         "apps.dlg.art",
         "apps.filter.exe",
         "apps.filter.image",
+        // 二期②e：AppTile 应用网格新文案（双表同键）。
+        "grid.title",
+        "grid.subtitle",
+        "grid.desktop",
+        "grid.querying",
+        "grid.empty",
+        "grid.fallback_pill",
+        "grid.launching",
+        "grid.launch_failed",
+        "grid.launch_rejected",
+        "grid.launch_timeout",
+        "grid.launch_send_failed",
+        "grid.catalog_loaded",
+        "status.grid_picking",
         "pair.title",
         "btn.cancel",
         "sec.diag",
