@@ -401,23 +401,23 @@ pub(crate) fn build_host_page(app: &AppRef) -> gtk4::Widget {
     scroll.into()
 }
 
-/// 按运行模式显隐导航行（界面重构 R203：卡片 → 页面）。
-/// 仅客户端模式藏「分享本机」，仅服务端模式藏「连接」；当前页被藏时
+/// 按运行模式显隐图标轨行（P10）。
+/// 仅客户端模式藏「分享」，仅服务端模式藏「观看」（首页磁贴）；当前页被藏时
 /// 跳到第一个可见页；隐藏分享时顺带关开关（避免「隐藏但仍开着共享」）。
 pub(crate) fn apply_role_visibility(app: &AppRef) {
     let role = app.config.borrow().role;
-    let show_connect = role.can_client();
+    let show_watch = role.can_client();
     let show_host = role.can_host();
-    set_nav_row_visible(app, "nav:connect", show_connect);
-    set_nav_row_visible(app, "nav:host", show_host);
+    set_nav_row_visible(app, "nav:rail.watch", show_watch);
+    set_nav_row_visible(app, "nav:rail.share", show_host);
     let cur = app.page.get();
-    if (cur == PAGE_CONNECT && !show_connect) || (cur == PAGE_HOST && !show_host) {
-        let target = if show_connect {
-            PAGE_CONNECT
+    if (cur == PAGE_HOME && !show_watch) || (cur == PAGE_HOST && !show_host) {
+        let target = if show_watch {
+            PAGE_HOME
         } else if show_host {
             PAGE_HOST
         } else {
-            PAGE_DEV
+            PAGE_SET
         };
         app.switch_nav_page(target);
     }

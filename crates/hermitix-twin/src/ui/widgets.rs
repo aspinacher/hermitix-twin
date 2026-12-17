@@ -242,97 +242,103 @@ pub(crate) fn section_card(app: &AppRef, title_key: &'static str) -> (Box, Box, 
     (card, head, content)
 }
 
-/// 侧边栏导航行：图标 + 文案。文案经 i18n 登记（R2 P1：语言切换即时重设）。
-/// widget_name = "nav:<页>"：角色显隐与选中同步都按名定位（行序不再承载页索引）。
-pub(crate) fn nav_row(
+/// P10 图标轨导航行（§3.4）：纯图标 + tooltip（词条化，语言切换即时重设）。
+/// widget_name = "nav:rail.<页>"：角色显隐与选中同步都按名定位（行序不承载页索引）。
+pub(crate) fn rail_row(
     app: &AppRef,
     icon: &str,
     label_key: &'static str,
     widget_name: &str,
 ) -> ListBoxRow {
     let row = ListBoxRow::new();
-    let row_box = Box::new(Orientation::Horizontal, 8);
-    row_box.set_margin_start(12);
-    row_box.set_margin_end(12);
-    row_box.set_margin_top(8);
-    row_box.set_margin_bottom(8);
+    let row_box = Box::new(Orientation::Horizontal, 0);
+    row_box.set_halign(Align::Center);
     let img = Image::from_icon_name(icon);
-    img.set_pixel_size(16);
+    img.set_pixel_size(20);
     img.set_css_classes(&["nav-icon"]);
     row_box.append(&img);
-    let text = Label::new(None);
-    text.set_xalign(0.0);
-    app.tr_text({
-        let text = text.clone();
-        move || text.set_text(&tr!(label_key))
-    });
-    row_box.append(&text);
     row.set_child(Some(&row_box));
     row.set_widget_name(widget_name);
+    // tooltip = 页名（无障碍 + 图标语义的唯一文字出口）。
+    {
+        let row = row.clone();
+        app.tr_text(move || {
+            row.set_tooltip_text(Some(&tr!(label_key)));
+        });
+    }
     row
 }
-/// 侧栏：四行导航（连接/分享本机/设备/设置）+ 底部「回到观看」chip。
+/// P10 左侧图标轨（§3.4，替换旧文字侧栏）：分享 / 观看 / 应用 / 设置四项
+/// + 底部「回到观看」chip（图标化）。
 ///
-/// 界面重构 R203：行序不再承载页索引——切页与选中同步都按 widget_name
-/// （角色显隐可隐藏任意行，按索引映射即失效）。会话进行中不再锁页：
-/// 会话后台继续，离开观看页时侧栏底部出现「回到观看」chip 一键返回。
-pub(crate) fn build_sidebar(app: &AppRef) -> Box {
+/// 行序不承载页索引——切页与选中同步都按 widget_name 定位（角色显隐可
+/// 隐藏任意行）。会话进行中不锁页：会话后台继续，chip 一键回到观看页。
+pub(crate) fn build_icon_rail(app: &AppRef) -> Box {
     let root = Box::new(Orientation::Vertical, 0);
-    // 「标题应该在标题栏」移入 HeaderBar（pack_start），侧栏不再重复展示。
     let nav = app.nav_list.clone();
-    nav.set_css_classes(&["nav-sidebar"]);
+    nav.set_css_classes(&["nav-rail"]);
     nav.set_selection_mode(SelectionMode::Single);
-    nav.append(&nav_row(
-        app,
-        "network-transmit-receive-symbolic",
-        "nav.connect",
-        "nav:connect",
-    ));
-    nav.append(&nav_row(
+    // 图标全部取本环境已验证可渲染的符号图标集（无本地图标主题时的回落安全）。
+    nav.append(&rail_row(
         app,
         "screen-shared-symbolic",
         "nav.host",
-        "nav:host",
+        "nav:rail.share",
     ));
-    nav.append(&nav_row(
+    nav.append(&rail_row(
+        app,
+        "network-transmit-receive-symbolic",
+        "nav.watch",
+        "nav:rail.watch",
+    ));
+    nav.append(&rail_row(
         app,
         "computer-symbolic",
-        "nav.devices",
-        "nav:devices",
+        "nav.apps",
+        "nav:rail.apps",
     ));
-    nav.append(&nav_row(
+    nav.append(&rail_row(
         app,
         "emblem-system-symbolic",
         "nav.settings",
-        "nav:settings",
+        "nav:rail.settings",
     ));
     {
         let app = app.clone();
-        // 用 row-activated 而非 row-selected（R203 低-6）：row-selected 只在选中
-        // **变化**时发——观看页上点 chip 回来不清导航选中，再点已选中的行
-        // 选中不变 → 回调不触发 → 切不过去（死点击）。row-activated 每次用户
-        // 点击都触发（GTK4 源码：click → select_and_activate → activate，不查
-        // 是否已选中）；程序化 select_row（sync_nav_selection）不触发 activated
-        // → 无递归，nav_syncing 守卫保留兜底。
+        // 用 row-activated 而非 row-selected：row-selected 只在选中**变化**时发
+        // ——再点已选中的行选中不变 → 回调不触发 → 死点击。row-activated 每次
+        // 用户点击都触发；程序化 select_row（sync_nav_selection）不触发
+        // activated → 无递归，nav_syncing 守卫保留兜底。
         nav.connect_row_activated(move |_, row| {
             if app.nav_syncing.get() {
                 return;
             }
-            // 会话不锁页（R203）：照常切换，会话后台继续；chip 负责回到观看。
+            // 会话不锁页：照常切换，会话后台继续；chip 负责回到观看。
             let name = row.widget_name();
             if name.is_empty() {
                 return;
             }
             let page = match name.as_str() {
-                "nav:connect" => PAGE_CONNECT,
-                "nav:host" => PAGE_HOST,
-                "nav:devices" => PAGE_DEV,
+                "nav:rail.share" => PAGE_HOST,
+                "nav:rail.watch" => {
+                    // 观看项 = 观看入口：有会话回观看页，无会话回首页磁贴网格。
+                    if app.session_active.get() {
+                        PAGE_WATCH
+                    } else {
+                        PAGE_HOME
+                    }
+                }
+                "nav:rail.apps" => PAGE_APPS,
                 _ => PAGE_SET,
             };
-            app.switch_nav_page(page);
+            if page == PAGE_WATCH {
+                app.enter_watch_page();
+            } else {
+                app.switch_nav_page(page);
+            }
         });
     }
-    // 初始选中跟随默认首屏（连接）。
+    // 初始选中跟随默认首屏（首页磁贴）。
     app.sync_nav_selection();
     // 导航列表装进不传播自然高度的滚动窗口（Standard GTK4 idiom）：启动期
     // 0 尺寸测量级联不触发 GTK 预测量告警；矮窗口时导航自身滚动不挤变形。
@@ -344,19 +350,22 @@ pub(crate) fn build_sidebar(app: &AppRef) -> Box {
         .build();
     nav_scroll.set_child(Some(&nav));
     root.append(&nav_scroll);
-    // ---- 「回到观看」chip：会话进行中且不在观看页时显示（sync_session_chip 驱动）----
+    // ---- 「回到观看」chip（图标化）：会话进行中且不在观看页时显示 ----
     let chip = app.watch_return_btn.clone();
-    chip.set_css_classes(&["session-chip"]);
-    chip.set_margin_start(12);
-    chip.set_margin_end(12);
+    chip.set_css_classes(&["session-chip", "flat"]);
+    chip.set_margin_start(8);
+    chip.set_margin_end(8);
     chip.set_margin_top(8);
     chip.set_margin_bottom(12);
-    chip.set_halign(Align::Fill);
+    chip.set_halign(Align::Center);
     chip.set_visible(false);
-    app.tr_text({
+    let chip_icon = Image::from_icon_name("network-transmit-receive-symbolic");
+    chip_icon.set_pixel_size(18);
+    chip.set_child(Some(&chip_icon));
+    {
         let chip = chip.clone();
-        move || chip.set_label(&tr!("watch.return"))
-    });
+        app.tr_text(move || chip.set_tooltip_text(Some(&tr!("watch.return"))));
+    }
     {
         let app = app.clone();
         chip.connect_clicked(move |_| app.enter_watch_page());
@@ -377,8 +386,8 @@ pub(crate) fn nav_row_by_name(app: &App, name: &str) -> Option<ListBoxRow> {
     None
 }
 
-/// 按 widget_name 显隐导航行（apply_role_visibility：仅客户端藏「分享本机」、
-/// 仅服务端藏「连接」；设备/设置恒显）。
+/// 按 widget_name 显隐图标轨行（apply_role_visibility：仅客户端藏「分享」、
+/// 仅服务端藏「观看」；应用/设置恒显）。
 pub(crate) fn set_nav_row_visible(app: &App, name: &str, visible: bool) {
     if let Some(row) = nav_row_by_name(app, name) {
         row.set_visible(visible);

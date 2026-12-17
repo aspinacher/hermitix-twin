@@ -224,10 +224,9 @@ impl App {
                 self.watch_title.set_text(&tr!("status.watching"));
                 self.watch_stats
                     .set_text(&tr!("status.waiting_first_frame"));
-                self.page.set(PAGE_WATCH);
-                self.stack.set_visible_child_name(PAGE_WATCH);
+                // P10：enter_watch_page 统一承担进页 + overlay 唤起 + 导航选中。
+                self.enter_watch_page();
                 self.apply_window_mode_on_connect();
-                self.sync_session_chip();
             }
             UiMessage::Phase(Phase::HostWaiting) => {
                 // 客户端断开、主机回到等待态：无真实对端流量，会话标志置假
@@ -248,6 +247,8 @@ impl App {
             UiMessage::Phase(Phase::Connecting { .. }) => {
                 // 握手在途：尚未建立会话，但同样不该被自动重启打断——置真。
                 self.session_active.set(true);
+                // 会话已在途：配对卡使命完成（失败时 on_failed 会再开卡重试）。
+                self.hide_pair_card();
                 self.sync_session_chip();
             }
             UiMessage::Phase(Phase::Reconnecting { target, attempt }) => {

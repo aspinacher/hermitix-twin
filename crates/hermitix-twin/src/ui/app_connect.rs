@@ -4,15 +4,37 @@ impl App {
     /// PIN 输入框留空且本机信任库认该主机为 Mutual 时走 fast_path（协议层
     /// 快速通道不使用 PIN，权威判定在主机侧按长期公钥查库）。
     pub(crate) fn start_client(&self) {
-        // 主机来自连接页下拉：在线发现主机（id=地址）或静态主机
+        // 主机来自首页磁贴选中：在线发现主机（id=地址）或静态主机
         // （F-DIS-003，id=static:addr:port，port=登记值）。端口一律取
         // DeviceInfo.port——静态主机为登记端口，发现主机为 mDNS 报文端口；
         // 0 值经 Runtime 层语义回落协议默认端口。
         let pin = self.ra_pin_entry.text().trim().to_string();
         let r = self.start_client_with_pin(&pin);
         if let Err(msg) = r {
+            // 错误双落点：配对卡内红字（卡开着就地重试）+ 错误药丸（§3.5）。
             self.set_connect_error(&msg);
+            self.show_status_pill(&msg, true);
         }
+    }
+
+    /// 打开配对卡（§3.3）：主机名 + 互信免码提示 + 6 位码输入 + 确认/取消；
+    /// 错误=卡内 danger 小字，不用系统弹窗。
+    pub(crate) fn open_pair_card(&self, host_name: &str, fast: bool) {
+        self.pair_host.set_text(host_name);
+        self.pair_fast_hint.set_visible(fast);
+        self.pair_error.set_text("");
+        self.pair_error.set_visible(false);
+        self.set_connect_form_enabled(true);
+        self.pair_dim.set_visible(true);
+        self.pair_card.set_visible(true);
+        self.ra_pin_entry.grab_focus();
+    }
+
+    /// 收起配对卡（取消/点底衬/离开首页/会话建立时调用）。
+    pub(crate) fn hide_pair_card(&self) {
+        self.pair_dim.set_visible(false);
+        self.pair_card.set_visible(false);
+        self.pair_error.set_text("");
     }
 
     pub(crate) fn set_connect_notice(&self, text: &str) {
@@ -23,6 +45,11 @@ impl App {
     pub(crate) fn set_connect_error(&self, text: &str) {
         self.client_error.set_css_classes(&["error-text"]);
         self.client_error.set_text(text);
+        // §3.3：配对卡开着时错误同步落卡内红字（就地重试，不用系统弹窗）。
+        if self.pair_card.is_visible() {
+            self.pair_error.set_visible(true);
+            self.pair_error.set_text(text);
+        }
     }
 
     /// 连接表单（连接页「连接」按钮 + 配对码输入框）的**唯一启停入口**
@@ -56,6 +83,8 @@ impl App {
                 &[("host", &host_name.to_string())]
             ));
         }
+        // 流化顶栏主机名（§3.2：主机名 + 会话统计）。
+        self.watch_host_name.set_text(&host_name);
         self.connect_to_host(&host_addr, host_port, &host_name, &pin);
         Ok(())
     }
@@ -148,7 +177,7 @@ impl App {
     }
 
     pub(crate) fn on_failed(&self, kind: FailKind, msg: &str) {
-        // 连接按钮恢复口径 = 是否有选中主机（与 build_connect_page 同口径——
+        // 连接按钮恢复口径 = 是否有选中主机（与 build_home_page 同口径——
         // 从未选过 peer 的用户保持禁用；R203 低-4）。
         self.set_connect_form_enabled(self.selected_host.borrow().is_some());
         self.connect_spinner.stop();
@@ -157,10 +186,10 @@ impl App {
         if self.page.get() == PAGE_WATCH {
             self.end_watch_session();
         }
-        // 失败必须被看见：回到连接页（错误行在那里）。会话不锁页（R203），
-        // 但错误行只挂在连接页，跳回是让用户看到失败原因的最短路径。
-        self.page.set(PAGE_CONNECT);
-        self.stack.set_visible_child_name(PAGE_CONNECT);
+        // 失败必须被看见：回到首页（配对卡开着就留在卡内红字就地重试；
+        // 卡已关则错误落反馈行 + 错误药丸驻留到下一次操作）。
+        self.page.set(PAGE_HOME);
+        self.stack.set_visible_child_name(PAGE_HOME);
         self.sync_nav_selection();
         self.sync_session_chip();
         self.header_status.set_text(&tr!("status.client_failed"));
@@ -174,5 +203,7 @@ impl App {
         };
         let text = format!("{prefix} {msg}");
         self.set_connect_error(&text);
+        // 药丸错误档：卡关着时它是唯一的失败出口（卡开着时与卡内红字同源）。
+        self.show_status_pill(&text, true);
     }
 }

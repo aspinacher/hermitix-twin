@@ -65,6 +65,22 @@ pub(crate) struct App {
     mirror_fill: std::cell::Cell<bool>,
     /// 观看页复制模式提示行（「复制模式·画面已铺满」/空）。
     mirror_hint: Label,
+    /// 流化顶栏主机名（§3.2：主机名 + 会话统计）。
+    watch_host_name: Label,
+    /// 流化 overlay chrome 自动显隐世代号（§3.2：3s 自隐防旧计时器误收）。
+    stream_serial: Cell<u64>,
+    /// 流化 overlay 上次唤起时刻（高频 motion 节流）。
+    stream_last_wake: Cell<Option<std::time::Instant>>,
+    /// StatusPill 壳（§3.5：底部居中非模态药丸）。
+    status_pill: Box,
+    /// StatusPill 文本。
+    status_pill_label: Label,
+    /// StatusPill 计时器世代号。
+    pill_serial: Cell<u64>,
+    /// 设置页底部诊断区报告标签弱引用（切页刷新；页未构建 = None）。
+    diag_report: RefCell<Option<glib::WeakRef<Label>>>,
+    /// 设置页底部诊断区防火墙放行按钮弱引用（同上）。
+    diag_allow: RefCell<Option<glib::WeakRef<Button>>>,
     /// 当前引导卡片对应的主机会话状态（LoginReport 到达时卡片已收起可重弹）。
     guide_state: RefCell<Option<HostSessionState>>,
 
@@ -79,9 +95,21 @@ pub(crate) struct App {
     /// 设置页「HDR 桌面」实况行（R1 P1：推流中随每秒统计由运行时上报刷新）。
     hdr_state: Label,
 
-    // ---- 客户端页控件 ----
-    // （界面重构 R203：连接入口全应用唯一——候选池 + 配对码表单都在连接页。）
-    ra_device_combo: ComboBoxText,
+    // ---- 首页控件（P10 §3.1/§3.3：磁贴网格 + 居中配对卡）----
+    /// 首页磁贴网格（替代旧候选下拉；候选 id 口径不变）。
+    host_tiles: FlowBox,
+    /// 配对卡底衬（点击=取消；§3.3）。
+    pair_dim: Box,
+    /// 配对卡（居中卡片：surface、radius 16、宽 ≤360）。
+    pair_card: Box,
+    /// 配对卡内主机名。
+    pair_host: Label,
+    /// 配对卡内互信免码提示。
+    pair_fast_hint: Label,
+    /// 配对卡内错误（danger 小字；§3.3 不用系统弹窗）。
+    pair_error: Label,
+    /// 配对卡取消按钮。
+    pair_cancel: Button,
     /// 互信设备列表（设备页：TOFU 信任库 + 授权记录管理）。
     trusted_list: ListBox,
     /// 互信设备行数据快照（与 trusted_list 行一一对应）。
@@ -509,6 +537,12 @@ pub(crate) use self::host_panel::*;
 mod diagnostics;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::diagnostics::*;
+mod settings_page;
+pub(crate) use self::settings_page::*;
+mod status_pill;
+pub(crate) use self::status_pill::*;
+mod apps_panel;
+pub(crate) use self::apps_panel::*;
 
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 mod settings_helpers;
@@ -584,109 +618,6 @@ fn collect_into_staged(collectors: &[SettingCollector], staged: &mut Config) -> 
         collect(staged)?;
     }
     Ok(())
-}
-
-/// 设置页：页头（标题 + 说明 + 保存）+ 错误行 + 四个子页签。
-///
-/// 界面重构 R203：旧版 4 组 13 区块单列堆叠成长滚动（「太长难找」）。
-/// 现按任务拆四个子页签切换，各自独立滚动；采集闭包机制（collectors →
-/// 先全部校验再落盘）不变。
-fn build_settings_page(app: &AppRef) -> Box {
-    let outer = Box::new(Orientation::Vertical, 16);
-    outer.set_margin_start(24);
-    outer.set_margin_end(24);
-    outer.set_margin_top(20);
-    outer.set_margin_bottom(20);
-
-    let mut collectors: Vec<SettingCollector> = Vec::new();
-    // 页头：标题 + 说明 + 「保存并应用」（页面态常驻，不再随弹窗销毁）。
-    let (save, error_label) = sec_header(app, outer.clone());
-
-    // ---- 四个子页：各带表单与滚动容器（页签切换互不牵动）----
-    let form_general = Box::new(Orientation::Vertical, 16);
-    let form_display = Box::new(Orientation::Vertical, 16);
-    let form_watch = Box::new(Orientation::Vertical, 16);
-    let form_security = Box::new(Orientation::Vertical, 16);
-    let scroll_general = ScrolledWindow::new();
-    scroll_general.set_child(Some(&form_general));
-    let scroll_display = ScrolledWindow::new();
-    scroll_display.set_child(Some(&form_display));
-    let scroll_watch = ScrolledWindow::new();
-    scroll_watch.set_child(Some(&form_watch));
-    let scroll_security = ScrolledWindow::new();
-    scroll_security.set_child(Some(&form_security));
-    let (tab_bar, sub_stack) = build_settings_tabs(
-        app,
-        &[
-            ("general", "set.tab.general", scroll_general.clone()),
-            ("display", "set.tab.display", scroll_display.clone()),
-            ("watch", "set.tab.watch", scroll_watch.clone()),
-            ("security", "set.tab.security", scroll_security.clone()),
-        ],
-    );
-    outer.append(&tab_bar);
-    outer.append(&sub_stack);
-
-    // ① 通用：运行模式 / 更新 / 共享入口提示 / 静态主机
-    sec_role(
-        app,
-        form_general.clone(),
-        scroll_general.clone(),
-        &mut collectors,
-    );
-    sec_update(
-        app,
-        form_general.clone(),
-        scroll_general.clone(),
-        &mut collectors,
-    );
-    let host_pointer = sec_share(app);
-    sec_static(app, form_general.clone());
-    // ② 显示与采集：视频 / 显示模式 / 虚拟显示器 / 驱动状态
-    sec_video(
-        app,
-        form_display.clone(),
-        scroll_display.clone(),
-        host_pointer.clone(),
-        &mut collectors,
-    );
-    let (_dual_card, dual_box) = sec_display(app, scroll_display.clone(), &mut collectors);
-    sec_vdd(
-        app,
-        scroll_display.clone(),
-        dual_box.clone(),
-        &mut collectors,
-    );
-    sec_driver(app, form_display.clone());
-    // ③ 观看与输入：观看 / 按键映射 / 游戏模式
-    let (watch_card, watch_box) = sec_watch(app, scroll_watch.clone(), &mut collectors);
-    sec_keymap(app, watch_box.clone(), &mut collectors);
-    sec_game(
-        app,
-        form_watch.clone(),
-        watch_card.clone(),
-        watch_box.clone(),
-        &mut collectors,
-    );
-    // ④ 安全与网络：通用 / 端口 / 加密
-    let (general_card, general_box) = sec_general(app, scroll_security.clone(), &mut collectors);
-    sec_port(
-        app,
-        scroll_security.clone(),
-        general_box.clone(),
-        &mut collectors,
-    );
-    sec_cipher(
-        app,
-        form_security.clone(),
-        scroll_security.clone(),
-        general_card.clone(),
-        general_box.clone(),
-        &mut collectors,
-    );
-    sec_save(app, save.clone(), error_label.clone(), collectors);
-
-    outer
 }
 
 ///

@@ -3,13 +3,15 @@ use crate::theme::build_css_for_test;
 #[test]
 fn layout_red_lines_are_in_generated_css() {
     let css = build_css_for_test();
+    // P10：旧文字侧栏（min-width 208px）→ 图标轨（min-width 56px，纯图标 + tooltip）。
+    // 零宽度治理红线保留：轨道必须有明确宽度下限，内容区占比才可证。
     assert!(
-        css.contains("list.nav-sidebar { min-width: 208px; }"),
-        "侧栏必须保留 min-width: 208px 下限 ✓ —— 旧实现零宽度治理 ✗ 内容区占比不可证 ✗ ✓；上限不走 CSS（GTK4 不支持 max-width ✓ 侧栏自然宽度约 208~215px ✓）✓"
+        css.contains("list.nav-rail { min-width: 56px;"),
+        "图标轨必须保留 min-width: 56px 下限 ✓ —— 零宽度治理红线 ✓；上限不走 CSS（GTK4 不支持 max-width ✓）✓"
     );
     assert!(
         css.contains("min-height: 32px;") && css.contains("min-width: 24px;"),
-        "按钮必须 min-height:32px + min-width:24px ✓ —— 旧实现全用 GTK 默认 ✗ 红线未落地 ✗ ✓）"
+        "按钮必须 min-height:32px + min-width:24px ✓ —— 触控目标红线未落地 ✗"
     );
     for cap in css.split("min-height:").skip(1) {
         let px: String = cap
@@ -110,8 +112,7 @@ fn watch_panel_css_has_no_known_off_grid_spacing() {
     for b in BANNED {
         assert!(
             !css.contains(b),
-            "watch_panel CSS 含已知脱网格间距「{b}」✓ —— 4pt 网格回退了 ✗
-             （改前 8 处已归位 ✓ 归位状态不许回退 ✓ 若确有例外请先改本黑名单并说明 ✓）✓"
+            "watch_panel CSS 含已知脱网格间距「{b}」✓ —— 4pt 网格回退了 ✗\n             （改前 8 处已归位 ✓ 归位状态不许回退 ✓ 若确有例外请先改本黑名单并说明 ✓）✓"
         );
     }
 }
@@ -122,6 +123,7 @@ fn min_window_still_fits_the_widest_fixed_control() {
     let min_w = width_request_in(ui, "default_width");
     let _ = min_w;
     let hard_min = 720i32;
+    // P10：旧文字侧栏（240px 上限预估）→ 图标轨（56px）：最小窗下内容区更宽。
     let sidebar_max = 240i32;
     let page_margin = 16i32 * 2;
     let content_at_min = hard_min - sidebar_max - page_margin;
@@ -136,8 +138,7 @@ fn min_window_still_fits_the_widest_fixed_control() {
     let _ = widest_fixed;
     assert!(
         content_at_min >= 188,
-        "最小窗内容宽 {content_at_min}px < 188px ✓ —— 连最窄的 nav row 都放不下 ✗
-         （720×480 不够了 ✓ 升 min 或把控件改自适应 ✓ ✓）✓"
+        "最小窗内容宽 {content_at_min}px < 188px ✓ —— 连最窄的 nav row 都放不下 ✗\n         （720×480 不够了 ✓ 升 min 或把控件改自适应 ✓ ✓）✓"
     );
     assert!(
         hard_min <= 760,

@@ -733,7 +733,7 @@
   "set.tab.watch": "观看与输入",
   "set.tab.security": "安全与网络",
   "watch.return": "回到观看",
-  "host.pair_note": "对方在「连接」页选择本机、输入这 6 位配对码即可连接{desc}",
+  "host.pair_note": "对方点击本机磁贴、输入这 6 位配对码即可连接{desc}",
   "status.driver_mouse_missing_title": "虚拟鼠标驱动未就绪",
   "status.driver_mouse_missing_body": "游戏内键鼠操作无法送达主机",
   "btn.install": "一键安装",
@@ -1150,5 +1150,18 @@
   "hs.trust_revoked": "对端互信已撤销——正在断开当前会话",
   "hs.send_fail": "发送视频分片失败（目标 {p}）：{e}——本会话结束，客户端将自动重连或报错",
   "hs.session_abnormal": "会话异常结束（{e}）——等待下一个客户端连接…",
-  "hs.client_left": "客户端断开，会话结束——等待下一个客户端连接…"
+  "hs.client_left": "客户端断开，会话结束——等待下一个客户端连接…",
+  "nav.watch": "观看",
+  "nav.apps": "应用",
+  "apps.title": "应用",
+  "apps.subtitle": "主机应用目录：一键启动本机已安装的应用（二期）。",
+  "apps.empty": "应用磁贴网格开发中（二期）：主机侧将提供应用目录（名称 + 启动路径 + 封面配置），届时在此一键启动。",
+  "pair.title": "输入配对码",
+  "btn.cancel": "取消",
+  "sec.diag": "诊断",
+  "tip.stream_settings": "打开设置",
+  "tile.tooltip": "{name} · {addr} · {status}",
+  "tile.status.online": "在线",
+  "tile.status.connected": "已连接",
+  "tile.status.offline": "离线"
 }

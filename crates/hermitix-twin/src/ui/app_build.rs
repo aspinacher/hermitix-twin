@@ -85,7 +85,7 @@ pub fn build(app: &Application, config: Config) {
         pending_monitor: RefCell::new(None),
         game_mode_on: Cell::new(false),
         game_exit_combo: RefCell::new(String::new()),
-        page: Cell::new(PAGE_CONNECT),
+        page: Cell::new(PAGE_HOME),
         host_mode: Cell::new(false),
         guide_card: Box::new(Orientation::Vertical, 10),
         guide_title: Label::new(None),
@@ -101,6 +101,14 @@ pub fn build(app: &Application, config: Config) {
         pin_rotation_hint: Label::new(None),
         mirror_fill: std::cell::Cell::new(false),
         mirror_hint: Label::new(None),
+        watch_host_name: Label::new(None),
+        stream_serial: Cell::new(0),
+        stream_last_wake: Cell::new(None),
+        status_pill: Box::new(Orientation::Horizontal, 8),
+        status_pill_label: Label::new(None),
+        pill_serial: Cell::new(0),
+        diag_report: RefCell::new(None),
+        diag_allow: RefCell::new(None),
 
         header_status: Label::new(None),
         session_role_status: Label::new(None),
@@ -108,7 +116,13 @@ pub fn build(app: &Application, config: Config) {
         effective_encoder: Label::new(None),
         hdr_state: Label::new(None),
 
-        ra_device_combo: ComboBoxText::new(),
+        host_tiles: FlowBox::new(),
+        pair_dim: Box::new(Orientation::Vertical, 0),
+        pair_card: Box::new(Orientation::Vertical, 10),
+        pair_host: Label::new(None),
+        pair_fast_hint: Label::new(None),
+        pair_error: Label::new(None),
+        pair_cancel: Button::new(),
         trusted_list: ListBox::new(),
         trusted_snapshots: RefCell::new(Vec::new()),
         host_clients: RefCell::new(Vec::new()),
@@ -302,19 +316,19 @@ pub fn build(app: &Application, config: Config) {
         header.add_controller(drag);
     }
 
-    // 界面重构 R203：一页一事——连接/分享本机/设备/设置各一页，观看为会话态。
-    let connect_page = build_connect_page(&app);
+    // P10 Moonlight 风格化：首页磁贴 / 分享本机 / 应用 / 设置各一页，
+    // 观看为会话态。默认首屏 = 首页磁贴网格（连接入口全应用唯一）。
+    let home_page = build_home_page(&app);
     let host_page = build_host_page(&app);
-    let devices_page = build_devices_page(&app);
+    let apps_page = build_apps_page(&app);
     let settings_page = build_settings_page(&app);
     let watch_page = build_watch_page(&app);
-    stack.add_named(&connect_page, Some(PAGE_CONNECT));
+    stack.add_named(&home_page, Some(PAGE_HOME));
     stack.add_named(&host_page, Some(PAGE_HOST));
-    stack.add_named(&devices_page, Some(PAGE_DEV));
+    stack.add_named(&apps_page, Some(PAGE_APPS));
     stack.add_named(&settings_page, Some(PAGE_SET));
     stack.add_named(&watch_page, Some(PAGE_WATCH));
-    // 默认首屏 = 连接页（连接入口全应用唯一；分享本机在第二页）。
-    stack.set_visible_child_name(PAGE_CONNECT);
+    stack.set_visible_child_name(PAGE_HOME);
     // 驱动状态胶囊填充（状态栏常驻；装卸动作后由 refresh_driver_banner 刷新）。
     #[cfg(windows)]
     fill_driver_status(&app);
@@ -414,8 +428,9 @@ pub fn build(app: &Application, config: Config) {
     // 内容区（上）+ 底部状态栏/日志面板（下）装入分隔面板：
     // 日志区域打开后，拖动中间的分隔条即可手工调整日志面板高度。
     let content = Box::new(Orientation::Horizontal, 0);
-    let sidebar = build_sidebar(&app);
-    content.append(&sidebar);
+    // P10 §3.4：左侧图标轨替换旧文字侧栏（分享/观看/应用/设置）。
+    let rail = build_icon_rail(&app);
+    content.append(&rail);
     content.append(&stack);
     log_pane.set_end_child(Some(&status_bar));
     // 起 GdkToplevel 层 set_decorated(false) 在实机未生效，原生 □—× 与
@@ -425,7 +440,12 @@ pub fn build(app: &Application, config: Config) {
     let shell = Box::new(Orientation::Vertical, 0);
     shell.append(&header);
     shell.append(&log_pane);
-    win.set_child(Some(&shell));
+    // P10 §3.5：窗口级 Overlay——StatusPill 底部居中浮在一切内容之上。
+    let shell_overlay = Overlay::new();
+    shell_overlay.set_child(Some(&shell));
+    let pill = build_status_pill(&app);
+    shell_overlay.add_overlay(&pill);
+    win.set_child(Some(&shell_overlay));
     win.set_decorated(false);
     // 启动告警治理：GtkPaned 在窗口映射前的 0×0 预测量级联里会以 for_size=0
     // 测量 start_child，凡是最小高度 >0 的盒都会触发 GTK 的
@@ -673,6 +693,38 @@ pub fn build(app: &Application, config: Config) {
             }
         });
     }
+    // 调试专用视觉 QA 钩子（P10 一期截图）：HT_UI_SHOT=<home|host|apps|settings|
+    // watch|pair> 设定初始页/弹配对卡。release 构建整体剔除；与 HT_ALLOW_MULTI/
+    // HT_SHOW_LOOPBACK 同族（仅调试构建存在）。
+    #[cfg(debug_assertions)]
+    {
+        let shot = std::env::var("HT_UI_SHOT").unwrap_or_default();
+        let target = match shot.as_str() {
+            "host" => Some(PAGE_HOST),
+            "apps" => Some(PAGE_APPS),
+            "settings" => Some(PAGE_SET),
+            "watch" => Some(PAGE_WATCH),
+            _ => None,
+        };
+        if let Some(target) = target {
+            app.page.set(target);
+            stack.set_visible_child_name(target);
+            app.sync_nav_selection();
+            if target == PAGE_WATCH {
+                // 流化 chrome 3s 自隐：启动 + 4s 各唤起一次，拉长截图可见窗口。
+                app.wake_stream_chrome();
+                let app_shot = app.clone();
+                glib::timeout_add_seconds_local(4, move || {
+                    app_shot.wake_stream_chrome();
+                    glib::ControlFlow::Break
+                });
+            }
+        }
+        if shot == "pair" {
+            app.open_pair_card("DEMO-HOST", false);
+        }
+    }
+
     // 此刻样式级联已解析，探针拿到真实系统亮暗，按（主题 × 系统亮度）
     // 物化最终色板；日志 TextTag 前景同步更新（buffer 级对象不继承 CSS）。
     let app_theme = app.clone();

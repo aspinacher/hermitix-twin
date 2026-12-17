@@ -1,12 +1,13 @@
-//! UI 主体：一页一事（界面重构 R203）——连接 / 分享本机 / 设备 / 设置四页
-//! （Stack 切换）+ 观看（会话态，不进导航）+ 底栏日志区。
+//! UI 主体：一页一事（P10 Moonlight 风格化）——首页磁贴 / 分享本机 / 应用 /
+//! 设置四页（Stack 切换）+ 观看（会话态）+ 底栏日志区；左侧图标轨导航。
 //!
-//! - 连接（默认首屏）：候选池下拉（在线 + 互信未在线 + 静态，全应用唯一
-//!   连接入口）+ 配对码表单；发现状态与刷新在页头右侧；
+//! - 首页（默认首屏，§3.1）：主机磁贴网格（在线 + 互信未在线 + 静态，全应用
+//!   唯一连接入口）；点磁贴弹居中配对卡（§3.3）；发现状态与刷新在页头右侧；
 //! - 分享本机：共享开关 + 识别码/配对码 + 接管请求 + 推流统计
 //!   （驱动状态胶囊常驻底部状态栏，填充函数在本模块族 host_panel.rs）；
-//! - 设备：只剩互信设备管理（授权位/撤销/恢复）——第二套连接表单已删；
-//! - 设置：四页签（通用/显示与采集/观看与输入/安全与网络），子页独立滚动；
+//! - 应用：二期占位（主机应用目录 + 一键启动，§5）；
+//! - 设置：四页签（通用/显示与采集/观看与输入/安全与网络）+ 底部诊断区；
+//!   互信设备管理（原设备页）并入安全页签；
 //! - 右上角 ☰ 主菜单早已移除：更新/诊断/关于/日志区/沉浸切换/退出全在设置页；
 //! - 共享本机屏幕开启后提供「刷新配对码」按钮，配对码 30s 固定周期自动刷新；
 //! - 观看中不锁页（R203）：会话后台继续，侧栏底部「回到观看」chip 一键返回；
@@ -40,14 +41,14 @@ pub(crate) use gtk4::prelude::*;
 pub(crate) use gtk4::{
     gio, glib, style_context_add_provider_for_display, Align, Application, ApplicationWindow, Box,
     Button, CheckButton, ComboBoxText, CssProvider, Entry, EventControllerKey,
-    EventControllerMotion, EventControllerScroll, EventSequenceState, Frame, GestureClick,
-    GestureDrag, HeaderBar, Image, Label, ListBox, ListBoxRow, Orientation, Overlay, Paned,
-    Picture, PolicyType, Scale, ScrolledWindow, SelectionMode, Spinner, Stack, StackTransitionType,
-    Switch, TextView, Window,
+    EventControllerMotion, EventControllerScroll, EventSequenceState, FlowBox, FlowBoxChild, Frame,
+    GestureClick, GestureDrag, HeaderBar, Image, Label, ListBox, ListBoxRow, Orientation, Overlay,
+    Paned, Picture, PolicyType, Scale, ScrolledWindow, SelectionMode, Spinner, Stack,
+    StackTransitionType, Switch, TextView, Window,
 };
 pub(crate) use hermitix_core::{
     consts, Config, DeviceInfo, DisplayMode, DisplayReport, HostCommand, HostCommandOutcome,
-    ModState, Mods, ThemeChoice,
+    ModState, Mods,
 };
 pub(crate) use hermitix_crypto::random_pin6;
 pub(crate) use hermitix_discovery::{local_ip, Advertiser, Discoverer};
@@ -61,17 +62,19 @@ pub(crate) use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub(crate) use std::sync::Arc;
 pub(crate) use std::time::Duration;
 
-/// （界面重构 R203：一页一事——连接/分享本机/设备/设置；观看为会话态，不进导航）。
-pub(crate) const PAGE_CONNECT: &str = "conn";
+/// P10 Moonlight 风格化：首页磁贴网格（home）/ 分享本机（host）/ 应用
+/// （apps，二期占位）/ 设置（set）四页 + 观看（watch，会话态）。旧连接页的
+/// 候选下拉+配对码表单升级为磁贴网格+居中配对卡；设备管理并入设置页。
+pub(crate) const PAGE_HOME: &str = "home";
 pub(crate) const PAGE_HOST: &str = "host";
-pub(crate) const PAGE_DEV: &str = "dev";
+pub(crate) const PAGE_APPS: &str = "apps";
 pub(crate) const PAGE_SET: &str = "set";
 pub(crate) const PAGE_WATCH: &str = "watch";
 
-/// 客户端侧页面（连接/设备）：设备发现定时器只在客户端侧页面生效
-/// （设备页的互信在线态也随发现刷新更新）。
+/// 客户端侧页面（首页磁贴/设置）：设备发现定时器只在这两页生效
+/// （首页刷新磁贴；设置页刷新底部并入的互信设备列表）。
 pub(crate) fn is_client_page(page: &str) -> bool {
-    page == PAGE_CONNECT || page == PAGE_DEV
+    page == PAGE_HOME || page == PAGE_SET
 }
 
 /// `secs = 0` 表示用户关闭了自动轮换（仅手动「刷新配对码」换码），

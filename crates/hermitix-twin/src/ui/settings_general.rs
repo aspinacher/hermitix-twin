@@ -211,54 +211,9 @@ pub(crate) fn sec_general(
         });
     }
     general_box.append(&stats_check);
-    // 系统亮度决定（GTK4 CSS 无 prefers-color-scheme，运行时探针窗口前景亮度）；
-    // 「跟随系统」即默认品牌紫罗兰相。切换即时物化新色板并持久化。
-    let theme_combo = ComboBoxText::new();
-    theme_combo.append(Some("auto"), &tr!("opt.theme.theme.auto"));
-    theme_combo.append(Some("saas"), &tr!("opt.theme.theme.saas"));
-    theme_combo.append(Some("mobile"), &tr!("opt.theme.theme.mobile"));
-    theme_combo.append(Some("commerce"), &tr!("opt.theme.theme.commerce"));
-    theme_combo.append(Some("brand"), &tr!("opt.theme.theme.brand"));
-    let theme_id = match cfg.theme {
-        ThemeChoice::Auto => "auto",
-        ThemeChoice::Saas => "saas",
-        ThemeChoice::Mobile => "mobile",
-        ThemeChoice::Commerce => "commerce",
-        ThemeChoice::Brand => "brand",
-    };
-    theme_combo.set_active_id(Some(theme_id));
-    if theme_combo.active().is_none() {
-        theme_combo.set_active_id(Some("auto"));
-    }
-    {
-        let c = theme_combo.clone();
-        app.tr_text(move || c.set_tooltip_text(Some(&tr!("tip.theme"))));
-    }
-    setting_row(&general_box, &tr!("lbl.theme"), &theme_combo);
-    block_scroll_warp(&theme_combo, &scroll);
-    {
-        // 注意：外层 `cfg` 借条仍存活，这里用 try_borrow_mut 避免任何重叠持有。
-        let app_theme = app.clone();
-        let combo = theme_combo.clone();
-        combo.connect_changed(move |c| {
-            let Some(id) = c.active_id() else { return };
-            let choice = match id.as_str() {
-                "saas" => ThemeChoice::Saas,
-                "mobile" => ThemeChoice::Mobile,
-                "commerce" => ThemeChoice::Commerce,
-                "brand" => ThemeChoice::Brand,
-                _ => ThemeChoice::Auto,
-            };
-            if let Ok(mut cfg) = app_theme.config.try_borrow_mut() {
-                cfg.theme = choice;
-                if cfg.save().is_err() {
-                    logsink::push_ui(LogLevel::Warn, &tr!("log.theme_save_failed"));
-                }
-            }
-            theme::apply_theme(&app_theme.win, choice);
-            sync_log_tag_colors(&app_theme);
-        });
-    }
+    // P10（规范 §0 非目标）：浅色主题一期不做——主题选择下拉下线，
+    // 色板恒为 Moonlight 深色（theme.rs 单一色板）；config.theme 字段保留
+    // 不迁移，二期恢复多主题时再挂回下拉。
     // 界面语言（R2 P1，v0.6）：两档下拉；切换即写 config.language 并全量重设
     // 已登记静态文案（导航/页头/分区标题/按钮）。动态消息文案（状态行/错误）
     // 未入登记表——重启后完全生效（提示行已说明；P2 抽取后消除该差异）。

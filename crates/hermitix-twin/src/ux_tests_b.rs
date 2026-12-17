@@ -127,8 +127,13 @@ fn stale_ui_state_must_be_cleared_on_transitions() {
         .expect("缺 switch_nav_page ✓");
     let window = &session[fn_at..(fn_at + 2000).min(session.len())];
     assert!(
-        window.contains("PAGE_CONNECT") && window.contains("client_error.set_text"), // R203：首屏改名连接页
-        "切回远程协助页未清 client_error 残留 ✗（与设置页清错误不同口径 ✗ R-165 ✓）"
+        window.contains("PAGE_HOME") && window.contains("client_error.set_text"), // P10：首屏 = 首页磁贴
+        "切回首页未清 client_error 残留 ✗（与设置页清错误不同口径 ✗ R-165 ✓）"
+    );
+    // P10 §3.3/§3.5：切页收配对卡 + 收错误药丸（错误驻留到下一次操作）。
+    assert!(
+        window.contains("hide_pair_card") && window.contains("hide_status_pill"),
+        "切页未收配对卡/药丸 ✗ —— 跨页残留误导 ✗"
     );
     let mut bad: Vec<String> = Vec::new();
     for (name, src) in &sources {
@@ -416,6 +421,39 @@ fn failure_copy_must_use_i18n() {
     }
     assert!(bad.is_empty(), "失败文案裸中文 {bad:?}（R-179 ✓）");
 }
+#[test]
+fn p10_new_copy_keys_present_in_both_tables() {
+    // P10 Moonlight 风格化新文案：双表同键（i18n 通用对账之外单独点名，
+    // 防磁贴/配对卡/图标轨/药丸的新键被单侧遗漏）。
+    let zh = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/zh-CN.json"),
+    )
+    .unwrap();
+    let en = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales/en.json"),
+    )
+    .unwrap();
+    for key in [
+        "nav.watch",
+        "nav.apps",
+        "apps.title",
+        "apps.subtitle",
+        "apps.empty",
+        "pair.title",
+        "btn.cancel",
+        "sec.diag",
+        "tip.stream_settings",
+        "tile.tooltip",
+        "tile.status.online",
+        "tile.status.connected",
+        "tile.status.offline",
+    ] {
+        let needle = format!("\"{key}\"");
+        assert!(zh.contains(&needle), "zh-CN 缺新键 {key}");
+        assert!(en.contains(&needle), "en 缺新键 {key}");
+    }
+}
+
 #[test]
 fn status_messages_must_use_i18n() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

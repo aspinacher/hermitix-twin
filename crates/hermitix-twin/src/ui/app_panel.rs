@@ -126,6 +126,9 @@ impl App {
         self.header.set_visible(!immersive);
         // 字段随之删除）：收起日志不等于收起状态栏。
         self.status_bar.set_visible(!immersive);
+        // P10 §3.2：观看页顶/底 overlay 条改由 wake_stream_chrome 统一管理
+        // （鼠标唤起 3s 自隐）；沉浸态先随 chrome 一起收起，退出沉浸时
+        // 还原并安排一次自隐（避免常驻遮挡画面）。
         self.watch_title_row.set_visible(!immersive);
         self.watch_controls.set_visible(!immersive);
         // 沉浸态画面贴边（去掉页边距），退出时还原。
@@ -152,7 +155,60 @@ impl App {
         }
         if immersive {
             self.schedule_immersive_hint_fade();
+        } else if self.page.get() == PAGE_WATCH {
+            // 退出沉浸回观看页：overlay 条已还原，安排一次 3s 自隐。
+            self.schedule_stream_chrome_fade();
         }
+    }
+
+    // ---- P10 §3.2 流化 overlay：鼠标移动/触摸唤起，3s 自动隐藏 ----
+
+    /// 唤起观看页顶/底 overlay 条（进入观看页、鼠标移动、触摸时调用）。
+    /// 节流：显示期间的高频 motion 不重启计时器（防计时器风暴）。
+    pub(crate) fn wake_stream_chrome(&self) {
+        if self.page.get() != PAGE_WATCH {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let recent = self
+            .stream_last_wake
+            .get()
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500));
+        if recent && self.watch_title_row.is_visible() {
+            return;
+        }
+        self.stream_last_wake.set(Some(now));
+        self.watch_title_row.set_visible(true);
+        self.watch_controls.set_visible(true);
+        // 沉浸态的组合工具条随同节律唤起/淡出（常规态本来就常显，不受影响）。
+        if self.immersive.get().is_immersive() && !self.combo_overlay.is_visible() {
+            self.combo_overlay.set_visible(true);
+        }
+        self.schedule_stream_chrome_fade();
+    }
+
+    /// 3s 后自动隐藏 overlay 条（§3.2）。世代号防「旧计时器把新唤起的条
+    /// 提前收掉」；隐藏时若用户已离开观看页则不动作。
+    pub(crate) fn schedule_stream_chrome_fade(&self) {
+        let serial = self.stream_serial.get().wrapping_add(1);
+        self.stream_serial.set(serial);
+        // App 自引用取 owned 克隆（&self 无法 clone 出 'static 的 AppRef）。
+        let Some(app) = self.self_ref.borrow().clone() else {
+            return;
+        };
+        glib::timeout_add_local(Duration::from_secs(3), move || {
+            if app.stream_serial.get() != serial {
+                return glib::ControlFlow::Break; // 又有新唤起：交给最新一个
+            }
+            if app.page.get() == PAGE_WATCH {
+                app.watch_title_row.set_visible(false);
+                app.watch_controls.set_visible(false);
+                if app.immersive.get().is_immersive() {
+                    app.combo_overlay.set_visible(false);
+                }
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// 浮动退出条 4 秒后淡出（太长时间挂右上角会挡画面；鼠标移到画面顶部可再唤起

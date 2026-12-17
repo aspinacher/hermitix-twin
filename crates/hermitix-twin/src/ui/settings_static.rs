@@ -103,10 +103,10 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
                 list.append(&row);
             }
         }
-        // 下拉即时同步：清签名强制下一轮重建，并按当前数据立即重建一次。
+        // 磁贴即时同步：清签名强制下一轮重建，并按当前数据立即重建一次。
         app.ra_combo_sig.borrow_mut().clear();
         let devices = app.devices.borrow().clone();
-        rebuild_ra_device_combo(
+        rebuild_host_tiles(
             app,
             &devices,
             &app.trusted_snapshots.borrow(),
@@ -164,17 +164,6 @@ pub(crate) fn sec_static(app: &AppRef, form: gtk4::Box) {
     let (misc_card, _misc_head, misc_box) = section_card(app, "sec.about");
     // 两行排放：常规操作一行、沉浸模式手动切换一行（六键单行会在窄窗口溢出）。
     let misc_row = Box::new(Orientation::Horizontal, 8);
-    {
-        let app_diag = app.clone();
-        let diag_btn = Button::new();
-        {
-            let b = diag_btn.clone();
-            app.tr_text(move || b.set_label(&tr!("btn.diag")));
-        }
-        diag_btn.set_tooltip_text(Some(&tr!("tip.diag")));
-        diag_btn.connect_clicked(move |_| open_diagnostics(&app_diag));
-        misc_row.append(&diag_btn);
-    }
     {
         let app_about = app.clone();
         let about_btn = Button::new();

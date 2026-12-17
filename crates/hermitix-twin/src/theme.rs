@@ -1,159 +1,161 @@
-//! 单一色相、无品牌色、无语义色，用户要求的「配色重新设计」实际未落地
-//! `outputs/hermitix-twin-hifi/hifi.css` 的 4 套主题 token 固化为显式色板，
-//! 并在窗口级运行时物化。
+//! theme.rs — P10 一期：Moonlight 风格**深色唯一**色板（§1）。
 //!
-//! 数据来源与推导规则（全程量化见交接文档）：
-//! - saas/mobile/commerce **亮板** = 原型权威 token（hifi.css）；
-//! - brand **亮板** = saas 亮板中性结构 + brand 紫调（R1：bg/表面 7%、描边 20%）；
-//! - brand **暗板** = 原型权威暗板；
-//! - saas/mobile/commerce **暗板** = brand 暗板中性结构 + 各自品牌色相混入
-//!   （R2：bg 10%、surface 12%、描边 14%/20%），brand ramp 按各主题自有
-//!   brand_500 暗适应派生（R3：选中底混黑至 text_1 ≥4.5、按钮混白至暗字 ≥4.5）。
-//! - 全部 8 套经 WCAG 校验：text-1/text-2 与语义 foreground ≥4.5 on 表面；
-//!   text_dim ≥3.0（仅日志 debug 暗文）；按钮白/暗字 ≥4.5；选中态 text_1
-//!   on brand_50 ≥4.5；焦点环用品牌档 ≥3.0（WCAG 1.4.11）。
+//! 设计规范唯一事实源 = `docs/design/UI-moonlight-style.md`：
+//! - §1 色板（仅深色）：bg/surface/elevated/accent/accent-dim/text/text2/danger/
+//!   success/warn 十角色直接物化为 CSS 规则；浅色主题一期不做（规范非目标）。
+//! - 配置兼容：`Config.theme`（ThemeChoice）字段保留在 hermitix-core（只读 crate），
+//!   但 UI 一期忽略该选择、一律物化同一套 Moonlight 深色板（apply_theme 的
+//!   choice 入参不使用），旧配置文件不需要迁移，二期恢复主题切换只改本文件。
+//! - 对比度红线（规范 §1）：text/bg ≥ 4.5:1；accent 只用于可交互元素。
+//!   按钮前景用深色字（#141414 on #4C8DFF ≈ 5.7:1）——白字在 accent 上只有
+//!   ≈3.2:1，不达标，故弃用「accent 底白字」的常规做法，记录为取舍。
+//! - 视频画布（canvas）规范未给值：取纯黑 #000000（视频优先，信箱边缘不抢戏）。
+//! - 描边/边框色规范未给值：按 bg/surface 阶梯派生（border #2E2E2E、
+//!   border_strong #3D3D3D），不与十角色冲突。
 //!
-//! 机制：GTK4 CSS 无 prefers-color-scheme、无自定义属性，色板只能在运行时
-//! 物化为具体 CSS 规则；主题切换 = remove 旧 theme provider + add 新
-//! （display 级，与 load_css 静态版式规则同优先级、后加载者胜）。
-//! 系统亮暗经窗口前景色亮度探针获取（>0.5 判暗）；系统主题在运行中切换
-//! 不会通知 GTK4（无 color-scheme 事件），需重启或重选主题方生效——
-//! 已知限制，记录在案。
+//! 机制：GTK4 CSS 无自定义属性，色板在运行时物化为具体 CSS 规则；
+//! apply_theme = remove 旧 theme provider + add 新（display 级，与 load_css
+//! 静态版式规则同优先级、后加载者胜）。
 
-use gtk4::prelude::*;
 use gtk4::{
     style_context_add_provider_for_display, style_context_remove_provider_for_display,
     ApplicationWindow, CssProvider,
 };
 use hermitix_core::ThemeChoice;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
-/// 一套主题在一种系统亮度下的完整色板。
-/// 字段序与推导脚本输出一致；`card_bg`/`chip_bg` 在物化时映射到
-/// surface_2/surface_3（GTK 控件命名对齐用）。
-mod palettes;
-
+/// 一套主题的完整色板。字段名沿用旧结构（消费方零改动），值域换成 §1 十角色
+/// + 派生档；`dark` 恒 true（一期深色唯一）。
 pub struct Palette {
-    /// true = 暗板（暗系统亮度）。
+    /// true = 暗板。一期恒 true（规范 §0：浅色主题非目标）；字段保留给
+    /// 二期亮暗板恢复（一期无消费方，显式豁免 dead_code）。
+    #[allow(dead_code)]
     pub dark: bool,
-    /// 窗口底。
+    /// bg #141414：窗口/根背景。
     pub bg: &'static str,
-    /// 窗口底（弱一档：标题栏/侧边栏）。
+    /// bg 弱一档：标题栏/图标轨底。
     pub bg_subtle: &'static str,
-    /// 卡片表面（section-card / watch-bar / log-view / entry）。
+    /// surface #1F1F1F：卡片/面板。
     pub surface_2: &'static str,
-    /// 芯片表面（guide-card / immersive-exit / flat:hover）。
+    /// elevated #2A2A2A：hover/选中、overlay 底。
     pub surface_3: &'static str,
-    /// 常规描边。
+    /// 常规描边（派生）。
     pub border: &'static str,
-    /// 强描边（guide-card / immersive-exit）。
+    /// 强描边（派生）。
     pub border_strong: &'static str,
-    /// 选中态底（导航行 selected）。
+    /// 选中底（accent 深混：选中态不用大面积 accent，规范 §1）。
     pub brand_50: &'static str,
-    /// 品牌浅档（装饰边框/图标）。
+    /// accent-dim #2F5FCC：按下态。
     pub brand_200: &'static str,
-    /// 品牌主档（suggested hover / 焦点环）。
+    /// accent #4C8DFF：焦点环/滚动条档。
     pub brand_300: &'static str,
-    /// 品牌基准色（基线参考值；AA 场景用 btn_bg/accent）。
+    /// accent #4C8DFF：基准档。
     pub brand_500: &'static str,
-    /// 主按钮底（白字 AA 校准；暗板为提亮品牌底 + 暗字）。
+    /// 主按钮底 = accent。
     pub btn_bg: &'static str,
-    /// 主按钮前景。
+    /// 主按钮前景 = bg 深色字（accent 底白字不足 4.5，弃用）。
     pub btn_fg: &'static str,
-    /// 正文。
+    /// text #F2F2F2：主文字。
     pub text_1: &'static str,
-    /// 次级文字（log-view 前景）。
+    /// text2 #9E9E9E：次文字/辅助。
     pub text_2: &'static str,
-    /// 弱文字（仅 log debug 暗文；≥3.0）。
+    /// 弱文字（禁用态/日志 debug）。
     pub text_dim: &'static str,
-    /// 语义：成功（在线行）。
+    /// success #57AB5A：已连接/运行点。
     pub success_fg: &'static str,
-    /// 语义：警告（log-warn）。
+    /// warn #D9A03C：警告。
     pub warning_fg: &'static str,
-    /// 语义：危险（错误红 / destructive 底）。
+    /// danger #E5534B：断开/错误。
     pub danger_fg: &'static str,
-    /// 语义：信息。
+    /// 语义信息（日志 info 档；accent 提亮）。
     pub info_fg: &'static str,
-    /// 视频画布底（亮/暗主题一致深色，兜住信箱边缘；无文字，无 WCAG 文本义务）。
+    /// 视频画布底：纯黑（决策记录见文件头）。
     pub canvas: &'static str,
-    /// 主按钮 hover 底（light 板=btn_bg 加深、dark 板=btn_bg 提亮；
-    /// 前景仍为 btn_fg，AA 配对不变）。
+    /// 主按钮 hover 底（accent 提亮）。
     pub btn_hover: &'static str,
-    /// 危险按钮 hover/active 底（light 加深、dark 提亮；白/暗字 AA 已校准）。
+    /// 危险按钮 hover 底（danger 提亮）。
     pub danger_hover: &'static str,
 }
 
 thread_local! {
     static THEME_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
-    /// 当前生效的（主题选择, 系统暗?）。
-    static CURRENT: Cell<(ThemeChoice, bool)> = const { Cell::new((ThemeChoice::Auto, false)) };
 }
 
-/// （主题选择, 系统亮度）→ 色板。`Auto` 与显式 `Brand` 当前同义：
-/// Auto 是「未显式选择时的默认（跟随系统亮暗 + 紫罗兰色相）」入口。
-pub fn palette_for(choice: ThemeChoice, dark: bool) -> &'static Palette {
-    match (choice, dark) {
-        (ThemeChoice::Auto, false) | (ThemeChoice::Brand, false) => &palettes::P_BRAND_LIGHT,
-        (ThemeChoice::Auto, true) | (ThemeChoice::Brand, true) => &palettes::P_BRAND_DARK,
-        (ThemeChoice::Saas, false) => &palettes::P_SAAS_LIGHT,
-        (ThemeChoice::Saas, true) => &palettes::P_SAAS_DARK,
-        (ThemeChoice::Mobile, false) => &palettes::P_MOBILE_LIGHT,
-        (ThemeChoice::Mobile, true) => &palettes::P_MOBILE_DARK,
-        (ThemeChoice::Commerce, false) => &palettes::P_COMMERCE_LIGHT,
-        (ThemeChoice::Commerce, true) => &palettes::P_COMMERCE_DARK,
-    }
-}
+/// Moonlight 深色板（§1 十角色 + 派生档）：一期「Moonlight 风格深色板」
+/// 是唯一色板（规范 §0：浅色主题非目标）；对比度校验见本文件测试。
+pub const P_MOONLIGHT: Palette = Palette {
+    dark: true,
+    bg: "#141414",
+    bg_subtle: "#181818",
+    surface_2: "#1F1F1F",
+    surface_3: "#2A2A2A",
+    border: "#2E2E2E",
+    border_strong: "#3D3D3D",
+    brand_50: "#1A2233",
+    brand_200: "#2F5FCC",
+    brand_300: "#4C8DFF",
+    brand_500: "#4C8DFF",
+    btn_bg: "#4C8DFF",
+    btn_fg: "#141414",
+    text_1: "#F2F2F2",
+    text_2: "#9E9E9E",
+    text_dim: "#8A8A8A",
+    success_fg: "#57AB5A",
+    warning_fg: "#D9A03C",
+    danger_fg: "#E5534B",
+    info_fg: "#6FA1FF",
+    canvas: "#000000",
+    btn_hover: "#669DFF",
+    danger_hover: "#EF6A62",
+};
 
 /// 当前生效色板（日志 TextTag 前景等代码侧取色用）。
 pub fn current_palette() -> &'static Palette {
-    let (choice, dark) = CURRENT.with(|c| c.get());
-    palette_for(choice, dark)
+    &P_MOONLIGHT
 }
 
-/// 窗口前景色亮度探针：>0.5 判暗主题。级联未解析（亮度为 0，窗口未映射）
-pub fn detect_dark(win: &ApplicationWindow) -> bool {
-    let rgba = win.style_context().color();
-    let lum = 0.2126 * rgba.red() + 0.7152 * rgba.green() + 0.0722 * rgba.blue();
-    lum > 0.5
+/// 焦点环/装饰强调色：深色板取 accent 提亮档（≥3.0，WCAG 1.4.11）。
+fn accent(_p: &Palette) -> &'static str {
+    P_MOONLIGHT.brand_300
 }
 
-/// 焦点环/装饰强调色：亮板取深品牌档（浅 tint 在亮底上不足 3.0），
-/// 暗板取提亮档（>=3.0，WCAG 1.4.11 已校准）。
-fn accent(p: &Palette) -> &'static str {
-    if p.dark {
-        p.brand_300
-    } else {
-        p.btn_bg
-    }
+/// destructive 按钮前景：深色板 danger 亮底 + 暗字（#141414 on #E5534B ≈ 5.0）。
+fn destructive_fg(_p: &Palette) -> &'static str {
+    P_MOONLIGHT.btn_fg
 }
 
-/// destructive 按钮前景：亮板白字（danger 深底 AA），暗板暗字（danger 亮底）。
-fn destructive_fg(p: &Palette) -> &'static str {
-    if p.dark {
-        p.btn_fg
-    } else {
-        "#ffffff"
-    }
+/// "#rrggbb" → (r, g, b)（解析失败退 0，不该发生——常量表由测试钉死格式）。
+fn rgb_of(hex: &str) -> (u8, u8, u8) {
+    let h = hex.trim_start_matches('#');
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0);
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(0);
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(0);
+    (r, g, b)
 }
 
-/// 物化色板为 CSS 规则集（与 ui.rs `load_css` 的静态版式规则互补：
+/// 流化 overlay 底纹（§3.2）：bg 88% 不透明上/下渐变。
+fn grad_of(hex: &str) -> String {
+    let (r, g, b) = rgb_of(hex);
+    format!("rgba({r}, {g}, {b}, 0.88)")
+}
+
+/// 物化色板为 CSS 规则集（与 ui/watch_panel `load_css` 的静态版式规则互补：
 /// 静态规则只含字体/间距/圆角/过渡，不含任何色值）。
 ///
-/// （设备页/互信页/设置页表单行——GTK Default 选中态是系统蓝块）、
-/// **Frame 描边环**（日志面板/视频画布外框）、**paned sash**、
-/// **combobox 内部 button**（含默认 box-shadow）仍裸露主题默认值，
-/// 在自有色板上呈现「一块一块」的斑秃。本轮补齐（规则按选择器特异地
-/// 收窄：`list > row` 不影响 nav-sidebar 自有更高特异规则）。
+/// 覆盖家族（与旧版一致，防控件裸奔系统默认色）：window/headerbar/entry/
+/// textview/selection、section-card/guide-card、驱动胶囊、**图标轨 nav-rail**、
+/// **磁贴 host-tile / 配对卡 pair-card / 状态药丸 status-pill / 流化 overlay**、
+/// 按钮全态（flat/suggested/destructive/quiet-ghost）、seg 页签、session-chip、
+/// status-bar、video-canvas、combobox/popover/switch/check/scale/scrollbar/
+/// separator/paned/list>row/frame、窗口控制按钮。
 ///
 /// Default 按钮填充用 `background-image` 渐变（normal/hover/active 全态），
-/// 而非 `background-color`——只覆盖 color 属性会被渐变图层整片盖回系统色
-/// （.suggested-action 显示 #2d80e3 系统蓝即此因，源码见 GTK
-/// `gtk/theme/Default/_drawing.scss` 的 button() mixin：normal 态只有
-/// background-image，没有 background-color）。因此所有按钮/开关/滑杆/
-/// 滚动条覆盖必须显式 `background-image: none` 方能让色板底色显形。
-///
+/// 只覆盖 color 会被渐变图层盖回系统色——所有按钮/开关/滑杆/滚动条覆盖必须
+/// 显式 `background-image: none` 方能让色板底色显形。
 fn build_css(p: &Palette) -> String {
     let destructive_fg = destructive_fg(p);
+    let top_grad = grad_of(p.bg);
+    let bot_grad = grad_of(p.bg);
     format!(
         "         window {{ background-color: {bg}; color: {text_1}; }} \
          headerbar {{ background-color: {bg_subtle}; color: {text_1}; \
@@ -169,19 +171,30 @@ fn build_css(p: &Palette) -> String {
          .bar-driver-chip {{ background-color: {surface_2}; border: 1px solid {success_fg}; border-radius: 10px; padding: 2px 8px; }} \
          .bar-driver-dot {{ color: {success_fg}; font-size: 7px; }} \
          .bar-driver-label {{ color: {success_fg}; font-size: 11px; font-weight: 600; }} \
-         list.nav-sidebar {{ min-width: 208px; }} \
-         button, button.text-button, button.pill, .combo-buttons > button.combo-btn {{ \
-           min-height: 32px; }} \
-         button {{ min-width: 24px; }} \
-         list.nav-sidebar {{ background-color: {bg_subtle}; border-right-color: {border}; }} \
-         list.nav-sidebar > row {{ border-left-color: transparent; }} \
-         list.nav-sidebar > row:hover {{ background-color: {surface_2}; }} \
-         list.nav-sidebar > row:selected {{ background-color: {surface_2}; \
-           color: {text_1}; border-left-color: {brand_500}; border-left-width: 3px; }} \
-         list.nav-sidebar > row label, list.nav-sidebar > row:selected label {{ \
-           color: {text_1}; }} \
-         list.nav-sidebar > row image, list.nav-sidebar > row:selected image {{ \
-           color: {text_2}; }} \
+         list.nav-rail {{ min-width: 56px; background-color: {bg_subtle}; border-right-color: {border}; }} \
+         list.nav-rail > row {{ border-radius: 8px; margin: 4px 8px; min-height: 40px; }} \
+         list.nav-rail > row:hover {{ background-color: {surface_3}; }} \
+         list.nav-rail > row:selected {{ background-color: {surface_3}; color: {text_1}; }} \
+         list.nav-rail > row image {{ color: {text_2}; }} \
+         list.nav-rail > row:selected image {{ color: {accent}; }} \
+         .host-tile {{ background-color: {surface_2}; border: 2px solid transparent; }} \
+         .host-tile:hover {{ background-color: {surface_3}; border-color: {border_strong}; }} \
+         flowboxchild:selected .host-tile {{ background-color: {surface_3}; border-color: {accent}; }} \
+         .tile-name {{ color: {text_1}; }} \
+         .tile-addr {{ color: {text_2}; }} \
+         .dot-online {{ color: {success_fg}; }} \
+         .dot-connected {{ color: {accent}; }} \
+         .dot-offline {{ color: {text_dim}; }} \
+         .pair-dim {{ background-color: rgba(0, 0, 0, 0.55); }} \
+         .pair-card {{ background-color: {surface_2}; border: 1px solid {border_strong}; }} \
+         .pair-title {{ color: {text_1}; }} \
+         .pair-host {{ color: {text_2}; }} \
+         .pair-error {{ color: {danger_fg}; }} \
+         .status-pill {{ background-color: {surface_3}; border: 1px solid {border_strong}; color: {text_1}; }} \
+         .status-pill-error {{ border-color: {danger_fg}; color: {danger_fg}; }} \
+         .stream-top {{ background-image: linear-gradient(to bottom, {top_grad}, rgba(0, 0, 0, 0)); }} \
+         .stream-bottom {{ background-image: linear-gradient(to top, {bot_grad}, rgba(0, 0, 0, 0)); }} \
+         .stream-label {{ color: {text_2}; }} \
          .watch-bar {{ background-color: {surface_2}; border-color: {border}; }} \
          .immersive-exit {{ background-color: {surface_3}; border-color: {border_strong}; }} \
          .immersive-exit:hover {{ background-color: {surface_3}; border-color: {border_strong}; }} \
@@ -196,7 +209,7 @@ fn build_css(p: &Palette) -> String {
          .suggested-action {{ background-color: {btn_bg}; color: {btn_fg}; \
            background-image: none; border-color: transparent; box-shadow: none; }} \
          .suggested-action:hover {{ background-color: {btn_hover}; background-image: none; }} \
-         .suggested-action:active {{ background-color: {brand_500}; background-image: none; }} \
+         .suggested-action:active {{ background-color: {brand_200}; color: {text_1}; background-image: none; }} \
          .suggested-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
            background-image: none; }} \
          .destructive-action {{ background-color: {danger_fg}; color: {destructive_fg}; \
@@ -207,27 +220,30 @@ fn build_css(p: &Palette) -> String {
          .destructive-action:active {{ background-color: {danger_hover}; background-image: none; }} \
          .destructive-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
            background-image: none; }} \
-        .online-text {{ color: {success_fg}; }} \
-        .error-text {{ color: {danger_fg}; font-weight: 600; font-size: 13px; }} \
+         .online-text {{ color: {success_fg}; }} \
+         .warn-text {{ color: {warning_fg}; }} \
+         .error-text {{ color: {danger_fg}; font-weight: 600; font-size: 13px; }} \
          .seg-bar {{ margin-bottom: 8px; }} \
          .seg-btn {{ min-height: 32px; padding: 4px 12px; border-radius: 8px; \
            background-color: transparent; border-color: transparent; color: {text_2}; }} \
          .seg-btn:hover {{ background-color: {surface_3}; color: {text_1}; }} \
          .seg-btn-on {{ background-color: {brand_50}; color: {text_1}; \
-           font-weight: 600; border-color: {border}; }} \
+           font-weight: 600; border-color: {brand_500}; }} \
          .session-chip {{ min-height: 32px; padding: 8px 12px; border-radius: 8px; \
            background-color: {brand_50}; color: {text_1}; font-weight: 600; \
            border-color: {brand_200}; background-image: none; }} \
          .session-chip:hover {{ background-color: {surface_3}; border-color: {accent}; \
            background-image: none; }} \
          .status-bar {{ border-top: 1px solid {border}; padding-top: 8px; }} \
-        .video-canvas {{ background-color: {canvas}; }} \
+         .video-canvas {{ background-color: {canvas}; }} \
+         .muted, .steps-hint, .guide-steps, .page-subtitle {{ color: {text_2}; }} \
+         button {{ min-height: 32px; min-width: 24px; }} \
          button {{ background-color: {surface_3}; color: {text_1}; border-color: {border}; \
            background-image: none; }} \
          button:hover {{ background-color: {surface_3}; border-color: {border_strong}; \
            background-image: none; }} \
          button:active {{ background-color: {border}; background-image: none; }} \
-         button:checked {{ background-color: {surface_3}; background-image: none; }} \
+         button:checked {{ background-color: {brand_50}; background-image: none; }} \
          button:disabled, button:disabled > label {{ background-color: {surface_2}; \
            color: {text_dim}; background-image: none; }} \
          button.flat {{ background-color: transparent; border-color: transparent; \
@@ -249,7 +265,7 @@ fn build_css(p: &Palette) -> String {
          switch:checked {{ background-color: {btn_bg}; color: {btn_fg}; \
            border-color: {btn_bg}; }} \
          switch:disabled {{ background-color: {surface_2}; color: {text_dim}; }} \
-         switch > slider {{ background-color: {bg}; border-color: {border_strong}; \
+         switch > slider {{ background-color: {text_1}; border-color: {border_strong}; \
            background-image: none; }} \
          switch:checked > slider {{ background-color: {btn_fg}; border-color: {btn_bg}; }} \
          switch:disabled > slider {{ background-color: {surface_2}; background-image: none; }} \
@@ -270,7 +286,7 @@ fn build_css(p: &Palette) -> String {
          scrollbar slider, scrollbar > range > trough > slider {{ \
            background-color: {brand_300}; border-radius: 999px; background-image: none; }} \
          scrollbar slider:hover, scrollbar slider:hover:active {{ \
-           background-color: {accent}; }} \
+           background-color: {brand_200}; }} \
          separator {{ background-color: {border}; }} \
          paned > separator {{ background-color: {border}; background-image: none; }} \
          list > row {{ background-color: transparent; background-image: none; }} \
@@ -289,44 +305,44 @@ fn build_css(p: &Palette) -> String {
            color: {text_1}; background-image: none; }} \
          button.close:hover {{ background-color: {danger_fg}; \
            color: {destructive_fg}; background-image: none; }}",
-        bg = p.bg,
-        text_1 = p.text_1,
-        text_dim = p.text_dim,
-        bg_subtle = p.bg_subtle,
-        surface_2 = p.surface_2,
-        surface_3 = p.surface_3,
-        text_2 = p.text_2,
-        border = p.border,
-        border_strong = p.border_strong,
-        brand_50 = p.brand_50,
-        brand_200 = p.brand_200,
-        brand_300 = p.brand_300,
-        brand_500 = p.brand_500,
-        accent = accent(p),
-        btn_bg = p.btn_bg,
-        btn_hover = p.btn_hover,
-        btn_fg = p.btn_fg,
-        danger_fg = p.danger_fg,
-        danger_hover = p.danger_hover,
-        destructive_fg = destructive_fg,
-        success_fg = p.success_fg,
-        canvas = p.canvas,
-    )
+         bg = p.bg,
+         text_1 = p.text_1,
+         text_dim = p.text_dim,
+         bg_subtle = p.bg_subtle,
+         surface_2 = p.surface_2,
+         surface_3 = p.surface_3,
+         text_2 = p.text_2,
+         border = p.border,
+         border_strong = p.border_strong,
+         brand_50 = p.brand_50,
+         brand_200 = p.brand_200,
+         brand_300 = p.brand_300,
+         brand_500 = p.brand_500,
+         accent = accent(p),
+         btn_bg = p.btn_bg,
+         btn_hover = p.btn_hover,
+         btn_fg = p.btn_fg,
+         danger_fg = p.danger_fg,
+         danger_hover = p.danger_hover,
+         destructive_fg = destructive_fg,
+         success_fg = p.success_fg,
+         warning_fg = p.warning_fg,
+         canvas = p.canvas,
+         top_grad = top_grad,
+         bot_grad = bot_grad,
+     )
 }
 
-/// 应用（或切换）主题：探测系统亮暗 → 解析色板 → 物化 CSS →
-/// 移除旧 theme provider、挂新的（同优先级后加载者胜）。
-/// 可在 build() 期（亮度未解析时）与 present 后重复调用：后者拿到真实
-/// 系统亮度并同步刷新全部控件与日志 TextTag 前景。
 #[cfg(test)]
 pub(crate) fn build_css_for_test() -> String {
     build_css(current_palette())
 }
 
-pub fn apply_theme(win: &ApplicationWindow, choice: ThemeChoice) {
-    let dark = detect_dark(win);
-    CURRENT.with(|c| c.set((choice, dark)));
-    let css_text = build_css(palette_for(choice, dark));
+/// 应用（或切换）主题：一期深色唯一——无论 ThemeChoice 入参，一律物化
+/// Moonlight 深色板；移除旧 provider、挂新的（同优先级后加载者胜）。
+/// 可在 build() 期与 present 后重复调用（幂等）。
+pub fn apply_theme(_win: &ApplicationWindow, _choice: ThemeChoice) {
+    let css_text = build_css(&P_MOONLIGHT);
     let css = CssProvider::new();
     css.load_from_data(&css_text);
     let Some(display) = gtk4::gdk::Display::default() else {
@@ -354,41 +370,29 @@ mod tests {
     /// 与 `css_contains_all_surface_and_semantic_rules` 叠加：后者兜选择器
     /// 笔误（检查键不存在即失败），本测试兜结构性语法错误。
     #[test]
-    fn all_palettes_css_is_structurally_sound() {
-        for (label, p) in all_palettes() {
-            let css = build_css(p);
-            // ① format! 占位符必须全部物化（`{{`/`}}` 是转义残留，
-            //    单独 `{` 后跟标识符说明有命名参数没赋值）。
-            assert!(
-                !css.contains("{{") && !css.contains("}}"),
-                "{label} 残留转义花括号"
-            );
-            assert!(
-                !css.contains("{bg") && !css.contains("{border") && !css.contains("{accent"),
-                "{label} 残留未物化命名参数"
-            );
-            // ② 括号配平。
-            assert_eq!(
-                css.matches('{').count(),
-                css.matches('}').count(),
-                "{label} 花括号不配平"
-            );
-            // ③ 无空选择器块 `{}`、无连续右括号。
-            assert!(
-                !css.contains("{}") && !css.contains("}}"),
-                "{label} 存在空或畸形规则块"
-            );
-            // ④ 每条声明以分号闭合（guaranteed by 模板；防未来编辑漏写）。
-            for block in css.split('}').filter(|b| b.contains('{')) {
-                let decls = block.rsplit('{').next().unwrap_or("");
-                let decls = decls.trim_end().trim_end_matches(';');
-                for decl in decls.split(';') {
-                    let d = decl.trim();
-                    assert!(
-                        !d.is_empty(),
-                        "{label} 存在未闭合声明: {d:?}（规则块 {block:?}）"
-                    );
-                }
+    fn moonlight_css_is_structurally_sound() {
+        let css = build_css(&P_MOONLIGHT);
+        // ① format! 占位符必须全部物化。
+        assert!(!css.contains("{{") && !css.contains("}}"), "残留转义花括号");
+        assert!(
+            !css.contains("{bg") && !css.contains("{border") && !css.contains("{accent"),
+            "残留未物化命名参数"
+        );
+        // ② 括号配平。
+        assert_eq!(
+            css.matches('{').count(),
+            css.matches('}').count(),
+            "花括号不配平"
+        );
+        // ③ 无空选择器块。
+        assert!(!css.contains("{}"), "存在空规则块");
+        // ④ 每条声明以分号闭合。
+        for block in css.split('}').filter(|b| b.contains('{')) {
+            let decls = block.rsplit('{').next().unwrap_or("");
+            let decls = decls.trim_end().trim_end_matches(';');
+            for decl in decls.split(';') {
+                let d = decl.trim();
+                assert!(!d.is_empty(), "存在未闭合声明: {d:?}（规则块 {block:?}）");
             }
         }
     }
@@ -419,62 +423,126 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
-    fn all_palettes() -> Vec<(&'static str, &'static Palette)> {
-        [
-            ("saas-light", ThemeChoice::Saas, false),
-            ("saas-dark", ThemeChoice::Saas, true),
-            ("mobile-light", ThemeChoice::Mobile, false),
-            ("mobile-dark", ThemeChoice::Mobile, true),
-            ("commerce-light", ThemeChoice::Commerce, false),
-            ("commerce-dark", ThemeChoice::Commerce, true),
-            ("brand-light", ThemeChoice::Brand, false),
-            ("brand-dark", ThemeChoice::Brand, true),
-        ]
-        .into_iter()
-        .map(|(label, choice, dark)| (label, palette_for(choice, dark)))
-        .collect()
-    }
-
+    /// 规范 §1 色板必须逐字出现在 CSS 里（设计唯一事实源对账）。
     #[test]
-    fn auto_and_brand_share_palette() {
-        // Auto 是默认入口，与显式 Brand 当前同义（同一色板引用）。
-        assert_eq!(
-            palette_for(ThemeChoice::Auto, false) as *const Palette,
-            palette_for(ThemeChoice::Brand, false) as *const Palette
-        );
-        assert_eq!(
-            palette_for(ThemeChoice::Auto, true) as *const Palette,
-            palette_for(ThemeChoice::Brand, true) as *const Palette
-        );
-    }
-
-    #[test]
-    fn each_theme_resolves_light_and_dark() {
-        for choice in [
-            ThemeChoice::Saas,
-            ThemeChoice::Mobile,
-            ThemeChoice::Commerce,
-            ThemeChoice::Brand,
+    fn css_carries_the_spec_palette_verbatim() {
+        let css = build_css(&P_MOONLIGHT);
+        for (role, hex) in [
+            ("bg", "#141414"),
+            ("surface", "#1F1F1F"),
+            ("elevated", "#2A2A2A"),
+            ("accent", "#4C8DFF"),
+            ("accent-dim", "#2F5FCC"),
+            ("text", "#F2F2F2"),
+            ("text2", "#9E9E9E"),
+            ("danger", "#E5534B"),
+            ("success", "#57AB5A"),
+            ("warn", "#D9A03C"),
         ] {
-            let light = palette_for(choice, false);
-            let dark = palette_for(choice, true);
-            assert!(!light.dark && dark.dark);
-            assert_ne!(light.bg, dark.bg);
+            assert!(css.contains(hex), "CSS 缺规范色板角色 {role}={hex}");
+        }
+    }
+
+    /// 深色唯一（规范 §0 非目标：浅色主题一期不做）：唯一色板即 Moonlight
+    /// 暗板；apply_theme 的 ThemeChoice 入参一期被忽略（配置兼容，不迁移）。
+    #[test]
+    fn palette_is_dark_only() {
+        // 常量断言走 const 块（clippy::assertions_on_constants 口径）。
+        const { assert!(P_MOONLIGHT.dark) };
+        assert_eq!(P_MOONLIGHT.bg, "#141414");
+        assert_eq!(P_MOONLIGHT.surface_2, "#1F1F1F");
+        assert_eq!(P_MOONLIGHT.surface_3, "#2A2A2A");
+        // 亮板残留哨兵：旧浅色板 bg 值不得回流。
+        assert_ne!(P_MOONLIGHT.bg, "#f4f6fb");
+        assert_ne!(P_MOONLIGHT.bg, "#ececfb");
+    }
+
+    #[test]
+    fn every_palette_field_is_hex_color() {
+        let p = &P_MOONLIGHT;
+        let fields = [
+            ("bg", p.bg),
+            ("bg_subtle", p.bg_subtle),
+            ("surface_2", p.surface_2),
+            ("surface_3", p.surface_3),
+            ("border", p.border),
+            ("border_strong", p.border_strong),
+            ("brand_50", p.brand_50),
+            ("brand_200", p.brand_200),
+            ("brand_300", p.brand_300),
+            ("brand_500", p.brand_500),
+            ("btn_bg", p.btn_bg),
+            ("btn_hover", p.btn_hover),
+            ("btn_fg", p.btn_fg),
+            ("text_1", p.text_1),
+            ("text_2", p.text_2),
+            ("text_dim", p.text_dim),
+            ("success_fg", p.success_fg),
+            ("warning_fg", p.warning_fg),
+            ("danger_fg", p.danger_fg),
+            ("danger_hover", p.danger_hover),
+            ("info_fg", p.info_fg),
+            ("canvas", p.canvas),
+        ];
+        for (name, value) in fields {
+            assert!(
+                value.starts_with('#') && value.len() == 7,
+                "{name} 不是 #rrggbb: {value}"
+            );
+            assert!(
+                u64::from_str_radix(&value[1..], 16).is_ok(),
+                "{name} 非十六进制: {value}"
+            );
+        }
+    }
+
+    /// 规范 §1 对比度红线：text/bg ≥ 4.5；按钮/语义前景 AA(4.5)。
+    #[test]
+    fn color_pairs_meet_wcag() {
+        let p = &P_MOONLIGHT;
+        let dfg = destructive_fg(p);
+        let pairs = [
+            ("text_1/bg（规范 §1 红线）", p.text_1, p.bg),
+            ("btn_fg/btn_bg", p.btn_fg, p.btn_bg),
+            ("btn_fg/btn_hover", p.btn_fg, p.btn_hover),
+            ("destructive/danger_fg", dfg, p.danger_fg),
+            ("destructive/danger_hover", dfg, p.danger_hover),
+            ("text_1/surface_2", p.text_1, p.surface_2),
+            ("text_1/surface_3", p.text_1, p.surface_3),
+            ("text_2/surface_2", p.text_2, p.surface_2),
+            ("success_fg/bg", p.success_fg, p.bg),
+            ("warning_fg/bg", p.warning_fg, p.bg),
+            ("danger_fg/bg", p.danger_fg, p.bg),
+        ];
+        for (name, fg, bg) in pairs {
+            let ratio = contrast(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name} 对比度 {ratio:.2} < 4.5（{fg} on {bg}）"
+            );
         }
     }
 
     #[test]
     fn css_contains_all_surface_and_semantic_rules() {
-        let p = palette_for(ThemeChoice::Brand, false);
-        let css = build_css(p);
+        let css = build_css(&P_MOONLIGHT);
         for key in [
             ".section-card",
             ".guide-card",
-            "list.nav-sidebar > row:selected",
-            "list.nav-sidebar > row:selected label",
-            "list.nav-sidebar > row:selected image",
+            // P10：图标轨 + 磁贴 + 配对卡 + 状态药丸 + 流化 overlay。
+            "list.nav-rail",
+            "list.nav-rail > row:selected image",
+            ".host-tile",
+            "flowboxchild:selected .host-tile",
+            ".pair-dim",
+            ".pair-card",
+            ".status-pill",
+            ".stream-top",
+            ".stream-bottom",
+            ".dot-online",
+            ".dot-connected",
+            ".dot-offline",
             ".watch-bar",
-            // P4 组合工具条：浮层 + 按钮 + 回执行（缺规则则按钮裸奔无样式）。
             ".combo-bar",
             ".combo-btn",
             ".combo-status",
@@ -486,8 +554,8 @@ mod tests {
             ".immersive-exit",
             ".suggested-action",
             ".destructive-action",
+            ".btn-danger-quiet",
             ".online-text",
-            ".error-text",
             ".video-canvas",
             "button",
             "switch",
@@ -503,93 +571,24 @@ mod tests {
             "combobox",
             "button.close",
         ] {
-            assert!(css.contains(key), "CSS 缺规则 {key}: {css}");
+            assert!(css.contains(key), "CSS 缺规则 {key}");
         }
-        assert!(css.contains(p.bg) && css.contains(p.brand_50) && css.contains(p.danger_fg));
-        // 静态版式规则的颜色值（#d64545 旧错误红）不得回流到主题 CSS。
-        assert!(!css.contains("#d64545"));
+        assert!(css.contains(p_danger()) && css.contains(p_brand50()));
+        // 旧主题色不得回流（单一色板纪律）。
+        assert!(!css.contains("#7c6cf5"), "旧品牌色残留");
+        assert!(!css.contains("#d64545"), "旧错误红残留");
         assert!(!css.contains("/*") && !css.contains("*/"), "GTK CSS 禁注释");
-        // 否则被 Default 主题的 background-image 渐变盖回系统色。
+        // Default 主题按钮/开关的 background-image 渐变必须被 image:none 盖掉。
         assert!(
             css.matches("background-image: none").count() >= 6,
-            "image:none 覆盖不足: {css}"
+            "image:none 覆盖不足"
         );
     }
 
-    #[test]
-    fn every_palette_field_is_hex_color() {
-        for (label, p) in all_palettes() {
-            let fields = [
-                ("bg", p.bg),
-                ("bg_subtle", p.bg_subtle),
-                ("surface_2", p.surface_2),
-                ("surface_3", p.surface_3),
-                ("border", p.border),
-                ("border_strong", p.border_strong),
-                ("brand_50", p.brand_50),
-                ("brand_200", p.brand_200),
-                ("brand_300", p.brand_300),
-                ("brand_500", p.brand_500),
-                ("btn_bg", p.btn_bg),
-                ("btn_hover", p.btn_hover),
-                ("btn_fg", p.btn_fg),
-                ("text_1", p.text_1),
-                ("text_2", p.text_2),
-                ("text_dim", p.text_dim),
-                ("success_fg", p.success_fg),
-                ("warning_fg", p.warning_fg),
-                ("danger_fg", p.danger_fg),
-                ("danger_hover", p.danger_hover),
-                ("info_fg", p.info_fg),
-                ("canvas", p.canvas),
-            ];
-            for (name, value) in fields {
-                assert!(
-                    value.starts_with('#') && value.len() == 7,
-                    "{label}.{name} 不是 #rrggbb: {value}"
-                );
-                assert!(
-                    u64::from_str_radix(&value[1..], 16).is_ok(),
-                    "{label}.{name} 非十六进制: {value}"
-                );
-            }
-        }
+    fn p_danger() -> &'static str {
+        P_MOONLIGHT.danger_fg
     }
-
-    /// 按钮前景 AA(4.5) 不变；原生控件与卡片表面文本 AA(4.5)。
-    #[test]
-    fn new_color_pairs_meet_wcag() {
-        for (label, p) in all_palettes() {
-            let dfg = destructive_fg(p);
-            let pairs = [
-                ("btn_fg/btn_bg", p.btn_fg, p.btn_bg),
-                ("btn_fg/btn_hover", p.btn_fg, p.btn_hover),
-                ("destructive/danger_fg", dfg, p.danger_fg),
-                ("destructive/danger_hover", dfg, p.danger_hover),
-                ("text_1/surface_2", p.text_1, p.surface_2),
-                ("text_1/surface_3", p.text_1, p.surface_3),
-                ("text_2/surface_2", p.text_2, p.surface_2),
-            ];
-            for (name, fg, bg) in pairs {
-                let ratio = contrast(fg, bg);
-                assert!(
-                    ratio >= 4.5,
-                    "{label} {name} 对比度 {ratio:.2} < 4.5（{fg} on {bg}）"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn destructive_button_contrast_pairs() {
-        // 亮板：danger 深底 + 白字；暗板：danger 亮底 + 暗字。
-        assert_eq!(
-            destructive_fg(palette_for(ThemeChoice::Brand, false)),
-            "#ffffff"
-        );
-        assert_eq!(
-            destructive_fg(palette_for(ThemeChoice::Brand, true)),
-            palette_for(ThemeChoice::Brand, true).btn_fg
-        );
+    fn p_brand50() -> &'static str {
+        P_MOONLIGHT.brand_50
     }
 }

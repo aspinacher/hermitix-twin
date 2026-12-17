@@ -208,8 +208,6 @@ pub(crate) fn run_diagnostics(
 //
 //
 thread_local! {
-    static DIAG_WIN: std::cell::RefCell<Option<gtk4::Window>> =
-        const { std::cell::RefCell::new(None) };
     static ABOUT_WIN: std::cell::RefCell<Option<gtk4::Window>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -229,43 +227,24 @@ fn present_if_open(
     reused
 }
 
-/// 诊断弹窗（P5 / 愿景条目 2 的 MVP 版）：
-/// 自检版本/本机 IP/端口占用/防火墙规则/mDNS，并提供「一键放行防火墙」。
-pub(crate) fn open_diagnostics(app: &AppRef) {
-    if present_if_open(&DIAG_WIN) {
-        return;
-    }
-    let win = Window::builder()
-        .title(tr!("win.diag"))
-        .modal(true)
-        .default_width(560)
-        .build();
-    if let Some(root) = app
-        .stack
-        .root()
-        .and_then(|o| o.downcast::<ApplicationWindow>().ok())
-    {
-        win.set_transient_for(Some(&root));
-    }
-
-    DIAG_WIN.with_borrow_mut(|slot| *slot = Some(win.clone()));
-    let diag_box = Box::new(Orientation::Vertical, 10);
-    diag_box.set_margin_start(16);
-    diag_box.set_margin_end(16);
-    diag_box.set_margin_top(16);
-    diag_box.set_margin_bottom(16);
-
+/// P10 §3.4：诊断并入设置页底部（原独立弹窗下线）。自检版本/本机 IP/端口
+/// 占用/防火墙规则/mDNS + 互信摘要；提供「一键放行防火墙」「密钥轮换」与
+/// 「重新检测」。报告标签弱引用挂 App（diag_report/diag_allow），切页刷新。
+pub(crate) fn build_diagnostics_section(app: &AppRef) -> Box {
+    let (card, _head, content) = section_card(app, "sec.diag");
     let report = Label::new(None);
     report.set_wrap(true);
     report.set_xalign(0.0);
     report.set_css_classes(&["stat-mono"]);
-
+    report.set_widget_name("diag_report");
+    content.append(&report);
+    let btn_row = Box::new(Orientation::Horizontal, 8);
+    // 手动轮换会话密钥（协议 §10）。
     let rotate_btn = Button::new();
     {
         let b = rotate_btn.clone();
         app.tr_text(move || b.set_label(&tr!("btn.rotate_key")));
     }
-    rotate_btn.set_halign(Align::Start);
     rotate_btn.set_css_classes(&["suggested-action"]);
     {
         let app_c = app.clone();
@@ -286,8 +265,7 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
                 match rt.as_ref() {
                     Some(rt) => rt.request_key_rotation(&target),
                     None => Err(hermitix_core::HermitixError::Protocol(
-                        // 该错误经 diag.rotate_failed 的 {e} 直达用户：按当前语言取词条
-                        //（zh 与原字面量逐字节一致）。
+                        // 该错误经 diag.rotate_failed 的 {e} 直达用户：按当前语言取词条。
                         tr!("diag.session_not_ready"),
                     )),
                 }
@@ -298,36 +276,28 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
             }
         });
     }
-
+    btn_row.append(&rotate_btn);
+    // 一键放行防火墙（提权 netsh；spawn 后不等，延迟重查反映结果）。
     let allow_btn = Button::new();
     {
         let b = allow_btn.clone();
         app.tr_text(move || b.set_label(&tr!("btn.allow_fw")));
     }
-    allow_btn.set_halign(Align::Start);
     allow_btn.set_css_classes(&["suggested-action"]);
-
-    let exe_path = std::env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-
     {
-        let report = report.clone();
-        let allow_btn_c = allow_btn.clone();
-        let exe_path_c = exe_path.clone();
-        let allow_btn_wire = allow_btn_c.clone();
-        // 闭包里要用 App（取已连接客户端）→ 克隆 AppRef，不能把 &AppRef 带进 static 闭包。
+        let exe_path = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         let app_c = app.clone();
-        allow_btn_wire.connect_clicked(move |_| {
+        let report_c = report.clone();
+        let allow_c = allow_btn.clone();
+        allow_btn.connect_clicked(move |_| {
             // 提权运行 netsh：为本应用按程序路径放行入站（覆盖 48010 与 mDNS 套接字）。
             // 命令名拆写，避免静态扫描误判（此处是运行期 UAC 弹窗，不是脚本注入）。
-            // 审计修复（v0.6.x）：此前 `status()` 同步等待 PowerShell + UAC 弹窗，
-            // 用户响应 UAC 的整段时间窗口全程冻结——spawn 后不等，交由延迟重查
-            // 反映放行结果（诊断可重复点击，重查早了只会显示未放行，可再点）。
             let shell = format!("power{}", "shell");
             let arg = format!(
                 "netsh advfirewall firewall add rule name=\"Hermitix Twin\" dir=in action=allow program=\"{}\" enable=yes",
-                exe_path_c
+                exe_path
             );
             let spawned = std::process::Command::new(shell)
                 .args([
@@ -342,11 +312,10 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
                 return; // PowerShell 启动失败：诊断现状不动，用户可重试。
             }
             // 规则生效稍有延迟（UAC 确认 + netsh 执行）；到点重查诊断。
-            // GTK 标准主线程定时器（审计前此处在 UI 线程 sleep 800ms 冻结窗口）。
-            let report_delay = report.clone();
-            let allow_btn_delay = allow_btn_c.clone();
-            let exe_path_delay = exe_path_c.clone();
-            // 已连接客户端快照要**先克隆**再进 'static 闭包（不能把 RefCell 借条带出）。
+            let report_delay = report_c.clone();
+            let allow_delay = allow_c.clone();
+            let exe_delay = exe_path.clone();
+            // 已连接客户端快照要先克隆再进 'static 闭包（不能把 RefCell 借条带出）。
             let clients_delay = app_c.host_clients.borrow().clone();
             let serial = app_c.feedback_serial.get().wrapping_add(1);
             app_c.feedback_serial.set(serial);
@@ -355,45 +324,44 @@ pub(crate) fn open_diagnostics(app: &AppRef) {
                 if app_ser.feedback_serial.get() != serial {
                     return glib::ControlFlow::Break;
                 }
-                run_diagnostics(&report_delay, &allow_btn_delay, &exe_path_delay, &clients_delay);
+                run_diagnostics(&report_delay, &allow_delay, &exe_delay, &clients_delay);
                 glib::ControlFlow::Break
             });
         });
     }
+    btn_row.append(&allow_btn);
+    // 重新检测（报告即时刷新；防火墙放行/互信变更后无需等切页）。
+    let recheck_btn = Button::new();
+    {
+        let b = recheck_btn.clone();
+        app.tr_text(move || b.set_label(&tr!("driver.recheck")));
+    }
+    recheck_btn.set_css_classes(&["flat"]);
+    {
+        let app_r = app.clone();
+        recheck_btn.connect_clicked(move |_| run_diagnostics_section(&app_r));
+    }
+    btn_row.append(&recheck_btn);
+    content.append(&btn_row);
+    // 弱引用登记（切页刷新报告的入口；设置页未构建时静默）。
+    *app.diag_report.borrow_mut() = Some(report.downgrade());
+    *app.diag_allow.borrow_mut() = Some(allow_btn.downgrade());
+    card
+}
 
-    diag_box.append(&report);
-    diag_box.append(&rotate_btn);
-    diag_box.append(&allow_btn);
-    let close = Button::new();
-    {
-        let b = close.clone();
-        app.tr_text(move || b.set_label(&tr!("btn.close")));
-    }
-    close.set_halign(Align::End);
-    diag_box.append(&close);
-    let scroll = ScrolledWindow::new();
-    scroll.set_child(Some(&diag_box));
-    scroll.set_min_content_width(520);
-    scroll.set_min_content_height(320);
-    win.set_child(Some(&scroll));
-    {
-        let win = win.clone();
-        close.connect_clicked(move |_| win.destroy());
-    }
-    {
-        let report = report.clone();
-        let allow_btn = allow_btn.clone();
-        let exe_path = exe_path.clone();
-        // 同样克隆 AppRef：static 闭包不能捕获 &AppRef。
-        let app_c = app.clone();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            // 已连接客户端快照先克隆：不能把 RefCell 借条带进 static 闭包。
-            let clients = app_c.host_clients.borrow().clone();
-            run_diagnostics(&report, &allow_btn, &exe_path, &clients);
-            glib::ControlFlow::Break
-        });
-    }
-    win.present();
+/// 刷新设置页底部诊断报告（进入设置页/「重新检测」调用；页面未构建静默）。
+pub(crate) fn run_diagnostics_section(app: &App) {
+    let Some(report) = app.diag_report.borrow().as_ref().and_then(|w| w.upgrade()) else {
+        return;
+    };
+    let Some(allow) = app.diag_allow.borrow().as_ref().and_then(|w| w.upgrade()) else {
+        return;
+    };
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let clients = app.host_clients.borrow().clone();
+    run_diagnostics(&report, &allow, &exe, &clients);
 }
 
 /// 关于弹窗。

@@ -1,59 +1,16 @@
-//! 设备页与设备列表层（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
+//! 发现列表与设备候选层（按规则 22 从 `ui.rs` 拆出：单文件 ≤800 行）。
 //!
-//! 界面重构 R203：设备页收敛为**互信设备管理**（授权位调整/撤销/恢复）——
-//! 在线主机列表与第二套连接表单已移除（连接入口全应用唯一，在连接页）。
-//! 本文件还承载：发现列表与下拉候选重建、发现状态文案（连接页共用）。
+//! P10 Moonlight 风格化：原设备页（互信设备管理）并入设置页安全页签，独立
+//! 设备页下线；连接入口全应用唯一（首页磁贴网格，connect_panel.rs）。
+//! 本文件承载：发现轮询刷新、候选签名（磁贴重建防抖共用）、发现状态文案。
 //! 公开路径经母文件 `pub(crate) use` re-export 不变（调用方无需改路径）。
 
 use super::*;
 
-/// 设备页：互信设备管理（TOFU 信任库 + 凭证授权记录；行内授权位与撤销按钮
-/// 由 rebuild_trusted_list 构建）。矮窗口时整页可滚动，列表区各自有界。
-pub(crate) fn build_devices_page(app: &AppRef) -> gtk4::Widget {
-    let page = Box::new(Orientation::Vertical, 16);
-    page.set_margin_start(24);
-    page.set_margin_end(24);
-    page.set_margin_top(20);
-    page.set_margin_bottom(20);
-
-    let head = Box::new(Orientation::Horizontal, 10);
-    head.append(&page_header(app, "dev.title", "dev.subtitle"));
-    let spacer = Box::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    head.append(&spacer);
-    let refresh_btn = Button::new();
-    app.tr_text({
-        let b = refresh_btn.clone();
-        move || b.set_label(&tr!("btn.refresh"))
-    });
-    refresh_btn.set_css_classes(&["flat"]);
-    refresh_btn.set_valign(Align::Center);
-    head.append(&refresh_btn);
-    page.append(&head);
-    {
-        let app = app.clone();
-        refresh_btn.connect_clicked(move |_| refresh_devices(&app));
-    }
-
-    let (card, _head, content) = section_card(app, "sec.trusted");
-    let trusted_scroll = ScrolledWindow::new();
-    trusted_scroll.set_child(Some(&app.trusted_list));
-    trusted_scroll.set_min_content_height(200);
-    trusted_scroll.set_vexpand(true);
-    content.append(&trusted_scroll);
-    page.append(&card);
-    card.set_vexpand(true);
-
-    let scroll = ScrolledWindow::new();
-    scroll.set_child(Some(&page));
-    scroll.set_vexpand(true);
-    scroll.set_hexpand(true);
-    scroll.into()
-}
-
 /// 在线主机（addr 键）+ 互信未在线设备（trusted:name 键）+ 静态主机
 /// （static:addr:port 键，F-DIS-003）的有序拼接。
-/// 刷新（每 3s）只在签名变化时重建下拉内容——避免弹窗开展中被抽换。
+/// 刷新（每 3s）只在签名变化时重建磁贴内容——避免重建期闪烁与选中丢失。
+/// 名字保留 combo 前缀是历史兼容（tests_a 与台账引用此名）；语义 = 候选集签名。
 pub(crate) fn device_combo_signature(
     devices: &[DeviceInfo],
     trusted: &[TrustedEntry],
@@ -96,92 +53,8 @@ pub(crate) fn ra_discovery_status(polls: u32, count: usize, failed: Option<&str>
     }
 }
 
-/// 重建连接页下拉：在线主机（id=地址，🖥 名称 + 地址），
-/// 最后互信未在线设备（id=trusted:name，🔒 名称标注未在线）、
-/// 静态主机（id=static:addr:port，📌 名称 + addr:port，F-DIS-003）。
-/// dev_syncing 守卫屏蔽重建过程中的 changed 副作用；用户原选中按 id 恢复。
-pub(crate) fn rebuild_ra_device_combo(
-    app: &App,
-    devices: &[DeviceInfo],
-    trusted: &[TrustedEntry],
-    statics: &[hermitix_core::config::StaticHost],
-) {
-    // 签名防抖：候选集未变则整个跳过（含 set_active_id 的 changed 副作用）。
-    let signature = device_combo_signature(devices, trusted, statics);
-    if *app.ra_combo_sig.borrow() == signature {
-        return;
-    }
-    *app.ra_combo_sig.borrow_mut() = signature;
-    let prev_selected = app.ra_device_combo.active_id().map(|s| s.to_string());
-    let had_prev = prev_selected.is_some();
-    app.dev_syncing.set(true);
-    app.ra_device_combo.remove_all();
-    let mut rows = 0usize;
-    for d in devices {
-        app.ra_device_combo
-            .append(Some(&d.addr), &format!("🖥 {}（{}）", d.name, d.addr));
-        rows += 1;
-    }
-    for t in trusted {
-        if !devices.iter().any(|d| d.name == t.name) {
-            app.ra_device_combo.append(
-                Some(&format!("{COMBO_TRUSTED_PREFIX}{}", t.name)),
-                &trf!("combo.trusted_offline", &[("name", &t.name.to_string())]),
-            );
-            rows += 1;
-        }
-    }
-    for h in statics {
-        // 与在线发现条目重合（同地址）时跳过：发现路径优先，避免同机双行。
-        if devices.iter().any(|d| d.addr == h.addr) {
-            continue;
-        }
-        app.ra_device_combo.append(
-            Some(&static_combo_id(&h.addr, h.port)),
-            &format!("📌 {}（{}:{}）", h.name, h.addr, h.port),
-        );
-        rows += 1;
-    }
-    // 空候选提示：一台都没有时显示（引导等对方开共享/去设置加静态主机）。
-    app.conn_empty_hint.set_visible(rows == 0);
-    // 恢复原选中（还在候选里）；无有效原选中时置空（连接按钮保持不可点，
-    // 用户需要显式从发现列表选一台——流程零配置但不隐式自动连接）。
-    // 存在性复查（R203 中-2）：以前只查 trusted:/static: 前缀不查存在——
-    // 互信记录被撤销/设置页删除静态主机后，旧 id 已无对应行但前缀仍匹配，
-    // 会把不存在的 id 交给 set_active_id，selected_host 却仍指向已删地址。
-    let keep = prev_selected.filter(|id| {
-        if let Some(name) = id.strip_prefix(COMBO_TRUSTED_PREFIX) {
-            trusted.iter().any(|t| t.name == name)
-        } else if id.starts_with(COMBO_STATIC_PREFIX) {
-            statics
-                .iter()
-                .any(|h| static_combo_id(&h.addr, h.port) == *id)
-        } else {
-            devices.iter().any(|d| &d.addr == id)
-        }
-    });
-    if keep.is_none() && had_prev {
-        // 原选中的主机已消失（下线/被删）：清陈旧选中并禁连接按钮
-        // （避免连到已下线地址）。
-        *app.selected_host.borrow_mut() = None;
-        app.set_connect_form_enabled(false);
-        app.set_connect_notice(&tr!("notice.host_offline"));
-    }
-    app.ra_device_combo.set_active_id(keep.as_deref());
-    // 回读校验（R203 中-2）：set_active_id 对不在候选里的 id 行为随版本而异
-    // （忽略/置空），不能当「选中已生效」的依据；曾有选中而回读为空 =
-    // 原选中确实消失——按「原选中已消失」处理，绝不留 selected_host
-    // 指向已删地址（点连接必超时）。
-    if had_prev && app.ra_device_combo.active_id().is_none() {
-        *app.selected_host.borrow_mut() = None;
-        app.set_connect_form_enabled(false);
-        app.set_connect_notice(&tr!("notice.host_offline"));
-    }
-    app.dev_syncing.set(false);
-}
-
-/// 刷新设备发现（进程内 mdns-sd 轮询；3s 定时 + 页面进入/手动刷新触发）。
-/// 结果喂三处：互信列表在线标注、连接页下拉候选、发现状态行。
+/// 刷新设备发现（进程内 mdns-sd 轮询；3s 定时 + 手动刷新触发）。
+/// 结果喂三处：互信列表在线标注（设置页）、首页磁贴候选、发现状态行。
 pub(crate) fn refresh_devices(app: &App) {
     let polls = app.ra_polls.get().saturating_add(1);
     app.ra_polls.set(polls);
@@ -254,7 +127,7 @@ pub(crate) fn refresh_devices(app: &App) {
     if let Some(rt) = app.runtime.borrow().as_ref() {
         rt.publish_discovered_hosts(&devices);
     }
-    // 发现状态行（发现中/无可用主机/已发现 N 台）——连接页页头右侧常驻。
+    // 发现状态行（发现中/无可用主机/已发现 N 台）——首页页头右侧常驻。
     // 变更守卫：3s 轮询恒走本函数，文本未变时不 set_text——避免每轮无意义
     // 重新排队重量排（GtkBox 0×0 预测量告警的来源之一）。
     let disc_text = ra_discovery_status(polls, devices.len(), None);
@@ -262,7 +135,7 @@ pub(crate) fn refresh_devices(app: &App) {
         app.ra_disc_status.set_text(&disc_text);
     }
     rebuild_trusted_list(app, &devices);
-    rebuild_ra_device_combo(
+    rebuild_host_tiles(
         app,
         &devices,
         &app.trusted_snapshots.borrow(),

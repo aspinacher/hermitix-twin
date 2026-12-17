@@ -391,12 +391,13 @@ impl App {
             .set_text(&tr!("status.not_streaming"));
         // R1 P1：HDR 桌面实况行回落提示（推流中会随统计重新上报）。
         self.hdr_state.set_text(&tr!("status.not_streaming"));
-        self.page.set(PAGE_CONNECT);
-        self.stack.set_visible_child_name(PAGE_CONNECT);
+        self.page.set(PAGE_HOME);
+        self.stack.set_visible_child_name(PAGE_HOME);
+        self.hide_pair_card();
         self.sync_nav_selection();
         self.sync_session_chip();
         self.header_status.set_text(&tr!("status.ready"));
-        // 表单启用口径 = 是否选中了主机（与 build_connect_page 同口径）——
+        // 表单启用口径 = 是否选中了主机（与 build_home_page 同口径）——
         // 纯主机用户从未选过 peer 时按钮/输入框不应可点；原先无条件 true
         // 与连接页「未选中主机不可点」口径矛盾（R203 低-4）。
         self.set_connect_form_enabled(self.selected_host.borrow().is_some());
@@ -431,16 +432,16 @@ impl App {
         }
     }
 
-    /// 侧边栏导航切页（会话进行中不再锁页——R203；会话后台继续）。
+    /// 图标轨导航切页（会话进行中不锁页；会话后台继续）。
+    /// P10：首页清反馈行并收配对卡；设置页清保存错误并刷新底部诊断区；
+    /// 错误药丸驻留到「下一次操作」——切页即该操作的落点之一（§3.5）。
     pub(crate) fn switch_nav_page(&self, page: &'static str) {
         self.page.set(page);
         self.stack.set_visible_child_name(page);
         self.sync_nav_selection();
-        if page == PAGE_DEV {
-            refresh_devices(self);
-        }
-        if page == PAGE_CONNECT {
+        if page == PAGE_HOME {
             self.client_error.set_text("");
+            self.hide_pair_card();
         }
         if page == PAGE_SET {
             // 上次保存失败的遗留错误不跨访问驻留（页面态不会随关窗销毁）。
@@ -449,19 +450,21 @@ impl App {
                     label.set_text("");
                 }
             }
+            // P10：诊断并入设置页底部——进页即刷新报告（页未构建时静默）。
+            run_diagnostics_section(self);
         }
+        self.hide_status_pill();
         self.sync_session_chip();
     }
 
-    /// 把侧边栏选中态同步到当前页（程序置位；回调借 nav_syncing 防重入）。
-    /// 观看页无导航行：保持原选中（会话态不占侧栏）。
+    /// 把图标轨选中态同步到当前页（程序置位；回调借 nav_syncing 防重入）。
+    /// 首页与观看页同属「观看」项（观看入口）。
     pub(crate) fn sync_nav_selection(&self) {
         let name = match self.page.get() {
-            PAGE_CONNECT => "nav:connect",
-            PAGE_HOST => "nav:host",
-            PAGE_DEV => "nav:devices",
-            PAGE_WATCH => return,
-            _ => "nav:settings",
+            PAGE_HOME | PAGE_WATCH => "nav:rail.watch",
+            PAGE_HOST => "nav:rail.share",
+            PAGE_APPS => "nav:rail.apps",
+            _ => "nav:rail.settings",
         };
         self.nav_syncing.set(true);
         if let Some(row) = nav_row_by_name(self, name) {
@@ -477,10 +480,12 @@ impl App {
         self.watch_return_btn.set_visible(show);
     }
 
-    /// 进入观看页（侧栏 chip 与运行时共用入口；不改导航选中）。
+    /// 进入观看页（图标轨 chip 与运行时共用入口）：唤起 overlay 条（3s 自隐）。
     pub(crate) fn enter_watch_page(&self) {
         self.page.set(PAGE_WATCH);
         self.stack.set_visible_child_name(PAGE_WATCH);
+        self.wake_stream_chrome();
+        self.sync_nav_selection();
         self.sync_session_chip();
     }
 

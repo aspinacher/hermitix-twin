@@ -162,12 +162,23 @@ fn connect_entry_is_single_across_app() {
         rt.contains("pub(crate) fn start_client_with_pin"),
         "app_connect 缺统一连接入口 start_client_with_pin ✓"
     );
+    // P10：连接入口 = 磁贴点击 → open_pair_card → start_client（单入口不变）。
+    assert!(
+        cp.contains("app.open_pair_card(&name, fast)"),
+        "首页磁贴缺配对卡唤起入口 ✓ —— 连接入口唯一性被破坏 ✗"
+    );
+    assert!(
+        rt.contains("pub(crate) fn open_pair_card") && rt.contains("pub(crate) fn hide_pair_card"),
+        "app_connect 缺配对卡开/收方法 ✓"
+    );
 }
 
 #[test]
 fn settings_tabs_are_four_grouped() {
     // 界面重构 R203：单列长滚动 → 四个子页签；每个分节恰好挂载一次。
-    let ui = include_str!("ui.rs");
+    // P10：build_settings_page 迁至 ui/settings_page.rs（规则 22），
+    // 并新增：底部诊断区（§3.4 诊断并入）+ 安全页签互信设备卡（原设备页并入）。
+    let ui = include_str!("ui/settings_page.rs");
     const TABS: [&str; 4] = [
         "set.tab.general",
         "set.tab.display",
@@ -204,26 +215,64 @@ fn settings_tabs_are_four_grouped() {
         !ui.contains("settings_group_header("),
         "旧单列组头残留 ✗ —— 页签是唯一层级 ✓（R203 ✓）✓"
     );
+    // P10：诊断区恰好挂载一次（设置页底部）；互信设备卡恰好挂载一次（安全页签）。
+    assert_eq!(
+        ui.matches("build_diagnostics_section(app)").count(),
+        1,
+        "诊断区必须恰好挂载一次 ✓ —— 规范 §3.4「诊断并入设置页底部」✗"
+    );
+    assert_eq!(
+        ui.matches("section_card(app, \"sec.trusted\")").count(),
+        1,
+        "互信设备卡必须恰好挂载一次 ✓ —— 原设备页并入安全页签 ✗"
+    );
+    let diag = include_str!("ui/diagnostics.rs");
+    assert!(
+        diag.contains("pub(crate) fn build_diagnostics_section")
+            && diag.contains("pub(crate) fn run_diagnostics_section"),
+        "diagnostics 缺设置页内嵌诊断区构建/刷新函数 ✓"
+    );
+    assert!(
+        !diag.contains("open_diagnostics"),
+        "旧独立诊断弹窗残留 ✗ —— 已并入设置页底部 ✓（§3.4 ✓）✓"
+    );
 }
 
 #[test]
-fn connect_page_is_single_task_card() {
-    // 界面重构 R203：一页一事——连接页只有一张连接卡（不再有双栏 Paned）；
+fn home_page_is_tile_grid_with_pair_card() {
+    // P10 §3.1/§3.3：首页 = 主机磁贴网格（FlowBox）+ 居中配对卡（宽 ≤360）；
     // 分享本机独立成页，e2e 控件名保持（联调脚本按名定位）。
     let cp = include_str!("ui/connect_panel.rs");
     let hp = include_str!("ui/host_panel.rs");
+    assert!(cp.contains("host_tiles"), "首页缺磁贴网格容器 ✓");
     assert!(
-        cp.contains("section_card(app, \"sec.connect\")"),
-        "连接页必须只有一张连接卡 ✓"
+        cp.contains("\"host-tile\"") && cp.contains("\"tile-grid\""),
+        "首页磁贴缺 HostTile 样式锚点 ✓ —— 规范 §3.1 磁贴语言 ✗"
+    );
+    assert!(
+        cp.contains("\"pair-card\"") && cp.contains("set_width_request(340)"),
+        "首页缺配对卡（宽 ≤360）✓ —— 规范 §3.3 居中卡 ✗"
     );
     assert!(
         !cp.contains("Paned::new(Orientation::Horizontal)"),
-        "连接页不得再有双栏 Paned ✓ —— 一页一事 ✓（R203 ✓）✓"
+        "首页不得有双栏 Paned ✓ —— 一页一事 ✓"
     );
     assert!(
         hp.contains("set_widget_name(\"ra_host_switch\")")
             && hp.contains("set_widget_name(\"ra_host_pin\")"),
         "分享本机页缺共享开关或配对码控件 ✓"
+    );
+}
+
+#[test]
+fn connect_page_is_single_task_card_legacy_removed() {
+    // 旧「连接页单卡」断言的残留哨兵：sec.connect 卡已随磁贴网格下线。
+    // 界面重构 R203：一页一事——连接页只有一张连接卡（不再有双栏 Paned）；
+    // 分享本机独立成页，e2e 控件名保持（联调脚本按名定位）。
+    let cp = include_str!("ui/connect_panel.rs");
+    assert!(
+        !cp.contains("section_card(app, \"sec.connect\")"),
+        "旧连接卡残留 ✗ —— 首页已是磁贴网格 ✓（P10 §3.1 ✓）✓"
     );
 }
 
@@ -245,8 +294,13 @@ fn connect_failure_stays_visible() {
         "失败后未恢复连接按钮 ✓ —— 按钮永久灰 ✗（R-134 同族 ✓）✓"
     );
     assert!(
-        on_failed.contains("PAGE_CONNECT") && on_failed.contains("set_connect_error(&text)"),
-        "失败后未回连接页就地显示错误 ✓ —— 用户看不到失败原因 ✗（R203 ✓）✓"
+        on_failed.contains("PAGE_HOME") && on_failed.contains("set_connect_error(&text)"),
+        "失败后未回首页就地显示错误 ✓ —— 用户看不到失败原因 ✗（P10：连接页→首页磁贴 ✓）✓"
+    );
+    // P10 §3.5：失败同时落错误药丸（驻留到下一次操作）。
+    assert!(
+        on_failed.contains("show_status_pill(&text, true)"),
+        "失败未落错误药丸 ✓ —— 配对卡已关时失败不可见 ✗"
     );
 }
 
@@ -392,9 +446,11 @@ fn ra_device_combo_must_be_scroll_warped() {
         }
     }
     let cp = std::fs::read_to_string(ui_dir.join("connect_panel.rs")).unwrap();
+    // P10：候选下拉已升级为磁贴网格（FlowBox 无滚轮改值问题，无需 block_scroll_warp）；
+    // 首页不得再出现裸 ComboBoxText（候选集唯一出口 = 磁贴）。
     assert!(
-        cp.contains("block_scroll_warp(&app.ra_device_combo"),
-        "连接页设备下拉未挂 block_scroll_warp ✗ —— 滚动会改选中主机并触发副作用 ✗（R-161 ✓ v0.5.4 同族 ✓ R203 迁移 ✓）"
+        !cp.contains("ComboBoxText::new()"),
+        "首页不得再有候选下拉 ✓ —— 磁贴网格是唯一候选出口 ✗（P10 §3.1 ✓）✓"
     );
     let mut unguarded: Vec<String> = Vec::new();
     for (name, src) in &sources {

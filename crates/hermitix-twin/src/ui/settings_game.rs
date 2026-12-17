@@ -83,8 +83,8 @@ pub(crate) fn sec_game(
             logsink::push_ui(LogLevel::Info, &tr!("log.game_exit"));
             app_exit.end_watch_session();
             if app_exit.page.get() == PAGE_WATCH {
-                app_exit.page.set(PAGE_CONNECT);
-                app_exit.stack.set_visible_child_name(PAGE_CONNECT);
+                app_exit.page.set(PAGE_HOME);
+                app_exit.stack.set_visible_child_name(PAGE_HOME);
                 app_exit.sync_nav_selection();
                 app_exit.sync_session_chip();
                 app_exit

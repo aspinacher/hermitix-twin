@@ -732,7 +732,7 @@
   "set.tab.watch": "Viewing & input",
   "set.tab.security": "Security & network",
   "watch.return": "Back to session",
-  "host.pair_note": "Your peer selects this machine on the \"Connect\" page and enters the 6-digit pairing code to connect. {desc}",
+  "host.pair_note": "Your peer clicks this machine's tile and enters the 6-digit pairing code to connect. {desc}",
   "status.driver_mouse_missing_title": "Virtual mouse driver not ready",
   "status.driver_mouse_missing_body": "In-game keyboard/mouse input can't reach this machine",
   "btn.install": "Install",
@@ -1149,5 +1149,18 @@
   "hs.trust_revoked": "Peer's mutual trust revoked — disconnecting the current session",
   "hs.send_fail": "Failed to send a video chunk (target {p}): {e} — this session is ending; the client will reconnect automatically or report an error",
   "hs.session_abnormal": "Session ended abnormally ({e}) — waiting for the next client connection…",
-  "hs.client_left": "The client disconnected; the session is ending — waiting for the next client connection…"
+  "hs.client_left": "The client disconnected; the session is ending — waiting for the next client connection…",
+  "nav.watch": "Watch",
+  "nav.apps": "Apps",
+  "apps.title": "Apps",
+  "apps.subtitle": "Host app catalog: launch installed apps with one click (phase 2).",
+  "apps.empty": "The app tile grid arrives in phase 2: the host will provide an app catalog (name, launch path, cover) for one-click launching here.",
+  "pair.title": "Enter pairing code",
+  "btn.cancel": "Cancel",
+  "sec.diag": "Diagnostics",
+  "tip.stream_settings": "Open settings",
+  "tile.tooltip": "{name} · {addr} · {status}",
+  "tile.status.online": "Online",
+  "tile.status.connected": "Connected",
+  "tile.status.offline": "Offline"
 }
