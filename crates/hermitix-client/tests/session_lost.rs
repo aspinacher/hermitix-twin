@@ -20,12 +20,18 @@ use std::time::{Duration, Instant};
 #[test]
 fn host_socket_close_triggers_session_lost() {
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let (sink_arc, rx) = RecordingSink::new();
 
     let session = MediaSession::new(client_ctx, client_sock.clone(), host_addr.clone(), false);
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("start");
 
     // 等分发线程就绪（首个 recv 超时窗过去），再关主机 socket。

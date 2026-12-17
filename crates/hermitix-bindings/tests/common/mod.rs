@@ -105,42 +105,52 @@ impl FfiRecordingSink {
 
 impl hermitix_bindings::MediaSink for FfiRecordingSink {
     fn on_video_frame(&self, frame_id: u64, width: u32, height: u32, data: Vec<u8>) {
-        let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send(SinkEvent::VideoFrame {
-            frame_id,
-            width,
-            height,
-            bgra: data,
-        });
+        let _ = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(SinkEvent::VideoFrame {
+                frame_id,
+                width,
+                height,
+                bgra: data,
+            });
     }
 
     fn on_video_error(&self, code: u16, message: String) {
-        let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send(SinkEvent::VideoError {
-            code,
-            message,
-        });
+        let _ = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(SinkEvent::VideoError { code, message });
     }
 
     fn on_audio_frame(&self, seq: u64, pcm: Vec<u8>) {
-        let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send(SinkEvent::AudioFrame {
-            seq,
-            pcm,
-            at: std::time::Instant::now(),
-        });
+        let _ = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(SinkEvent::AudioFrame {
+                seq,
+                pcm,
+                at: std::time::Instant::now(),
+            });
     }
 
     fn on_input_nack(&self, seq: u32, reason: String, code: u16) {
-        let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send(SinkEvent::InputNack {
-            seq,
-            reason,
-            code,
-        });
+        let _ = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(SinkEvent::InputNack { seq, reason, code });
     }
 
     fn on_session_lost(&self, code: u16, message: String) {
-        let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send(SinkEvent::SessionLost {
-            code,
-            message,
-        });
+        let _ = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(SinkEvent::SessionLost { code, message });
     }
 }
 
@@ -187,13 +197,14 @@ pub fn spawn_loopback_host() -> (Arc<UdpSocket>, String, Receiver<HostSession>) 
     let host_arc = Arc::new(host_sock);
     let (tx, rx) = channel();
     let hs = host_arc.clone();
-    thread::spawn(move || {
-        match responder.accept(&hs) {
-            Ok((ctx, peer, _name)) => {
-                let _ = tx.send(HostSession { ctx, client_addr: peer });
-            }
-            Err(e) => panic!("host accept 失败: {e}"),
+    thread::spawn(move || match responder.accept(&hs) {
+        Ok((ctx, peer, _name)) => {
+            let _ = tx.send(HostSession {
+                ctx,
+                client_addr: peer,
+            });
         }
+        Err(e) => panic!("host accept 失败: {e}"),
     });
     // 给 accept 线程一点启动时间（与 P1a 夹具同款的 50ms 宽限）。
     thread::sleep(Duration::from_millis(50));

@@ -7,11 +7,9 @@
 mod common;
 
 use common::{
-    spawn_loopback_host, spawn_host_input, FfiRecordingSink, HostSession, PIN, RecvInput,
+    spawn_host_input, spawn_loopback_host, FfiRecordingSink, HostSession, RecvInput, PIN,
 };
-use hermitix_bindings::{
-    HermitixFfiError, InputDto, InputKind, InputPhaseDto, InputTouchPhaseDto,
-};
+use hermitix_bindings::{HermitixFfiError, InputDto, InputKind, InputPhaseDto, InputTouchPhaseDto};
 use hermitix_core::error_codes;
 use hermitix_core::{InputEvent, Mods, Phase, TouchPhase};
 use std::thread;
@@ -39,8 +37,8 @@ fn dto() -> InputDto {
 #[test]
 fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
     let HostSession { ctx: host_ctx, .. } = accept_rx.recv().expect("host accept 应完成");
 
     // Host 回声接收限时 5s（覆盖 keepalive 首个 2s 心跳，防其抢占序号断言）。
@@ -61,10 +59,7 @@ fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
                 d.ny = 0.75;
                 d
             },
-            InputEvent::MouseMove {
-                nx: 0.25,
-                ny: 0.75,
-            },
+            InputEvent::MouseMove { nx: 0.25, ny: 0.75 },
         ),
         (
             {
@@ -186,7 +181,10 @@ fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
     );
     for (i, rec) in echoed.iter().enumerate() {
         assert_eq!(rec.event, cases[i].1, "事件 {i}（kind 判别）逐字段一致");
-        assert_eq!(rec.seq, sent_seqs[i], "事件 {i} 线 seq 与 send_input 返回一致");
+        assert_eq!(
+            rec.seq, sent_seqs[i],
+            "事件 {i} 线 seq 与 send_input 返回一致"
+        );
     }
     assert!(
         sent_seqs.windows(2).all(|w| w[1] > w[0]),
@@ -194,7 +192,11 @@ fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
     );
     // keepalive 核心自送（2s 心跳），续接输入 seq（不与显式发送抢号）。
     let ka = keepalive_seen.expect("keepalive 应自送（2s 心跳）");
-    assert!(ka.seq >= sent_seqs.len() as u64, "keepalive 续接 seq：{}", ka.seq);
+    assert!(
+        ka.seq >= sent_seqs.len() as u64,
+        "keepalive 续接 seq：{}",
+        ka.seq
+    );
 
     session.stop_media().expect("收尾 stop");
     let _ = rx.try_recv();
@@ -204,8 +206,8 @@ fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
 fn input_dto_mapping_failures_are_invalid_argument() {
     let (_host_sock, host_addr, _accept_rx) = spawn_loopback_host();
     // 映射失败发生在 transport 之前——无需 start_media（connect 即可）。
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
 
     // key 缺键名。
     let mut d = dto();
@@ -246,8 +248,7 @@ fn input_dto_mapping_failures_are_invalid_argument() {
     d.phase = Some(InputPhaseDto::tap);
     let err = session.send_input(d).unwrap_err();
     assert!(
-        matches!(err, HermitixFfiError::InvalidArgument { .. })
-            && err.message().contains("0x10"),
+        matches!(err, HermitixFfiError::InvalidArgument { .. }) && err.message().contains("0x10"),
         "未知修饰位 → InvalidArgument 且文案带位值：{err}",
     );
 }

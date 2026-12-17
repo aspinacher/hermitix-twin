@@ -18,7 +18,10 @@ const HOST_FRAMES: usize = 5;
 #[test]
 fn audio_frames_arrive_at_10ms_tick_with_silence_underrun() {
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let (sink_arc, rx) = RecordingSink::new();
 
     // Host：10ms 节拍发 5 帧（marker 0..4），随后停发（客户端应欠载补静音）。
@@ -37,7 +40,10 @@ fn audio_frames_arrive_at_10ms_tick_with_silence_underrun() {
 
     let session = MediaSession::new(client_ctx, client_sock.clone(), host_addr.clone(), false);
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, true)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            true,
+        )
         .expect("start");
 
     // 收 450ms：预填充 30ms + 5 真帧 + 欠载静音若干。
@@ -75,8 +81,10 @@ fn audio_frames_arrive_at_10ms_tick_with_silence_underrun() {
 
     // 真帧（非全零）与欠载静音（全零）分界。
     let is_silence = |pcm: &Vec<u8>| pcm.iter().all(|&b| b == 0);
-    let real: Vec<&(u64, Vec<u8>, Instant)> = audio.iter().filter(|(_, p, _)| !is_silence(p)).collect();
-    let silent: Vec<&(u64, Vec<u8>, Instant)> = audio.iter().filter(|(_, p, _)| is_silence(p)).collect();
+    let real: Vec<&(u64, Vec<u8>, Instant)> =
+        audio.iter().filter(|(_, p, _)| !is_silence(p)).collect();
+    let silent: Vec<&(u64, Vec<u8>, Instant)> =
+        audio.iter().filter(|(_, p, _)| is_silence(p)).collect();
     assert_eq!(
         real.len(),
         HOST_FRAMES,
@@ -126,6 +134,13 @@ fn audio_frames_arrive_at_10ms_tick_with_silence_underrun() {
 
     // 统计：投递帧数与欠载/水位一致。
     let stats = session.stats();
-    assert_eq!(stats.audio_frames as usize, audio.len(), "统计 audio_frames");
-    assert!(stats.audio_underruns >= silent.len() as u64, "欠载计数覆盖静音帧");
+    assert_eq!(
+        stats.audio_frames as usize,
+        audio.len(),
+        "统计 audio_frames"
+    );
+    assert!(
+        stats.audio_underruns >= silent.len() as u64,
+        "欠载计数覆盖静音帧"
+    );
 }

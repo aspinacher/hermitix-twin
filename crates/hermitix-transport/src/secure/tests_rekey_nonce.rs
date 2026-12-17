@@ -59,9 +59,7 @@ fn loopback_rx() -> UdpSocket {
 /// 收一个原始包（2s 超时）。
 fn recv_raw(rx_sock: &UdpSocket) -> Vec<u8> {
     let mut buf = vec![0u8; 65535];
-    let (n, _) = rx_sock
-        .recv_from(&mut buf)
-        .expect("接收 socket 应收到包");
+    let (n, _) = rx_sock.recv_from(&mut buf).expect("接收 socket 应收到包");
     buf.truncate(n);
     buf
 }
@@ -138,10 +136,7 @@ fn command_sender_post_rotation_packet_decrypts_with_new_seq() {
     let pkt = recv_raw(&rx_sock);
     let got = rx.feed_packet(&pkt);
     assert!(
-        matches!(
-            got,
-            Some(CommandPacket::Command(HostCommand::Reboot))
-        ),
+        matches!(got, Some(CommandPacket::Command(HostCommand::Reboot))),
         "轮换后指令包（线 seq 1）必须以新钥解出（修复前 nonce/线 seq 失步 → 认证失败）",
     );
 }
@@ -176,10 +171,7 @@ fn display_sender_post_rotation_packet_decrypts_with_new_seq() {
     let pkt = recv_raw(&rx_sock);
     let got = rx.feed_packet(&pkt);
     assert!(
-        matches!(
-            got,
-            Some(DisplayPacket::Mode(DisplayMode::PrimaryOnly))
-        ),
+        matches!(got, Some(DisplayPacket::Mode(DisplayMode::PrimaryOnly))),
         "轮换后显示切换包（线 seq 1）必须以新钥解出（修复前失步 → 认证失败）",
     );
 }
@@ -195,7 +187,8 @@ fn nack_sender_post_rotation_packet_decrypts_with_new_seq() {
     );
     let mut rx = SecureNackReceiver::detached(client_ctx);
 
-    tx.send_nack_with_code(1, 0xA002, "第一条", &target).unwrap();
+    tx.send_nack_with_code(1, 0xA002, "第一条", &target)
+        .unwrap();
     let pkt = recv_raw(&rx_sock);
     let got = rx.feed_packet(&pkt);
     assert!(
@@ -208,7 +201,8 @@ fn nack_sender_post_rotation_packet_decrypts_with_new_seq() {
     tx.switch_to(2, rotated.av, GRACE);
     rx.switch_to(2, rotated.av, GRACE);
 
-    tx.send_nack_with_code(2, 0xA003, "第二条", &target).unwrap(); // 线 seq 1
+    tx.send_nack_with_code(2, 0xA003, "第二条", &target)
+        .unwrap(); // 线 seq 1
     let pkt = recv_raw(&rx_sock);
     let got = rx.feed_packet(&pkt);
     assert!(

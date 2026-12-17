@@ -194,14 +194,18 @@ pub(crate) fn apply_host_rotation_switch(
     cmd_rx.switch_to(pending.new_epoch, pending.new_input_key, grace);
     disp_rx.switch_to(pending.new_epoch, pending.new_input_key, grace);
     {
-        let mut sender = cmd_result_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut sender = cmd_result_tx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         sender.switch_to(pending.new_epoch, pending.new_av_key, grace);
     }
     disp_result_tx.switch_to(pending.new_epoch, pending.new_av_key, grace);
     // D2 发现 f 修复（P1c 条目 8）：Nack 发送器随会话轮换 av 钥（host→client
     // Nack 流，av 域）——否则轮换后 Nack 仍用旧钥/旧纪元，宽限后客户端解不出。
     {
-        let mut sender = nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut sender = nack_tx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         sender.switch_to(pending.new_epoch, pending.new_av_key, grace);
     }
     // D2 发现 h 修复（P1c 条目 9）：轮换完成即重置跳变计数——触发本轮的异常已

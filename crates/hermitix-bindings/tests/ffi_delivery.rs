@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{spawn_loopback_host, FfiRecordingSink, HostSession, SharedSink, PIN, SinkEvent};
+use common::{spawn_loopback_host, FfiRecordingSink, HostSession, SharedSink, SinkEvent, PIN};
 use hermitix_bindings::{InputDto, InputKind};
 use hermitix_core::error_codes;
 use hermitix_transport::secure::{SecureAudioSender, SecureNackSender};
@@ -54,8 +54,8 @@ fn mouse_dto(nx: f32, ny: f32) -> InputDto {
 fn on_audio_frame_delivers_1920b_pcm_contiguous_seq_and_silence_underrun() {
     // 门面路径：connect（真握手）→ start_media(audio=true) → 主机发合成音频帧。
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,
@@ -68,9 +68,7 @@ fn on_audio_frame_delivers_1920b_pcm_contiguous_seq_and_silence_underrun() {
         for i in 0..HOST_FRAMES {
             let pcm = synthetic_audio_frame(i as i16);
             assert_eq!(pcm.len(), AUDIO_FRAME_BYTES, "音频帧定长 1920B");
-            let (seq, _chunks) = sender
-                .send_frame(&pcm, &client_addr)
-                .expect("发送音频帧");
+            let (seq, _chunks) = sender.send_frame(&pcm, &client_addr).expect("发送音频帧");
             assert_eq!(seq, i as u64 + 1, "音频线 seq 从 1 起编");
             thread::sleep(Duration::from_millis(10));
         }
@@ -126,14 +124,10 @@ fn on_audio_frame_delivers_1920b_pcm_contiguous_seq_and_silence_underrun() {
 
     // ③ 内容：真帧（非全零）逐字节与源一致；欠载 = 全零静音帧且晚于末真帧。
     let is_silence = |pcm: &Vec<u8>| pcm.iter().all(|&b| b == 0);
-    let real: Vec<&(u64, Vec<u8>, Instant)> = audio
-        .iter()
-        .filter(|(_, p, _)| !is_silence(p))
-        .collect();
-    let silent: Vec<&(u64, Vec<u8>, Instant)> = audio
-        .iter()
-        .filter(|(_, p, _)| is_silence(p))
-        .collect();
+    let real: Vec<&(u64, Vec<u8>, Instant)> =
+        audio.iter().filter(|(_, p, _)| !is_silence(p)).collect();
+    let silent: Vec<&(u64, Vec<u8>, Instant)> =
+        audio.iter().filter(|(_, p, _)| is_silence(p)).collect();
     assert_eq!(
         real.len(),
         HOST_FRAMES,
@@ -162,8 +156,8 @@ fn on_audio_frame_delivers_1920b_pcm_contiguous_seq_and_silence_underrun() {
 #[test]
 fn on_input_nack_delivers_seq_reason_and_code() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,
@@ -204,10 +198,7 @@ fn on_input_nack_delivers_seq_reason_and_code() {
     let (seq, reason, code) = nack_ev.expect("客户端应收 Nack");
     assert_eq!(seq, 0, "Nack 关联被拒输入 seq（线 seq 截断 u32）");
     assert_eq!(code, 0xA002, "Nack 码透传（权限拒收域）");
-    assert!(
-        reason.contains("权限拒收"),
-        "Nack 文案透传：{reason}",
-    );
+    assert!(reason.contains("权限拒收"), "Nack 文案透传：{reason}",);
 
     session.stop_media().expect("收尾 stop");
 }
@@ -215,8 +206,8 @@ fn on_input_nack_delivers_seq_reason_and_code() {
 #[test]
 fn on_session_lost_fires_exactly_once_with_net_domain_code() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
     let HostSession {
         ctx: _host_ctx,
         client_addr: _client_addr,
@@ -249,8 +240,7 @@ fn on_session_lost_fires_exactly_once_with_net_domain_code() {
             Err(_) => {}
         }
     }
-    let (code, message) =
-        lost.expect("会话终断应触发 on_session_lost（ICMP 或看门狗）");
+    let (code, message) = lost.expect("会话终断应触发 on_session_lost（ICMP 或看门狗）");
     // 「恰一次」强断言：首条之后再加收 500ms，不得有第二条（分发线程唯一出口）。
     let extra_deadline = Instant::now() + Duration::from_millis(500);
     while Instant::now() < extra_deadline {

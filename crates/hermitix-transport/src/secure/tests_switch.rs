@@ -95,7 +95,11 @@ fn command_receiver_epoch_grace_accepts_previous_epoch_within_window() {
     let ctx = test_session_context();
     let (_rx_sock, pkt) = loopback_capture(|target| {
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mut tx = SecureCommandSender::shared(std::sync::Arc::new(tx_sock), ctx.clone(), CommandFlow::Command);
+        let mut tx = SecureCommandSender::shared(
+            std::sync::Arc::new(tx_sock),
+            ctx.clone(),
+            CommandFlow::Command,
+        );
         tx.send_command(&HostCommand::Reboot, target).unwrap();
     });
     let mut rx = SecureCommandReceiver::detached(ctx, CommandFlow::Command);
@@ -114,7 +118,11 @@ fn command_receiver_epoch_grace_rejects_previous_epoch_after_expiry() {
     let ctx = test_session_context();
     let (_rx_sock, pkt) = loopback_capture(|target| {
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mut tx = SecureCommandSender::shared(std::sync::Arc::new(tx_sock), ctx.clone(), CommandFlow::Command);
+        let mut tx = SecureCommandSender::shared(
+            std::sync::Arc::new(tx_sock),
+            ctx.clone(),
+            CommandFlow::Command,
+        );
         tx.send_command(&HostCommand::Reboot, target).unwrap();
     });
     let mut rx = SecureCommandReceiver::detached(ctx, CommandFlow::Command);
@@ -173,7 +181,8 @@ fn nack_receiver_epoch_grace_accepts_previous_epoch_within_window() {
     let (_rx_sock, pkt) = loopback_capture(|target| {
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let mut tx = SecureNackSender::shared(std::sync::Arc::new(tx_sock), ctx.clone());
-        tx.send_nack_with_code(1, 0xA002, "权限拒收", target).unwrap();
+        tx.send_nack_with_code(1, 0xA002, "权限拒收", target)
+            .unwrap();
     });
     let mut rx = SecureNackReceiver::detached(ctx);
     rx.switch_to(2, [9u8; 32], Duration::from_secs(60));
@@ -190,7 +199,8 @@ fn nack_receiver_epoch_grace_rejects_previous_epoch_after_expiry() {
     let (_rx_sock, pkt) = loopback_capture(|target| {
         let tx_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let mut tx = SecureNackSender::shared(std::sync::Arc::new(tx_sock), ctx.clone());
-        tx.send_nack_with_code(1, 0xA002, "权限拒收", target).unwrap();
+        tx.send_nack_with_code(1, 0xA002, "权限拒收", target)
+            .unwrap();
     });
     let mut rx = SecureNackReceiver::detached(ctx);
     rx.switch_to(2, [9u8; 32], Duration::from_millis(0));

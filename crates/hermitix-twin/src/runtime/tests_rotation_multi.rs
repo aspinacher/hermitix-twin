@@ -90,7 +90,11 @@ fn wait_senders_at_epoch(
     deadline: Instant,
 ) -> (u32, u32, u32) {
     loop {
-        let trio = (input_epoch(input), display_epoch(display), command_epoch(command));
+        let trio = (
+            input_epoch(input),
+            display_epoch(display),
+            command_epoch(command),
+        );
         if trio == (target, target, target) || Instant::now() >= deadline {
             return trio;
         }
@@ -160,34 +164,31 @@ fn assert_input_roundtrip_under_new_key(
     let wire_seq = {
         let mut g = input_handle.lock().unwrap_or_else(|e| e.into_inner());
         let s = g.as_mut().expect("输入发送器应在场");
-        s.send_tracked(
-            &InputEvent::MouseMove {
-                nx: 0.25,
-                ny: 0.75,
-            },
-            host_addr,
-        )
-        .expect("客户端发送输入")
+        s.send_tracked(&InputEvent::MouseMove { nx: 0.25, ny: 0.75 }, host_addr)
+            .expect("客户端发送输入")
     };
-    let pkt = recv_stream_packet(host_sock, StreamKind::Input, Instant::now() + Duration::from_secs(3))
-        .expect("主机 socket 应收到客户端输入包");
-    let (wire_epoch, hdr_seq) =
-        parse_input_header(&pkt).expect("输入包头可解析");
+    let pkt = recv_stream_packet(
+        host_sock,
+        StreamKind::Input,
+        Instant::now() + Duration::from_secs(3),
+    )
+    .expect("主机 socket 应收到客户端输入包");
+    let (wire_epoch, hdr_seq) = parse_input_header(&pkt).expect("输入包头可解析");
     assert_eq!(
         wire_epoch,
         target_epoch,
         "轮 {round}：输入包线 epoch 应为新纪元 {target_epoch}（仍是握手纪元 = 发送器没切 = D2 缺口）",
     );
-    assert_eq!(hdr_seq, wire_seq, "轮 {round}：输入包线 seq 与 send_tracked 一致");
+    assert_eq!(
+        hdr_seq, wire_seq,
+        "轮 {round}：输入包线 seq 与 send_tracked 一致"
+    );
     let event = input_rx
         .feed_packet(&pkt)
         .expect("主机侧应以新钥真解密客户端轮换后输入包");
     assert_eq!(
         event,
-        InputEvent::MouseMove {
-            nx: 0.25,
-            ny: 0.75,
-        },
+        InputEvent::MouseMove { nx: 0.25, ny: 0.75 },
         "轮 {round}：解密事件逐字段一致",
     );
 }
@@ -295,8 +296,7 @@ fn multi_round_rotation_keeps_client_senders_switched() {
     // ---- 阶段 1/2：主机连续发起 2 轮 §10 轮换 ----
     for round in 1..=2u32 {
         let target = host_epoch + 1;
-        let host_eph = hermitix_crypto::IdentityKeypair::generate()
-            .expect("主机轮换临时身份");
+        let host_eph = hermitix_crypto::IdentityKeypair::generate().expect("主机轮换临时身份");
         let payload = hermitix_transport::secure::rekey::RekeyPayload {
             epoch: target,
             new_pub: host_eph.public_bytes(),
@@ -307,8 +307,12 @@ fn multi_round_rotation_keeps_client_senders_switched() {
             .expect("发送主机 Rekey 请求");
 
         // 客户端：收 Rekey → 生成临时身份 → 回 RekeyAck → 同一切换点切换。
-        let ack = recv_rekey_ack(&host_sock, &mut cmd_rx, Instant::now() + Duration::from_secs(5))
-            .expect("应收到客户端 RekeyAck");
+        let ack = recv_rekey_ack(
+            &host_sock,
+            &mut cmd_rx,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .expect("应收到客户端 RekeyAck");
         let keys = hermitix_transport::secure::rotation::derive_rotation_keys(
             host_ctx.session_id,
             &host_eph,
@@ -350,11 +354,13 @@ fn multi_round_rotation_keeps_client_senders_switched() {
 
     // ---- 阶段 3：客户端发起 1 轮轮换（覆盖 RekeyAck 分支 + 活纪元口径） ----
     // request_rotation：命令通道发 Rekey（input_key 域）并登记发起记录。
-    crate::runtime::request_rotation(&command_handle, &host_addr)
-        .expect("客户端发起轮换");
-    let rekey_pkt =
-        recv_stream_packet(&host_sock, StreamKind::Command, Instant::now() + Duration::from_secs(3))
-            .expect("主机侧应收到客户端 Rekey 请求");
+    crate::runtime::request_rotation(&command_handle, &host_addr).expect("客户端发起轮换");
+    let rekey_pkt = recv_stream_packet(
+        &host_sock,
+        StreamKind::Command,
+        Instant::now() + Duration::from_secs(3),
+    )
+    .expect("主机侧应收到客户端 Rekey 请求");
     let client_payload = {
         let Some(cmd_pkt) = cmd_rx.feed_packet(&rekey_pkt) else {
             panic!("客户端 Rekey 请求解密失败（命令通道键/纪元不一致）");
@@ -369,8 +375,7 @@ fn multi_round_rotation_keeps_client_senders_switched() {
     };
     // 目标纪元以请求载荷为准（活纪元口径：修复后 = 客户端活纪元 + 1）。
     let target3 = client_payload.epoch;
-    let host_eph3 = hermitix_crypto::IdentityKeypair::generate()
-        .expect("主机轮换临时身份");
+    let host_eph3 = hermitix_crypto::IdentityKeypair::generate().expect("主机轮换临时身份");
     let keys3 = hermitix_transport::secure::rotation::derive_rotation_keys(
         host_ctx.session_id,
         &host_eph3,
@@ -420,7 +425,10 @@ fn multi_round_rotation_keeps_client_senders_switched() {
     let ok = res_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("分发线程应回报退出结果");
-    assert!(ok, "run_client_frames 应在 stop 后返回 Ok（而非看门狗拆会话）");
+    assert!(
+        ok,
+        "run_client_frames 应在 stop 后返回 Ok（而非看门狗拆会话）"
+    );
 }
 
 #[test]
@@ -550,10 +558,16 @@ fn host_rekey_completion_resets_jump_mirror() {
     cmd_result_tx
         .send_rekey_to_client(&payload.to_hex(), &client_addr)
         .expect("发送主机 Rekey 请求");
-    let ack = recv_rekey_ack(&host_sock, &mut cmd_rx, Instant::now() + Duration::from_secs(5))
-        .expect("应收到客户端 RekeyAck");
+    let ack = recv_rekey_ack(
+        &host_sock,
+        &mut cmd_rx,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("应收到客户端 RekeyAck");
     let keys = hermitix_transport::secure::rotation::derive_rotation_keys(
-        host_ctx.session_id, &host_eph, ack.new_pub
+        host_ctx.session_id,
+        &host_eph,
+        ack.new_pub,
     )
     .expect("主机侧轮换密钥派生");
     let trio = wait_senders_at_epoch(
@@ -563,7 +577,11 @@ fn host_rekey_completion_resets_jump_mirror() {
         2,
         Instant::now() + Duration::from_secs(2),
     );
-    assert_eq!(trio, (2, 2, 2), "客户端三发送器应切到 epoch 2（切换完成 = 重置点已过）");
+    assert_eq!(
+        trio,
+        (2, 2, 2),
+        "客户端三发送器应切到 epoch 2（切换完成 = 重置点已过）"
+    );
     input_rx.switch_to(2, keys.input, grace);
     cmd_rx.switch_to(2, keys.input, grace);
     cmd_result_tx.switch_to(2, keys.av, grace);
@@ -584,4 +602,3 @@ fn host_rekey_completion_resets_jump_mirror() {
         .expect("分发线程应回报退出结果");
     assert!(ok, "run_client_frames 应在 stop 后返回 Ok");
 }
-

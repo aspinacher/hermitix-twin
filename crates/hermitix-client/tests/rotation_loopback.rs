@@ -17,14 +17,8 @@ use hermitix_client::MediaSession;
 use hermitix_core::{HostCommand, InputEvent};
 use hermitix_crypto::IdentityKeypair;
 use hermitix_transport::secure::{
-    rotation::derive_rotation_keys,
-    rekey::RekeyPayload,
-    CommandFlow,
-    CommandPacket,
-    SecureCommandReceiver,
-    SecureCommandSender,
-    SecureFrameSender,
-    SecureInputReceiver,
+    rekey::RekeyPayload, rotation::derive_rotation_keys, CommandFlow, CommandPacket,
+    SecureCommandReceiver, SecureCommandSender, SecureFrameSender, SecureInputReceiver,
 };
 use std::sync::Arc;
 use std::thread;
@@ -44,7 +38,10 @@ fn parse_input_header(pkt: &[u8]) -> Option<(u32, u64)> {
 #[test]
 fn host_initiated_rekey_drives_client_switch_and_new_key_input() {
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let (sink_arc, rx) = RecordingSink::new();
     let session = MediaSession::new(
         client_ctx.clone(),
@@ -53,7 +50,10 @@ fn host_initiated_rekey_drives_client_switch_and_new_key_input() {
         false,
     );
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("start");
 
     // 主机发起 §10：Rekey(epoch 2 + 主机临时公钥) 经命令通道（Result 方向，av 钥）。
@@ -97,8 +97,7 @@ fn host_initiated_rekey_drives_client_switch_and_new_key_input() {
             }
         }
         let peer_pub = ack_pub.expect("应收到客户端 RekeyAck");
-        derive_rotation_keys(host_ctx.session_id, &host_eph, peer_pub)
-            .expect("主机侧轮换密钥派生")
+        derive_rotation_keys(host_ctx.session_id, &host_eph, peer_pub).expect("主机侧轮换密钥派生")
     };
     input_rx.switch_to(2, keys.input, Duration::from_secs(60));
 
@@ -115,10 +114,7 @@ fn host_initiated_rekey_drives_client_switch_and_new_key_input() {
 
     // 客户端以新钥发输入 → 主机侧以新钥真解密（线 epoch/seq + 逐字段）。
     let wire_seq = session
-        .send_input(InputEvent::MouseMove {
-            nx: 0.25,
-            ny: 0.75,
-        })
+        .send_input(InputEvent::MouseMove { nx: 0.25, ny: 0.75 })
         .expect("send_input");
     let got = {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -130,11 +126,7 @@ fn host_initiated_rekey_drives_client_switch_and_new_key_input() {
             match host_sock.recv_from(&mut buf) {
                 Ok((n, _)) => {
                     if let Some((epoch, seq)) = parse_input_header(&buf[..n]) {
-                        assert_eq!(
-                            epoch,
-                            2,
-                            "输入包线 epoch = 新纪元（发送器已随轮换切换）",
-                        );
+                        assert_eq!(epoch, 2, "输入包线 epoch = 新纪元（发送器已随轮换切换）",);
                         assert_eq!(seq, wire_seq, "输入包线 seq 与 send_input 一致");
                         let event = input_rx
                             .feed_packet(&buf[..n])
@@ -155,10 +147,7 @@ fn host_initiated_rekey_drives_client_switch_and_new_key_input() {
     };
     assert_eq!(
         got,
-        Some(InputEvent::MouseMove {
-            nx: 0.25,
-            ny: 0.75,
-        }),
+        Some(InputEvent::MouseMove { nx: 0.25, ny: 0.75 }),
         "解密事件逐字段一致",
     );
 
@@ -182,7 +171,10 @@ fn jump_count_reset_keeps_keepalive_silent() {
     // 每拍重复发起 → 主机收到第二条 Rekey → 红。修复后：轮换完成即重置跳变计数
     // （dispatch.rs apply_switch 完成点）→ 镜像 = 0 → keepalive 安静 → 无 Rekey → 绿。
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let (sink_arc, _rx) = RecordingSink::new();
     let session = MediaSession::new(
         client_ctx.clone(),
@@ -191,7 +183,10 @@ fn jump_count_reset_keeps_keepalive_silent() {
         false,
     );
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("start");
 
     // 主机命令接收器：收客户端 RekeyAck（Command 流）+ 盯可能的再发起 Rekey。
@@ -220,11 +215,8 @@ fn jump_count_reset_keeps_keepalive_silent() {
         new_pub: host_eph.public_bytes(),
         switch_at_seq: 1,
     };
-    let mut cmd_result_tx = SecureCommandSender::shared(
-        host_sock.clone(),
-        host_ctx.clone(),
-        CommandFlow::Result,
-    );
+    let mut cmd_result_tx =
+        SecureCommandSender::shared(host_sock.clone(), host_ctx.clone(), CommandFlow::Result);
     cmd_result_tx
         .send_rekey_to_client(&payload.to_hex(), &client_addr)
         .expect("发送 Rekey");
@@ -256,8 +248,7 @@ fn jump_count_reset_keeps_keepalive_silent() {
             }
         }
         let peer_pub = ack_pub.expect("应收到客户端 RekeyAck");
-        derive_rotation_keys(host_ctx.session_id, &host_eph, peer_pub)
-            .expect("主机侧轮换密钥派生")
+        derive_rotation_keys(host_ctx.session_id, &host_eph, peer_pub).expect("主机侧轮换密钥派生")
     };
     host_cmd_rx.switch_to(2, keys.input, grace);
     cmd_result_tx.switch_to(2, keys.av, grace);
@@ -302,4 +293,3 @@ fn jump_count_reset_keeps_keepalive_silent() {
 
     session.stop().expect("stop");
 }
-

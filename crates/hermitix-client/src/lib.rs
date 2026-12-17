@@ -165,103 +165,94 @@ impl MediaSession {
         handles: &mut Vec<std::thread::JoinHandle<()>>,
     ) -> Result<()> {
         // 分发线程：Err → on_session_lost（会话终断唯一出口）。
-        let dispatch_thread = self.spawn_thread(
-            "media-dispatch",
-            {
-                let stop = self.stop.clone();
-                let socket = self.socket.clone();
-                let ctx = self.ctx.clone();
-                let sink = sink.clone();
-                let audio = self.audio.clone();
-                let audio_on = self.audio_on.clone();
-                let decoder_choice = VideoDecoderChoice::default();
-                let first_frame_grace = self.first_frame_grace;
-                let rotation = self.rotation.clone();
-                let rotation_packets = self.rotation_packets.clone();
-                let rotation_jumps = self.rotation_jumps.clone();
-                let command_handle = self.command_handle.clone();
-                let rekey_target = self.peer.clone();
-                let input_handle = self.input_handle.clone();
-                let epoch_live = self.epoch_live.clone();
-                let stats = self.stats.clone();
-                let session_done = self.session_done.clone();
-                move || {
-                    let r = dispatch::run_dispatch(dispatch::DispatchParams {
-                        stop,
-                        socket,
-                        ctx,
-                        sink: sink.clone(),
-                        audio,
-                        audio_on,
-                        decoder_choice,
-                        first_frame_grace,
-                        rotation,
-                        rotation_packets,
-                        rotation_jumps,
-                        command_handle,
-                        rekey_target,
-                        input_handle,
-                        epoch_live,
-                        stats,
-                    });
-                    // 分发退出（无论何种原因）→ 音频/keepalive 随退。
-                    session_done.store(true, Ordering::Relaxed);
-                    if let Err(e) = r {
-                        tracing::warn!("媒体管线终断: {e}（码 0x{:04X}）", e.code());
-                        sink.on_session_lost(e.code(), &e.to_string());
-                    }
+        let dispatch_thread = self.spawn_thread("media-dispatch", {
+            let stop = self.stop.clone();
+            let socket = self.socket.clone();
+            let ctx = self.ctx.clone();
+            let sink = sink.clone();
+            let audio = self.audio.clone();
+            let audio_on = self.audio_on.clone();
+            let decoder_choice = VideoDecoderChoice::default();
+            let first_frame_grace = self.first_frame_grace;
+            let rotation = self.rotation.clone();
+            let rotation_packets = self.rotation_packets.clone();
+            let rotation_jumps = self.rotation_jumps.clone();
+            let command_handle = self.command_handle.clone();
+            let rekey_target = self.peer.clone();
+            let input_handle = self.input_handle.clone();
+            let epoch_live = self.epoch_live.clone();
+            let stats = self.stats.clone();
+            let session_done = self.session_done.clone();
+            move || {
+                let r = dispatch::run_dispatch(dispatch::DispatchParams {
+                    stop,
+                    socket,
+                    ctx,
+                    sink: sink.clone(),
+                    audio,
+                    audio_on,
+                    decoder_choice,
+                    first_frame_grace,
+                    rotation,
+                    rotation_packets,
+                    rotation_jumps,
+                    command_handle,
+                    rekey_target,
+                    input_handle,
+                    epoch_live,
+                    stats,
+                });
+                // 分发退出（无论何种原因）→ 音频/keepalive 随退。
+                session_done.store(true, Ordering::Relaxed);
+                if let Err(e) = r {
+                    tracing::warn!("媒体管线终断: {e}（码 0x{:04X}）", e.code());
+                    sink.on_session_lost(e.code(), &e.to_string());
                 }
-            },
-        )?;
+            }
+        })?;
         handles.push(dispatch_thread);
         // 音频线程：常驻热切（audio=false 只关门控不撤线程，set_audio_enabled 可开）。
-        let audio_thread = self.spawn_thread(
-            "media-audio",
-            {
-                let stop = self.stop.clone();
-                let session_done = self.session_done.clone();
-                let audio = self.audio.clone();
-                let audio_on = self.audio_on.clone();
-                let sink = sink.clone();
-                let stats = self.stats.clone();
-                move || {
-                    if let Err(e) =
-                        audio::run_audio_ticker(stop, session_done, audio, audio_on, sink, stats)
-                    {
-                        tracing::warn!("音频节拍线程异常退出: {e}");
-                    }
+        let audio_thread = self.spawn_thread("media-audio", {
+            let stop = self.stop.clone();
+            let session_done = self.session_done.clone();
+            let audio = self.audio.clone();
+            let audio_on = self.audio_on.clone();
+            let sink = sink.clone();
+            let stats = self.stats.clone();
+            move || {
+                if let Err(e) =
+                    audio::run_audio_ticker(stop, session_done, audio, audio_on, sink, stats)
+                {
+                    tracing::warn!("音频节拍线程异常退出: {e}");
                 }
-            },
-        )?;
+            }
+        })?;
         handles.push(audio_thread);
         // keepalive 线程：2s 心跳 + §10 轮换触发（核心自送，不暴露）。
-        let keepalive_thread = self.spawn_thread(
-            "media-keepalive",
-            {
-                let stop = self.stop.clone();
-                let session_done = self.session_done.clone();
-                let input_handle = self.input_handle.clone();
-                let target = self.peer.clone();
-                let rotation = self.rotation.clone();
-                let rotation_packets = self.rotation_packets.clone();
-                let rotation_jumps = self.rotation_jumps.clone();
-                let command_handle = self.command_handle.clone();
-                let key_started_at = Instant::now();
-                move || {
-                    keepalive::run_keepalive(
-                        stop,
-                        session_done,
-                        input_handle,
-                        target,
-                        rotation,
-                        rotation_packets,
-                        rotation_jumps,
-                        command_handle,
-                        key_started_at,
-                    );
-                }
-            },
-        )?;
+        let keepalive_thread = self.spawn_thread("media-keepalive", {
+            let stop = self.stop.clone();
+            let session_done = self.session_done.clone();
+            let input_handle = self.input_handle.clone();
+            let target = self.peer.clone();
+            let rotation = self.rotation.clone();
+            let rotation_packets = self.rotation_packets.clone();
+            let rotation_jumps = self.rotation_jumps.clone();
+            let command_handle = self.command_handle.clone();
+            let key_started_at = Instant::now();
+            move || {
+                keepalive::run_keepalive(
+                    stop,
+                    session_done,
+                    input_handle,
+                    target,
+                    rotation,
+                    rotation_packets,
+                    rotation_jumps,
+                    command_handle,
+                    key_started_at,
+                );
+            }
+        })?;
         handles.push(keepalive_thread);
         Ok(())
     }
@@ -278,12 +269,7 @@ impl MediaSession {
     pub fn stop(&self) -> Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         self.session_done.store(true, Ordering::Relaxed);
-        let handles = std::mem::take(
-            &mut *self
-                .handles
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
+        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
         for h in handles {
             let _ = h.join();
         }

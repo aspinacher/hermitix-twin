@@ -444,8 +444,7 @@ impl Runtime {
                                 // 陌生设备：进待批准清单（Pending）或被拒（Rejected）——不计失败，继续 accept。
                                 // 批准状态机在 ApprovalManager；主机批准后该设备下次连接走互信快速通道。
                                 Err(HermitixError::Protocol(m))
-                                    if m.contains("待主机批准")
-                                        || m.contains("主机拒绝该设备") =>
+                                    if m.contains("待主机批准") || m.contains("主机拒绝该设备") =>
                                 {
                                     continue;
                                 }
@@ -624,9 +623,9 @@ mod permission_gate;
 pub(crate) use self::control_arbitration::*;
 #[allow(unused_imports)] // 供 runtime/tests_* 经 crate::runtime::* 取用
 pub(crate) use self::permission_gate::*;
+pub(crate) mod approval;
 mod frame_bus;
 mod host_session;
-pub(crate) mod approval;
 mod producer_pool;
 mod router;
 #[cfg(test)]

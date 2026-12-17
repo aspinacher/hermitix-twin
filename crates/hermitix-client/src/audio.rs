@@ -48,9 +48,9 @@ impl AudioChannel {
 
     /// 分发线程首次 push 调用：CAS 写入首帧 seq（已置位则忽略）。
     pub(crate) fn note_first_seq(&self, seq: u64) {
-        let _ = self
-            .first_seq
-            .compare_exchange(SEQ_UNSET, seq, Ordering::Relaxed, Ordering::Relaxed);
+        let _ =
+            self.first_seq
+                .compare_exchange(SEQ_UNSET, seq, Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 

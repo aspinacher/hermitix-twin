@@ -301,9 +301,9 @@ fn reject_to_error(code: u16) -> HermitixError {
 /// 不新增错误码——沿用 Protocol 消息约定，与主机侧 accept 循环的错误臂匹配口径一致。
 fn reject_to_error_with_detail(code: u16, detail: Option<u8>) -> HermitixError {
     match detail {
-        Some(REJECT_DETAIL_APPROVAL_PENDING) => HermitixError::Protocol(
-            "待主机批准（等待主机在设备上确认此设备）".into(),
-        ),
+        Some(REJECT_DETAIL_APPROVAL_PENDING) => {
+            HermitixError::Protocol("待主机批准（等待主机在设备上确认此设备）".into())
+        }
         Some(REJECT_DETAIL_HOST_REJECTED) => {
             HermitixError::Protocol("主机已拒绝此设备（主机不再提示）".into())
         }

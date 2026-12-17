@@ -5,8 +5,7 @@
 mod common;
 
 use common::{
-    center_pixel, distinct_values, handshake_pair, jpeg_frame, jpeg_frame_multichunk,
-    RecordingSink,
+    center_pixel, distinct_values, handshake_pair, jpeg_frame, jpeg_frame_multichunk, RecordingSink,
 };
 use hermitix_client::MediaSession;
 use hermitix_transport::secure::SecureFrameSender;
@@ -21,7 +20,10 @@ const TOL: i32 = 16; // JPEG 软编纯色区域容差（quality 90 实测远小�
 #[test]
 fn jpeg_frames_reach_sink_with_size_and_monotonic_ids() {
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let sink = RecordingSink::new();
     let (sink_arc, rx) = sink;
 
@@ -47,13 +49,15 @@ fn jpeg_frames_reach_sink_with_size_and_monotonic_ids() {
 
     let session = MediaSession::new(client_ctx, client_sock.clone(), host_addr.clone(), false);
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("start");
 
     let deadline = Instant::now() + Duration::from_secs(8);
     // 帧 1：64x48 红（200,30,40）。
-    let (fid1, w1, h1, bgra1) =
-        RecordingSink::wait_video(&rx, deadline).expect("应收到第 1 帧");
+    let (fid1, w1, h1, bgra1) = RecordingSink::wait_video(&rx, deadline).expect("应收到第 1 帧");
     assert_eq!((w1, h1), (64, 48), "尺寸与源帧一致");
     assert_eq!(bgra1.len(), 64 * 48 * 4, "BGRA8 缓冲 = w*h*4");
     let [bb, bg, br, ba] = center_pixel(&bgra1, w1, h1);
@@ -62,8 +66,7 @@ fn jpeg_frames_reach_sink_with_size_and_monotonic_ids() {
         "BGRA 通道序正确（红帧 R 高 B 低 A=255）：got [{bb},{bg},{br},{ba}]"
     );
     // 帧 2：32x24 绿。
-    let (fid2, w2, h2, bgra2) =
-        RecordingSink::wait_video(&rx, deadline).expect("应收到第 2 帧");
+    let (fid2, w2, h2, bgra2) = RecordingSink::wait_video(&rx, deadline).expect("应收到第 2 帧");
     assert_eq!((w2, h2), (32, 24));
     let [bb2, bg2, br2, _] = center_pixel(&bgra2, w2, h2);
     assert!(
@@ -71,8 +74,7 @@ fn jpeg_frames_reach_sink_with_size_and_monotonic_ids() {
         "帧 2 绿色中心像素：got [{bb2},{bg2},{br2}]"
     );
     // 帧 3：96x64 蓝。
-    let (fid3, w3, h3, bgra3) =
-        RecordingSink::wait_video(&rx, deadline).expect("应收到第 3 帧");
+    let (fid3, w3, h3, bgra3) = RecordingSink::wait_video(&rx, deadline).expect("应收到第 3 帧");
     assert_eq!((w3, h3), (96, 64));
     let [bb3, _, br3, _] = center_pixel(&bgra3, w3, h3);
     assert!(
@@ -80,7 +82,10 @@ fn jpeg_frames_reach_sink_with_size_and_monotonic_ids() {
         "帧 3 蓝色中心像素：got [{bb3},{br3}]"
     );
     // frame_id 单调（发送器从 1 起编）。
-    assert!(fid1 < fid2 && fid2 < fid3, "frame_id 单调：{fid1} < {fid2} < {fid3}");
+    assert!(
+        fid1 < fid2 && fid2 < fid3,
+        "frame_id 单调：{fid1} < {fid2} < {fid3}"
+    );
     assert_eq!((fid1, fid2, fid3), (1, 2, 3), "线帧号与发送序一致");
 
     let stats = session.stats();
@@ -130,7 +135,10 @@ fn spawn_drop_proxy(
 #[test]
 fn frame_id_gap_counts_lost_and_multichunk_reassembles() {
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let (sink_arc, rx) = RecordingSink::new();
 
     // 丢帧代理架在 host→client 之间：fid 3 的分片全丢。
@@ -153,15 +161,17 @@ fn frame_id_gap_counts_lost_and_multichunk_reassembles() {
 
     let session = MediaSession::new(client_ctx, client_sock.clone(), host_addr.clone(), false);
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("start");
 
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut fids = Vec::new();
     let mut big: Option<(u64, u32, u32, Vec<u8>)> = None;
     while (fids.len() < 2 || big.is_none()) && Instant::now() < deadline {
-        if let Some(v) =
-            RecordingSink::wait_video(&rx, Instant::now() + Duration::from_millis(500))
+        if let Some(v) = RecordingSink::wait_video(&rx, Instant::now() + Duration::from_millis(500))
         {
             if v.1 == 240 && v.2 == 160 {
                 big = Some(v);

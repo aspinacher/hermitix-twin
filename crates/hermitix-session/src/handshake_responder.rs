@@ -233,18 +233,14 @@ impl HandshakeResponder {
                             &reject_frame_with_detail(sec_generic, REJECT_DETAIL_APPROVAL_PENDING),
                             from,
                         );
-                        return Err(HermitixError::Protocol(
-                            "新设备待主机批准".into(),
-                        ));
+                        return Err(HermitixError::Protocol("新设备待主机批准".into()));
                     }
                     ApprovalDecision::Rejected => {
                         let _ = src.send(
                             &reject_frame_with_detail(sec_generic, REJECT_DETAIL_HOST_REJECTED),
                             from,
                         );
-                        return Err(HermitixError::Protocol(
-                            "主机拒绝该设备连接".into(),
-                        ));
+                        return Err(HermitixError::Protocol("主机拒绝该设备连接".into()));
                     }
                 }
             }

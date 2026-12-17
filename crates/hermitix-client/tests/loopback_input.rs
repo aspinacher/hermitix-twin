@@ -10,9 +10,7 @@ mod common;
 use common::{handshake_pair, RecordingSink, SinkEvent};
 use hermitix_client::MediaSession;
 use hermitix_core::{InputEvent, Mods, Phase, TouchPhase};
-use hermitix_transport::secure::{
-    stream_kind, SecureInputReceiver, SecureNackSender, StreamKind,
-};
+use hermitix_transport::secure::{stream_kind, SecureInputReceiver, SecureNackSender, StreamKind};
 use std::net::UdpSocket;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -80,23 +78,31 @@ fn spawn_host_input(
 #[test]
 fn send_input_roundtrips_and_keepalive_self_sends() {
     let (host_sock, host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
-    let client_addr = client_sock.local_addr().expect("client local_addr").to_string();
+    let client_addr = client_sock
+        .local_addr()
+        .expect("client local_addr")
+        .to_string();
     let (sink_arc, rx) = RecordingSink::new();
 
     // Host 回声接收限时 4s（覆盖 keepalive 首个 2s 心跳）。
     let host_rx = spawn_host_input(host_sock.clone(), host_ctx.clone(), Duration::from_secs(4));
 
-    let session = MediaSession::new(client_ctx.clone(), client_sock.clone(), host_addr.clone(), false);
+    let session = MediaSession::new(
+        client_ctx.clone(),
+        client_sock.clone(),
+        host_addr.clone(),
+        false,
+    );
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("start");
 
     // 四类输入事件（v2 全族：MouseMove/Key/Chord/Touch），逐字段可回比对。
     let events = vec![
-        InputEvent::MouseMove {
-            nx: 0.25,
-            ny: 0.75,
-        },
+        InputEvent::MouseMove { nx: 0.25, ny: 0.75 },
         InputEvent::Key {
             key: "F5".into(),
             down: true,
@@ -180,7 +186,10 @@ fn send_input_roundtrips_and_keepalive_self_sends() {
     assert!(reason.contains("权限拒收"), "Nack 文案透传：{reason}");
 
     let stats = session.stats();
-    assert_eq!(stats.input_sent, 4, "input_sent 计显式发送（不含 keepalive）");
+    assert_eq!(
+        stats.input_sent, 4,
+        "input_sent 计显式发送（不含 keepalive）"
+    );
 
     session.stop().expect("stop");
     // host 输入线程随 4s 限时自然退出；join 兜底（限时已过）。

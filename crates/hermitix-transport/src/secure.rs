@@ -626,8 +626,8 @@ mod tests;
 #[cfg(test)]
 mod tests_helpers;
 #[cfg(test)]
+mod tests_rekey_nonce;
+#[cfg(test)]
 mod tests_replay;
 #[cfg(test)]
 mod tests_split;
-#[cfg(test)]
-mod tests_rekey_nonce;

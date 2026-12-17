@@ -7,8 +7,7 @@
 mod common;
 
 use common::{
-    center_pixel, jpeg_frame, spawn_loopback_host, FfiRecordingSink, HostSession, SharedSink,
-    PIN,
+    center_pixel, jpeg_frame, spawn_loopback_host, FfiRecordingSink, HostSession, SharedSink, PIN,
 };
 use hermitix_bindings::HermitixFfiError;
 use hermitix_core::error_codes;
@@ -24,8 +23,8 @@ const TOL: i32 = 16; // JPEG 软编纯色区域容差（quality 90 实测远小�
 fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
     // 门面路径：connect（真握手）→ start_media（FFI 回调对象经 SinkForwarder 入管线）。
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,
@@ -67,8 +66,7 @@ fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
 
     let deadline = Instant::now() + Duration::from_secs(8);
     // 帧 1：64x48 红（200,30,40）。
-    let (fid1, w1, h1, bgra1) =
-        FfiRecordingSink::wait_video(&rx, deadline).expect("应收到第 1 帧");
+    let (fid1, w1, h1, bgra1) = FfiRecordingSink::wait_video(&rx, deadline).expect("应收到第 1 帧");
     assert_eq!((w1, h1), (64, 48), "尺寸与源帧一致");
     assert_eq!(bgra1.len(), 64 * 48 * 4, "BGRA8 缓冲 = w*h*4");
     let [bb, bg, br, ba] = center_pixel(&bgra1, w1, h1);
@@ -77,8 +75,7 @@ fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
         "BGRA 通道序正确（红帧 R 高 B 低 A=255）：got [{bb},{bg},{br},{ba}]",
     );
     // 帧 2：32x24 绿。
-    let (fid2, w2, h2, bgra2) =
-        FfiRecordingSink::wait_video(&rx, deadline).expect("应收到第 2 帧");
+    let (fid2, w2, h2, bgra2) = FfiRecordingSink::wait_video(&rx, deadline).expect("应收到第 2 帧");
     assert_eq!((w2, h2), (32, 24));
     let [bb2, bg2, br2, _] = center_pixel(&bgra2, w2, h2);
     assert!(
@@ -96,10 +93,7 @@ fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
     // stop/join 之后回调不再触发（sink.rs 契约）：短暂窗口内无新事件。
     thread::sleep(Duration::from_millis(300));
     let late = FfiRecordingSink::drain(&rx);
-    assert!(
-        late.is_empty(),
-        "stop_media 后不得再有回调：{late:?}",
-    );
+    assert!(late.is_empty(), "stop_media 后不得再有回调：{late:?}",);
 
     // stop→start 可重启（新管线生命周期；MediaSession 契约）：再 start 不应报重复。
     session
@@ -111,8 +105,8 @@ fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
 #[test]
 fn epoch_is_live_value_after_media_start() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session = hermitix_bindings::connect(host_addr.clone(), PIN.into())
-        .expect("回环握手应成功");
+    let session =
+        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,

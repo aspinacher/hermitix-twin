@@ -26,8 +26,8 @@ use hermitix_core::{
 use hermitix_media::{annexb, select_decoder, sps, VideoDecoder};
 use hermitix_session::SessionContext;
 use hermitix_transport::secure::{
-    rotation::{derive_rotation_keys, handle_rekey_ack, handle_rekey_request, RotationStep},
     rekey::RekeyPayload,
+    rotation::{derive_rotation_keys, handle_rekey_ack, handle_rekey_request, RotationStep},
     stream_kind, CommandFlow, CommandPacket, DisplayFlow, SecureAudioReceiver,
     SecureCommandReceiver, SecureCommandSender, SecureDisplayReceiver, SecureFrameReceiver,
     SecureNackReceiver, StreamKind,
@@ -356,14 +356,14 @@ fn handle_command_result(
                         tracing::warn!("§10：轮换确认与已发起记录不一致（拒绝切换）");
                         return;
                     }
-                    let keys = match derive_rotation_keys(ctx.session_id, &initiated.own, ack.new_pub)
-                    {
-                        Ok(keys) => keys,
-                        Err(e) => {
-                            tracing::warn!("§10：轮换密钥派生失败: {e}");
-                            return;
-                        }
-                    };
+                    let keys =
+                        match derive_rotation_keys(ctx.session_id, &initiated.own, ack.new_pub) {
+                            Ok(keys) => keys,
+                            Err(e) => {
+                                tracing::warn!("§10：轮换密钥派生失败: {e}");
+                                return;
+                            }
+                        };
                     apply_switch(targets, epoch, &keys);
                     // D2 发现 i 修复（P1c 条目 10）：轮换完成即重置跳变计数 + 立即回写
                     // 镜像——keepalive 触发（keepalive.rs:62）读 rotation_jumps 镜像；分发
@@ -407,21 +407,19 @@ fn handle_command_result(
                                 return;
                             }
                         };
-                        let keys =
-                            match derive_rotation_keys(ctx.session_id, &own, payload.new_pub) {
-                                Ok(keys) => keys,
-                                Err(e) => {
-                                    tracing::warn!("§10：轮换密钥派生失败: {e}");
-                                    return;
-                                }
-                            };
+                        let keys = match derive_rotation_keys(ctx.session_id, &own, payload.new_pub)
+                        {
+                            Ok(keys) => keys,
+                            Err(e) => {
+                                tracing::warn!("§10：轮换密钥派生失败: {e}");
+                                return;
+                            }
+                        };
                         let ack = rekey_ack(&own, switch_at_seq);
                         // 先回确认再切换：回送失败则不切换（与 twin 同语义——
                         // 半切换状态比不切换更危险）。
                         let mut acked = false;
-                        let mut guard = command_handle
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
+                        let mut guard = command_handle.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(sender) = guard.as_mut() {
                             match sender.send_rekey_ack_to_host(&ack, rekey_target) {
                                 Ok(()) => acked = true,
@@ -430,9 +428,7 @@ fn handle_command_result(
                         }
                         drop(guard);
                         if !acked {
-                            tracing::warn!(
-                                "§10：无法回送轮换确认（命令通道不可用）——不切换"
-                            );
+                            tracing::warn!("§10：无法回送轮换确认（命令通道不可用）——不切换");
                             return;
                         }
                         apply_switch(targets, epoch, &keys);

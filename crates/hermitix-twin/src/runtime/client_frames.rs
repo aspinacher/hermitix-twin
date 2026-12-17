@@ -362,7 +362,8 @@ pub(crate) fn run_client_frames(
                         // D2 修复（活纪元）：递增性校验按接收器活值——握手快照会让
                         // 第二轮起的旧请求放行/新纪元请求被拒。首轮行为与旧代码一致。
                         let step = hermitix_transport::secure::rotation::handle_rekey_request(
-                            receiver.epoch(), &payload,
+                            receiver.epoch(),
+                            &payload,
                         );
                         match step {
                             hermitix_transport::secure::rotation::RotationStep::Respond {
@@ -446,7 +447,8 @@ pub(crate) fn run_client_frames(
                                 // 立即回写镜像——keepalive 触发（client_start.rs:431）读
                                 // rotation_jumps 镜像；粘性计数会让 keepalive 每拍重复发起（churn）。
                                 receiver.reset_epoch_jump_count();
-                                rotation_jumps.store(receiver.epoch_jump_count(), Ordering::Relaxed);
+                                rotation_jumps
+                                    .store(receiver.epoch_jump_count(), Ordering::Relaxed);
                             }
                             hermitix_transport::secure::rotation::RotationStep::Reject {
                                 reason,

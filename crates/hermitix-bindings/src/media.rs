@@ -118,7 +118,8 @@ impl SinkForwarder {
 
 impl ClientMediaSink for SinkForwarder {
     fn on_video_frame(&self, frame_id: u64, width: u32, height: u32, bgra: &[u8]) {
-        self.inner.on_video_frame(frame_id, width, height, bgra.to_vec());
+        self.inner
+            .on_video_frame(frame_id, width, height, bgra.to_vec());
     }
 
     fn on_video_error(&self, code: u16, message: &str) {

@@ -40,11 +40,9 @@ pub(crate) fn run_host_input(
     // 线 seq 恒 0 → 客户端 SlidingWindow 把会话首条之后的 Nack 全部去重丢弃；且
     // epoch/av 钥恒握手快照 → 轮换+宽限后客户端完全解不出。av_key 域（host→client
     // Nack 流——SecureNackSender::shared 用 session.av_key()）——随两侧切换列表换新钥。
-    let nack_tx: Arc<std::sync::Mutex<SecureNackSender>> =
-        Arc::new(std::sync::Mutex::new(SecureNackSender::shared(
-            socket.clone(),
-            ctx.clone(),
-        )));
+    let nack_tx: Arc<std::sync::Mutex<SecureNackSender>> = Arc::new(std::sync::Mutex::new(
+        SecureNackSender::shared(socket.clone(), ctx.clone()),
+    ));
     let mut injector = Injector::new()?;
     // 无 INPUT 位则**不注入系统**并回 Nack（只读设备仍可看画面、仍需保活）。
     let permission_gate = PermissionGate::new(&ctx.peer_pubkey);
@@ -492,8 +490,9 @@ pub(crate) fn run_host_input(
                             )]
                         );
                         if let Some(seq) = receiver.last_packet_seq() {
-                            let mut sender =
-                                nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let mut sender = nack_tx
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                             if let Err(ne) = sender.send_nack_with_code(
                                 seq,
                                 hermitix_core::error_codes::PERMISSION_DENIED,
@@ -548,8 +547,9 @@ pub(crate) fn run_host_input(
                         let reason =
                             trf!("rt.control_held_by_other", &[("c", controller.as_str())]);
                         if let Some(seq) = receiver.last_packet_seq() {
-                            let mut sender =
-                                nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let mut sender = nack_tx
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                             if let Err(ne) = sender.send_nack_with_code(
                                 seq,
                                 hermitix_core::error_codes::generic(
@@ -607,8 +607,9 @@ pub(crate) fn run_host_input(
                         &[("e", &e.to_string())]
                     )));
                     if let Some(seq) = receiver.last_packet_seq() {
-                        let mut sender =
-                            nack_tx.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let mut sender = nack_tx
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         if let Err(ne) = sender.send_nack_with_code(
                             seq,
                             hermitix_core::error_codes::generic(

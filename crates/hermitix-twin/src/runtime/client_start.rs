@@ -161,8 +161,7 @@ impl crate::runtime::Runtime {
                         // stop/超时（60×2s≈120s）→ 带错放弃。UI 反馈与本地化文案待④/⑤补（此处不新增 i18n 键）。
                         let mut approval_attempts = 0u32;
                         loop {
-                            let result =
-                                initiator.handshake_full(&socket, &target, &device_name);
+                            let result = initiator.handshake_full(&socket, &target, &device_name);
                             let pending = matches!(
                                 &result,
                                 Err(HermitixError::Protocol(m)) if m.contains("待主机批准")

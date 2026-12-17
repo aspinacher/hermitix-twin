@@ -16,7 +16,12 @@ use std::time::{Duration, Instant};
 fn stop_is_idempotent_and_threads_join_clean() {
     let (_host_sock, _host_ctx, client_sock, client_ctx, host_addr) = handshake_pair();
 
-    let session = MediaSession::new(client_ctx.clone(), client_sock.clone(), host_addr.clone(), false);
+    let session = MediaSession::new(
+        client_ctx.clone(),
+        client_sock.clone(),
+        host_addr.clone(),
+        false,
+    );
     // 未 start 即 stop：幂等 Ok（无线程可 join）。
     session.stop().expect("未 start 的 stop 亦应 Ok");
     assert_eq!(session.active_threads(), 0, "未启动无线程");
@@ -26,13 +31,23 @@ fn stop_is_idempotent_and_threads_join_clean() {
 
     let (sink_arc, rx) = RecordingSink::new();
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, true)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            true,
+        )
         .expect("start");
-    assert_eq!(session.active_threads(), 3, "start 后三线程（分发/音频/keepalive）");
+    assert_eq!(
+        session.active_threads(),
+        3,
+        "start 后三线程（分发/音频/keepalive）"
+    );
 
     // 重复 start = InvalidArgument（UDL 契约；用 matches 断言，不 unwrap_err）。
     let dup = session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, true)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            true,
+        )
         .expect_err("重复 start 必须拒绝");
     assert!(
         matches!(dup, HermitixError::InvalidArgument(_)),
@@ -67,7 +82,10 @@ fn stop_is_idempotent_and_threads_join_clean() {
 
     // stop 后再 start：新管线生命周期（停止标志复位）。
     session
-        .start(Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>, false)
+        .start(
+            Arc::clone(&sink_arc) as Arc<dyn hermitix_client::MediaSink>,
+            false,
+        )
         .expect("stop 后应可再 start");
     assert_eq!(session.active_threads(), 3);
     // 重启后输入通道仍可用（发送器在 new() 建，跨生命周期有效）。

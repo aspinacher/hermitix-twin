@@ -92,13 +92,16 @@ impl ApprovalManager {
         }
         // 3) 进/更新待批准清单。
         let is_new = !self.pending.contains_key(&fp);
-        let entry = self.pending.entry(fp.clone()).or_insert_with(|| PendingApproval {
-            pubkey: *pubkey,
-            name: name.to_string(),
-            first_seen: now,
-            last_seen: now,
-            attempts: 0,
-        });
+        let entry = self
+            .pending
+            .entry(fp.clone())
+            .or_insert_with(|| PendingApproval {
+                pubkey: *pubkey,
+                name: name.to_string(),
+                first_seen: now,
+                last_seen: now,
+                attempts: 0,
+            });
         entry.attempts += 1;
         entry.last_seen = now;
         if !name.is_empty() {
@@ -109,13 +112,10 @@ impl ApprovalManager {
 
     /// 按 IP 滑动窗口限速：返回 true = 该拒。
     fn rate_limited(&mut self, ip: IpAddr, now: Instant) -> bool {
-        let win = self
-            .rate
-            .entry(ip)
-            .or_insert(RateWindow {
-                start: now,
-                count: 0,
-            });
+        let win = self.rate.entry(ip).or_insert(RateWindow {
+            start: now,
+            count: 0,
+        });
         if now.duration_since(win.start) >= Duration::from_secs(RATE_WINDOW_SECS) {
             win.start = now;
             win.count = 0;
@@ -202,7 +202,10 @@ mod tests {
         let err = approve_device(&mut mgr, &fp).unwrap_err();
         match err {
             hermitix_core::HermitixError::Protocol(m) => {
-                assert!(m.contains("没有待批准记录"), "错误应含『没有待批准记录』：{m}");
+                assert!(
+                    m.contains("没有待批准记录"),
+                    "错误应含『没有待批准记录』：{m}"
+                );
             }
             other => panic!("应得 Protocol(没有待批准记录)，实得：{other:?}"),
         }
@@ -247,7 +250,12 @@ mod tests {
         m.decide(&pk(3), "BadDevice", peer(4000), now);
         m.reject(&fp);
         assert!(m.is_rejected(&fp));
-        let (d, new) = m.decide(&pk(3), "BadDevice", peer(4001), now + Duration::from_secs(1));
+        let (d, new) = m.decide(
+            &pk(3),
+            "BadDevice",
+            peer(4001),
+            now + Duration::from_secs(1),
+        );
         assert_eq!(d, ApprovalDecision::Rejected);
         assert!(!new);
         assert_eq!(m.pending_count(), 0);

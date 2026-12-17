@@ -266,17 +266,18 @@ fn approval_policy_pending_rejects_unknown_device() {
     let client_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let initiator = HandshakeInitiator::with_identity(DeviceIdentity::ephemeral(), "").unwrap();
     // HandshakeOutcome 不实现 Debug（含密钥材料）——用 match 取 Err 分支，panic 不打印 Ok 值。
-    let client_err = match initiator
-        .handshake_full(&client_socket, &format!("127.0.0.1:{host_port}"), "陌生设备")
-    {
+    let client_err = match initiator.handshake_full(
+        &client_socket,
+        &format!("127.0.0.1:{host_port}"),
+        "陌生设备",
+    ) {
         Ok(_) => panic!("陌生设备应被拒（进待批准），却成功建了会话"),
         Err(e) => e,
     };
     match &client_err {
-        HermitixError::Protocol(m) => assert!(
-            m.contains("待主机批准"),
-            "客户端应收到『待主机批准』：{m}"
-        ),
+        HermitixError::Protocol(m) => {
+            assert!(m.contains("待主机批准"), "客户端应收到『待主机批准』：{m}")
+        }
         other => panic!("客户端应得 Protocol(待主机批准)，实得：{other:?}"),
     }
     // 主机侧：accept 单次（UdpSource + accept_from）返回「新设备待主机批准」，不循环不挂起。

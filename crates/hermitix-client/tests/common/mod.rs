@@ -170,7 +170,13 @@ pub fn handshake_pair() -> (
         .handshake(&client_sock, &format!("127.0.0.1:{port}"), "回环客户端")
         .expect("握手失败");
     let host_ctx = host_handle.join().expect("host 线程 panic");
-    (host_arc, host_ctx, client_sock, ctx, format!("127.0.0.1:{port}"))
+    (
+        host_arc,
+        host_ctx,
+        client_sock,
+        ctx,
+        format!("127.0.0.1:{port}"),
+    )
 }
 
 /// 合成 JPEG 帧：纯色图经 JpegSw 软编（跨平台确定性，不依赖 MF 能力探测），

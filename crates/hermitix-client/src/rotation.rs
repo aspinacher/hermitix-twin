@@ -14,7 +14,7 @@
 //!   initiated；收到主机 RekeyAck 后分发线程 take+matches 校验 → 派生新钥 → 全量切换。
 //! - 主机发起：分发线程收 HostCommand::Rekey → 生成临时身份 → 回 RekeyAck → 全量切换。
 
-use hermitix_core::{HermitixError, Result, RekeyAck};
+use hermitix_core::{HermitixError, RekeyAck, Result};
 use hermitix_crypto::IdentityKeypair;
 use hermitix_transport::secure::{rotation::RotationStep, SecureCommandSender};
 use std::sync::{Arc, Mutex};
@@ -43,26 +43,17 @@ impl RotationState {
 
     /// 是否已有待确认的发起记录（有则不再重复发起，twin 同语义）。
     pub(crate) fn present(&self) -> bool {
-        self.initiated
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+        self.initiated.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     /// 取走发起记录（RekeyAck 校验用；取走即清空）。
     pub(crate) fn take(&self) -> Option<InitiatedRotation> {
-        let mut guard = self
-            .initiated
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.initiated.lock().unwrap_or_else(|e| e.into_inner());
         guard.take()
     }
 
     /// 发起记录与收到的确认是否一致（纪元 + 切换点双匹配，防串话）。
-    pub(crate) fn matches(
-        initiated: &InitiatedRotation,
-        step: &RotationStep,
-    ) -> bool {
+    pub(crate) fn matches(initiated: &InitiatedRotation, step: &RotationStep) -> bool {
         match step {
             RotationStep::Switch {
                 epoch,
@@ -86,9 +77,7 @@ impl RotationState {
         }
         let own = IdentityKeypair::generate()
             .map_err(|e| HermitixError::Protocol(format!("生成轮换临时身份失败: {e}")))?;
-        let mut guard = command
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = command.lock().unwrap_or_else(|e| e.into_inner());
         let mut sender = guard
             .take()
             .ok_or_else(|| HermitixError::Protocol("命令通道不可用（会话未建立）".into()))?;
@@ -102,10 +91,7 @@ impl RotationState {
         let result = sender.send_rekey(&payload.to_hex(), target);
         *guard = Some(sender);
         result?;
-        *self
-            .initiated
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(InitiatedRotation {
+        *self.initiated.lock().unwrap_or_else(|e| e.into_inner()) = Some(InitiatedRotation {
             own,
             new_epoch,
             switch_at_seq,

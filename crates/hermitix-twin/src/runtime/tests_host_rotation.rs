@@ -269,12 +269,14 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
         .expect("伪造跳变包 2");
 
     // ---- 收主机 Rekey → 派生新钥 → 回 RekeyAck（旧钥，先 ack 后切换） ----
-    let (rekey_epoch, host_eph_pub, switch_at_seq) =
-        recv_host_rekey(&client_sock, &mut result_rx, Instant::now() + Duration::from_secs(5))
-            .expect("应收到主机 Rekey 请求");
+    let (rekey_epoch, host_eph_pub, switch_at_seq) = recv_host_rekey(
+        &client_sock,
+        &mut result_rx,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .expect("应收到主机 Rekey 请求");
     assert_eq!(rekey_epoch, 2, "主机发起首轮目标纪元 = 2");
-    let client_eph = hermitix_crypto::IdentityKeypair::generate()
-        .expect("客户端轮换临时身份");
+    let client_eph = hermitix_crypto::IdentityKeypair::generate().expect("客户端轮换临时身份");
     let keys = hermitix_transport::secure::rotation::derive_rotation_keys(
         client_ctx.session_id,
         &client_eph,
@@ -316,7 +318,9 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
         &mut rekey_stash,
         Instant::now() + Duration::from_secs(5),
     )
-    .expect("主机应以新钥解密客户端轮换后输入并回权限拒收 Nack（修复前主机留旧钥 → 拒收 → 无回执）");
+    .expect(
+        "主机应以新钥解密客户端轮换后输入并回权限拒收 Nack（修复前主机留旧钥 → 拒收 → 无回执）",
+    );
     assert_eq!(nack.seq, wire_seq as u32, "Nack 关联输入线 seq");
     assert_eq!(
         nack.code,
@@ -346,8 +350,7 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
     )
     .expect("会话内第二条权限拒收 Nack 也应被观察（修复前：每事件新建发送器 → 线 seq 恒 0 → 被去重丢弃）");
     assert_eq!(
-        nack1b.seq,
-        wire1b as u32,
+        nack1b.seq, wire1b as u32,
         "第二条 Nack 关联输入线 seq（常驻发送器 seq 递增）"
     );
     assert_eq!(
@@ -361,10 +364,7 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
     // 窗口（previous=1，宽限内）+ 密钥宽限（旧钥保留）→ 仍解出 → ADMIN 门 →
     // 非法索引 → Unsupported 回执（av 域新钥）客户端可解。
     cmd_tx
-        .send_command(
-            &HostCommand::SetCaptureMonitor { index: 9999 },
-            &host_addr,
-        )
+        .send_command(&HostCommand::SetCaptureMonitor { index: 9999 }, &host_addr)
         .expect("发送旧钥指令包（宽限锚点）");
     let report3 = recv_host_report(
         &client_sock,
@@ -384,10 +384,7 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
     // 以新钥解密执行 → 回执经 cmd_result_tx（新 av 钥）→ 客户端新钥可解。
     cmd_tx.switch_to(2, keys.input, grace);
     cmd_tx
-        .send_command(
-            &HostCommand::SetCaptureMonitor { index: 8888 },
-            &host_addr,
-        )
+        .send_command(&HostCommand::SetCaptureMonitor { index: 8888 }, &host_addr)
         .expect("发送新钥指令包");
     let report2 = recv_host_report(
         &client_sock,
@@ -436,8 +433,8 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
     // initiated.new_epoch = cmd_result_tx.epoch()+1 = 3 → 失配拒切 → 主机留 2 /
     // 客户端 3 分歧 → R2-A 的新钥指令判跳变拒收 → 无回执 → 超时红。修复后：
     // 活纪元（receiver.epoch()=2 → Switch{3}）匹配 → 双方收敛。
-    let client_eph2 = hermitix_crypto::IdentityKeypair::generate()
-        .expect("客户端第 2 轮轮换临时身份");
+    let client_eph2 =
+        hermitix_crypto::IdentityKeypair::generate().expect("客户端第 2 轮轮换临时身份");
     let keys2 = hermitix_transport::secure::rotation::derive_rotation_keys(
         client_ctx.session_id,
         &client_eph2,
@@ -464,10 +461,7 @@ fn host_initiated_rotation_switches_host_receivers_and_senders() {
 
     // 断言 R2-A（红判别子）：新钥指令 → 主机 cmd_rx 新钥解密 → av 域新钥回执可解。
     cmd_tx
-        .send_command(
-            &HostCommand::SetCaptureMonitor { index: 7777 },
-            &host_addr,
-        )
+        .send_command(&HostCommand::SetCaptureMonitor { index: 7777 }, &host_addr)
         .expect("发送第 2 轮新钥指令");
     let report_r2 = recv_host_report(
         &client_sock,
