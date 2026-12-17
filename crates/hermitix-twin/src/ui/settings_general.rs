@@ -5,6 +5,9 @@
 
 use super::*;
 use gtk4::prelude::*;
+// 规范 §3.6 背景图片行：原生文件选择对话框（gtk4-rs 0.11 v4_6+v4_8 未导出
+// FileDialog——与 apps_panel pick_file 同选型；run_async 异步回调）。
+use gtk4::{FileChooserAction, FileChooserNative, FileFilter};
 
 pub(crate) fn sec_general(
     app: &AppRef,
@@ -13,6 +16,8 @@ pub(crate) fn sec_general(
 ) -> (gtk4::Box, gtk4::Box) {
     let cfg = app.config.borrow();
     let (general_card, _general_head, general_box) = section_card(app, "sec.general");
+    // 规范 §3.6 QA 钩子（bgdark）捕获位：主题「深色」分段按钮引用（钩子见本文件尾部）。
+    let mut bgdark_btn: Option<gtk4::Button> = None;
     // P10 三期（规范 §1.2/§3.4 v3）：主题行 = 三态分段（浅色默认/深色/跟随系统）。
     // 点击即写 config.theme + 持久化 + 即时物化（apply_theme 重刷 provider +
     // 日志 TextTag 前景同步）；选中高亮以 config.theme 为单一事实源——控件形态
@@ -41,6 +46,11 @@ pub(crate) fn sec_general(
                 let btn = btn.clone();
                 move || btn.set_label(&tr!(key))
             });
+            // 规范 §3.6 QA 钩子（bgdark）：「深色」档按钮引用留一份给程序化点击
+            // （真实主题切换链：config 落盘 + apply_theme + scrim 更新）。
+            if choice == hermitix_core::ThemeChoice::Dark {
+                bgdark_btn = Some(btn.clone());
+            }
             seg_bar.append(&btn);
             buttons.push((btn, choice));
         }
@@ -86,6 +96,139 @@ pub(crate) fn sec_general(
         });
         row.append(&seg_bar);
         general_box.append(&row);
+    }
+    // ---- 背景图片行（规范 §3.6 v3.1，用户要求 2026-12-17「需要支持自定义背景图片」）----
+    // 选择图片/清除 + 状态显示；选中后**复制**入应用数据目录 home-background.*（原
+    // 路径失效不影响）；持久化 = 以文件存在为准（无 config 字段；清除 = 删文件）；
+    // 渲染 = 首页 .home-bg 层 cover + scrim 随主题（background.rs 物化）。
+    let bg_status = Label::new(None);
+    bg_status.set_widget_name("bg_image_status");
+    bg_status.set_xalign(0.0);
+    bg_status.set_hexpand(true);
+    bg_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    bg_status.set_css_classes(&["muted"]);
+    // 状态行刷新：文件存在为单一事实源（无第二份状态；选择/清除/建页各刷一次）。
+    let bg_refresh: std::rc::Rc<dyn Fn()> = {
+        let s = bg_status.clone();
+        std::rc::Rc::new(move || {
+            if let Some(p) = background::image_path() {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                s.set_text(&trf!("status.bg_set", &[("name", &name)]));
+            } else {
+                s.set_text(&tr!("status.bg_none"));
+            }
+        })
+    };
+    bg_refresh();
+    let bg_pick_btn = Button::new();
+    bg_pick_btn.set_widget_name("bg_pick_btn");
+    app.tr_text({
+        let b = bg_pick_btn.clone();
+        move || b.set_label(&tr!("btn.bg_pick"))
+    });
+    let bg_clear_btn = Button::new();
+    bg_clear_btn.set_widget_name("bg_clear_btn");
+    app.tr_text({
+        let b = bg_clear_btn.clone();
+        move || b.set_label(&tr!("btn.bg_clear"))
+    });
+    bg_clear_btn.set_sensitive(background::image_path().is_some());
+    {
+        let row = Box::new(Orientation::Horizontal, 10);
+        let caption = Label::new(None);
+        caption.set_width_request(170);
+        caption.set_xalign(0.0);
+        app.tr_text({
+            let c = caption.clone();
+            move || c.set_text(&tr!("lbl.bg_image"))
+        });
+        row.append(&caption);
+        row.append(&bg_status);
+        row.append(&bg_pick_btn);
+        row.append(&bg_clear_btn);
+        general_box.append(&row);
+        // 提示行：复制语义 + 作用范围 + 清除语义（规范 §3.6 口径一句话）。
+        let hint = Label::new(None);
+        hint.set_xalign(0.0);
+        hint.set_wrap(true);
+        hint.set_css_classes(&["muted"]);
+        app.tr_text({
+            let h = hint.clone();
+            move || h.set_text(&tr!("tip.bg_image"))
+        });
+        general_box.append(&hint);
+        // 选择图片：原生文件对话框（异步）→ 复制入应用目录 → 重物化 + 状态行/药丸。
+        {
+            let app_pick = app.clone();
+            let refresh = bg_refresh.clone();
+            let clear_ref = bg_clear_btn.clone();
+            bg_pick_btn.connect_clicked(move |_| {
+                let dialog = FileChooserNative::new(
+                    Some(&tr!("dlg.bg_pick_title")),
+                    Some(&app_pick.win),
+                    FileChooserAction::Open,
+                    None,
+                    None,
+                );
+                let filter = FileFilter::new();
+                filter.set_name(Some(&tr!("dlg.bg_pick_filter")));
+                for pat in background::IMAGE_PATTERNS {
+                    filter.add_pattern(pat);
+                }
+                dialog.add_filter(&filter);
+                // run_async 回调是独立闭包：外层为 Fn 闭包（可反复点击），捕获值
+                // 不能在其内部被移走 → 此处各克隆一份引用再交给内层。
+                let app_cb = app_pick.clone();
+                let refresh_cb = refresh.clone();
+                let clear_cb = clear_ref.clone();
+                dialog.run_async(move |d, response| {
+                    d.destroy();
+                    // 取消/关闭 = 静默（用户可重选；非错误语义——与 apps_panel 同口径）。
+                    if response != gtk4::ResponseType::Ok && response != gtk4::ResponseType::Accept
+                    {
+                        return;
+                    }
+                    let Some(path) = d.file().and_then(|f| f.path()) else {
+                        return;
+                    };
+                    match background::install(&path) {
+                        Ok(_) => {
+                            background::apply();
+                            refresh_cb();
+                            clear_cb.set_sensitive(true);
+                            app_cb.show_status_pill(&tr!("notice.bg_saved"), false);
+                            logsink::push_ui(LogLevel::Info, &tr!("notice.bg_saved"));
+                        }
+                        Err(e) => {
+                            let msg = trf!("err.bg_install_failed", &[("e", &e.to_string())]);
+                            app_cb.show_status_pill(&msg, true);
+                            logsink::push_ui(LogLevel::Warn, &msg);
+                        }
+                    }
+                });
+            });
+        }
+        // 清除 = 删文件（持久化以文件存在为准，无 config 可写）；状态行/药丸反馈。
+        {
+            let app_clear = app.clone();
+            let refresh = bg_refresh.clone();
+            let clear_ref = bg_clear_btn.clone();
+            bg_clear_btn.connect_clicked(move |_| {
+                if !background::clear() {
+                    // 幂等提示：无图（重复点/已清）按「未设置」告知，不当错误。
+                    app_clear.show_status_pill(&tr!("status.bg_none"), false);
+                    return;
+                }
+                background::apply();
+                refresh();
+                clear_ref.set_sensitive(false);
+                app_clear.show_status_pill(&tr!("notice.bg_cleared"), false);
+                logsink::push_ui(LogLevel::Info, &tr!("notice.bg_cleared"));
+            });
+        }
     }
     let single_check = CheckButton::new();
     {
@@ -423,6 +566,28 @@ pub(crate) fn sec_general(
             Ok(())
         }
     }));
+
+    // 调试专用视觉 QA 钩子（HT_UI_SHOT=bgclear/bgdark，与 connect_panel viewswitch
+    // 同纪律）：bgclear = 程序化点「清除」（真实清除链：删文件→重物化→状态行）；
+    // bgdark = 程序化点主题「深色」档（真实主题切换链：config 落盘 + apply_theme
+    // + scrim 更新）。release 构建整体剔除；截图脚本 .localdata/ht-bgimage-shots.ps1。
+    #[cfg(debug_assertions)]
+    if std::env::var("HT_UI_SHOT").as_deref() == Ok("bgclear") {
+        let b = bg_clear_btn.clone();
+        glib::timeout_add_local(Duration::from_millis(1500), move || {
+            b.emit_by_name::<()>("clicked", &[]);
+            glib::ControlFlow::Break
+        });
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var("HT_UI_SHOT").as_deref() == Ok("bgdark") {
+        if let Some(b) = bgdark_btn {
+            glib::timeout_add_local(Duration::from_millis(1500), move || {
+                b.emit_by_name::<()>("clicked", &[]);
+                glib::ControlFlow::Break
+            });
+        }
+    }
 
     (general_card, general_box)
 }

@@ -182,6 +182,10 @@ pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
     scroll.set_child(Some(&page));
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
+    // 规范 §3.6 背景图层：首页根容器挂 .home-bg——background.rs 物化显示级 CSS
+    // （图片 cover + scrim 可读性保护）；无图 = 无规则 = 现状 palette 背景零回归。
+    scroll.set_widget_name("home_bg_root");
+    scroll.add_css_class("home-bg");
     overlay.set_child(Some(&scroll));
 
     // ---- 配对卡（§3.3）：居中卡片对话框（surface、radius 16、宽 ≤360）----

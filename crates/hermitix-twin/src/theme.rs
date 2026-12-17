@@ -494,6 +494,9 @@ pub(crate) fn build_css_for_palette(p: &Palette) -> String {
 pub fn apply_theme(_win: &ApplicationWindow, choice: ThemeChoice) {
     let p = palette_for(choice);
     set_active_palette(p);
+    // 规范 §3.6 背景图片：换板后重物化背景层——scrim 随新板（亮板白/暗板黑
+    // ~45%），图片层不变；设置行选择/清除图片同样回调 background::apply()。
+    crate::ui::background::apply();
     let css_text = build_css(p);
     let css = CssProvider::new();
     css.load_from_data(&css_text);

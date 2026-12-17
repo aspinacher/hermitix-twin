@@ -627,3 +627,73 @@ fn device_list_view_toggle_segment_and_wiring() {
         assert!(en.contains(&format!("\"{key}\"")), "en 表缺 {key} ✓");
     }
 }
+
+/// P10 v3.1（规范 §3.6 背景图片，用户要求 2026-12-17）：首页背景图片——设置入口行、
+/// 复制/清除接线、首页 .home-bg 渲染层、主题联动 scrim 更新、双语词条在位
+///（源码文本断言，循视图切换测试同款风格纪律）。
+#[test]
+fn home_background_image_entry_wiring() {
+    let sg = include_str!("ui/settings_general.rs");
+    // ① 入口在位：通用组背景图片行（标题 + 状态行 + 选择/清除两钮）。
+    assert!(
+        sg.contains("lbl.bg_image")
+            && sg.contains("btn.bg_pick")
+            && sg.contains("btn.bg_clear")
+            && sg.contains("bg_image_status"),
+        "设置通用组缺背景图片行（标题/状态/选择/清除）✓"
+    );
+    // ② 存储 = 复制入应用数据目录（非移动、无 config 字段）；清除 = 删文件。
+    assert!(
+        sg.contains("background::install(&path)") && sg.contains("background::clear()"),
+        "背景图片行缺复制/清除接线 ✓"
+    );
+    // ③ 文件选择 = 原生对话框异步（FileChooserNative run_async——gtk4-rs 0.11
+    //    v4_6+v4_8 未导出 FileDialog，与 apps_panel pick_file 同选型）。
+    assert!(
+        sg.contains("FileChooserNative::new") && sg.contains("run_async"),
+        "选图未走原生对话框异步 ✓"
+    );
+    // ④ 渲染层：首页根容器 .home-bg（background.rs 物化 cover + scrim）；
+    //    无图 = 空 CSS = 零回归。
+    let cp = include_str!("ui/connect_panel.rs");
+    assert!(
+        cp.contains("add_css_class(\"home-bg\")") && cp.contains("home_bg_root"),
+        "首页根容器未挂背景层（.home-bg）✓"
+    );
+    let bg = include_str!("ui/background.rs");
+    assert!(
+        bg.contains("home-background")
+            && bg.contains("background-size: cover")
+            && bg.contains("file:///"),
+        "背景模块缺复制干名/cover 语义/文件 url ✓"
+    );
+    assert!(
+        bg.contains("return String::new();"),
+        "无图必须产出空 CSS（零回归口径）✓"
+    );
+    // ⑤ 主题联动：apply_theme 回调 background::apply（scrim 随亮暗板更新）。
+    let th = include_str!("theme.rs");
+    assert!(
+        th.contains("crate::ui::background::apply();"),
+        "apply_theme 未刷新背景层 scrim ✓"
+    );
+    // ⑥ zh+en 双表词条在位。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    for key in [
+        "lbl.bg_image",
+        "btn.bg_pick",
+        "btn.bg_clear",
+        "status.bg_none",
+        "status.bg_set",
+        "tip.bg_image",
+        "dlg.bg_pick_title",
+        "dlg.bg_pick_filter",
+        "notice.bg_saved",
+        "notice.bg_cleared",
+        "err.bg_install_failed",
+    ] {
+        assert!(zh.contains(&format!("\"{key}\"")), "zh 表缺 {key} ✓");
+        assert!(en.contains(&format!("\"{key}\"")), "en 表缺 {key} ✓");
+    }
+}

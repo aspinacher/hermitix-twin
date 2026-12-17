@@ -558,6 +558,9 @@ mod host_panel;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::host_panel::*;
 
+// 首页背景图片（规范 §3.6 v3.1）：文件在位判定/复制/清除 + .home-bg 层物化（scrim 随主题）。
+pub(crate) mod background;
+
 mod diagnostics;
 #[allow(unused_imports)] // 供 ui/tests_* 经 super::super::* 取用
 pub(crate) use self::diagnostics::*;
