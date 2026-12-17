@@ -176,6 +176,38 @@ mod tests {
             serde_json::from_str(r#"{"outcome":"accepted","detail":"ok"}"#).unwrap();
         assert_eq!(legacy.payload, None);
     }
+
+    /// ②c：CaptureTarget 线形态锁定——带载荷结构体变体（外部标签）：
+    /// `{"capturetarget":{"app_id":"…"}}`（变体名 lowercase 全连写，
+    /// 与 "listapps"/"setcapturemonitor" 同口径）。
+    #[test]
+    fn capture_target_command_wire_shape() {
+        let cmd = HostCommand::CaptureTarget {
+            app_id: "app-1".into(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert_eq!(json, r#"{"capturetarget":{"app_id":"app-1"}}"#);
+        let back: HostCommand = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cmd, "CaptureTarget 必须原样往返");
+        // 保留 id「desktop」是普通字符串值（无专门线形态，主机侧解释语义）。
+        let desk = serde_json::to_string(&HostCommand::CaptureTarget {
+            app_id: CAPTURE_TARGET_DESKTOP.into(),
+        })
+        .unwrap();
+        assert!(
+            desk.contains("\"desktop\""),
+            "desktop id 必须原样出现：{desk}"
+        );
+        // 未知 app_id 值不校验（校验归主机目录查询；线层只保形状）。
+        let empty =
+            serde_json::from_str::<HostCommand>(r#"{"capturetarget":{"app_id":""}}"#).unwrap();
+        assert_eq!(
+            empty,
+            HostCommand::CaptureTarget {
+                app_id: String::new()
+            }
+        );
+    }
     /// Touch 事件序列化往返（R3）：指 id、相位、归一化坐标、压感。
     #[test]
     fn touch_roundtrip() {

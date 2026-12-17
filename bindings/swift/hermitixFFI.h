@@ -338,6 +338,11 @@ RustBuffer uniffi_hermitix_bindings_fn_method_session_session_id_hex(void*_Nonnu
 void uniffi_hermitix_bindings_fn_method_session_set_audio_enabled(void*_Nonnull ptr, int8_t on, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_START_APP
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_START_APP
+void uniffi_hermitix_bindings_fn_method_session_start_app(void*_Nonnull ptr, RustBuffer app_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_START_MEDIA
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_METHOD_SESSION_START_MEDIA
 void uniffi_hermitix_bindings_fn_method_session_start_media(void*_Nonnull ptr, uint64_t sink, int8_t audio, RustCallStatus *_Nonnull out_status
@@ -700,6 +705,12 @@ uint16_t uniffi_hermitix_bindings_checksum_method_session_session_id_hex(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SET_AUDIO_ENABLED
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_SET_AUDIO_ENABLED
 uint16_t uniffi_hermitix_bindings_checksum_method_session_set_audio_enabled(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_START_APP
+#define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_CHECKSUM_METHOD_SESSION_START_APP
+uint16_t uniffi_hermitix_bindings_checksum_method_session_start_app(void
     
 );
 #endif

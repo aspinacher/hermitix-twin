@@ -20,8 +20,8 @@ use crate::rotation::{rekey_ack, RotationState, ROTATION_GRACE};
 use crate::sink::{MediaSink, StatsCell};
 use hermitix_audio::frame_from_bytes;
 use hermitix_core::{
-    strip_frame_meta, unpack_payload, HermitixError, HostCommand, HostCommandReport, MediaKind,
-    Result, VideoDecoderChoice, PROTOCOL_VERSION,
+    strip_frame_meta, unpack_payload, AppEntry, HermitixError, HostCommand, HostCommandReport,
+    MediaKind, Result, VideoDecoderChoice, PROTOCOL_VERSION,
 };
 use hermitix_media::{annexb, select_decoder, sps, VideoDecoder};
 use hermitix_session::SessionContext;
@@ -85,6 +85,10 @@ pub(crate) struct DispatchParams {
     /// ②b：list_apps 回接待取槽（分发线程填，[`MediaSession::list_apps`] 取）；
     /// 仅带 payload 的回执进入——其余指令回执维持「消费即弃」旧口径。
     pub(crate) pending_app_list: Arc<Mutex<Option<HostCommandReport>>>,
+    /// ②c：start_app 回接待取槽（分发线程填，[`MediaSession::start_app`] 取）。
+    /// 与 pending_app_list 的区分：payload 形状——数组 = ②b 目录，对象 = ②c
+    /// 采集目标 echo（见 handle_command_result 分流注释）。
+    pub(crate) pending_capture_target: Arc<Mutex<Option<HostCommandReport>>>,
     /// §10 应答/确认的回送目标（host "ip:port"）。
     pub(crate) rekey_target: String,
     pub(crate) input_handle: InputSenderHandle,
@@ -150,6 +154,7 @@ pub(crate) fn run_dispatch(p: DispatchParams) -> Result<()> {
         epoch_live,
         stats,
         pending_app_list,
+        pending_capture_target,
     } = p;
     let mut receiver = SecureFrameReceiver::detached(ctx.clone());
     let mut audio_rx = Some(SecureAudioReceiver::detached(ctx.clone()));
@@ -306,6 +311,7 @@ pub(crate) fn run_dispatch(p: DispatchParams) -> Result<()> {
                     &rotation_jumps,
                     &command_handle,
                     &pending_app_list,
+                    &pending_capture_target,
                     &rekey_target,
                     &mut SwitchTargets {
                         video: &mut receiver,
@@ -337,6 +343,7 @@ fn handle_command_result(
     rotation_jumps: &Arc<AtomicU64>,
     command_handle: &Arc<Mutex<Option<SecureCommandSender>>>,
     pending_app_list: &Arc<Mutex<Option<HostCommandReport>>>,
+    pending_capture_target: &Arc<Mutex<Option<HostCommandReport>>>,
     rekey_target: &str,
     targets: &mut SwitchTargets,
 ) {
@@ -345,12 +352,19 @@ fn handle_command_result(
     };
     match packet {
         CommandPacket::Report(report) => {
-            // ②b：带 payload 的回执 = list_apps 应答（payload 是唯一正向标记）
-            // → 入待取槽唤醒阻塞方；其余回执（重启/切屏等）维持「消费即弃」——
-            // 不抢槽，既有流程零回归。
-            if report.payload.is_some() {
-                if let Ok(mut slot) = pending_app_list.lock() {
-                    *slot = Some(report);
+            // ②b/②c：带 payload 的回执入待取槽唤醒阻塞方——按 payload 形状分流：
+            // 数组 = ②b 目录（list_apps），对象 = ②c 采集目标 echo（start_app）。
+            // 两槽独立，互不抢槽；其余回执（重启/切屏等，无 payload）维持
+            // 「消费即弃」——不抢槽，既有流程零回归。形状判别只在指令回执
+            // （低频）发生，解析成本可忽略。
+            if let Some(payload) = &report.payload {
+                let slot = if serde_json::from_str::<Vec<AppEntry>>(payload).is_ok() {
+                    pending_app_list
+                } else {
+                    pending_capture_target
+                };
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(report);
                 }
             }
         }

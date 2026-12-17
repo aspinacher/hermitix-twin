@@ -628,6 +628,17 @@ public protocol SessionProtocol: AnyObject, Sendable {
     func setAudioEnabled(on: Bool) throws 
     
     /**
+     * 应用窗口采集目标切换（AppTile 数据链路②c）：CaptureTarget 指令 → 主机
+     * 按目录条目 exe_path 匹配进程可见窗口 → PrintWindow 采集；`"desktop"`
+     * （保留 id）= 回桌面采集（默认态）。须在 start_media 之后调用（分发线程
+     * 在线才有人收回执，否则 InvalidArgument）。切换于主机下一帧边界生效
+     * （不拆会话）。错误口径：超时（5s 无应答）= Network 域；对端协议版本
+     * 过低不识本指令 = Protocol 域；应用未运行/无可见窗口/目录无此条目 =
+     * Protocol 域（主机可操作文案直出 message）。
+     */
+    func startApp(appId: String) throws 
+    
+    /**
      * 启动媒体接收与输入通道（重复 start = InvalidArgument；stop_media 后可再次 start）。
      * `audio` = 音频门控初值（等价 twin audio_on，可 set_audio_enabled 热切）。
      * 回调在 Rust 管线线程同步触发，壳不得阻塞（设计 §2.1 背压契约）。
@@ -759,6 +770,22 @@ open func sessionIdHex() -> String  {
 open func setAudioEnabled(on: Bool)throws   {try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
     uniffi_hermitix_bindings_fn_method_session_set_audio_enabled(self.uniffiClonePointer(),
         FfiConverterBool.lower(on),$0
+    )
+}
+}
+    
+    /**
+     * 应用窗口采集目标切换（AppTile 数据链路②c）：CaptureTarget 指令 → 主机
+     * 按目录条目 exe_path 匹配进程可见窗口 → PrintWindow 采集；`"desktop"`
+     * （保留 id）= 回桌面采集（默认态）。须在 start_media 之后调用（分发线程
+     * 在线才有人收回执，否则 InvalidArgument）。切换于主机下一帧边界生效
+     * （不拆会话）。错误口径：超时（5s 无应答）= Network 域；对端协议版本
+     * 过低不识本指令 = Protocol 域；应用未运行/无可见窗口/目录无此条目 =
+     * Protocol 域（主机可操作文案直出 message）。
+     */
+open func startApp(appId: String)throws   {try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
+    uniffi_hermitix_bindings_fn_method_session_start_app(self.uniffiClonePointer(),
+        FfiConverterString.lower(appId),$0
     )
 }
 }
@@ -2275,6 +2302,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hermitix_bindings_checksum_method_session_set_audio_enabled() != 19410) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_hermitix_bindings_checksum_method_session_start_app() != 28419) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hermitix_bindings_checksum_method_session_start_media() != 11088) {

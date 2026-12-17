@@ -351,6 +351,17 @@ impl Session {
             .map(|entries| entries.into_iter().map(AppEntry::from).collect())
             .map_err(HermitixFfiError::from)
     }
+
+    /// 应用窗口采集目标切换（AppTile 数据链路②c）：透传 MediaSession::start_app
+    /// （CaptureTarget → 主机窗口匹配 → PrintWindow；"desktop" = 回桌面采集）。
+    /// 错误口径（core 层判定，与 list_apps 同族）：超时 = Network 域；旧版本对端/
+    /// 回执照旧（应用未运行/无可见窗口/目录无此条目）= Protocol 域；管线未启动
+    /// = InvalidArgument。
+    pub fn start_app(&self, app_id: String) -> Result<(), HermitixFfiError> {
+        self.media
+            .start_app(&app_id)
+            .map_err(HermitixFfiError::from)
+    }
 }
 
 impl std::fmt::Debug for Session {

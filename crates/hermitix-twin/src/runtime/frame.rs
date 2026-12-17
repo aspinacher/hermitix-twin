@@ -125,6 +125,21 @@ pub(crate) fn capture_cpu_frame(
     #[allow(unused_variables)]
     vdd: Option<()>,
 ) -> Result<(Vec<u8>, u32, u32)> {
+    // 应用窗口采集源（AppTile 数据链路②c）：客户端指定了窗口 → PrintWindow 抓帧。
+    // 每帧边界读原子（切换下一帧生效，不拆管线、不重建编码器——最小方案）；
+    // 窗口已关/抓取失败 → 落回下方桌面链（与 capture_window 落回同口径），
+    // 落回日志 1s 节流（窗口关闭时帧循环 30~60fps 不刷屏）。GPU(DXGI) 主管线
+    // 不做逐窗采集（run_host_capture 裁决：窗口源激活时不起 GPU 管线）。
+    #[cfg(windows)]
+    if crate::window_capture::capture_target_is_window() {
+        let target_w = target_size_for(capturer.size().0, capturer.size().1, settings);
+        if let Some(fr) = crate::window_capture::capture_app_frame_scaled(target_w) {
+            return Ok(fr);
+        }
+        if crate::window_capture::should_log_window_fallback() {
+            tracing::warn!("应用窗口采集失败（窗口可能已关闭），本次落回桌面采集");
+        }
+    }
     // 而下面的 secure_desktop 回退只在控制台会话有效。任何失败都落回，
     // 不影响既有路径。
     #[cfg(windows)]

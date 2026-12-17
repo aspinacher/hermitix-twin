@@ -114,6 +114,16 @@ interface Session {
     /// Protocol 域；回执照旧/载荷非法 = Protocol 域。
     [Throws=HermitixFfiError]
     sequence<AppEntry> list_apps();
+
+    /// 应用窗口采集目标切换（AppTile 数据链路②c）：CaptureTarget 指令 → 主机
+    /// 按目录条目 exe_path 匹配进程可见窗口 → PrintWindow 采集；`"desktop"`
+    /// （保留 id）= 回桌面采集（默认态）。须在 start_media 之后调用（分发线程
+    /// 在线才有人收回执，否则 InvalidArgument）。切换于主机下一帧边界生效
+    /// （不拆会话）。错误口径：超时（5s 无应答）= Network 域；对端协议版本
+    /// 过低不识本指令 = Protocol 域；应用未运行/无可见窗口/目录无此条目 =
+    /// Protocol 域（主机可操作文案直出 message）。
+    [Throws=HermitixFfiError]
+    void start_app(string app_id);
 };
 
 /// 会话事件汇：核心层线程（分发/音频）经此接口推送。

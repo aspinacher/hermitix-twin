@@ -641,6 +641,8 @@ mod tests_b;
 #[cfg(test)]
 mod tests_c;
 #[cfg(test)]
+mod tests_capture_target;
+#[cfg(test)]
 mod tests_control;
 #[cfg(test)]
 mod tests_control_e2e;

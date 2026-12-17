@@ -283,7 +283,23 @@ pub enum HostCommand {
     /// serde JSON。不识别本变体的旧主机在反序列化处丢包（静默）——
     /// 客户端侧以协议版本门显式拒绝旧版本对端，不空等回执。
     ListApps,
+    /// 应用窗口采集目标（AppTile 数据链路②c，客户端 → 主机，带载荷）：
+    /// `app_id = "desktop"`（[`CAPTURE_TARGET_DESKTOP`]）→ 回桌面采集（默认态）；
+    /// 其余 id = 目录条目——主机按条目 exe_path 匹配进程可见窗口，
+    /// 采集源切到该窗口（PrintWindow）。回执复用指令回执通道：`payload` 域
+    /// 回传目标 echo JSON `{"app_id":"…"}`（客户端 start_app 等待槽据此分流）。
+    /// 不识别本变体的旧主机在反序列化处丢包（静默）——客户端以协议版本门
+    /// 拒绝 v1 对端；v2 旧主机丢包走 5s 超时（②b 同口径，无线上能力协商）。
+    CaptureTarget {
+        /// 目标应用 id（目录条目 id；`"desktop"` 为保留 id = 桌面采集）。
+        app_id: String,
+    },
 }
+
+/// 采集目标保留 id（②c）：`"desktop"` = 回桌面采集（默认态）。
+/// 客户端可把这个 id 原样传给 [`HostCommand::CaptureTarget`]；其余 id
+/// 一律按应用目录条目解释。
+pub const CAPTURE_TARGET_DESKTOP: &str = "desktop";
 
 /// 协议 §10「密钥轮换」确认（主机 → 客户端，控制通道 C0）。
 ///

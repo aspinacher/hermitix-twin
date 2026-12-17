@@ -51,6 +51,10 @@ const AUDIO_PREFILL_FRAMES: usize = 3;
 ///（旧版本对端静默丢弃未知指令 / 丢包）按网络失败处理。
 const LIST_APPS_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// start_app 回执等待上限（AppTile 数据链路②c）：与 list_apps 同口径
+///（窗口匹配 + 采集源切换是主机侧毫秒级动作，5s 足够；超时归网络域）。
+const START_APP_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// 媒体会话门面：一条已握手会话的完整客户端管线。
 ///
 /// 线程模型（twin client_start.rs:374-481 抽取版，线程名 client-* → media-*）：
@@ -77,6 +81,10 @@ pub struct MediaSession {
     /// ②b：list_apps 回接待取槽——分发线程收到带 payload 的指令回执时填入，
     /// [`MediaSession::list_apps`] 阻塞等待并取走（单槽，后到覆盖先到）。
     pending_app_list: Arc<Mutex<Option<HostCommandReport>>>,
+    /// ②c：start_app 回接待取槽——分发线程按 payload 形状分流（对象 = 采集
+    /// 目标 echo，数组 = ②b 目录）后填入，[`MediaSession::start_app`] 阻塞等待
+    /// 并取走（单槽，后到覆盖先到——与 list_apps 同口径，v1 壳 UI 单线程）。
+    pending_capture_target: Arc<Mutex<Option<HostCommandReport>>>,
     audio: audio::AudioChannel,
     /// 活纪元（R4：§10 轮换后由分发线程更新；epoch() 读此值）。
     epoch_live: Arc<AtomicU32>,
@@ -116,6 +124,8 @@ impl MediaSession {
             SecureCommandSender::shared(socket.clone(), ctx.clone(), CommandFlow::Command),
         )));
         let pending_app_list: Arc<Mutex<Option<HostCommandReport>>> = Arc::new(Mutex::new(None));
+        let pending_capture_target: Arc<Mutex<Option<HostCommandReport>>> =
+            Arc::new(Mutex::new(None));
         let jitter = Arc::new(Mutex::new(AudioJitterBuffer::with_limits(
             AUDIO_PREFILL_FRAMES,
             AUDIO_PREFILL_FRAMES * 4,
@@ -132,6 +142,7 @@ impl MediaSession {
             input_handle,
             command_handle,
             pending_app_list,
+            pending_capture_target,
             audio: audio::AudioChannel::new(jitter),
             epoch_live: Arc::new(AtomicU32::new(ctx.epoch)),
             ctx,
@@ -191,6 +202,7 @@ impl MediaSession {
             let rotation_jumps = self.rotation_jumps.clone();
             let command_handle = self.command_handle.clone();
             let pending_app_list = self.pending_app_list.clone();
+            let pending_capture_target = self.pending_capture_target.clone();
             let rekey_target = self.peer.clone();
             let input_handle = self.input_handle.clone();
             let epoch_live = self.epoch_live.clone();
@@ -211,6 +223,7 @@ impl MediaSession {
                     rotation_jumps,
                     command_handle,
                     pending_app_list,
+                    pending_capture_target,
                     rekey_target,
                     input_handle,
                     epoch_live,
@@ -383,6 +396,93 @@ impl MediaSession {
             .ok_or_else(|| HermitixError::Protocol("回执缺 payload".to_string()))?;
         serde_json::from_str(&payload)
             .map_err(|e| HermitixError::Protocol(format!("应用目录载荷解析失败: {e}")))
+    }
+
+    /// 应用窗口采集目标切换（AppTile 数据链路②c）：发
+    /// [`HostCommand::CaptureTarget`] → 主机按目录条目 exe_path 匹配进程可见
+    /// 窗口 → PrintWindow 采集；`app_id = "desktop"`（
+    /// [`hermitix_core::CAPTURE_TARGET_DESKTOP`]）= 回桌面采集（默认态）。
+    /// 主机侧切换于下一帧边界生效（帧循环每帧读采集源原子，不拆管线）。
+    ///
+    /// 错误口径（与 [`MediaSession::list_apps`] 同族）：
+    /// - 管线未启动（分发线程不在线，无人收回执）→ InvalidArgument；
+    /// - 对端协议版本低于当前（旧版本不识别本指令，发了也只会被丢弃）→
+    ///   Protocol（显式拒绝不空等）；
+    /// - 等待 [`START_APP_TIMEOUT`] 无应答 → Network；
+    /// - 回执照旧（outcome 非 Accepted：应用未运行/无可见窗口/目录无此条目
+    ///   等，主机文案直出）→ Protocol；
+    /// - 等待期间会话终断 → Network。
+    ///
+    /// 并发口径：单槽后到覆盖（与 list_apps 同）——两个并发 start_app 可能串扰；
+    /// v1 壳为 UI 单线程触发，不在本层做请求关联。
+    pub fn start_app(&self, app_id: &str) -> Result<()> {
+        if !self.started.load(Ordering::Acquire) {
+            return Err(HermitixError::InvalidArgument(
+                "媒体管线未启动：start_app 无回执接收方（先 start）".into(),
+            ));
+        }
+        if self.ctx.protocol_version < PROTOCOL_VERSION {
+            return Err(HermitixError::Protocol(format!(
+                "对端协议版本 {} 不支持应用窗口采集（需 v{PROTOCOL_VERSION}）",
+                self.ctx.protocol_version,
+            )));
+        }
+        // 清旧回执再发令（避免上一轮滞留回执被当成本轮应答）。
+        {
+            let mut slot = self
+                .pending_capture_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
+        {
+            let mut guard = self
+                .command_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(sender) => sender.send_command(
+                    &HostCommand::CaptureTarget {
+                        app_id: app_id.to_string(),
+                    },
+                    &self.peer,
+                )?,
+                None => {
+                    return Err(HermitixError::Protocol("命令通道不可用".into()));
+                }
+            }
+        }
+        let deadline = Instant::now() + START_APP_TIMEOUT;
+        let report = loop {
+            if self.session_done.load(Ordering::Acquire) {
+                return Err(HermitixError::Network(
+                    "会话已终断，应用窗口采集中止".into(),
+                ));
+            }
+            {
+                let mut slot = self
+                    .pending_capture_target
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(report) = slot.take() {
+                    break report;
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(HermitixError::Network(format!(
+                    "应用窗口采集超时（{}s 无应答）",
+                    START_APP_TIMEOUT.as_secs()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if report.outcome != HostCommandOutcome::Accepted {
+            return Err(HermitixError::Protocol(format!(
+                "主机无法切换采集目标：{}",
+                report.detail
+            )));
+        }
+        Ok(())
     }
 
     /// 管线统计快照（诊断/壳侧状态行）。

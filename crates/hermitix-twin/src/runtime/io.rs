@@ -468,6 +468,15 @@ pub(crate) fn run_host_input(
                     }
                     let _ = tx.send_blocking(UiMessage::HostCommandReport(report));
                 }
+                // 应用窗口采集目标（②c）：ADMIN 门后（采集源是主机全局状态，与
+                // SetCaptureMonitor 同类同门）；匹配/切换/回执都在 hostcmd，切换于
+                // 下一帧边界生效。模式不带 `&`：String 字段经 match 默认绑定模式
+                // 给出 &String（u32 Copy 的 SetCaptureMonitor 才用 `&` 模式）。
+                Some(HostCommand::CaptureTarget { app_id }) => {
+                    let report =
+                        crate::hostcmd::respond_capture_target(&cmd_result_tx, peer, app_id);
+                    let _ = tx.send_blocking(UiMessage::Status(report.detail.clone()));
+                }
                 // 不可达：ListApps 已由上方只读预门消费（此处仅满足穷尽性）。
                 Some(HostCommand::ListApps) => {}
                 None => {}

@@ -564,8 +564,13 @@ pub(crate) fn run_host_capture(
             let _ = tx.send_blocking(UiMessage::Status(tr!("rt.jpegsw_cpu_only")));
         }
         #[cfg(windows)]
+        // ②c：应用窗口采集源激活 → 不起 GPU 管线——DXGI 桌面复制做不了逐窗采集，
+        // 窗口路径只有 CPU(PrintWindow)（见 window_capture 采集源状态注释）。
+        // 目标回 desktop 后下次管线裁决自动回 GPU；GPU 循环运行中的即时切换在
+        // 下次管线（重配/重建）边界生效——CPU 路径（默认后端）为下一帧边界即时。
         if settings.capture_backend == CaptureBackend::Gpu
             && settings.video_encoder != VideoEncoderChoice::JpegSw
+            && !crate::window_capture::capture_target_is_window()
         {
             // R1 v0.7 HDR 管线裁决输入（来自握手上下文，整个会话不变）：
             // 对端 HEVC 能力位 + 协议版本协商 v2。客户端 v0.6 及以下不上报

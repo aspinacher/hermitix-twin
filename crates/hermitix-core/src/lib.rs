@@ -52,7 +52,7 @@ pub use model::{
     append_frame_meta, modifier_for_key, strip_frame_meta, tag_payload, unpack_payload, ColorDepth,
     ColorSpace, DeviceInfo, DisplayInfo, DisplayMode, DisplayReport, FrameHeader, FrameMeta,
     HostCommand, HostCommandOutcome, HostCommandReport, InputEvent, MediaKind, ModState, Mods,
-    Phase, RekeyAck, RoleMode, TouchPhase,
+    Phase, RekeyAck, RoleMode, TouchPhase, CAPTURE_TARGET_DESKTOP,
 };
 pub use pin_guard::{
     PinAttemptOutcome, PinAttemptState, PinGuardRegistry, PIN_LOCK_SECS, PIN_MAX_FAILURES,
