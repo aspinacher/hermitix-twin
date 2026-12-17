@@ -5,19 +5,9 @@
 > **预期首次构建会报错**——这是已知且被接受的状态。请把首编错误清单（原样粘贴即可）
 > 发回主会话迭代；拿不准的 API 细节全部集中在文末「首编检查清单」，反馈时请对照。
 > 工程纪律：只用 macOS 13+ 长期稳定 API，不碰私有 API；签名以生成物
-> bindings/swift/hermitix.swift 为准（对照清单见第 5 节），严禁凭记忆猜测。
+> bindings/swift/hermitix.swift 为准（对照清单已迁至 README-P10-MOONLIGHT.md），严禁凭记忆猜测。
 
-## 0. 二审修订记录（2026-12-17）
-
-独立二审（macos-shell-reviewer：对照生成物逐行 + SDK 细节外部权威源核验）发现并已修复：
-
-- **B1/B2** AudioOutput render 闭包：bufferList 导入为非可选（去条件绑定）；AudioBuffer 字段名 `.data` → `.mData`；
-- **B3** Package.swift：裸 `-rpath` 被 swiftc 拒 → `-Xlinker -rpath -Xlinker`；
-- **B4** modulemap `use "_Builtin_std*"` 在 Xcode 26/27 击穿 canImport（uniffi #2917、0.33 未修）→ 脚本复制时剥离该两行（**需真机首编验证**——盲审唯一不能闭环项；若首编仍报 `cannot find type 'RustBuffer'` 级联 → 走备选 B：删复制行、让 SwiftPM 自动合成 modulemap）；
-- **M1** InputBridge：空格键永不发送 → `chars == " "` 映射 `"space"`（主机接受集成员 lib.rs:427）；
-- **MINOR** #1 activate 弃用分支、#2 关窗竞态 stopMedia 清理、#3 PIN 仅收 ASCII 数字。
-
-其余文件零发现或仅 MINOR（ShellController 全部 FFI 签名与生成物相符；ErrorText/AudioRing/MediaSinkBridge/VideoRenderer 零发现）；线程纪律与生命周期审查通过。修复后预期首编通过概率高——仍报错请照清单原样发回。
+> 📦 章节拆分（2026-12-17·文档尺寸红线）：原 §0 二审修订记录 / §0.5 P10 一期 Moonlight 化修订记录（规范对照 + 决策 D1-D10 + 功能零回归对照）/ §4 架构线程模型 / §5 生成签名对照清单已整体迁至 [README-P10-MOONLIGHT.md](README-P10-MOONLIGHT.md)——本文件只保留用户首编必需内容（前置/运行/工程结构/首编检查清单 1-17/已知限制/排障速查）；其余节号沿用原 README，历史引用不受影响。
 
 ## 1. 前置条件
 
@@ -71,10 +61,17 @@ platforms/macos/
 ├── Sources/hermitixFFI/          # C target：shim.c（占位）+ include/{hermitixFFI.h, module.modulemap}（脚本同步）
 └── Sources/HermitixShell/
     ├── hermitix.swift            # 生成绑定（脚本同步，勿手改）
-    ├── main.swift                # NSApplication 入口
-    ├── ShellController.swift     # 窗口/设备列表/PIN/连接生命周期/状态行
+    ├── main.swift                # NSApplication 入口（含 NSApp dark appearance）
+    ├── ShellController.swift     # 页面编排（浏览磁贴↔流化）/连接生命周期/StatusPill 接线
+    ├── Theme.swift               # P10 §1 色板 + §2 字体层级（UI 颜色唯一源）
+    ├── StatusPill.swift          # §3.5 底部居中状态 pill（3-4s 自隐，错误可驻留）
+    ├── HostTileView.swift        # §3.1 HostTile 磁贴 + 自适应网格（自定义 NSView+CALayer）
+    ├── StreamingOverlay.swift    # §3.2 流化 overlay（顶主机名+统计/底断开+gear，3s 自隐）
+    ├── CardWindows.swift         # §3.3/3.4 无边框子卡片窗口基建（canBecomeKey、居中、圆角）
+    ├── PairingCard.swift         # §3.3 配对居中卡（6 位等宽输入+确认/取消+卡内错误）
+    ├── SettingsPanel.swift       # §3.4 设置模态面板（会话信息/音频/全屏/自动刷新）
     ├── MediaSinkBridge.swift     # MediaSink 壳实现（5 回调，背压纪律）
-    ├── VideoRenderer.swift       # 最新帧槽 + 串行渲染队列 + BGRA→RGBA + CGImage + ≤30fps
+    ├── VideoRenderer.swift       # 最新帧槽 + 串行渲染队列 + BGRA→RGBA + CGImage + ≤30fps + 统计计数
     ├── AudioRing.swift           # 线程安全环形缓冲（2s 容量，满丢最旧）
     ├── AudioOutput.swift         # AVAudioEngine + AVAudioSourceNode 拉式播放
     ├── InputBridge.swift         # NSEvent 本地监控 → InputDto → sendInput
@@ -83,83 +80,7 @@ platforms/macos/
 
 生成绑定里的 canImport(hermitixFFI) 条件导入与 C target 模块名对齐；模块映射见
 hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
-## 4. 架构：线程模型与背压（设计 §2.1）
 
-所有 MediaSink 回调在 **Rust 管线线程同步触发，壳不得阻塞**（阻塞会拖停分发线程，
-核心侧 12s 看门狗兜底）。壳侧线程归属：
-
-```
-Rust 分发线程 ──onVideoFrame──▶ VideoRenderer.submit（深拷贝→最新帧槽，丢旧留新）
-                                  │ 至多调度一次
-                                  ▼
-                         串行渲染队列 renderPass（BGRA→RGBA 交换 + CGImage）
-                                  │ DispatchQueue.main.async
-                                  ▼
-                         主线程 imageView.image（≤30fps 硬上限）
-
-Rust 音频线程 ──onAudioFrame──▶ AudioRing.push（NSLock 短临界区，满丢最旧）
-CoreAudio 渲染线程 ◀──ring.pop── AudioOutput 的 AVAudioSourceNode render block
-                                  （i16 LE→Float32；欠载补零静音）
-
-主线程（AppKit 事件循环）──NSEvent 本地监控──▶ InputBridge → session.sendInput（同步 UDP）
-Rust 管线线程 ──onInputNack/onVideoError/onSessionLost──▶ main.async → 状态行（非模态）
-```
-
-- **视频节流**：双保险——槽位丢旧留新 + ≤30fps 硬上限（帧间隔 <33ms 直接丢）。
-- **音频**：1920B/帧（48kHz 立体声 i16 LE 10ms）入 2s 环形缓冲；欠载补零与核心
-  「全零静音帧」语义一致；音量壳侧自管（系统输出音量），v1 不上 FFI。
-- **输入**：NSEvent.addLocalMonitorForEvents 只采集**本窗口聚焦**时的事件，回调在
-  主线程；v1 不拦截本地事件（壳内控件照常可用）。sendInput 逐事件同步直发（微秒级）。
-- **生命周期**：connect（后台线程握手）→ startMedia(sink, audio:true) → 运行中 →
-  stopMedia（断开/关窗，幂等）或 onSessionLost（终态提示；**v1 不自动重连**，壳驱动语义）。
-- **字节序依据**：UDL 明确 BGRA8 非预乘（hermitix.udl:99）。CGImage 无 BGRA 通道解释，
-  故渲染队列里做 B↔R 字节交换后用 .last（RGBA 非预乘）+ deviceRGB——这是无歧义的正确
-  组合；若首跑红蓝互换，说明对端实际是 RGBA，去掉交换段即可（检查清单第 2 条）。
-
-## 5. 与 hermitix.swift 生成签名的对照清单
-
-逐一对齐 bindings/swift/hermitix.swift（2140 行生成物；括号内为该文件行号）：
-
-| 生成签名 | 壳调用点 |
-|---|---|
-| connect(addr: String, pin: String) throws -> Session（:2033） | ShellController.connectClicked（后台） |
-| listHosts(timeoutMs: UInt64) throws -> [DeviceEntry]（:2054） | ShellController.refreshDevices（1500ms） |
-| coreVersion() -> String（:2044） | ShellController.start（版本自检） |
-| Session.sessionIdHex() / peerAddr() / epoch()（:726/:703/:693） | 连接成功状态行 |
-| Session.startMedia(sink: MediaSink, audio: Bool) throws（:748） | onConnected（audio:true） |
-| Session.stopMedia() throws（:759） | teardownSession / windowWillClose |
-| Session.setAudioEnabled(on: Bool) throws（:736） | v1 未接 UI（start 时 audio:true 已覆盖） |
-| Session.sendInput(event: InputDto) throws -> UInt64（:715） | InputBridge.send |
-
-MediaSink 5 回调（protocol :1683-1710，实现见 MediaSinkBridge.swift）：
-
-| 生成方法 | 壳处理 |
-|---|---|
-| onVideoFrame(frameId: UInt64, width: UInt32, height: UInt32, data: Data) | 深拷贝→帧槽→渲染队列 |
-| onVideoError(code: UInt16, message: String) | 状态行非模态 |
-| onAudioFrame(seq: UInt64, pcm: Data) | 深拷贝→环形缓冲→引擎播放 |
-| onInputNack(seq: UInt32, reason: String, code: UInt16) | 状态行非模态 |
-| onSessionLost(code: UInt16, message: String) | 主线程终断提示（不自动重连） |
-
-InputDto 13 字段（struct :940-1020，memberwise init 全参）：kind: InputKind、
-nx/ny: Float、button: UInt8、down: Bool、dx/dy: Int32、key: String?、
-mods: UInt8、phase: InputPhaseDto?、touchId: UInt32、touchPhase: InputTouchPhaseDto?、
-pressure: Float。InputBridge 只填各 kind 必填字段，其余零值（缺必填 = InvalidArgument，
-hermitix.udl:122-125）。
-
-枚举 case（生成物命名，注意 camelCase 化）：InputKind（:1420）.mouseMove/.mouseButton/
-.scroll/.key/.chord/.touch；InputPhaseDto（:1521）.down/.up/.tap；
-InputTouchPhaseDto（:1602）.down/.moveFinger/.up（v1 未用）。
-
-HermitixFfiError 13 变体（:1153-1222，均带 code: UInt16, message: String）：
-InvalidArgument/Protocol/Capture/Encode/Decode/Media/Config/Discovery/Input/Network/
-PinMismatch/PinLocked/TrustRevoked——ErrorText.swift 全变体 switch 映射话术，
-关键码：0x1003 配对码不一致（可重试）/0x1004 已锁定（message 含秒数）/0x9002 互信撤销。
-
-修饰位掩码（model.rs:53-56，chord.mods）：0x01 CTRL / 0x02 ALT / 0x04 SHIFT / 0x08 WIN。
-键名表 = 主机 key_from_name 接受集（hermitix-input/src/lib.rs:389-472）：a-z、0-9、
-space、enter、esc、tab、backspace、shift/ctrl/alt/win、方向键、f1-f12、home/end/
-pageup/pagedown/insert/delete/printscreen、kp_0-kp_9；表外键壳侧跳过（不发=不吃 Nack）。
 ## 6. 已知限制（v1）
 
 - 渲染走 NSImageView（非 Metal/AVSampleBufferDisplayLayer）：高分辨率高帧率会吃 CPU，
@@ -168,10 +89,14 @@ pageup/pagedown/insert/delete/printscreen、kp_0-kp_9；表外键壳侧跳过（
 - 无 .app bundle（裸可执行，Dock 图标/权限描述 plist 缺失）；单显示器假设（归一化坐标
   基于视频显示区，不处理多屏缩放/DPI 差异）。
 - onSessionLost 不自动重连（壳驱动语义，设计 §2.1/O2）；重连 = 手动再点「连接」。
-- PIN 强制 6 位数字（循鸿蒙 demo）；无 PIN 模式（pin 传空串，UDL 允许）需改 connectClicked 校验。
+- PIN 强制 6 位数字（循鸿蒙 demo）；无 PIN 模式（pin 传空串，UDL 允许）需改 PairingCard.confirmTapped 校验。
 - 键盘映射假设 US ANSI 键码；符号键主机表未收录故不发；chord/裸修饰需协议 v2，
   旧对端回 Protocol 码（壳给一次性提示后继续用无修饰按键与鼠标）。
 - 关窗时 stopMedia 在主线程 join 三线程（通常毫秒级；极端情况核心看门狗 12s）。
+- 会话统计（fps/字节率）为壳显示侧自测（无 FFI 统计方法，零协议改动），非主机上报（D2）。
+- 设置面板仅流化中可达（§3.4 壳无常驻导航；「3s 自动刷新」另保留浏览页头部，D5）。
+- ESC 不绑退出流化（esc 在主机键表内，D1）；退出 = overlay 断开按钮（即确认）。
+- 磁贴网格窗口改尺寸不即时重排（3s 轮询 reload 兜底）。
 
 ## 7. 首编检查清单（盲写不确定点，反馈请对照）
 
@@ -204,6 +129,24 @@ pageup/pagedown/insert/delete/printscreen、kp_0-kp_9；表外键壳侧跳过（
 10. **Data 零拷贝**：生成代码的 Data 是 Rust 缓冲零拷贝视图（bytesNoCopy/.none），
     回调返回即失效——壳已在 VideoRenderer.submit/AudioRing.push 前深拷贝；
     若出现花屏/崩溃先查这条链路是否被后续改动破坏。
+11. **NSApp 深色外观**（main.swift）：NSAppearance(named: .darkAqua) 为 10.14+ 稳定 API；
+    返回 optional——nil（极老系统）则跳过（窗口 backgroundColor 仍生效）。
+12. **无边框子卡片窗口**（CardWindows.swift）：ChildCardWindow 覆写 canBecomeKey/canBecomeMain +
+    主窗 addChildWindow(ordered: .above) + 居中定位；若焦点/文本输入异常 → 备选 = 改 beginSheet
+    模态（失去居中、功能等价）。ESC 卡片取消依赖 cancelOperation 覆写；不触发时「取消/关闭」
+    按钮兜底。
+13. **窗口圆角**（CardWindows.swift）：isOpaque=false + backgroundColor=.clear +
+    contentView.layer.cornerRadius/masksToBounds；若边角露黑/白边 → 查 hasShadow 与窗口层级。
+14. **渐变底纹方向**（StreamingOverlay.swift）：上 scrim startPoint(0.5,1)→endPoint(0.5,0)、
+    下 scrim 反向（按 CALayer 单位坐标 y-up 假设）；若渐变反向 → 交换两点坐标。
+15. **StatusPill 高度**（StatusPill.swift）：换行标签用 preferredMaxLayoutWidth + sizeToFit 估高，
+    宽度触顶用 cell.cellSize(forBounds:) 兜底重算；若高度不准 → 退固定单行高 + 尾 truncation。
+16. **设置面板控件**（SettingsPanel.swift / PairingCard.swift）：NSSwitch 定位用 intrinsicContentSize
+    （若为零退 44×24 显式尺寸）；monospacedSystemFont(ofSize:weight:) 为 10.15+；
+    placeholderAttributedString 为 12+（.kern 字距）——任一编译不过退化为普通 placeholder/系统字体。
+17. **全屏开关**（SettingsPanel + ShellController delegate）：window.toggleFullScreen 需
+    titled+resizable（已加）；windowDidEnterFullScreen/ExitFullScreen 同步回显；首编异常则
+    去掉该设置项、其余保留。
 
 ## 8. 排障速查
 
@@ -215,3 +158,6 @@ pageup/pagedown/insert/delete/printscreen、kp_0-kp_9；表外键壳侧跳过（
 | 连接超时 | 状态行话术已提示查防火墙；码 0x8xxx = NET 域 |
 | 有声音无画面 / 有画面无声音 | 分别看状态行音频错误提示；AudioOutput.start 返回值 |
 | 键鼠无回传 | 窗口是否聚焦（v1 本地事件）；状态行是否有「输入发送失败」 |
+| StatusPill 不显示 | setStatus 是否在主线程调用；show() 内部已 bringSubviewToFront，仍被挡 → 查子视图顺序 |
+| 配对卡输入不进字 | 清单第 12 条（borderless 子窗焦点）；备选 beginSheet |
+| overlay 不出现/不隐藏 | 清单第 14 条（渐变方向）；确认视频容器与 overlay 的 NSTrackingArea 都装了 |

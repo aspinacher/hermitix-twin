@@ -6,9 +6,12 @@
 import Foundation
 
 enum ErrorText {
-    /// 稳定错误码的展示形式（0x1003 等）。
+    /// 稳定错误码的展示形式（纯 hex 无前缀，如 1003）。
+    /// M-1 修复：原返回 "0x%04X" 自带前缀，而全部 16 个拼接点（describe 12 变体模板 +
+    /// ShellController 连接/发现失败 2 处 + MediaSinkBridge 视频错误/Nack 2 处）均手写字面 0x
+    /// → 曾产出 0x0x1003 双前缀；现由各拼接点自带字面 0x（与 Android fc10077 同病同修）。
     static func hex(_ code: UInt16) -> String {
-        return String(format: "0x%04X", code)
+        return String(format: "%04X", code)
     }
 
     /// context：「连接」「发现」「启动媒体」等操作名，用于区分同一错误家族的不同场景。
@@ -43,5 +46,12 @@ enum ErrorText {
         case .TrustRevoked(let code, let message):
             return "互信已撤销（0x\(hex(code))）：请在主机端重新配对——\(message)",
         }
+    }
+
+    /// Error 重载：Result{try...} 推断 Failure==Error，ShellController 两处调用点传入存在类型——在此收敛；非 FFI 错误给泛化话术。
+    /// 重载决议安全：Error 实参选本重载；HermitixFfiError 实参仍精确匹配原重载（更特化，内部调用不会递归）。
+    static func describe(_ error: Error, context: String) -> String {
+        if let ffi = error as? HermitixFfiError { return describe(ffi, context: context) }
+        return "\(context)失败：\(error.localizedDescription)"
     }
 }

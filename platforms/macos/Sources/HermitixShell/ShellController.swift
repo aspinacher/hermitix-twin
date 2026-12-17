@@ -1,7 +1,10 @@
-// Hermitix Twin — macOS 壳主控制器（P8，盲写未验证）。
+// Hermitix Twin — macOS 壳主控制器（P10 一期 Moonlight 风格化，盲写未验证）。
 //
-// 职责：单窗 UI（设备列表/PIN/连接/断开/状态行/视频区）+ 连接生命周期
-//（connect → start_media → 运行中回调 → stop_media / on_session_lost）+ 错误话术分流。
+// 职责：页面编排（浏览磁贴网格 ↔ 全屏流化）+ 配对卡/设置面板/StatusPill + 连接生命
+// 周期（connect → start_media → 运行中回调 → stop_media / on_session_lost）+ 错误话术分流。
+// UI 规范 = docs/design/UI-moonlight-style.md（§1 色板 / §3 布局语言 / §3.5 StatusPill）；
+// 本轮协议/绑定零改动：bindings/、crates/ 只读，hermitix.swift 生成物不动，
+// FFI 调用点与线程纪律与 P8 版完全一致。
 // 行为参照鸿蒙 demo（platforms/harmony/examples/hermitix_client_demo.ets）：
 // 版本自检 → 发现（listHosts 1500ms + 3s 轮询）→ PIN 6 位校验 → 连接 → 会话信息。
 //
@@ -9,10 +12,28 @@
 // 秒级）一律 DispatchQueue.global 后台执行，结果 marshal 回主线程。
 import AppKit
 
-/// 视频区容器：黑底 + 接受第一响应者（连接后 makeFirstResponder 到它，
-/// 避免按键焦点停留在 PIN 输入框等控件上）。
+/// 视频区容器：黑底 + 接受第一响应者（连接后 makeFirstResponder 到它，避免按键焦点
+/// 停留在卡片输入框等控件上）+ NSTrackingArea 鼠标活动 → overlay 显隐触发（§3.2）。
 final class VideoFocusView: NSView {
     override var acceptsFirstResponder: Bool { true }
+
+    /// 任一鼠标活动（进入/移动）：控制器据此 reveal overlay 并重置 3s 隐藏计时。
+    var onPresence: (() -> Void)?
+
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = trackingArea { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: bounds,
+                               options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
+                               owner: self, userInfo: nil)
+        trackingArea = t
+        addTrackingArea(t)
+    }
+
+    override func mouseEntered(with event: NSEvent) { onPresence?() }
+    override func mouseMoved(with event: NSEvent) { onPresence?() }
 }
 
 final class ShellController: NSObject, NSWindowDelegate {
@@ -25,8 +46,13 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var isBusy = false
     private var isShuttingDown = false
     private var pollTimer: Timer?
+    private var statsTimer: Timer?
     /// 输入发送失败提示的限速时间戳（纳秒）：鼠标高频事件不刷屏。
     private var lastSendErrorAt: UInt64 = 0
+    /// 音频热开关状态（设置面板；startMedia(audio:true) 初值 true）。
+    private var audioOn = false
+    /// 窗口全屏状态（NSWindowDelegate 全屏回调同步）。
+    private var isFullscreen = false
 
     // ---- 协作对象 ----
     private let audioOutput = AudioOutput()
@@ -35,17 +61,21 @@ final class ShellController: NSObject, NSWindowDelegate {
 
     // ---- UI ----
     private var window: NSWindow?
-    private var titleLabel: NSTextField!
+    private var coreVersionLabel: NSTextField!
     private var refreshButton: NSButton!
     private var autoRefreshCheck: NSButton!
-    private var deviceScroll: NSScrollView!
-    private var deviceDoc: NSView!
-    private var pinField: NSTextField!
     private var connectButton: NSButton!
-    private var disconnectButton: NSButton!
-    private var statusLabel: NSTextField!
+    private var browseContainer: NSView!
+    private var deviceScroll: NSScrollView!
+    private var gridView: HostGridView!
     private var videoFocusView: VideoFocusView!
     private var imageView: NSImageView!
+    private var placeholderLabel: NSTextField!
+    private var overlay: StreamingOverlay!
+    private var statusPill: StatusPill!
+    private var pairingCard: PairingCard?
+    private var settingsPanel: SettingsPanel?
+    private var coreVersionText = ""
 
     // MARK: - 启动
 
@@ -59,122 +89,150 @@ final class ShellController: NSObject, NSWindowDelegate {
         // 版本自检（循鸿蒙 demo aboutToAppear）：dylib 缺失/合同版本不匹配会在此暴露
         //（uniffi 生成代码以 fatalError 报契约/校验和失配——见 README 检查清单）。
         let ver = coreVersion()
-        titleLabel.stringValue = "Hermitix Twin · core \(ver)"
-        setStatus("core \(ver)——选择主机、输入 6 位配对码后点「连接」（v1 盲写壳，未实测）")
+        coreVersionText = ver
+        coreVersionLabel.stringValue = "core \(ver)"
+        setStatus("core \(ver)——选择主机磁贴，双击或点「连接」输入配对码（v1 盲写壳，未实测）")
         autoRefreshCheck.state = .on
         startPolling()
         refreshDevices(manual: false)
     }
 
-    // MARK: - UI 构建（固定尺寸窗口，手工 frame；窗口不可缩放，v1 从简）
+    // MARK: - UI 构建（浏览页：顶部工具条 + 磁贴网格；流化页：全屏视频 + overlay）
 
     private func buildUI() {
-        let contentW: CGFloat = 1120
-        let contentH: CGFloat = 700
-        let panelW: CGFloat = 280
-        let panelH: CGFloat = contentH - 60 - 8
+        let contentW: CGFloat = 1180
+        let contentH: CGFloat = 760
+        let headerH: CGFloat = 56
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: contentW, height: contentH),
-            styleMask: [.titled, .closable, .miniaturizable],
+            // P10：加 .resizable——视频区随窗口自适应（§3.2 全屏优先的窗口级形态，
+            // README D7）；系统级全屏 = 设置面板开关（toggleFullScreen）。
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false)
         window.title = "Hermitix Twin · macOS 壳（v1）"
         // 关窗后控制器仍被引用：禁止自动释放，否则 windowWillClose 后悬空。
         window.isReleasedWhenClosed = false
         window.delegate = self
+        window.backgroundColor = Theme.bg
+        window.minSize = NSSize(width: 900, height: 600)
         guard let content = window.contentView else { return }
         self.window = window
 
-        // 左侧控制面板（手工 frame，y 自底向上；pRect 做顶部对齐换算）。
-        let panel = NSView(frame: NSRect(x: 12, y: 60, width: panelW, height: panelH))
-        content.addSubview(panel)
-        func pRect(_ top: CGFloat, _ h: CGFloat, _ w: CGFloat, x: CGFloat = 0) -> NSRect {
-            return NSRect(x: x, y: panelH - top - h, width: w, height: h)
-        }
+        // ---- 浏览页容器（工具条 + 磁贴网格滚动区）----
+        browseContainer = NSView(frame: content.bounds)
+        browseContainer.autoresizingMask = [.width, .height]
+        content.addSubview(browseContainer)
 
-        titleLabel = NSTextField(labelWithString: "Hermitix Twin")
-        titleLabel.frame = pRect(0, 20, panelW)
-        titleLabel.font = NSFont.boldSystemFont(ofSize: 13)
-        panel.addSubview(titleLabel)
+        let header = NSView(frame: NSRect(x: 0, y: contentH - headerH,
+                                          width: contentW, height: headerH))
+        header.autoresizingMask = [.width, .minYMargin]
+        browseContainer.addSubview(header)
+
+        let title = NSTextField(labelWithString: "Hermitix Twin")
+        title.font = NSFont.boldSystemFont(ofSize: 14)
+        title.textColor = Theme.text
+        title.frame = NSRect(x: 20, y: headerH / 2 - 9, width: 120, height: 18)
+        header.addSubview(title)
+
+        coreVersionLabel = NSTextField(labelWithString: "core …")
+        coreVersionLabel.font = Theme.caption()
+        coreVersionLabel.textColor = Theme.text2
+        coreVersionLabel.frame = NSRect(x: 144, y: headerH / 2 - 8, width: 220, height: 16)
+        header.addSubview(coreVersionLabel)
+
+        // 右侧控件（右对齐排列；autoresizing minXMargin 保持贴右）。
+        connectButton = NSButton(title: "连接", target: self, action: #selector(connectClicked(_:)))
+        connectButton.bezelStyle = .rounded
+        // 主操作 = 默认按钮（系统 accent 色调；强制 app accent 无稳定 API，README D4）。
+        connectButton.keyEquivalent = "\r"
+        connectButton.frame = NSRect(x: contentW - 20 - 88, y: headerH / 2 - 15,
+                                     width: 88, height: 30)
+        connectButton.autoresizingMask = [.minXMargin]
+        header.addSubview(connectButton)
+
+        autoRefreshCheck = NSButton(checkboxWithTitle: "3s 自动", target: self,
+                                    action: #selector(autoRefreshToggled(_:)))
+        autoRefreshCheck.frame = NSRect(x: contentW - 20 - 88 - 12 - 84, y: headerH / 2 - 11,
+                                        width: 84, height: 22)
+        autoRefreshCheck.autoresizingMask = [.minXMargin]
+        header.addSubview(autoRefreshCheck)
 
         refreshButton = NSButton(title: "立即刷新", target: self, action: #selector(refreshClicked(_:)))
-        refreshButton.frame = pRect(26, 28, 120)
-        panel.addSubview(refreshButton)
+        refreshButton.bezelStyle = .rounded
+        refreshButton.frame = NSRect(x: contentW - 20 - 88 - 12 - 84 - 12 - 100,
+                                     y: headerH / 2 - 15, width: 100, height: 30)
+        refreshButton.autoresizingMask = [.minXMargin]
+        header.addSubview(refreshButton)
 
-        autoRefreshCheck = NSButton(checkboxWithTitle: "3s 自动", target: self, action: #selector(autoRefreshToggled(_:)))
-        autoRefreshCheck.frame = pRect(28, 24, 140, x: 128)
-        panel.addSubview(autoRefreshCheck)
-
-        deviceScroll = NSScrollView(frame: pRect(62, 320, panelW))
+        deviceScroll = NSScrollView(frame: NSRect(x: 0, y: 0,
+                                                  width: contentW, height: contentH - headerH))
+        deviceScroll.autoresizingMask = [.width, .height]
         deviceScroll.hasVerticalScroller = true
-        deviceScroll.borderType = .bezelBorder
-        deviceDoc = NSView(frame: NSRect(x: 0, y: 0, width: panelW - 4, height: 40))
-        deviceScroll.documentView = deviceDoc
-        panel.addSubview(deviceScroll)
+        // Moonlight chrome 极少化：无边框、无背景（§0 原则）。
+        deviceScroll.borderType = .noBorder
+        deviceScroll.drawsBackground = false
+        gridView = HostGridView(frame: NSRect(x: 0, y: 0, width: contentW, height: 40))
+        gridView.autoresizingMask = [.width]
+        gridView.onTap = { [weak self] id in self?.tileTapped(id) }
+        gridView.onDoubleTap = { [weak self] id in self?.tileDoubleTapped(id) }
+        deviceScroll.documentView = gridView
+        browseContainer.addSubview(deviceScroll)
 
-        let pinLabel = NSTextField(labelWithString: "配对码（主机界面展示）")
-        pinLabel.frame = pRect(392, 16, panelW)
-        pinLabel.font = NSFont.systemFont(ofSize: 11)
-        pinLabel.textColor = .secondaryLabelColor
-        panel.addSubview(pinLabel)
-
-        pinField = NSTextField(frame: pRect(410, 24, panelW))
-        pinField.placeholderString = "6 位数字"
-        pinField.font = NSFont.systemFont(ofSize: 12)
-        panel.addSubview(pinField)
-
-        connectButton = NSButton(title: "连接", target: self, action: #selector(connectClicked(_:)))
-        connectButton.frame = pRect(444, 30, 120)
-        panel.addSubview(connectButton)
-
-        disconnectButton = NSButton(title: "断开", target: self, action: #selector(disconnectClicked(_:)))
-        disconnectButton.frame = pRect(444, 30, 130, x: 130)
-        disconnectButton.isEnabled = false
-        panel.addSubview(disconnectButton)
-
-        let hint = NSTextField(wrappingLabelWithString:
-            "v1 说明：仅本窗口聚焦时回传键鼠（本地事件监控，非全局采集）；「断开」或关窗会停止媒体。首编/运行问题见 platforms/macos/README.md。")
-        hint.frame = pRect(486, 120, panelW)
-        hint.font = NSFont.systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        panel.addSubview(hint)
-
-        // 右侧视频区（黑底容器 + 等比缩放图像视图 + 占位提示）。
-        let videoX = 12 + panelW + 12
-        let videoW = contentW - videoX - 12
-        videoFocusView = VideoFocusView(frame: NSRect(x: videoX, y: 60, width: videoW, height: panelH))
+        // ---- 流化页容器（全屏优先 §3.2；初始隐藏）----
+        videoFocusView = VideoFocusView(frame: content.bounds)
+        videoFocusView.autoresizingMask = [.width, .height]
         videoFocusView.wantsLayer = true
         videoFocusView.layer?.backgroundColor = NSColor.black.cgColor
+        videoFocusView.onPresence = { [weak self] in self?.overlay?.touch() }
         content.addSubview(videoFocusView)
 
-        imageView = NSImageView(frame: videoFocusView.bounds.insetBy(dx: 8, dy: 8))
+        imageView = NSImageView(frame: videoFocusView.bounds)
         imageView.autoresizingMask = [.width, .height]
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.isEditable = false
         videoFocusView.addSubview(imageView)
 
-        let placeholder = NSTextField(labelWithString: "等待视频流…")
-        placeholder.frame = NSRect(x: (videoW - 120) / 2, y: (panelH - 20) / 2, width: 120, height: 20)
-        placeholder.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
-        placeholder.alignment = .center
-        placeholder.textColor = NSColor(white: 0.65, alpha: 1.0)
-        placeholder.font = NSFont.systemFont(ofSize: 13)
-        videoFocusView.addSubview(placeholder)
-        placeholderLabel = placeholder
+        placeholderLabel = NSTextField(labelWithString: "等待视频流…")
+        placeholderLabel.font = NSFont.systemFont(ofSize: 13)
+        placeholderLabel.textColor = Theme.text2
+        placeholderLabel.alignment = .center
+        placeholderLabel.frame = NSRect(x: (contentW - 200) / 2, y: (contentH - 20) / 2,
+                                        width: 200, height: 20)
+        placeholderLabel.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        videoFocusView.addSubview(placeholderLabel)
 
-        // 底部状态行（换行标签，非模态提示都落这里）。
-        statusLabel = NSTextField(wrappingLabelWithString: "…")
-        statusLabel.frame = NSRect(x: 12, y: 8, width: contentW - 24, height: 44)
-        statusLabel.font = NSFont.systemFont(ofSize: 12)
-        statusLabel.textColor = .secondaryLabelColor
-        content.addSubview(statusLabel)
+        overlay = StreamingOverlay(frame: videoFocusView.bounds)
+        overlay.autoresizingMask = [.width, .height]
+        overlay.onPresence = { [weak self] in self?.overlay?.touch() }
+        overlay.onDisconnect = { [weak self] in self?.disconnectClicked() }
+        overlay.onOpenSettings = { [weak self] in self?.openSettings() }
+        videoFocusView.addSubview(overlay)
 
+        videoFocusView.isHidden = true
+
+        // ---- StatusPill（最后加 = 最上层；默认隐藏；§3.5）----
+        statusPill = StatusPill(frame: NSRect(x: 0, y: 16, width: 10, height: 10))
+        content.addSubview(statusPill)
+
+        gridView.reload(devices: [], selectedID: nil, connectedID: nil,
+                        viewportHeight: deviceScroll.contentView.bounds.height)
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
 
-    private var placeholderLabel: NSTextField!
+    // MARK: - 页面切换（浏览 ↔ 流化）
+
+    private func showBrowse() {
+        videoFocusView.isHidden = true
+        browseContainer.isHidden = false
+    }
+
+    private func showStreaming() {
+        browseContainer.isHidden = true
+        videoFocusView.isHidden = false
+    }
 
     // MARK: - 设备发现
 
@@ -233,79 +291,98 @@ final class ShellController: NSObject, NSWindowDelegate {
                        !list.contains(where: { $0.id == sel }) {
                         self.selectedDeviceID = nil
                     }
-                    self.reloadDeviceList()
-                    if list.isEmpty {
-                        self.setStatus("未发现主机：确认对方已选择「我要投屏」")
-                    } else {
-                        self.setStatus("发现 \(list.count) 台主机：点击列表行选中，输入配对码后「连接」")
+                    // 会话态门（Android b6ae003 同法修，README D6）：流化中轮询只更新
+                    // 磁贴数据，不覆盖状态提示（StatusPill 留给会话事件）。
+                    let connectedID: String? = self.session.flatMap { sess in
+                        self.devices.first(where: { $0.addr == sess.peerAddr() })?.id
+                    }
+                    self.gridView.reload(devices: list,
+                                         selectedID: self.selectedDeviceID,
+                                         connectedID: connectedID,
+                                         viewportHeight: self.deviceScroll.contentView.bounds.height)
+                    if self.session == nil {
+                        if list.isEmpty {
+                            self.setStatus("未发现主机：确认对方已选择「我要投屏」")
+                        } else {
+                            self.setStatus("发现 \(list.count) 台主机：点击磁贴选中，双击或「连接」配对")
+                        }
                     }
                 case .failure(let error):
-                    self.setStatus(ErrorText.describe(error, context: "发现"))
+                    if self.session == nil {
+                        self.setStatus(ErrorText.describe(error, context: "发现"), persistent: true)
+                    }
                 }
             }
         }
     }
 
-    private func reloadDeviceList() {
-        for v in deviceDoc.subviews {
-            v.removeFromSuperview()
-        }
-        let rowH: CGFloat = 30
-        let gap: CGFloat = 4
-        let margin: CGFloat = 8
-        let n = devices.count
-        let h: CGFloat = n == 0 ? 40 : margin * 2 + CGFloat(n) * rowH + CGFloat(n - 1) * gap
-        let w = max(120, deviceScroll.contentView.bounds.width)
-        deviceDoc.frame = NSRect(x: 0, y: 0, width: w, height: h)
-        if n == 0 {
-            let empty = NSTextField(labelWithString: "（暂无设备：点「立即刷新」扫描局域网）")
-            empty.frame = NSRect(x: margin, y: 10, width: w - margin * 2, height: 20)
-            empty.font = NSFont.systemFont(ofSize: 11)
-            empty.textColor = .secondaryLabelColor
-            deviceDoc.addSubview(empty)
-            return
-        }
-        for (i, d) in devices.enumerated() {
-            let mark = d.id == selectedDeviceID ? "● " : "○ "
-            let b = NSButton(title: mark + "\(d.name) · \(d.addr)",
-                             target: self, action: #selector(deviceRowClicked(_:)))
-            // 行高紧凑：去掉标准按 inset，用 regularSquare 边框更接近列表行。
-            b.bezelStyle = .regularSquare
-            b.frame = NSRect(x: margin,
-                             y: h - margin - CGFloat(i + 1) * rowH - CGFloat(i) * gap,
-                             width: w - margin * 2,
-                             height: rowH)
-            b.identifier = NSUserInterfaceItemIdentifier(d.id)
-            deviceDoc.addSubview(b)
+    // MARK: - 磁贴交互（§3.1：单击选中 / 双击配对）
+
+    private func tileTapped(_ id: String) {
+        guard session == nil else { return }
+        selectedDeviceID = id
+        gridView.setSelection(id)
+        if let d = devices.first(where: { $0.id == id }) {
+            setStatus("已选择 \(d.name)（\(d.addr)）：双击磁贴或点「连接」输入配对码")
         }
     }
 
-    @objc private func deviceRowClicked(_ sender: NSButton) {
-        guard let id = sender.identifier?.rawValue else { return }
+    private func tileDoubleTapped(_ id: String) {
+        guard session == nil, !isBusy else { return }
         selectedDeviceID = id
-        reloadDeviceList()
-        if let d = devices.first(where: { $0.id == id }) {
-            setStatus("已选择 \(d.name)（\(d.addr)）：输入 6 位配对码后点「连接」")
+        gridView.setSelection(id)
+        guard let d = devices.first(where: { $0.id == id }) else { return }
+        openPairingCard(device: d)
+    }
+
+    // MARK: - 配对卡（§3.3：居中卡片；错误=卡内 danger 小字）
+
+    @objc private func connectClicked(_ sender: Any?) {
+        guard !isBusy, session == nil else { return }
+        guard let id = selectedDeviceID,
+              let device = devices.first(where: { $0.id == id }) else {
+            setStatus("请先选择一台主机磁贴")
+            return
         }
+        openPairingCard(device: device)
+    }
+
+    private func openPairingCard(device: DeviceEntry) {
+        guard pairingCard == nil else { return }
+        let card = PairingCard()
+        pairingCard = card
+        // MINOR#1 修复：两闭包原强捕获局部 card 又存于 card 本身 → 每次开关配对卡泄漏一个。
+        // 现弱捕获（card 生命周期由控制器 pairingCard 持有；卡片存活期间闭包必然有效）。
+        card.onConfirm = { [weak self, weak card] pin in
+            card?.dismiss()
+            self?.pairingCard = nil
+            self?.updateConnectButton()
+            self?.startConnect(device: device, pin: pin)
+        }
+        card.onCancel = { [weak self, weak card] in
+            card?.dismiss()
+            self?.pairingCard = nil
+            self?.updateConnectButton()
+        }
+        guard let w = window else {
+            pairingCard = nil
+            return
+        }
+        card.present(over: w, hostName: device.name, hostAddr: device.addr)
+        updateConnectButton()
+    }
+
+    private func updateConnectButton() {
+        connectButton.isEnabled = session == nil && !isBusy && pairingCard == nil
     }
 
     // MARK: - 连接生命周期
 
-    @objc private func connectClicked(_ sender: Any?) {
+    /// 开始连接（配对卡确认后；后台握手，语义与 P8 connectClicked 后台段一致）。
+    private func startConnect(device: DeviceEntry, pin: String) {
         guard !isBusy, session == nil else { return }
-        guard let device = devices.first(where: { $0.id == selectedDeviceID }) else {
-            setStatus("请先在左侧列表点击选择一台主机")
-            return
-        }
-        let pin = pinField.stringValue
-        // 二审 MINOR#3：只收 ASCII 数字（½/全角５会被主机 InvalidArgument 拒）。
-        guard pin.count == 6, pin.allSatisfy({ $0.isNumber && $0.isASCII }) else {
-            // 循鸿蒙 demo：6 位数字校验（无 PIN 模式需改此处，见 README）。
-            setStatus("请输入主机界面展示的 6 位数字配对码")
-            return
-        }
         isBusy = true
-        connectButton.isEnabled = false
+        updateConnectButton()
         setStatus("正在连接 \(device.addr) …")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // connect = 同步握手（X25519 + PIN 校验往返；不可达约 3s 超时归 Network 域）。
@@ -313,25 +390,25 @@ final class ShellController: NSObject, NSWindowDelegate {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isBusy = false
-                self.connectButton.isEnabled = true
+                self.updateConnectButton()
                 switch result {
                 case .success(let s):
                     // 二审 MINOR#2：握手期间关窗——已建会话须 stopMedia 清理再丢弃。
                     if self.isShuttingDown {
                         try? s.stopMedia()
                     } else {
-                        self.onConnected(s)
+                        self.onConnected(s, deviceName: device.name)
                     }
                 case .failure(let error):
-                    self.setStatus(ErrorText.describe(error, context: "连接"))
+                    self.setStatus(ErrorText.describe(error, context: "连接"), persistent: true)
                 }
             }
         }
     }
 
-    private func onConnected(_ s: Session) {
+    private func onConnected(_ s: Session, deviceName: String) {
         session = s
-        disconnectButton.isEnabled = true
+        audioOn = true
         let sink = ShellMediaSink(
             renderer: videoRenderer,
             audio: audioOutput,
@@ -341,26 +418,32 @@ final class ShellController: NSObject, NSWindowDelegate {
             })
         mediaSink = sink
         videoRenderer.reset()
+        // 页面切换（全屏优先 §3.2）：浏览 → 流化；断开入口（overlay）自此可达。
+        // startMedia 失败也停在流化页（README D8：断开入口零删减）。
+        showStreaming()
+        overlay.setHost(deviceName.isEmpty ? s.peerAddr() : "\(deviceName) · \(s.peerAddr())")
+        overlay.touch()
+        startStatsTimer()
         // 音频引擎先于 start_media 启动：环形缓冲就绪后 Rust 音频线程才有落点。
         if let msg = audioOutput.start() {
-            setStatus("音频引擎启动失败（仅视频）：\(msg)")
+            setStatus("音频引擎启动失败（仅视频）：\(msg)", persistent: true)
         }
         do {
             try s.startMedia(sink: sink, audio: true)
         } catch {
             // 启动媒体失败：会话保留（可再 start），但 v1 简化为提示后由用户断开重连。
-            setStatus(ErrorText.describe(asFFIError(error), context: "启动媒体"))
+            setStatus(ErrorText.describe(asFFIError(error), context: "启动媒体"), persistent: true)
             inputBridge.setEnabled(false)
             return
         }
         inputBridge.updateSession(s)
         inputBridge.setEnabled(true)
-        pinField.isEnabled = false // 焦点离开输入框：连接后按键全部回传主机。
         window?.makeFirstResponder(videoFocusView)
         setStatus("已连接 \(s.peerAddr()) · 会话 \(s.sessionIdHex()) · epoch \(s.epoch())——点击本窗口即可回传键鼠（v1 本地事件）")
     }
 
-    @objc private func disconnectClicked(_ sender: Any?) {
+    /// overlay 断开按钮（§3.2：即确认、不再二次弹窗）。
+    private func disconnectClicked() {
         guard session != nil else {
             setStatus("当前没有会话")
             return
@@ -374,7 +457,7 @@ final class ShellController: NSObject, NSWindowDelegate {
             "会话已断开（0x\(ErrorText.hex(code))）：\(message)——请重新选择主机连接")
     }
 
-    /// 停止媒体并复位全部会话态（断开按钮/会话终断共用；关窗另走 windowWillClose）。
+    /// 停止媒体并复位全部会话态（断开/会话终断共用；关窗另走 windowWillClose）。
     private func teardownSession(finalStatus: String?) {
         if let s = session {
             do {
@@ -386,14 +469,99 @@ final class ShellController: NSObject, NSWindowDelegate {
         }
         session = nil
         mediaSink = nil
+        audioOn = false
         inputBridge.setEnabled(false)
         inputBridge.updateSession(nil)
         audioOutput.stop()
-        disconnectButton.isEnabled = false
-        pinField.isEnabled = true
+        stopStatsTimer()
+        closeSettingsPanel()
+        overlay.conceal()
+        showBrowse()
         if let finalStatus = finalStatus {
-            setStatus(finalStatus)
+            setStatus(finalStatus, persistent: true)
         }
+    }
+
+    // MARK: - 会话统计（壳侧自测，README D2：Session 协议无统计方法）
+
+    private func startStatsTimer() {
+        stopStatsTimer()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.updateOverlayStats()
+        }
+        updateOverlayStats()
+    }
+
+    private func stopStatsTimer() {
+        statsTimer?.invalidate()
+        statsTimer = nil
+    }
+
+    private func updateOverlayStats() {
+        guard let s = session else { return }
+        let (fps, bps) = videoRenderer.sampleStats()
+        let text = String(format: "%.0f fps · %@ · epoch %llu",
+                         fps, ShellController.formatRate(bps), s.epoch())
+        overlay.updateStats(text)
+    }
+
+    private static func formatRate(_ bytesPerSec: Double) -> String {
+        if bytesPerSec >= 1_000_000 {
+            return String(format: "%.1f MB/s", bytesPerSec / 1_000_000)
+        }
+        if bytesPerSec >= 1_000 {
+            return String(format: "%.0f KB/s", bytesPerSec / 1_000)
+        }
+        return String(format: "%.0f B/s", bytesPerSec)
+    }
+
+    // MARK: - 设置面板（§3.4：overlay gear → 模态面板）
+
+    private func openSettings() {
+        guard let s = session, let w = window else { return }
+        closeSettingsPanel()
+        let panel = SettingsPanel()
+        panel.onAudioToggled = { [weak self, weak panel] on in
+            guard let self = self, let sess = self.session else { return }
+            do {
+                // setAudioEnabled = FFI 既有方法（生成物 :736），一期接 UI、协议零改动。
+                try sess.setAudioEnabled(on: on)
+                self.audioOn = on
+                self.setStatus("音频已\(on ? "开启" : "关闭")")
+            } catch {
+                self.setStatus(ErrorText.describe(asFFIError(error), context: "音频开关"),
+                               persistent: true)
+                panel?.setAudioSwitch(self.audioOn) // 失败回弹开关。
+            }
+        }
+        panel.onFullscreenToggled = { [weak self] _ in
+            self?.window?.toggleFullScreen(nil)
+        }
+        panel.onAutoRefreshToggled = { [weak self] on in
+            guard let self = self else { return }
+            // 与浏览页头部勾选双向同步（两处入口同一状态）。
+            self.autoRefreshCheck.state = on ? .on : .off
+            if on {
+                self.startPolling()
+            } else {
+                self.stopPolling()
+            }
+        }
+        panel.onClose = { [weak self] in self?.closeSettingsPanel() }
+        settingsPanel = panel
+        panel.present(over: w,
+                      info: [("主机", s.peerAddr()),
+                             ("会话 ID", s.sessionIdHex()),
+                             ("epoch", String(s.epoch())),
+                             ("核心版本", coreVersionText)],
+                      audioOn: audioOn,
+                      fullscreen: isFullscreen,
+                      autoRefresh: autoRefreshCheck.state == .on)
+    }
+
+    private func closeSettingsPanel() {
+        settingsPanel?.dismiss()
+        settingsPanel = nil
     }
 
     // MARK: - 错误提示
@@ -412,13 +580,13 @@ final class ShellController: NSObject, NSWindowDelegate {
         default:
             break
         }
-        setStatus(text)
+        setStatus(text, persistent: true)
     }
 
-    /// 主线程专用：更新状态行。
-    private func setStatus(_ text: String) {
+    /// 主线程专用：更新 StatusPill（§3.5）。persistent = 错误/关键会话事件驻留。
+    private func setStatus(_ text: String, persistent: Bool = false) {
         guard !isShuttingDown else { return }
-        statusLabel.stringValue = text
+        statusPill.show(text, persistent: persistent)
     }
 
     // MARK: - NSWindowDelegate
@@ -426,6 +594,11 @@ final class ShellController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         isShuttingDown = true
         stopPolling()
+        stopStatsTimer()
+        // 子卡片先关（child window 不随主窗自动关闭）。
+        pairingCard?.dismiss()
+        pairingCard = nil
+        closeSettingsPanel()
         inputBridge.remove()
         if let s = session {
             // stop_media join 三线程：主线程同步执行（通常毫秒级；极端看门狗 12s——README）。
@@ -439,6 +612,17 @@ final class ShellController: NSObject, NSWindowDelegate {
         mediaSink = nil
         audioOutput.stop()
         videoRenderer.shutdown()
+    }
+
+    /// 全屏状态同步（设置面板开关回显）。
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        isFullscreen = true
+        settingsPanel?.setFullscreenSwitch(true)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        isFullscreen = false
+        settingsPanel?.setFullscreenSwitch(false)
     }
 }
 

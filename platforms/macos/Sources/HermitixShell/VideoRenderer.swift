@@ -28,6 +28,11 @@ final class VideoRenderer {
     private var lastDisplayNS: UInt64 = 0
     /// 30fps 上限（纳秒）：设计 §2.1「壳不得阻塞」+ 任务书节流要求。
     private let minDisplayNS: UInt64 = 1_000_000_000 / 30
+    // 统计采样（P10 一期·流化 overlay 统计行）：计数当前采样窗内已显示帧/字节。
+    // Session 协议无统计方法（一期协议零改动）→ 壳显示侧自测（README 修订记录 D2）。
+    private var sampleStartNS: UInt64 = 0
+    private var sampleFrames = 0
+    private var sampleBytes = 0
 
     init(imageView: NSImageView, placeholder: NSView?) {
         self.imageView = imageView
@@ -65,6 +70,11 @@ final class VideoRenderer {
             return // 30fps 上限：丢弃本帧（下一帧到达会重新触发调度）。
         }
         lastDisplayNS = now
+        // 统计计数（已显示帧/字节）：NSLock 短临界区，与主线程 sampleStats 共享。
+        lock.lock()
+        sampleFrames += 1
+        sampleBytes += frame.width * frame.height * 4
+        lock.unlock()
         guard let image = VideoRenderer.makeImage(from: frame) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -77,7 +87,28 @@ final class VideoRenderer {
     func reset() {
         lock.lock()
         pending = nil
+        // 统计窗随会话重置（重连后从 0 计）。
+        sampleStartNS = 0
+        sampleFrames = 0
+        sampleBytes = 0
         lock.unlock()
+    }
+
+    /// 主线程采样：最近采样窗内的 fps 与字节率（B/s）；采样后计数清零。
+    /// 口径 = 壳显示侧（30fps 上限丢弃与未达帧不计），非主机上报（README D2）。
+    func sampleStats() -> (fps: Double, bytesPerSec: Double) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.lock()
+        if sampleStartNS == 0 { sampleStartNS = now }
+        let dt = Double(now &- sampleStartNS) / 1_000_000_000.0
+        let f = sampleFrames
+        let b = sampleBytes
+        sampleStartNS = now
+        sampleFrames = 0
+        sampleBytes = 0
+        lock.unlock()
+        guard dt > 0.001 else { return (0, 0) }
+        return (Double(f) / dt, Double(b) / dt)
     }
 
     /// 关窗清理：丢弃待渲染帧（渲染队列上可能残留的块为 fire-and-forget，无害）。

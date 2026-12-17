@@ -24,6 +24,11 @@ let delegate = AppDelegate()
 app.delegate = delegate
 // .regular：Dock 显示并前台（窗口型应用）。
 app.setActivationPolicy(.regular)
+// P10 一期（规范 §1 仅深色 / §4 macOS 映射）：NSApp 全局深色外观。
+// NSAppearance(named:) 为 10.14+ 稳定 API；返回 optional，nil（极老系统）则跳过。
+if let darkAqua = NSAppearance(named: .darkAqua) {
+    app.appearance = darkAqua
+}
 // 二审 MINOR#1：ignoringOtherApps 在 macOS 14 弃用（仅警告）——按版本分支。
 if #available(macOS 14, *) {
     app.activate()
