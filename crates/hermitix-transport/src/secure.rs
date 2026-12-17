@@ -292,6 +292,13 @@ impl SecureFrameReceiver {
         self.epoch_window.jump_count()
     }
 
+    /// D2 发现 i 修复（P1c 条目 10）：重置帧域跳变计数（轮换完成后——客户端
+    /// keepalive 触发读 rotation_jumps 镜像、镜像源即此计数；粘性计数会让 keepalive
+    /// 每拍重复发起轮换（churn）。EpochWindow::reset_jump_count 转发）。
+    pub fn reset_epoch_jump_count(&self) {
+        self.epoch_window.reset_jump_count()
+    }
+
     /// 该纪元的包是否会被接受（协议 §10 的纪元窗口；测试与诊断用）。
     pub fn accepts_epoch(&self, epoch: u32) -> bool {
         self.epoch_window.accepts(epoch, self.epoch())
