@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- §3.4 F5 连体胶囊分段轨道（2026-12-17 形态修正，循 macOS NSSegmentedControl 连体形态）：
+     elevated 胶囊底；布局侧容器 padding 2dp 内衬——未选中段（透明）并入轨道、
+     选中段 = bg_segment_selected accent 胶囊 thumb 内衬于轨道（iOS 式分段控制形态）。
+     浅色板轨道对 bg 1.10:1 与原独立胶囊同值（形态修正不改色值语义）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/elevated" />
+    <corners android:radius="999dp" />
+</shape>

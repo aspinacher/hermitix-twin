@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- §3.4 F5 胶囊分段未选中态：elevated 底（text2 灰字，SettingsDialogFragment 代码着色）。 -->
+<!-- §3.4 F5 连体胶囊分段未选中态：透明底（2026-12-17 形态修正——审图偏差「独立圆形按钮」；
+     未选中段透明并入 bg_segment_track 的 elevated 胶囊轨道，成连体形态；text2 灰字，
+     SettingsDialogFragment/DeviceViewToggle 代码着色不变，零 Kotlin 改动）。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/elevated" />
+    <solid android:color="@android:color/transparent" />
     <corners android:radius="999dp" />
 </shape>

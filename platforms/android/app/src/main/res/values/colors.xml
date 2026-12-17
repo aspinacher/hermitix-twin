@@ -21,7 +21,9 @@
     <color name="accent_dim">#FF6E5FD0</color>
     <color name="tint">#FFEEEBFC</color>
     <color name="on_accent">#FFFFFFFF</color>
-    <color name="danger">#FFD9433B</color>
+    <!-- 2026-12-17 对比度统一校准（与 twin 同值双验证）：D9433B→CC3E37——白底 4.87:1 / bg #F7F6F3 底
+         4.51:1（WCAG AA 普通文字 ≥4.5 过门；旧值 4.36/4.03 不过）。暗板 danger E5534B 不动。 -->
+    <color name="danger">#FFCC3E37</color>
     <color name="success">#FF4A9B52</color>
     <color name="warn">#FFB8862E</color>
     <!-- §3.6 背景图片 scrim（用户要求 2026-12-17）：浅板 = 白 45%（0.45×255≈115=0x73），
@@ -31,7 +33,7 @@
     <color name="overlay_scrim">#E0141414</color>
     <color name="overlay_text">#FFF2F2F2</color>
     <color name="overlay_text2">#FF9E9E9E</color>
-    <color name="danger_ghost_fill">#26D9433B</color>
+    <color name="danger_ghost_fill">#26CC3E37</color>
     <color name="ghost_stroke">#3D1F1E1C</color>
     <color name="video_black">#FF000000</color>
 </resources>

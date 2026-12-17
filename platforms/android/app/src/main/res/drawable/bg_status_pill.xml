@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- P10 §3.5 StatusPill 底：elevated 深色 pill（text 色文字在布局）。 -->
+<!-- P10 §3.5 StatusPill 底：elevated 深色 pill（text 色文字在布局）。
+     2026-12-17 对比度校准：浅色板 elevated #ECEBE7 对 bg #F7F6F3 仅 1.10:1（边缘不清）→
+     1px ghost_stroke 描边勾边（循 ghost 钮描边角色；border_strong 对底仅 1.12:1 不足勾边）。
+     暗板经 @color 解析自动取暗板值，暗板色值文件不动。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="@color/elevated" />
     <corners android:radius="18dp" />
+    <stroke android:width="1dp" android:color="@color/ghost_stroke" />
 </shape>
