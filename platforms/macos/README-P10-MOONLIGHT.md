@@ -126,4 +126,30 @@ stop_media（幂等）✓ / 输入采集（InputBridge 零改动）✓ / 音频�
   session 恒 nil——showBrowse 仅在 teardownSession 置 nil 后；极端时序由 3s 轮询补连接态）。
   门 = verify_p10_viewtoggle_macos.mjs（括号配平 lexer+字节级行数 ≤800+README ≤15360B+范围=
   platforms/macos+色值哨兵）。
+### A.8 v3.1 首页背景图片+三端校准 wave（macOS 端）（2026-12-17 · spec §3.6 · 用户要求）
+
+- **背景图片（新 HomeBackground.swift 252 行；twin d73f592 / android 4a00fbb 同语义）**：
+  设置「通用」组背景图片行（状态+选择图片…/清除；自足反馈 android 同口径——不占 StatusPill）；
+  NSOpenPanel runModal（borderless 子窗 sheet 不可靠——清单 22；过滤 png/jpg/jpeg/bmp/webp 同
+  twin）；复制入 ~/Library/Application Support/HermitixTwin/home-background.*（与 identityDir
+  同目录；文件存在=单一事实源，清除=删文件；同干多文件按名排序取首条）。渲染=browseContainer
+  最底层 cover 自绘（等比填满居中裁切；setFrameSize 重绘）+ Theme.homeScrim（浅白 45%/深黑
+  45% 随板——twin rgba 0.45 / android #73FFFFFF/#73000000 同值）；卡片/控件 palette 不变；
+  无图=层隐藏零回归。面板高 544→578（通用组 +34 行，通用卡底 67 > 关闭钮顶 46 余 21——A.6 同式）。
+- **校准 wave**：浅板 danger 0xD9433B→0xCC3E37（白底 4.87/#F7F6F3 底 4.51 ≥4.5——twin c7b282e/
+  android 835e721 三端同值；暗板不动；复跑 = .localdata/calib-contrast/verify.mjs）+ 新角色
+  borderStrong（亮 0xD5D2CA/暗 0x3D3D3D twin 同值）/isDark/homeScrim；StatusPill 1px
+  borderStrong 描边（twin 64fcbe2 同构；android 用 ghost_stroke——端差异在案）。
+- **接线足迹**：ShellController 799→800（+1 = buildUI installLayer 一行，余量 0；其余逻辑全在
+  HomeBackground.swift——FFIError.swift 先例）；Theme.applyTheme + HomeBackground.applyTheme()
+  （Theme.swift 222 行）。
+- **首编清单增量（README.md 已顶红线 15286B/15360B——记此）**：
+  22. 背景图片：UTType 标识符（.png/.jpeg/.bmp/.webP，11+）报错→删 allowedContentTypes 行
+      （对话框全文件、install 验扩展名）；NSImage(contentsOfFile:) 无降采样（android 有
+      inSampleSize——v1 从简，大图可能慢）；cover = max 缩放居中裁切自绘。
+  23. 校准：danger 0xCC3E37 三端同值；StatusPill border = Theme.borderStrong（borderWidth 1 +
+      cornerRadius h/2 同层——描边不可见查 cornerRadius 与图层叠放）。
+- 门 = verify_p10_bg_calib_macos.mjs（括号配平 lexer+字节级行数 ≤800+README ≤15360B+范围=
+  platforms/macos+色值哨兵（0xD9433B 零残留/Theme 外零 hex）+要素在位）。
+
 

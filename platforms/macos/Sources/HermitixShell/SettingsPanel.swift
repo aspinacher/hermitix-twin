@@ -1,6 +1,7 @@
 // 设置模态面板（P10 一期 §3.4）：壳无常驻导航——入口=流化 overlay gear（控制器接线）。
 // 分组卡片（surface、一行一项）：会话信息（只读）/ 观看（音频 + 全屏 + 显示统计开关）/
-// 通用（3s 自动刷新与浏览页头部勾选双向同步 + v3 主题行 浅色/深色/跟随系统，§3.4）。
+// 通用（3s 自动刷新与浏览页头部勾选双向同步 + v3 主题行 浅色/深色/跟随系统，§3.4 +
+// v3.1 §3.6 背景图片行——状态/选择/清除；实现 = HomeBackground.swift HomeBackgroundRowView）。
 // 底色 = Theme.bg（分组卡才是 surface）。
 // v2 §3.2：「显示统计」= 流化 overlay 统计行开关（默认关；控制器 UserDefaults 持久化）。
 // v3 §1.2：主题行 = ThemeChoice 三态分段（NSSegmentedControl 系统原生即 §3.4 胶囊形态）。
@@ -35,8 +36,9 @@ final class SettingsPanel: NSObject {
     var onClose: (() -> Void)?
 
     override init() {
-        // v3：通用组 +主题行（+34）→ 510+34=544（复算：通用卡底 67 > 关闭钮顶 46，余 21，见 A.6）。
-        let panelH: CGFloat = 544
+        // v3.1：通用组 +背景图片行（+34）→ 544+34=578（复算：通用卡底 67 > 关闭钮顶 46，
+        // 余 21——A.6 同式；HomeBackgroundRowView intrinsic 260×26，reserved 同值）。
+        let panelH: CGFloat = 578
         (window, content) = CardBuilder.make(width: 380, height: panelH, radius: 16,
                                              bg: Theme.bg)
         super.init()
@@ -80,6 +82,9 @@ final class SettingsPanel: NSObject {
         _ = toggleCard(top: y, rows: [
             ("", auto, 30),
             ("主题", themeSegment, 34),
+            // v3.1 §3.6：背景图片行（选择/清除直接调 store + 物化——控制器零接线；状态行
+            // 自足反馈，android 同口径）。
+            ("背景图片", HomeBackgroundRowView(frame: .zero), 34),
         ])
 
         let close = NSButton(title: "关闭", target: self, action: #selector(closeTapped))
@@ -180,8 +185,10 @@ final class SettingsPanel: NSObject {
             let rowTop = 10 + offset
             offset += h
             let control = row.1
-            // v3：按键控件类型预留宽度（NSSwitch 70 / NSSegmentedControl 190）——键标签不压控件。
-            let reserved: CGFloat = (control is NSSegmentedControl) ? 190 : 70
+            // v3：按键控件类型预留宽度（NSSwitch 70 / NSSegmentedControl 190 /
+            // HomeBackgroundRowView 260）——键标签不压控件。
+            let reserved: CGFloat = (control is NSSegmentedControl) ? 190
+                : (control is HomeBackgroundRowView) ? 260 : 70
             if !row.0.isEmpty {
                 let key = NSTextField(labelWithString: row.0)
                 key.font = Theme.body()

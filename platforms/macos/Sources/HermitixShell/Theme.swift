@@ -2,7 +2,7 @@
 // 太难受了 → **默认=浅色**）。唯一事实源 = docs/design/UI-moonlight-style.md：浅色板 =
 // §1.1 基准值（柔和暖白低眩光）；暗板 = v2 §1 表值原样保留。全部 UI 颜色消费点
 // （HostTileView/HostListView/AppGridView/StreamingOverlay/SettingsPanel/PairingCard/StatusPill/
-// ShellController）只读 Theme.*——本文件 = 全壳唯一色值定义点（grep 复核：本文件之外
+// ShellController/HomeBackground）只读 Theme.*——本文件 = 全壳唯一色值定义点（grep 复核：本文件之外
 // 零 6 位 hex 字面量；videoFocusView 黑底=视频 letterbox 语义保留，非主题色）。
 //
 // 盲写注意：① NSApp.appearance 三态 = aqua/darkAqua/nil（nil=跟随系统）；
@@ -36,12 +36,16 @@ enum ThemeChoice: Int {
 /// selectedTint）暗板无 v2 对应 → 同族推导值：bgSubtle 居 bg 与 surface 之间、
 /// border = elevated、accentText = accent、selectedTint = elevated（与既有
 /// 「active 底 = elevated」消费语义一致）。
+/// v3.1 增量（§3.6 校准波）：isDark = 板身份（homeScrim 消费）；borderStrong = 强描边
+///（亮 §1.1 0xD5D2CA / 暗 0x3D3D3D——twin theme.rs 同值；StatusPill 1px 描边用）。
 struct Palette {
+    let isDark: Bool
     let bg: NSColor
     let bgSubtle: NSColor
     let surface: NSColor
     let elevated: NSColor
     let border: NSColor
+    let borderStrong: NSColor
     let text: NSColor
     let text2: NSColor
     let accent: NSColor
@@ -54,8 +58,10 @@ struct Palette {
 
     /// v2 暗板（§1 表值原样保留 + 新角色推导值）。
     static let dark = Palette(
+        isDark: true,
         bg: Theme.c(0x141414), bgSubtle: Theme.c(0x1A1A1A), surface: Theme.c(0x1F1F1F),
         elevated: Theme.c(0x2A2A2A), border: Theme.c(0x2A2A2A),
+        borderStrong: Theme.c(0x3D3D3D),
         text: Theme.c(0xF2F2F2), text2: Theme.c(0x9E9E9E),
         accent: Theme.c(0x8B7CF6), accentText: Theme.c(0x8B7CF6),
         accentDim: Theme.c(0x6E5FD0), selectedTint: Theme.c(0x2A2A2A),
@@ -63,12 +69,18 @@ struct Palette {
 
     /// v3 浅色板（§1.1 基准值；默认板）。
     static let light = Palette(
+        isDark: false,
         bg: Theme.c(0xF7F6F3), bgSubtle: Theme.c(0xEFEEEA), surface: Theme.c(0xFFFFFF),
         elevated: Theme.c(0xECEBE7), border: Theme.c(0xE3E1DB),
+        borderStrong: Theme.c(0xD5D2CA),
         text: Theme.c(0x1F1E1C), text2: Theme.c(0x6B6862),
         accent: Theme.c(0x8B7CF6), accentText: Theme.c(0x6354C9),
         accentDim: Theme.c(0x6E5FD0), selectedTint: Theme.c(0xEEEBFC),
-        danger: Theme.c(0xD9433B), success: Theme.c(0x4A9B52), warn: Theme.c(0xB8862E))
+        // danger 校准 2026-12-17（三端校准 wave——twin c7b282e / android 835e721 同值）：
+        // 旧 0xD9433B 白底 4.36 / #F7F6F3 底 4.03 不过 WCAG AA 4.5 → 新 0xCC3E37 白底 4.87 /
+        // #F7F6F3 底 4.51（保色相 ΔH 0.22°；复跑 = .localdata/calib-contrast/verify.mjs）；
+        // 暗板 0xE5534B 不动（暗底亮字另口径）。
+        danger: Theme.c(0xCC3E37), success: Theme.c(0x4A9B52), warn: Theme.c(0xB8862E))
 
     /// 跟随系统：按当前 effective appearance 选板（外观未就绪时保守=浅色）。
     static func systemResolved() -> Palette {
@@ -132,6 +144,7 @@ enum Theme {
     static var surface: NSColor { palette.surface }           // 卡片/面板
     static var elevated: NSColor { palette.elevated }         // hover/选中、overlay 底
     static var border: NSColor { palette.border }             // 描边/分隔（预留）
+    static var borderStrong: NSColor { palette.borderStrong } // 强描边（StatusPill 1px——§3.6 校准波；twin 同值）
     static var text: NSColor { palette.text }                 // 主文字
     static var text2: NSColor { palette.text2 }               // 次文字
     static var accent: NSColor { palette.accent }             // 大元素/选中（v2 紫，品牌一致）
@@ -141,6 +154,14 @@ enum Theme {
     static var danger: NSColor { palette.danger }             // 断开/错误
     static var success: NSColor { palette.success }           // 已连接/运行点
     static var warn: NSColor { palette.warn }                 // 警告
+
+    /// §3.6 首页背景 scrim：浅板白 45% / 深板黑 45%（随活动板；与 twin
+    /// rgba(255,255,255,0.45)/rgba(0,0,0,0.45) / android home_scrim #73FFFFFF/#73000000
+    /// 同值——纯白/黑非 palette 角色色）。
+    static var homeScrim: NSColor {
+        palette.isDark ? NSColor.black.withAlphaComponent(0.45)
+                       : NSColor.white.withAlphaComponent(0.45)
+    }
 
     /// sRGB 0xRRGGBB → NSColor（v1 原签名保留；alpha 供 overlay 底 88% 等半透用）。
     static func c(_ hex: UInt32, _ alpha: CGFloat = 1.0) -> NSColor {
@@ -189,6 +210,7 @@ extension ShellController {
         gridPage.applyTheme()
         overlay.applyTheme()
         statusPill.applyTheme()
+        HomeBackground.applyTheme()
     }
 
     /// 跟随系统：系统外观变化 → 重解析 palette + 重着色（guard：仅 auto 模式有意义）。

@@ -1,4 +1,6 @@
-// StatusPill（P10 一期 §3.5）：底部居中深色 pill（elevated 底 + text），3-4s 自隐；
+// StatusPill（P10 一期 §3.5；§3.6 校准波 +1px 描边）：底部居中 pill（elevated 底 + text +
+// 1px borderStrong 描边——twin theme.rs .status-pill 同构、两板值见 Theme.swift borderStrong），
+// 3-4s 自隐；
 // 错误类可驻留到下一次状态更新。替换 v1 底部状态文本行——setStatus 话术入口不变，
 // 全部既有文案经 ShellController.setStatus 原样落这里。不用系统级弹窗（§3.5）。
 //
@@ -17,6 +19,10 @@ final class StatusPill: NSView {
         wantsLayer = true
         layer?.cornerRadius = 5
         layer?.backgroundColor = Theme.elevated.cgColor
+        // §3.6 校准波（twin 64fcbe2 同构）：1px borderStrong 描边——pill 为瞬态提示、文字
+        // 承载可感知性，不硬凑 3:1（twin 防回流断言同精神；verify 脚本钉死）。
+        layer?.borderWidth = 1
+        layer?.borderColor = Theme.borderStrong.cgColor
         label.font = Theme.body()
         label.textColor = Theme.text
         label.alignment = .center
@@ -66,6 +72,7 @@ final class StatusPill: NSView {
     /// v3 双板：主题切换后重着色（控制器 Theme.onChange → applyTheme 调用）。
     func applyTheme() {
         layer?.backgroundColor = Theme.elevated.cgColor
+        layer?.borderColor = Theme.borderStrong.cgColor
         label.textColor = Theme.text
     }
 

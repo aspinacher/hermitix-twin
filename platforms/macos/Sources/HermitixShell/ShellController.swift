@@ -145,6 +145,7 @@ final class ShellController: NSObject, NSWindowDelegate {
         browseContainer = NSView(frame: content.bounds)
         browseContainer.autoresizingMask = [.width, .height]
         content.addSubview(browseContainer)
+        HomeBackground.installLayer(into: browseContainer) // v3.1 §3.6 首页背景层（最底子视图；实现=HomeBackground.swift——800 行纪律）
 
         let header = NSView(frame: NSRect(x: 0, y: contentH - headerH,
                                           width: contentW, height: headerH))
