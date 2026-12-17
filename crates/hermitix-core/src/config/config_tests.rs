@@ -401,24 +401,43 @@ mod tests {
         assert_eq!(decoded.keyframe_secs, 1);
     }
     #[test]
-    fn theme_default_auto_and_roundtrip() {
-        assert_eq!(Config::default().theme, ThemeChoice::Auto);
+    fn theme_default_light_legacy_aliases_and_roundtrip() {
+        // P10 v3（规范 §1.2）：默认=浅色（用户裁决 2026-12-17）。
+        assert_eq!(Config::default().theme, ThemeChoice::Light);
+        // 无 theme 字段的旧 JSON → 缺省 Light。
         let legacy = r#"{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80}"#;
         let decoded: Config = serde_json::from_str(legacy).unwrap();
-        assert_eq!(decoded.theme, ThemeChoice::Auto);
-        // 显式选主题后 roundtrip 保持（设置页主题选择器数据源）。
-        let cfg = Config {
-            theme: ThemeChoice::Brand,
-            ..Default::default()
-        };
-        let decoded: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(decoded.theme, ThemeChoice::Brand);
-        // 小写序列化（与其它枚举字段口径一致）。
-        let json = serde_json::to_string(&cfg).unwrap();
-        assert!(
-            json.contains(r#""theme":"brand""#),
-            "theme 应小写序列化: {json}"
-        );
+        assert_eq!(decoded.theme, ThemeChoice::Light);
+        // serde 别名迁移：旧色族值 saas/mobile/commerce/brand → Auto（旧配置可加载）。
+        for old in ["saas", "mobile", "commerce", "brand"] {
+            let json = format!(
+                r#"{{"device_name":"x","port":48010,"role":"Dual","fps":30,"jpeg_quality":80,"theme":"{old}"}}"#
+            );
+            let decoded: Config = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                decoded.theme,
+                ThemeChoice::Auto,
+                "旧值 {old} 应别名迁移到 Auto"
+            );
+        }
+        // 新三态 roundtrip 保持（设置页主题分段数据源）+ 小写序列化。
+        for (choice, lit) in [
+            (ThemeChoice::Light, "light"),
+            (ThemeChoice::Dark, "dark"),
+            (ThemeChoice::Auto, "auto"),
+        ] {
+            let cfg = Config {
+                theme: choice,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&cfg).unwrap();
+            assert!(
+                json.contains(&format!(r#""theme":"{lit}""#)),
+                "theme 应小写序列化: {json}"
+            );
+            let decoded: Config = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.theme, choice);
+        }
     }
 
     #[test]

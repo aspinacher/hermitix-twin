@@ -53,6 +53,12 @@ pub(crate) fn build_settings_tabs(
             hl();
         });
     }
+    // 程序化切子页不走点击路径（HT_UI_SHOT=setsec 调试钩子即此类）：
+    // 挂 stack 的 visible-child notify 进同一重绘，页签高亮与 stack 恒同步。
+    {
+        let hl = highlight.clone();
+        stack.connect_visible_child_notify(move |_| hl());
+    }
     if let Some(first) = pages.first() {
         stack.set_visible_child_name(first.0);
     }

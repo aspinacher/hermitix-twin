@@ -36,6 +36,8 @@ mod secure_desktop;
 mod single_instance;
 mod theme;
 #[cfg(test)]
+mod theme_palette_tests;
+#[cfg(test)]
 mod theme_tests;
 mod tray;
 mod trust_actions;

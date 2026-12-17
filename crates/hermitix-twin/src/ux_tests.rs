@@ -718,3 +718,56 @@ fn pin_lock_one_click_unlock_is_wired() {
         "zh/en 表缺 host.pin_unlock_btn 词条 ✓"
     );
 }
+
+/// P10 三期（规范 §1.2/§3.4 v3）：设置页主题行 = 三态分段 + 即时物化接线。
+/// 暗/亮板色值钉死在 theme_palette_tests（规范 §1/§1.1 对账）；本测试钉
+/// twin 侧接线：分段控件形态、config.theme 持久化、apply_theme 即时生效、
+/// 日志 tag 同步、启动探针物化、双语词条在位与旧色族键清理。
+#[test]
+fn theme_row_tri_state_segment_and_wiring() {
+    let sg = include_str!("ui/settings_general.rs");
+    // ① 三态分段在位：浅色/深色/跟随系统三档词条 + 既有胶囊分段形态。
+    for key in ["opt.theme.light", "opt.theme.dark", "opt.theme.auto"] {
+        assert!(sg.contains(key), "主题行缺 {key} 档 ✓");
+    }
+    assert!(
+        sg.contains("seg-btn-on") && sg.contains("seg-bar"),
+        "主题行未循既有胶囊分段形态（seg-btn/seg-btn-on）✓"
+    );
+    // ② 接线：点击 → 写 config.theme + 持久化失败提示 + apply_theme 即时物化
+    //    + 日志 TextTag 前景同步（buffer 级对象不继承 CSS，必须显式刷新）。
+    assert!(
+        sg.contains("cfg.theme = choice") && sg.contains("log.theme_save_failed"),
+        "主题行未写 config.theme 或缺持久化失败提示 ✓"
+    );
+    assert!(
+        sg.contains("theme::apply_theme(&app_c.win, choice)"),
+        "主题行缺 apply_theme 即时物化 ✓"
+    );
+    assert!(
+        sg.contains("sync_log_tag_colors(&app_c)"),
+        "主题行缺日志 TextTag 前景同步 ✓"
+    );
+    // ③ 选中高亮由 config.theme 单一事实源驱动（不得有第二份状态）。
+    assert!(
+        sg.contains("app_hl.config.borrow().theme"),
+        "主题分段高亮未由 config.theme 驱动 ✓"
+    );
+    // ④ 启动探针按 config.theme 物化（三期恢复生效的既有路径）。
+    let ab = include_str!("ui/app_build.rs");
+    assert!(
+        ab.contains("theme::apply_theme(&win_probe, app_theme.config.borrow().theme)"),
+        "启动探针未按 config.theme 物化 ✓"
+    );
+    // ⑤ zh+en 双表词条在位；旧色族键（opt.theme.theme.*）不得残留。
+    let zh = include_str!("../locales/zh-CN.json");
+    let en = include_str!("../locales/en.json");
+    for key in ["opt.theme.light", "opt.theme.dark", "opt.theme.auto"] {
+        assert!(zh.contains(&format!("\"{key}\"")), "zh 表缺 {key} ✓");
+        assert!(en.contains(&format!("\"{key}\"")), "en 表缺 {key} ✓");
+    }
+    assert!(
+        !zh.contains("opt.theme.theme.") && !en.contains("opt.theme.theme."),
+        "旧色族词条残留（应随 ThemeChoice 迁移清理）✓"
+    );
+}

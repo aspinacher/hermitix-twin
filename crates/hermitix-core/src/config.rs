@@ -103,22 +103,24 @@ pub enum ScreenMode {
     Mirror,
 }
 
-/// 色板数据与运行时物化见 `hermitix-twin/src/theme.rs`（WCAG AA 校准）。
+/// 主题三态（P10 v3，规范 UI-moonlight-style §1.2/§3.4）：浅色（默认）/ 深色 /
+/// 跟随系统。色板数据与运行时物化见 `hermitix-twin/src/theme.rs`（WCAG AA 校准）。
+///
+/// **serde 别名迁移**：旧色族值 saas/mobile/commerce/brand 是 v2 前「色相族」
+/// 语义（一期已忽略其值），现全部别名到 Auto —— 旧配置可直接加载，下次保存
+/// 归一为新三态字面量；未知值仍按 serde 默认报缺省（Config::load 兜底）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
-    /// 跟随系统亮暗：亮 → 所选主题亮板，暗 → 所选主题暗板；
-    /// 未选主题时默认 brand（紫罗兰）系。
+    /// 浅色板：柔和暖白低眩光（规范 §1.1）——用户裁决默认（2026-12-17）。
     #[default]
+    Light,
+    /// 深色板：Moonlight v2 值保留（规范 §1，F4 实测紫罗兰系）。
+    Dark,
+    /// 跟随系统：Windows 读 Personalize/AppsUseLightTheme（0=暗）；
+    /// 读取失败/非 Windows 回落 Light（探测实现见 hermitix-twin theme.rs）。
+    #[serde(alias = "saas", alias = "mobile", alias = "commerce", alias = "brand")]
     Auto,
-    /// SaaS 靛蓝系（#3d5afe）。
-    Saas,
-    /// 移动绿系（#00b578）。
-    Mobile,
-    /// 商务红系（#ff4d4f）。
-    Commerce,
-    /// 品牌紫罗兰系（#7c6cf5）。
-    Brand,
 }
 
 /// 应用配置。
@@ -504,7 +506,7 @@ impl Default for Config {
             update_channel: default_update_channel(),
             last_update_check: 0,
             immersive_on_connect: None,
-            theme: ThemeChoice::Auto,
+            theme: ThemeChoice::Light,
             show_stats: default_show_stats(),
             keep_display_awake: default_keep_display_awake(),
             video_encoder: VideoEncoderChoice::Auto,

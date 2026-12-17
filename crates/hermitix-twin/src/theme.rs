@@ -1,23 +1,28 @@
-//! theme.rs — P10 一期：Moonlight 风格**深色唯一**色板（§1）。
+//! theme.rs — P10 三期：Moonlight 风格亮暗**双板**色板（规范 v3 §1.1/§1.2）。
 //!
 //! 设计规范唯一事实源 = `docs/design/UI-moonlight-style.md`：
-//! - §1 色板（仅深色）：bg/surface/elevated/accent/accent-dim/text/text2/danger/
-//!   success/warn 十角色直接物化为 CSS 规则；浅色主题一期不做（规范非目标）。
-//! - 配置兼容：`Config.theme`（ThemeChoice）字段保留在 hermitix-core（只读 crate），
-//!   但 UI 一期忽略该选择、一律物化同一套 Moonlight 深色板（apply_theme 的
-//!   choice 入参不使用），旧配置文件不需要迁移，二期恢复主题切换只改本文件。
-//! - 对比度红线（规范 §1）：text/bg ≥ 4.5:1；accent 只用于可交互元素。
-//!   按钮前景用深色字（#141414 on #8B7CF6 ≈ 5.5:1）——白字在 accent 上只有
-//!   ≈3.0:1，不达标，故弃用「accent 底白字」的常规做法，记录为取舍。
+//! - §1 暗板（v2 值原样保留）+ §1.1 亮板（v3 新增、**默认=浅色**：柔和暖白
+//!   低眩光，用户裁决 2026-12-17「全黑看着难受」）；十角色+派生档按板物化。
+//! - §1.2 ThemeChoice = {Light, Dark, Auto}：apply_theme 按所选物化（旧色族值
+//!   saas/mobile/commerce/brand 经 serde 别名迁移到 Auto，旧配置可加载）；
+//!   Auto = 跟随系统（Windows 读 Personalize/AppsUseLightTheme，读取失败回落
+//!   Light；v1 仅 apply 时解析，无系统亮暗变更实时监听）。
+//! - 对比度红线（规范 §1/§1.1）：正文 ≥ 4.5:1；accent 只用于可交互元素/选中态。
+//!   按钮前景同规则「亮 accent 上深字」：暗板 #141414 on #8B7CF6 ≈ 5.5:1、
+//!   亮板 #1F1E1C on #8B7CF6 ≈ 5.0:1——白字在 accent 上仅 ≈3.0-3.3:1，不达标，
+//!   两板均弃用「accent 底白字」，记录为取舍。
 //! - v2 修正（2026-12-17，规范 §1）：accent 蓝→紫 #4C8DFF→#8B7CF6、accent-dim
 //!   #2F5FCC→#6E5FD0；派生档（选中底/按下/hover/日志 info）按同 hue 调整。
-//! - 视频画布（canvas）规范未给值：取纯黑 #000000（视频优先，信箱边缘不抢戏）。
-//! - 描边/边框色规范未给值：按 bg/surface 阶梯派生（border #2E2E2E、
-//!   border_strong #3D3D3D），不与十角色冲突。
+//! - 视频画布（canvas）规范未给值：取纯黑 #000000（视频优先，信箱边缘不抢戏；
+//!   两板共用——视频页不随主题变白）。
+//! - 描边/边框色：暗板规范未给值按 bg/surface 阶梯派生（#2E2E2E/#3D3D3D）；
+//!   亮板规范 §1.1 已给（#E3E1DB/#D5D2CA）。
 //!
 //! 机制：GTK4 CSS 无自定义属性，色板在运行时物化为具体 CSS 规则；
 //! apply_theme = remove 旧 theme provider + add 新（display 级，与 load_css
-//! 静态版式规则同优先级、后加载者胜）。
+//! 静态版式规则同优先级、后加载者胜）+ 更新活动板标记（current_palette 跟随）。
+//! 注：apps_panel/grid_panel 的一次性显示级 CSS 在页面首建时取色，不随切换
+//! 重刷（两文件只读纪律；遗留项已上报）。
 
 use gtk4::{
     style_context_add_provider_for_display, style_context_remove_provider_for_display,
@@ -25,13 +30,14 @@ use gtk4::{
 };
 use hermitix_core::ThemeChoice;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 一套主题的完整色板。字段名沿用旧结构（消费方零改动），值域换成 §1 十角色
-/// + 派生档；`dark` 恒 true（一期深色唯一）。
+/// 一套主题的完整色板。字段名沿用旧结构（消费方零改动），值域为 §1/§1.1
+/// 十角色 + 派生档。`dark` 标识板别（三期双板物化的消费点：apply_theme 写
+/// 活动板标记、build_css 按板分支前景色）。字段注释以暗板值为例；亮板值
+/// 见 P_MOONLIGHT_LIGHT 常量表。
 pub struct Palette {
-    /// true = 暗板。一期恒 true（规范 §0：浅色主题非目标）；字段保留给
-    /// 二期亮暗板恢复（一期无消费方，显式豁免 dead_code）。
-    #[allow(dead_code)]
+    /// true = 暗板（P_MOONLIGHT）；false = 亮板（P_MOONLIGHT_LIGHT）。
     pub dark: bool,
     /// bg #141414：窗口/根背景。
     pub bg: &'static str,
@@ -83,8 +89,7 @@ thread_local! {
     static THEME_PROVIDER: RefCell<Option<CssProvider>> = const { RefCell::new(None) };
 }
 
-/// Moonlight 深色板（§1 十角色 + 派生档）：一期「Moonlight 风格深色板」
-/// 是唯一色板（规范 §0：浅色主题非目标）；对比度校验见本文件测试。
+/// Moonlight 暗板（§1 十角色 + 派生档，v2 值原样保留）；对比度校验见本文件测试。
 pub const P_MOONLIGHT: Palette = Palette {
     dark: true,
     bg: "#141414",
@@ -111,19 +116,142 @@ pub const P_MOONLIGHT: Palette = Palette {
     danger_hover: "#EF6A62",
 };
 
-/// 当前生效色板（日志 TextTag 前景等代码侧取色用）。
+/// Moonlight 亮板（§1.1 规范给值 + 派生档同暗板规则，默认板）：柔和暖白低眩光
+/// （用户裁决 2026-12-17）。派生档口径（WCAG 实测见本文件测试）：
+/// - brand_300 = 文字级 accent #6354C9（焦点环/滚动条/选中图标；亮底 ≥3:1 实为 5.3:1）；
+///   brand_500 = accent #8B7CF6 基准档（大元素：主按钮底/开关/选中描边）。
+/// - btn_fg = text #1F1E1C on accent ≈ 5.0:1（暗板「亮 accent 上深字」同规则；
+///   白字 on accent 仅 ≈3.3:1，弃用）；btn_hover = accent 提亮一档 #A396F7（6.5:1）。
+/// - info_fg = 文字级 accent #6354C9（日志 info 档，bg 上 5.3:1）。
+/// - danger/success/warn 为 §1.1 规范值（同 hue 加深一档）；canvas 纯黑两板共用。
+pub const P_MOONLIGHT_LIGHT: Palette = Palette {
+    dark: false,
+    bg: "#F7F6F3",
+    bg_subtle: "#EFEEEA",
+    surface_2: "#FFFFFF",
+    surface_3: "#ECEBE7",
+    border: "#E3E1DB",
+    border_strong: "#D5D2CA",
+    brand_50: "#EEEBFC",
+    brand_200: "#6E5FD0",
+    brand_300: "#6354C9",
+    brand_500: "#8B7CF6",
+    btn_bg: "#8B7CF6",
+    btn_fg: "#1F1E1C",
+    text_1: "#1F1E1C",
+    text_2: "#6B6862",
+    text_dim: "#8B8880",
+    success_fg: "#4A9B52",
+    warning_fg: "#B8862E",
+    danger_fg: "#D9433B",
+    info_fg: "#6354C9",
+    canvas: "#000000",
+    btn_hover: "#A396F7",
+    danger_hover: "#C13B33",
+};
+
+/// 活动板标记（false = 亮板 = 默认，与 Config::default 同向）。apply_theme 写、
+/// current_palette 读；跨线程原子（GTK 主线程写、测试线程读，apps_panel 同款纪律）。
+static ACTIVE_DARK: AtomicBool = AtomicBool::new(false);
+
+/// 当前生效色板（日志 TextTag 前景等代码侧取色用）。默认=亮板（用户裁决默认
+/// 浅色；apply_theme 之前与 Config::default 一致）。
 pub fn current_palette() -> &'static Palette {
-    &P_MOONLIGHT
+    if ACTIVE_DARK.load(Ordering::Relaxed) {
+        &P_MOONLIGHT
+    } else {
+        &P_MOONLIGHT_LIGHT
+    }
 }
 
-/// 焦点环/装饰强调色：深色板取 accent 提亮档（≥3.0，WCAG 1.4.11）。
-fn accent(_p: &Palette) -> &'static str {
-    P_MOONLIGHT.brand_300
+/// 按 ThemeChoice 解析目标色板（纯函数；apply_theme 与测试共用的物化入口）。
+/// Auto = 跟随系统：system_prefers_dark 为真取暗板，否则亮板。
+pub(crate) fn palette_for(choice: ThemeChoice) -> &'static Palette {
+    match choice {
+        ThemeChoice::Dark => &P_MOONLIGHT,
+        ThemeChoice::Light => &P_MOONLIGHT_LIGHT,
+        ThemeChoice::Auto => {
+            if system_prefers_dark() {
+                &P_MOONLIGHT
+            } else {
+                &P_MOONLIGHT_LIGHT
+            }
+        }
+    }
 }
 
-/// destructive 按钮前景：深色板 danger 亮底 + 暗字（#141414 on #E5534B ≈ 5.0）。
-fn destructive_fg(_p: &Palette) -> &'static str {
-    P_MOONLIGHT.btn_fg
+/// 置活动板标记（apply_theme 唯一写点；物化语义测试用）。
+pub(crate) fn set_active_palette(p: &Palette) {
+    ACTIVE_DARK.store(p.dark, Ordering::Relaxed);
+}
+
+/// 系统暗色偏好（Auto 解析）：Windows 读
+/// HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize 的
+/// AppsUseLightTheme（DWORD：1=浅色/0=暗色，缺失按浅色）。读取失败/非 Windows
+/// → false（回落亮板）。v1 口径：仅 apply 时解析，不监听 WM_SETTINGCHANGE。
+#[cfg(windows)]
+pub(crate) fn system_prefers_dark() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+    };
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let path = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let value = wide("AppsUseLightTheme");
+    let mut key = Default::default();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(path.as_ptr()),
+            0,
+            KEY_READ,
+            &mut key,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut buf = [0u8; 4];
+        let mut len = buf.len() as u32;
+        let mut ty = REG_DWORD;
+        let r = RegQueryValueExW(
+            key,
+            PCWSTR(value.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        );
+        let _ = RegCloseKey(key);
+        // 值缺失/类型不符/读取失败 → 按浅色（系统默认口径）；AppsUseLightTheme=0 即暗色。
+        if r.is_err() || len != 4 {
+            false
+        } else {
+            u32::from_le_bytes(buf) == 0
+        }
+    }
+}
+
+/// 非 Windows 回落：读不到平台暗色偏好 → 亮板（默认板）。
+#[cfg(not(windows))]
+pub(crate) fn system_prefers_dark() -> bool {
+    false
+}
+
+/// 焦点环/装饰强调色（brand_300 档）：暗板 = accent 提亮档（≥3.0，WCAG 1.4.11）；
+/// 亮板 = 文字级 accent #6354C9（亮底 5.3:1，同 ≥3:1 口径）。
+fn accent(p: &Palette) -> &'static str {
+    p.brand_300
+}
+
+/// destructive 按钮前景：暗板 = 暗字（#141414 on #E5534B ≈ 5.0）；亮板 = 白字
+/// （#FFFFFF on #D9433B ≈ 4.4——§1.1 规范值下的上限；正文红字场景同档，取舍记录在案）。
+pub(crate) fn destructive_fg(p: &Palette) -> &'static str {
+    if p.dark {
+        p.btn_fg
+    } else {
+        "#FFFFFF"
+    }
 }
 
 /// "#rrggbb" → (r, g, b)（解析失败退 0，不该发生——常量表由测试钉死格式）。
@@ -156,6 +284,9 @@ fn grad_of(hex: &str) -> String {
 /// 显式 `background-image: none` 方能让色板底色显形。
 fn build_css(p: &Palette) -> String {
     let destructive_fg = destructive_fg(p);
+    // 按下态（suggested-action:active，accent-dim 底）前景：暗板=浅字、亮板=白字
+    // （白字 on #6E5FD0 ≈ 5.0 达标；亮板 text_1 on #6E5FD0 仅 ≈3.3，弃用）。
+    let active_fg = if p.dark { p.text_1 } else { "#FFFFFF" };
     let top_grad = grad_of(p.bg);
     let bot_grad = grad_of(p.bg);
     format!(
@@ -211,7 +342,7 @@ fn build_css(p: &Palette) -> String {
          .suggested-action {{ background-color: {btn_bg}; color: {btn_fg}; \
            background-image: none; border-color: transparent; box-shadow: none; }} \
          .suggested-action:hover {{ background-color: {btn_hover}; background-image: none; }} \
-         .suggested-action:active {{ background-color: {brand_200}; color: {text_1}; background-image: none; }} \
+         .suggested-action:active {{ background-color: {brand_200}; color: {active_fg}; background-image: none; }} \
          .suggested-action:disabled {{ background-color: {surface_2}; color: {text_dim}; \
            background-image: none; }} \
          .destructive-action {{ background-color: {danger_fg}; color: {destructive_fg}; \
@@ -324,6 +455,7 @@ fn build_css(p: &Palette) -> String {
          btn_bg = p.btn_bg,
          btn_hover = p.btn_hover,
          btn_fg = p.btn_fg,
+         active_fg = active_fg,
          danger_fg = p.danger_fg,
          danger_hover = p.danger_hover,
          destructive_fg = destructive_fg,
@@ -340,11 +472,21 @@ pub(crate) fn build_css_for_test() -> String {
     build_css(current_palette())
 }
 
-/// 应用（或切换）主题：一期深色唯一——无论 ThemeChoice 入参，一律物化
-/// Moonlight 深色板；移除旧 provider、挂新的（同优先级后加载者胜）。
+/// 指定色板的 CSS 物化（theme_palette_tests 双板断言用；与 build_css_for_test
+/// 同款测试桥——build_css 本体保持私有）。
+#[cfg(test)]
+pub(crate) fn build_css_for_palette(p: &Palette) -> String {
+    build_css(p)
+}
+
+/// 应用（或切换）主题：按 ThemeChoice 物化对应板（P10 三期恢复生效）——
+/// 移除旧 provider、挂新的（同优先级后加载者胜），活动板标记同步更新
+/// （current_palette 跟随；日志 TextTag 前景由调用方 sync_log_tag_colors 刷新）。
 /// 可在 build() 期与 present 后重复调用（幂等）。
-pub fn apply_theme(_win: &ApplicationWindow, _choice: ThemeChoice) {
-    let css_text = build_css(&P_MOONLIGHT);
+pub fn apply_theme(_win: &ApplicationWindow, choice: ThemeChoice) {
+    let p = palette_for(choice);
+    set_active_palette(p);
+    let css_text = build_css(p);
     let css = CssProvider::new();
     css.load_from_data(&css_text);
     let Some(display) = gtk4::gdk::Display::default() else {
@@ -362,240 +504,4 @@ pub fn apply_theme(_win: &ApplicationWindow, _choice: ThemeChoice) {
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     THEME_PROVIDER.with(|p| *p.borrow_mut() = Some(css));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 括号配平错误/残留 format 占位符/声明未闭合，运行时只会静默丢规则。
-    /// 与 `css_contains_all_surface_and_semantic_rules` 叠加：后者兜选择器
-    /// 笔误（检查键不存在即失败），本测试兜结构性语法错误。
-    #[test]
-    fn moonlight_css_is_structurally_sound() {
-        let css = build_css(&P_MOONLIGHT);
-        // ① format! 占位符必须全部物化。
-        assert!(!css.contains("{{") && !css.contains("}}"), "残留转义花括号");
-        assert!(
-            !css.contains("{bg") && !css.contains("{border") && !css.contains("{accent"),
-            "残留未物化命名参数"
-        );
-        // ② 括号配平。
-        assert_eq!(
-            css.matches('{').count(),
-            css.matches('}').count(),
-            "花括号不配平"
-        );
-        // ③ 无空选择器块。
-        assert!(!css.contains("{}"), "存在空规则块");
-        // ④ 每条声明以分号闭合。
-        for block in css.split('}').filter(|b| b.contains('{')) {
-            let decls = block.rsplit('{').next().unwrap_or("");
-            let decls = decls.trim_end().trim_end_matches(';');
-            for decl in decls.split(';') {
-                let d = decl.trim();
-                assert!(!d.is_empty(), "存在未闭合声明: {d:?}（规则块 {block:?}）");
-            }
-        }
-    }
-
-    /// sRGB 通道 → 线性光（WCAG 2.x 相对亮度定义）。
-    fn lin(c: u8) -> f64 {
-        let c = c as f64 / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    /// "#rrggbb" → 相对亮度（0=黑, 1=白）。
-    fn rel_lum(hex: &str) -> f64 {
-        let h = hex.trim_start_matches('#');
-        let r = u8::from_str_radix(&h[0..2], 16).expect("色值非法");
-        let g = u8::from_str_radix(&h[2..4], 16).expect("色值非法");
-        let b = u8::from_str_radix(&h[4..6], 16).expect("色值非法");
-        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
-    }
-
-    /// WCAG 对比度（两色无序）。
-    fn contrast(a: &str, b: &str) -> f64 {
-        let (la, lb) = (rel_lum(a), rel_lum(b));
-        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
-    /// 规范 §1 色板必须逐字出现在 CSS 里（设计唯一事实源对账）。
-    #[test]
-    fn css_carries_the_spec_palette_verbatim() {
-        let css = build_css(&P_MOONLIGHT);
-        for (role, hex) in [
-            ("bg", "#141414"),
-            ("surface", "#1F1F1F"),
-            ("elevated", "#2A2A2A"),
-            ("accent", "#8B7CF6"),
-            ("accent-dim", "#6E5FD0"),
-            ("text", "#F2F2F2"),
-            ("text2", "#9E9E9E"),
-            ("danger", "#E5534B"),
-            ("success", "#57AB5A"),
-            ("warn", "#D9A03C"),
-        ] {
-            assert!(css.contains(hex), "CSS 缺规范色板角色 {role}={hex}");
-        }
-    }
-
-    /// 深色唯一（规范 §0 非目标：浅色主题一期不做）：唯一色板即 Moonlight
-    /// 暗板；apply_theme 的 ThemeChoice 入参一期被忽略（配置兼容，不迁移）。
-    #[test]
-    fn palette_is_dark_only() {
-        // 常量断言走 const 块（clippy::assertions_on_constants 口径）。
-        const { assert!(P_MOONLIGHT.dark) };
-        assert_eq!(P_MOONLIGHT.bg, "#141414");
-        assert_eq!(P_MOONLIGHT.surface_2, "#1F1F1F");
-        assert_eq!(P_MOONLIGHT.surface_3, "#2A2A2A");
-        // 亮板残留哨兵：旧浅色板 bg 值不得回流。
-        assert_ne!(P_MOONLIGHT.bg, "#f4f6fb");
-        assert_ne!(P_MOONLIGHT.bg, "#ececfb");
-    }
-
-    #[test]
-    fn every_palette_field_is_hex_color() {
-        let p = &P_MOONLIGHT;
-        let fields = [
-            ("bg", p.bg),
-            ("bg_subtle", p.bg_subtle),
-            ("surface_2", p.surface_2),
-            ("surface_3", p.surface_3),
-            ("border", p.border),
-            ("border_strong", p.border_strong),
-            ("brand_50", p.brand_50),
-            ("brand_200", p.brand_200),
-            ("brand_300", p.brand_300),
-            ("brand_500", p.brand_500),
-            ("btn_bg", p.btn_bg),
-            ("btn_hover", p.btn_hover),
-            ("btn_fg", p.btn_fg),
-            ("text_1", p.text_1),
-            ("text_2", p.text_2),
-            ("text_dim", p.text_dim),
-            ("success_fg", p.success_fg),
-            ("warning_fg", p.warning_fg),
-            ("danger_fg", p.danger_fg),
-            ("danger_hover", p.danger_hover),
-            ("info_fg", p.info_fg),
-            ("canvas", p.canvas),
-        ];
-        for (name, value) in fields {
-            assert!(
-                value.starts_with('#') && value.len() == 7,
-                "{name} 不是 #rrggbb: {value}"
-            );
-            assert!(
-                u64::from_str_radix(&value[1..], 16).is_ok(),
-                "{name} 非十六进制: {value}"
-            );
-        }
-    }
-
-    /// 规范 §1 对比度红线：text/bg ≥ 4.5；按钮/语义前景 AA(4.5)。
-    #[test]
-    fn color_pairs_meet_wcag() {
-        let p = &P_MOONLIGHT;
-        let dfg = destructive_fg(p);
-        let pairs = [
-            ("text_1/bg（规范 §1 红线）", p.text_1, p.bg),
-            ("btn_fg/btn_bg", p.btn_fg, p.btn_bg),
-            ("btn_fg/btn_hover", p.btn_fg, p.btn_hover),
-            ("destructive/danger_fg", dfg, p.danger_fg),
-            ("destructive/danger_hover", dfg, p.danger_hover),
-            ("text_1/surface_2", p.text_1, p.surface_2),
-            ("text_1/surface_3", p.text_1, p.surface_3),
-            ("text_2/surface_2", p.text_2, p.surface_2),
-            ("success_fg/bg", p.success_fg, p.bg),
-            ("warning_fg/bg", p.warning_fg, p.bg),
-            ("danger_fg/bg", p.danger_fg, p.bg),
-        ];
-        for (name, fg, bg) in pairs {
-            let ratio = contrast(fg, bg);
-            assert!(
-                ratio >= 4.5,
-                "{name} 对比度 {ratio:.2} < 4.5（{fg} on {bg}）"
-            );
-        }
-    }
-
-    #[test]
-    fn css_contains_all_surface_and_semantic_rules() {
-        let css = build_css(&P_MOONLIGHT);
-        for key in [
-            ".section-card",
-            ".guide-card",
-            // P10：图标轨 + 磁贴 + 配对卡 + 状态药丸 + 流化 overlay。
-            "list.nav-rail",
-            "list.nav-rail > row:selected image",
-            ".host-tile",
-            "flowboxchild:selected .host-tile",
-            ".pair-dim",
-            ".pair-card",
-            ".status-pill",
-            ".stream-top",
-            ".stream-bottom",
-            ".dot-online",
-            ".dot-connected",
-            ".dot-offline",
-            ".watch-bar",
-            ".combo-bar",
-            ".combo-btn",
-            ".combo-status",
-            ".combo-toast",
-            ".error-text",
-            ".seg-btn",
-            ".session-chip",
-            ".status-bar",
-            ".immersive-exit",
-            ".suggested-action",
-            ".destructive-action",
-            ".btn-danger-quiet",
-            ".online-text",
-            ".video-canvas",
-            "button",
-            "switch",
-            "check,",
-            "scale > trough",
-            "scrollbar",
-            "separator",
-            "paned > separator",
-            "list > row:selected",
-            "frame > border",
-            "combobox button",
-            "popover.background",
-            "combobox",
-            "button.close",
-        ] {
-            assert!(css.contains(key), "CSS 缺规则 {key}");
-        }
-        assert!(css.contains(p_danger()) && css.contains(p_brand50()));
-        // 旧主题色不得回流（单一色板纪律）。
-        assert!(!css.contains("#7c6cf5"), "旧品牌色残留");
-        assert!(!css.contains("#d64545"), "旧错误红残留");
-        // v2 修正波：v1 蓝 accent 不得回流（规范 §1 v2 紫）。
-        assert!(
-            !css.contains("#4C8DFF") && !css.contains("#2F5FCC"),
-            "v1 蓝 accent 残留（应为 v2 紫 #8B7CF6/#6E5FD0）"
-        );
-        assert!(!css.contains("/*") && !css.contains("*/"), "GTK CSS 禁注释");
-        // Default 主题按钮/开关的 background-image 渐变必须被 image:none 盖掉。
-        assert!(
-            css.matches("background-image: none").count() >= 6,
-            "image:none 覆盖不足"
-        );
-    }
-
-    fn p_danger() -> &'static str {
-        P_MOONLIGHT.danger_fg
-    }
-    fn p_brand50() -> &'static str {
-        P_MOONLIGHT.brand_50
-    }
 }

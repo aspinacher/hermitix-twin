@@ -13,6 +13,80 @@ pub(crate) fn sec_general(
 ) -> (gtk4::Box, gtk4::Box) {
     let cfg = app.config.borrow();
     let (general_card, _general_head, general_box) = section_card(app, "sec.general");
+    // P10 三期（规范 §1.2/§3.4 v3）：主题行 = 三态分段（浅色默认/深色/跟随系统）。
+    // 点击即写 config.theme + 持久化 + 即时物化（apply_theme 重刷 provider +
+    // 日志 TextTag 前景同步）；选中高亮以 config.theme 为单一事实源——控件形态
+    // 循 settings_tabs 自绘分段（seg-btn/seg-btn-on 胶囊口径，GTK 既有能力）。
+    {
+        let row = Box::new(Orientation::Horizontal, 10);
+        let caption = Label::new(None);
+        caption.set_width_request(170);
+        caption.set_xalign(0.0);
+        app.tr_text({
+            let c = caption.clone();
+            move || c.set_text(&tr!("lbl.theme"))
+        });
+        row.append(&caption);
+        let seg_bar = Box::new(Orientation::Horizontal, 8);
+        seg_bar.set_css_classes(&["seg-bar"]);
+        let choices: [(hermitix_core::ThemeChoice, &'static str); 3] = [
+            (hermitix_core::ThemeChoice::Light, "opt.theme.light"),
+            (hermitix_core::ThemeChoice::Dark, "opt.theme.dark"),
+            (hermitix_core::ThemeChoice::Auto, "opt.theme.auto"),
+        ];
+        let mut buttons: Vec<(gtk4::Button, hermitix_core::ThemeChoice)> = Vec::new();
+        for (choice, key) in choices {
+            let btn = gtk4::Button::new();
+            app.tr_text({
+                let btn = btn.clone();
+                move || btn.set_label(&tr!(key))
+            });
+            seg_bar.append(&btn);
+            buttons.push((btn, choice));
+        }
+        // 选中高亮：读 config.theme 单一事实源（点击与语言切换共用重绘）。
+        let highlight: std::rc::Rc<dyn Fn()> = {
+            let app_hl = app.clone();
+            let buttons = buttons.clone();
+            std::rc::Rc::new(move || {
+                let cur = app_hl.config.borrow().theme;
+                for (btn, choice) in buttons.iter() {
+                    let mut classes: Vec<&str> = vec!["seg-btn"];
+                    if *choice == cur {
+                        classes.push("seg-btn-on");
+                    }
+                    btn.set_css_classes(&classes);
+                }
+            })
+        };
+        for (btn, choice) in buttons {
+            let app_c = app.clone();
+            let hl = highlight.clone();
+            btn.connect_clicked(move |_| {
+                // 幂等：点中已选档不动（不重刷、不落盘）。
+                if app_c.config.borrow().theme == choice {
+                    return;
+                }
+                if let Ok(mut cfg) = app_c.config.try_borrow_mut() {
+                    cfg.theme = choice;
+                    if cfg.save().is_err() {
+                        logsink::push_ui(LogLevel::Warn, &tr!("log.theme_save_failed"));
+                    }
+                }
+                // 即时物化：CSS provider 重刷 + 日志 TextTag 前景同步刷新。
+                theme::apply_theme(&app_c.win, choice);
+                sync_log_tag_colors(&app_c);
+                hl();
+            });
+        }
+        // 语言切换重绘：标签重设后高亮态同步刷新（登记即执行一次）。
+        app.tr_text({
+            let hl = highlight.clone();
+            move || hl()
+        });
+        row.append(&seg_bar);
+        general_box.append(&row);
+    }
     let single_check = CheckButton::new();
     {
         let c = single_check.clone();
