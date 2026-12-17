@@ -17,6 +17,14 @@ use std::path::PathBuf;
 /// 数据根目录环境变量（覆盖默认「exe 所在目录」）。
 pub const DATA_DIR_ENV: &str = "HERMITIX_DATA_DIR";
 
+/// 测试专用：`HERMITIX_DATA_DIR` 的进程级互斥锁。cargo test 同一 lib
+/// 测试二进制多线程并行跑用例；catalog.rs 的测试会在 `with_data_dir`
+/// 里 set/remove 该 env，而本文件的测试每用例多次解析路径——不持同一
+/// 把锁就会读到半切换态的 env（偶发 FAILED：子路径 parent ≠ 数据根）。
+/// 凡 set/remove 该 env 或断言依赖它的测试，必须全程持有此锁。
+#[cfg(test)]
+pub(crate) static DATA_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 应用数据根目录（不保证存在/可写；调用方按需 `ensure_dir`）。
 pub fn app_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DATA_DIR_ENV) {
@@ -158,6 +166,7 @@ mod tests {
 
     #[test]
     fn data_dir_env_override_wins() {
+        let _guard = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = std::env::var_os(DATA_DIR_ENV) {
             assert_eq!(app_data_dir(), PathBuf::from(dir));
         }
@@ -165,6 +174,7 @@ mod tests {
 
     #[test]
     fn default_data_dir_is_not_user_profile() {
+        let _guard = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 未设环境变量时不得落在用户主目录/.config（C 盘治理红线）。
         if std::env::var_os(DATA_DIR_ENV).is_some() {
             return;
@@ -181,6 +191,8 @@ mod tests {
 
     #[test]
     fn sub_paths_live_under_data_root() {
+        // 全程持锁：root 与各子路径必须在同一份 env 快照下解析。
+        let _guard = DATA_DIR_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = app_data_dir();
         for p in [
             config_path(),

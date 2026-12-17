@@ -308,7 +308,9 @@ mod tests {
 
     /// 测试间串行化 env 改动：`HERMITIX_DATA_DIR` 是进程级共享资源，
     /// 并发改它会互相污染（cargo test 同二进制多线程跑用例）。
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// 锁本体与 paths.rs 测试共享（同一把锁才互斥）：paths 测试每用例
+    /// 多次解析路径，不持同把锁会读到半切换态的 env。
+    use crate::paths::DATA_DIR_ENV_LOCK as ENV_LOCK;
 
     fn test_dir(name: &str) -> std::path::PathBuf {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
