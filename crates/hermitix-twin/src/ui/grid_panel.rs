@@ -13,8 +13,8 @@
 //!    ②c live 已证流中切源安全）；拒收/超时（15s，GRID_LAUNCH_TIMEOUT_SECS）/
 //!    发送失败 → 状态提示驻留 + 留网格页不起流。
 //!
-//! 磁贴形态（v1，§3.1）：首字母占位砖（accent-dim 底 + 大首字，色值取
-//! theme::current_palette——与②d apps_panel 同款纪律，不硬编码）+ 名称下方；
+//! 磁贴形态（v1，§3.1）：首字母占位砖（accent-dim 底 = brand_200 + 大首字，
+//! 色值由 theme.rs build_css 按板物化——治理 wave G3 迁入，本文件无一次性 CSS、不硬编码）+ 名称下方；
 //! 桌面磁贴 = 显示器图标砖（保留 id = CAPTURE_TARGET_DESKTOP，即现有整屏串流
 //! 行为）。网格列数自适应 2-6、radius 14、间距 12（规范既有值）。远程封面
 //! = 待验证 V1 + artwork 传输协议缺；运行点 = AppEntry 无 running 字段——两者
@@ -77,37 +77,6 @@ pub(crate) fn grid_route_payload(payload: Option<&str>) -> GridRoute {
     GridRoute::NotGrid
 }
 
-/// 安装网格页 CSS（显示级一次性，APPLICATION 档与 theme.rs/apps_panel 相同）。
-///
-/// 只含本文件专用类：`.app-grid-brick` 占位砖（accent-dim 底 = brand_200，
-/// §3.1）与 `.app-grid-letter`/`.app-grid-icon` 前景。色值取
-/// [`theme::current_palette`]——与 §1 色板同源，不做第二份硬编码色板
-/// （范围纪律：本任务不改 theme.rs 本体，与②d 同款）。
-fn ensure_grid_css() {
-    static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    let Some(display) = gtk4::gdk::Display::default() else {
-        return;
-    };
-    let p = theme::current_palette();
-    let css_text = format!(
-        ".app-grid-brick {{ background-color: {c}; border-radius: 14px; }} \
-         .app-grid-letter {{ font-size: 36px; font-weight: 700; color: {t}; }} \
-         .app-grid-icon {{ color: {t}; }}",
-        c = p.brand_200,
-        t = p.text_1,
-    );
-    let css = CssProvider::new();
-    css.load_from_data(&css_text);
-    style_context_add_provider_for_display(
-        &display,
-        &css,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-}
-
 /// 单个应用磁贴（§3.1 v1 形态）：占位砖/桌面图标砖 + 名称下方。widget_name
 /// = app_id（桌面磁贴 = CAPTURE_TARGET_DESKTOP），child_activated 取 id 发起。
 fn build_grid_tile(app_id: &str, name: &str, brick: GridBrick) -> FlowBoxChild {
@@ -160,7 +129,6 @@ fn build_grid_tile(app_id: &str, name: &str, brick: GridBrick) -> FlowBoxChild {
 /// R2）+ 磁贴网格（可滚动）。页在 app_build 注册进 stack（PAGE_GRID）；
 /// 内容随目录回执重建（[`App::render_app_catalog`]）。
 pub(crate) fn build_grid_page(app: &AppRef) -> gtk4::Widget {
-    ensure_grid_css();
     let page = Box::new(Orientation::Vertical, 12);
     page.set_margin_start(24);
     page.set_margin_end(24);
@@ -238,7 +206,6 @@ impl App {
     /// grid_pending 只在客户端连接路径置位（connect_to_host）；主机侧 Secured
     /// 永不进网格分支。重复调用幂等（Secured 与 Phase::Watching 各一次）。
     pub(crate) fn show_grid_page(&self) {
-        ensure_grid_css();
         let serial = self.grid_serial.get().wrapping_add(1);
         self.grid_serial.set(serial);
         *self.grid_launching.borrow_mut() = None;

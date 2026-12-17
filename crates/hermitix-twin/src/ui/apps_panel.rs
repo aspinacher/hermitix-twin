@@ -24,9 +24,8 @@
 //! 纯目录管理面。
 //!
 //! 样式：Moonlight 规范 §3.4（分组卡片 = section-card、一行一项、深色）+ §1 色板。
-//! 占位砖/缩略圆角 CSS 由本文件 `ensure_apps_tile_css` 安装（显示级、一次性）；
-//! 色值取自 [`theme::current_palette`]（accent-dim = `brand_200`）——与 theme.rs
-//! CSS 变量体系同源，本任务不改 theme.rs 本体（范围纪律）。
+//! 占位砖底色 = accent-dim（brand_200），由 theme.rs build_css 按板物化（治理
+//! wave G3 自本文件一次性 CSS 迁入）；圆角/字号在 watch_panel 静态版式层承载。
 use super::*;
 
 use gtk4::{ContentFit, FileChooserAction, FileChooserNative, FileFilter};
@@ -41,32 +40,6 @@ type EditingState = std::rc::Rc<std::cell::RefCell<Option<String>>>;
 
 /// 行内编辑回调类型（行构建器只负责触发，表单填充/编辑态切换在页面构建处）。
 type OnEdit = std::rc::Rc<dyn Fn(&AppEntry)>;
-
-/// 安装应用页磁贴 CSS（显示级一次性，APPLICATION 档与 theme.rs 相同）。
-///
-/// 只含本文件专用类：`.app-tile-fb` 首字母占位砖（accent-dim 底 + 大首字，
-/// §3.1）与 `.app-art` 缩略图圆角。色值取 [`theme::current_palette`]——与 §1
-/// 色板同源，不做第二份硬编码色板。
-fn ensure_apps_tile_css() {
-    static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    let Some(display) = gtk4::gdk::Display::default() else {
-        return;
-    };
-    let p = theme::current_palette();
-    let css_text = ".app-tile-fb { background-color: FB_COLOR; color: FG_COLOR; border-radius: 10px; font-size: 20px; font-weight: 700; } .app-art { border-radius: 10px; }"
-        .replace("FB_COLOR", p.brand_200)
-        .replace("FG_COLOR", p.text_1);
-    let css = CssProvider::new();
-    css.load_from_data(&css_text);
-    style_context_add_provider_for_display(
-        &display,
-        &css,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-}
 
 /// 状态行写入（添加/编辑/删除/列表读取结果）：成功 = success 色、失败 = error-text
 /// 两档（§3.5 非模态提示；错误驻留到下一次操作，与设置页同口径）。
@@ -385,7 +358,6 @@ fn rebuild_apps_list(app: &AppRef, list: &Box, status: &Label, on_edit: &OnEdit)
 
 /// 应用页：目录列表卡 + 添加/编辑表单卡（§3.4 分组卡片；页面套 ScrolledWindow）。
 pub(crate) fn build_apps_page(app: &AppRef) -> gtk4::Widget {
-    ensure_apps_tile_css();
     let page = Box::new(Orientation::Vertical, 16);
     page.set_margin_start(24);
     page.set_margin_end(24);

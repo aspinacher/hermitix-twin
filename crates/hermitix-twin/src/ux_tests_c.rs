@@ -355,3 +355,76 @@ fn page_header_band_governance_is_wired() {
         );
     }
 }
+
+/// 治理 wave G3（割裂源④⑥）：边框减密 + 一次性 CSS 迁入主题。④磁贴/行/卡片/
+/// entry/frame 去常驻边框——默认无框；hover/focus/selected 状态反馈保留（R2
+/// 状态可辨性：选中态保留 accent 描边）。⑥页面级取色类（.app-grid-brick/
+/// .app-tile-fb 等）迁入 theme.rs build_css 按板物化，ensure_*_css + INSTALLED
+/// 门零残留（换主题后全页面零残留）。G1/G2 断言不删不改（见上两测）。
+#[test]
+fn border_density_reduction_and_css_migration_are_wired() {
+    let theme = include_str!("theme.rs");
+    let wp = include_str!("ui/watch_panel.rs");
+    let gp = include_str!("ui/grid_panel.rs");
+    let ap = include_str!("ui/apps_panel.rs");
+    // ① 一次性 CSS 零残留：ensure_*_css 与 INSTALLED 门在面板文件全退役。
+    assert!(
+        !gp.contains("ensure_grid_css") && !gp.contains("INSTALLED"),
+        "grid_panel 一次性 CSS 残留 ✗ —— 必须迁入 theme.rs build_css（G3 源⑥）"
+    );
+    assert!(
+        !ap.contains("ensure_apps_tile_css") && !ap.contains("INSTALLED"),
+        "apps_panel 一次性 CSS 残留 ✗ —— 必须迁入 theme.rs build_css（G3 源⑥）"
+    );
+    // ② 主题自有类在位：页面级取色类在 build_css（两板按 brand_200/text_1
+    //    物化，迁移现有色值、不创色板新值）。
+    for needle in [
+        ".app-grid-brick {{ background-color: {brand_200};",
+        ".app-grid-letter {{ color: {text_1};",
+        ".app-grid-icon {{ color: {text_1};",
+        ".app-tile-fb {{ background-color: {brand_200}; color: {text_1};",
+    ] {
+        assert!(
+            theme.contains(needle),
+            "theme.rs build_css 缺迁入类规则 {needle} ✓ —— G3 源⑥迁移不完整"
+        );
+    }
+    // ③ 静态版式层承接圆角/字号（原一次性 CSS 的版式声明迁移，色值零）。
+    assert!(
+        wp.contains(".app-grid-brick { border-radius: 14px;")
+            && wp.contains(".app-grid-letter { font-size: 36px; font-weight: 700;")
+            && wp.contains(".app-tile-fb { border-radius: 10px; font-size: 20px; font-weight: 700;")
+            && wp.contains(".app-art { border-radius: 10px; }"),
+        "watch_panel 静态层缺应用砖版式类（圆角/字号迁移不完整）✓"
+    );
+    // ④ 常驻边框退役：磁贴/行 2px 预留、卡片/entry/frame 常驻描边不得残留。
+    assert!(
+        !theme.contains("border: 2px solid transparent") && !wp.contains("border-width: 2px"),
+        "磁贴/行 2px 常驻边框残留 ✗（G3 源④）"
+    );
+    assert!(
+        theme.contains(".section-card {{ background-color: {surface_2}; }}")
+            && theme.contains(".guide-card {{ background-color: {surface_3}; }}")
+            && theme.contains(".pair-card {{ background-color: {surface_2}; }}")
+            && theme.contains("entry {{ background-color: {surface_2}; color: {text_1}; border-color: transparent;")
+            && theme.contains("frame > border {{ border-color: transparent;"),
+        "卡片/entry/frame 常驻边框未退役（应改 surface 层对比+间距分层）✗"
+    );
+    assert!(
+        wp.contains(".section-card { border-radius: 14px; padding: 16px 20px; }")
+            && wp.contains(".guide-card { padding: 20px 24px; border-radius: 14px; }")
+            && wp.contains(".pair-card { border-radius: 16px; padding: 20px 24px; }")
+            && wp.contains(".host-tile { border-radius: 14px; padding: 12px 16px;")
+            && wp.contains(".host-row { border-radius: 10px; padding: 5px 12px; min-height: 34px;"),
+        "watch_panel 静态层磁贴/行/卡片仍带常驻边框宽度 ✗（G3 源④）"
+    );
+    // ⑤ hover/focus/selected 状态边框接线（R2 状态可辨性：不得丢失可见反馈）。
+    assert!(
+        theme.contains(".host-tile:hover {{ background-color: {surface_3}; border: 1px solid {border_strong};")
+            && theme.contains("flowboxchild:selected .host-tile {{ background-color: {surface_3}; border: 1px solid {accent};")
+            && theme.contains(".host-row {{ background-color: {surface_2}; border-color: transparent;")
+            && theme.contains(".host-row:hover {{ background-color: {surface_3};")
+            && theme.contains("entry:focus-within {{ border-color: {accent};"),
+        "磁贴/行/entry 状态边框接线缺失（R2：hover/focus/selected 可见反馈）✗"
+    );
+}

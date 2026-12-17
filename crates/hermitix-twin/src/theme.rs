@@ -21,8 +21,9 @@
 //! 机制：GTK4 CSS 无自定义属性，色板在运行时物化为具体 CSS 规则；
 //! apply_theme = remove 旧 theme provider + add 新（display 级，与 load_css
 //! 静态版式规则同优先级、后加载者胜）+ 更新活动板标记（current_palette 跟随）。
-//! 注：apps_panel/grid_panel 的一次性显示级 CSS 在页面首建时取色，不随切换
-//! 重刷（两文件只读纪律；遗留项已上报）。
+//! 注：apps_panel/grid_panel 的页面级取色类（.app-grid-brick/.app-tile-fb 等）
+//! 已迁入 build_css 按板物化（治理 wave G3，割裂源⑥）：换主题后全页面零残留；
+//! 一次性显示级 CSS（ensure_*_css + INSTALLED 门）已删除。
 
 use gtk4::{
     style_context_add_provider_for_display, style_context_remove_provider_for_display,
@@ -280,7 +281,14 @@ fn grad_of(hex: &str) -> String {
 /// **磁贴 host-tile / 配对卡 pair-card / 状态药丸 status-pill / 流化 overlay**、
 /// 按钮全态（flat/suggested/destructive/quiet-ghost）、seg 页签、session-chip、
 /// status-bar、video-canvas、combobox/popover/switch/check/scale/scrollbar/
-/// separator/paned/list>row/frame、窗口控制按钮。
+/// separator/paned/list>row/frame、窗口控制按钮、**应用网格砖 app-grid-brick/
+/// app-grid-letter/app-grid-icon 与占位砖 app-tile-fb（治理 wave G3 自
+/// apps_panel/grid_panel 一次性 CSS 迁入）**。
+///
+/// 边框减密（治理 wave G3，割裂源④）：磁贴/行/卡片/entry/frame 去常驻边框——
+/// 磁贴/行默认无框声明，卡片改 surface 对比+间距分层，entry/frame 以 transparent
+/// 占位防系统色漏出；状态反馈仅 hover/focus/selected 显边框或 surface 变化
+///（R2 状态可辨性）。
 ///
 /// Default 按钮填充用 `background-image` 渐变（normal/hover/active 全态），
 /// 只覆盖 color 会被渐变图层盖回系统色——所有按钮/开关/滑杆/滚动条覆盖必须
@@ -296,14 +304,14 @@ fn build_css(p: &Palette) -> String {
         "         window {{ background-color: {bg}; color: {text_1}; }} \
          headerbar {{ background-color: {bg_subtle}; color: {text_1}; \
            background-image: none; box-shadow: none; border-bottom-color: {border}; }} \
-         entry {{ background-color: {surface_2}; color: {text_1}; border-color: {border}; }} \
+         entry {{ background-color: {surface_2}; color: {text_1}; border-color: transparent; }} \
          entry:focus-within {{ border-color: {accent}; }} \
          textview {{ background-color: {surface_2}; color: {text_2}; border-color: {border}; }} \
          entry selection, entry > text > selection, textview selection {{ \
            background-color: {brand_50}; color: {text_1}; }} \
          entry text placeholder, entry > text > placeholder {{ opacity: 0.55; }} \
-         .section-card {{ background-color: {surface_2}; border-color: {border}; }} \
-         .guide-card {{ background-color: {surface_3}; border-color: {border_strong}; }} \
+         .section-card {{ background-color: {surface_2}; }} \
+         .guide-card {{ background-color: {surface_3}; }} \
          .bar-driver-chip {{ background-color: {surface_2}; border: 1px solid {success_fg}; border-radius: 10px; padding: 2px 8px; }} \
          .bar-driver-dot {{ color: {success_fg}; font-size: 7px; }} \
          .bar-driver-label {{ color: {success_fg}; font-size: 11px; font-weight: 600; }} \
@@ -313,16 +321,16 @@ fn build_css(p: &Palette) -> String {
          list.nav-rail > row:selected {{ background-color: {surface_3}; color: {text_1}; }} \
          list.nav-rail > row image {{ color: {text_2}; }} \
          list.nav-rail > row:selected image {{ color: {accent}; }} \
-         .host-tile {{ background-color: {surface_2}; border: 2px solid transparent; }} \
-         .host-tile:hover {{ background-color: {surface_3}; border-color: {border_strong}; }} \
-         flowboxchild:selected .host-tile {{ background-color: {surface_3}; border-color: {accent}; }} \
+         .host-tile {{ background-color: {surface_2}; }} \
+         .host-tile:hover {{ background-color: {surface_3}; border: 1px solid {border_strong}; }} \
+         flowboxchild:selected .host-tile {{ background-color: {surface_3}; border: 1px solid {accent}; }} \
          .tile-name {{ color: {text_1}; }} \
          .tile-addr {{ color: {text_2}; }} \
          .dot-online {{ color: {success_fg}; }} \
          .dot-connected {{ color: {accent}; }} \
          .dot-offline {{ color: {text_dim}; }} \
          .pair-dim {{ background-color: rgba(0, 0, 0, 0.55); }} \
-         .pair-card {{ background-color: {surface_2}; border: 1px solid {border_strong}; }} \
+         .pair-card {{ background-color: {surface_2}; }} \
          .pair-title {{ color: {text_1}; }} \
          .pair-host {{ color: {text_2}; }} \
          .pair-error {{ color: {danger_fg}; }} \
@@ -366,13 +374,17 @@ fn build_css(p: &Palette) -> String {
          .seg-btn-on {{ background-color: {brand_50}; color: {text_1}; \
            font-weight: 600; border-color: {brand_500}; }} \
          .view-seg {{ margin-bottom: 0; }} \
-         .host-row {{ background-color: {surface_2}; border: 2px solid transparent; \
+         .host-row {{ background-color: {surface_2}; border-color: transparent; \
            background-image: none; }} \
          .host-row:hover {{ background-color: {surface_3}; \
            border-color: {border_strong}; }} \
          .row-name {{ color: {text_1}; }} \
          .row-addr {{ color: {text_2}; }} \
          .row-entry {{ color: {accent}; }} \
+         .app-grid-brick {{ background-color: {brand_200}; }} \
+         .app-grid-letter {{ color: {text_1}; }} \
+         .app-grid-icon {{ color: {text_1}; }} \
+         .app-tile-fb {{ background-color: {brand_200}; color: {text_1}; }} \
          .session-chip {{ min-height: 32px; padding: 8px 12px; border-radius: 8px; \
            background-color: {brand_50}; color: {text_1}; font-weight: 600; \
            border-color: {brand_200}; background-image: none; }} \
@@ -437,7 +449,7 @@ fn build_css(p: &Palette) -> String {
          list > row:hover {{ background-color: {surface_3}; background-image: none; }} \
          list > row:selected {{ background-color: {brand_50}; color: {text_1}; \
            background-image: none; }} \
-         frame > border {{ border-color: {border}; }} \
+         frame > border {{ border-color: transparent; }} \
          combobox button {{ background-color: {surface_2}; color: {text_1}; \
            border-color: {border}; background-image: none; box-shadow: none; }} \
          combobox button:hover {{ background-color: {surface_3}; \

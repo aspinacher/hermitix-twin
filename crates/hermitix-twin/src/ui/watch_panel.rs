@@ -477,8 +477,10 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 /// theme 给）；PIN 输入 24-28 等宽数字加字距。CJK 可读性下限：含中文
 /// 文字不低于 12px。
 /// 节奏（§3）：卡片 padding 16px 20px、圆角 14px；磁贴圆角 14；配对卡 16；
-/// 过渡全局 130ms ease；药丸圆角 999px。描边只声明宽度与线型，颜色由
-/// theme provider 给。
+/// 过渡全局 130ms ease；药丸圆角 999px。边框减密（治理 wave G3）：磁贴/行/卡片
+/// 不再声明常驻边框宽度（默认无框，状态边框颜色由 theme provider 给）；其余
+/// 带描边组件仍只声明宽度与线型。应用网格/占位砖的圆角与字号（G3 自一次性
+/// CSS 迁入）也在本层承载。
 pub(crate) fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
@@ -487,11 +489,9 @@ pub(crate) fn load_css() {
         .page-title { font-size: 22px; font-weight: 600; letter-spacing: 0.2px; } \
          .page-head-title { font-size: 16px; font-weight: 500; letter-spacing: 0.2px; } \
         .page-subtitle { font-size: 12px; } \
-         .section-card { border-width: 1px; border-style: solid; border-radius: 14px; \
-           padding: 16px 20px; } \
+         .section-card { border-radius: 14px; padding: 16px 20px; } \
          .section-title { font-size: 15px; font-weight: 500; letter-spacing: 0.2px; } \
-         .guide-card { padding: 20px 24px; border-radius: 14px; \
-           border-width: 1px; border-style: solid; } \
+         .guide-card { padding: 20px 24px; border-radius: 14px; } \
          .video-canvas { border-radius: 14px; } \
          .role-title { font-size: 17px; font-weight: 700; letter-spacing: 0.2px; } \
          .guide-title { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
@@ -499,16 +499,13 @@ pub(crate) fn load_css() {
          .stream-host { font-size: 15px; font-weight: 600; letter-spacing: 0.2px; } \
          .pair-title { font-size: 16px; font-weight: 600; letter-spacing: 0.2px; } \
          .pair-host { font-size: 13px; } \
-         .pair-card { border-radius: 16px; padding: 20px 24px; \
-           border-width: 1px; border-style: solid; } \
+         .pair-card { border-radius: 16px; padding: 20px 24px; } \
          .host-tile { border-radius: 14px; padding: 12px 16px; \
-           border-width: 2px; border-style: solid; \
            transition: background-color 130ms ease, border-color 130ms ease; } \
          .tile-name { font-size: 15px; font-weight: 500; } \
          .tile-addr { font-size: 12px; } \
          .tile-dot { font-size: 12px; } \
          .host-row { border-radius: 10px; padding: 5px 12px; min-height: 34px; \
-           border-width: 2px; border-style: solid; \
            transition: background-color 130ms ease, border-color 130ms ease; } \
          .row-name { font-size: 13px; font-weight: 500; } \
          .row-addr { font-size: 11px; } \
@@ -535,6 +532,10 @@ pub(crate) fn load_css() {
          .log-view { font-size: 14px; } \
          .app-title { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; } \
          .app-title-version { font-size: 12px; opacity: 0.72; } \
+         .app-grid-brick { border-radius: 14px; } \
+         .app-grid-letter { font-size: 36px; font-weight: 700; } \
+         .app-tile-fb { border-radius: 10px; font-size: 20px; font-weight: 700; } \
+         .app-art { border-radius: 10px; } \
          list.nav-rail { padding: 8px 0 12px; } \
          list.nav-rail > row { border-radius: 8px; margin: 4px 8px; \
            transition: background-color 130ms ease, border-color 130ms ease; } \

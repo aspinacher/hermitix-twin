@@ -385,8 +385,9 @@ fn pick_candidate(app: &App, child: &gtk4::Widget, id: &str) {
 }
 
 /// 单块主机磁贴（§3.1 HostTile）：surface 底；主机名（卡片标题级）+ 状态点
-/// （success=在线 / accent=已连接 / text2=离线）+ 地址小字；hover/选中由
-/// theme CSS 接管（elevated 底 + 2px accent 描边）。addr_text 由调用方格式化
+/// （success=在线 / accent=已连接 / text2=离线）+ 地址小字；默认无常驻边框，
+/// hover/选中由 theme CSS 接管（hover = elevated 底 + 强描边 / 选中 = elevated 底 +
+/// accent 描边——治理 wave G3 边框减密）。addr_text 由调用方格式化
 /// （在线/静态 = "addr:port"；互信未在线 = 「—」，地址未知）。
 fn host_tile(id: &str, name: &str, addr_text: &str, state: TileState) -> FlowBoxChild {
     let child = FlowBoxChild::new();
