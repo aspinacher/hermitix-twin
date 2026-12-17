@@ -7,7 +7,8 @@
 mod common;
 
 use common::{
-    spawn_host_input, spawn_loopback_host, FfiRecordingSink, HostSession, RecvInput, PIN,
+    spawn_host_input, spawn_loopback_host, temp_identity_dir, FfiRecordingSink, HostSession,
+    RecvInput, PIN,
 };
 use hermitix_bindings::{HermitixFfiError, InputDto, InputKind, InputPhaseDto, InputTouchPhaseDto};
 use hermitix_core::error_codes;
@@ -37,8 +38,12 @@ fn dto() -> InputDto {
 #[test]
 fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("input-mapping-1"),
+    )
+    .expect("回环握手应成功");
     let HostSession { ctx: host_ctx, .. } = accept_rx.recv().expect("host accept 应完成");
 
     // Host 回声接收限时 5s（覆盖 keepalive 首个 2s 心跳，防其抢占序号断言）。
@@ -206,8 +211,12 @@ fn send_input_roundtrips_six_kinds_with_monotonic_seq() {
 fn input_dto_mapping_failures_are_invalid_argument() {
     let (_host_sock, host_addr, _accept_rx) = spawn_loopback_host();
     // 映射失败发生在 transport 之前——无需 start_media（connect 即可）。
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("input-mapping-2"),
+    )
+    .expect("回环握手应成功");
 
     // key 缺键名。
     let mut d = dto();

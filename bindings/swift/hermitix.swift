@@ -2232,12 +2232,17 @@ fileprivate struct FfiConverterSequenceTypeDeviceEntry: FfiConverterRustBuffer {
  * `addr` 形如 "192.168.1.5:48010"；`pin` 为 6 位数字或空串（无 PIN 模式）。
  * PIN 不一致时在握手期即被校验往返拒绝（返回 PinMismatch code=0x1003）——
  * 与桌面端 2026-11-28 升级后的 HXP1 语义一致。
+ * `identity_dir` = 持久设备身份目录（阶段 1b，Moonlight 式配对）：非空时从
+ * 该目录加载/创建设备身份；空串 = 回落 app_data_dir 默认位（桌面便携红线
+ * 不变）。持久身份使对端公钥指纹跨连接稳定 → 主机信任库单一记录
+ * （修复 ephemeral 身份「同名重复记录堆积」问题）。
  */
-public func connect(addr: String, pin: String)throws  -> Session  {
+public func connect(addr: String, pin: String, identityDir: String)throws  -> Session  {
     return try  FfiConverterTypeSession_lift(try rustCallWithError(FfiConverterTypeHermitixFfiError_lift) {
     uniffi_hermitix_bindings_fn_func_connect(
         FfiConverterString.lower(addr),
-        FfiConverterString.lower(pin),$0
+        FfiConverterString.lower(pin),
+        FfiConverterString.lower(identityDir),$0
     )
 })
 }
@@ -2277,7 +2282,7 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_hermitix_bindings_checksum_func_connect() != 2363) {
+    if (uniffi_hermitix_bindings_checksum_func_connect() != 60870) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_hermitix_bindings_checksum_func_core_version() != 7665) {

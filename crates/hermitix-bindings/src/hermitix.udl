@@ -8,8 +8,12 @@ namespace hermitix {
     /// `addr` 形如 "192.168.1.5:48010"；`pin` 为 6 位数字或空串（无 PIN 模式）。
     /// PIN 不一致时在握手期即被校验往返拒绝（返回 PinMismatch code=0x1003）——
     /// 与桌面端 2026-11-28 升级后的 HXP1 语义一致。
+    /// `identity_dir` = 持久设备身份目录（阶段 1b，Moonlight 式配对）：非空时从
+    /// 该目录加载/创建设备身份；空串 = 回落 app_data_dir 默认位（桌面便携红线
+    /// 不变）。持久身份使对端公钥指纹跨连接稳定 → 主机信任库单一记录
+    /// （修复 ephemeral 身份「同名重复记录堆积」问题）。
     [Throws=HermitixFfiError]
-    Session connect(string addr, string pin);
+    Session connect(string addr, string pin, string identity_dir);
 
     /// Rust core 版本（供原生壳展示与排障）。
     string core_version();

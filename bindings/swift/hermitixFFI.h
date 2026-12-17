@@ -360,7 +360,7 @@ void uniffi_hermitix_bindings_fn_init_callback_vtable_mediasink(const UniffiVTab
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_FUNC_CONNECT
 #define UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_FUNC_CONNECT
-void*_Nonnull uniffi_hermitix_bindings_fn_func_connect(RustBuffer addr, RustBuffer pin, RustCallStatus *_Nonnull out_status
+void*_Nonnull uniffi_hermitix_bindings_fn_func_connect(RustBuffer addr, RustBuffer pin, RustBuffer identity_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_HERMITIX_BINDINGS_FN_FUNC_CORE_VERSION

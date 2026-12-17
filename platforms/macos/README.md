@@ -167,6 +167,9 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
     systemSymbolName（macOS 11+）"square.grid.2x2"/"list.bullet" 返回 optional——nil 或编译错 →
     退 setLabel("平铺"/"列表")；行视图自绘（非 NSCollectionView），行点击不触发 → 查
     NSTrackingArea/mouseDown 链（同第 18 条）；视图模式持久键 = deviceListTile（缺省=平铺）。
+21. **持久身份目录**（阶段 1b）：connect 第三参 = ~/Library/Application Support/
+    HermitixTwin（identity.key 落此处；空串 = 回落 app_data_dir）。首编若 connect 签名或
+    FileManager 报错 → 对照生成物 hermitix.swift 的 connect(addr:pin:identityDir:)。
 
 ## 8. 排障速查
 

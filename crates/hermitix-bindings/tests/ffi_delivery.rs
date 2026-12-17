@@ -9,7 +9,10 @@
 
 mod common;
 
-use common::{spawn_loopback_host, FfiRecordingSink, HostSession, SharedSink, SinkEvent, PIN};
+use common::{
+    spawn_loopback_host, temp_identity_dir, FfiRecordingSink, HostSession, SharedSink, SinkEvent,
+    PIN,
+};
 use hermitix_bindings::{InputDto, InputKind};
 use hermitix_core::error_codes;
 use hermitix_transport::secure::{SecureAudioSender, SecureNackSender};
@@ -54,8 +57,12 @@ fn mouse_dto(nx: f32, ny: f32) -> InputDto {
 fn on_audio_frame_delivers_1920b_pcm_contiguous_seq_and_silence_underrun() {
     // 门面路径：connect（真握手）→ start_media(audio=true) → 主机发合成音频帧。
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("ffi-delivery-1"),
+    )
+    .expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,
@@ -156,8 +163,12 @@ fn on_audio_frame_delivers_1920b_pcm_contiguous_seq_and_silence_underrun() {
 #[test]
 fn on_input_nack_delivers_seq_reason_and_code() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("ffi-delivery-2"),
+    )
+    .expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,
@@ -206,8 +217,12 @@ fn on_input_nack_delivers_seq_reason_and_code() {
 #[test]
 fn on_session_lost_fires_exactly_once_with_net_domain_code() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("ffi-delivery-3"),
+    )
+    .expect("回环握手应成功");
     let HostSession {
         ctx: _host_ctx,
         client_addr: _client_addr,

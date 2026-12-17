@@ -211,6 +211,18 @@ pub fn spawn_loopback_host() -> (Arc<UdpSocket>, String, Receiver<HostSession>) 
     (host_arc, format!("127.0.0.1:{port}"), rx)
 }
 
+/// 身份存储位专用临时目录（阶段 1b：connect 第三参）。tag + 进程 id 区分；
+/// `load_or_create_at` 缺目录自动创建。测试不清理（temp 目录，OS 回收）。
+pub fn temp_identity_dir(tag: &str) -> String {
+    std::env::temp_dir()
+        .join(format!(
+            "hermitix-bindings-test-ident-{tag}-{}",
+            std::process::id()
+        ))
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// 合成 JPEG 帧：纯色图经 JpegSw 软编（跨平台确定性，不依赖 MF 能力探测），
 /// 返回 tag_payload 后的完整视频明文（kind 字节 + JPEG）。
 pub fn jpeg_frame(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> {

@@ -22,7 +22,7 @@ use hermitix_client::MediaSession;
 use hermitix_core::error_codes;
 use hermitix_core::HermitixError;
 use hermitix_discovery::Discoverer;
-use hermitix_session::{HandshakeInitiator, SessionContext};
+use hermitix_session::{DeviceIdentity, HandshakeInitiator, SessionContext};
 use std::net::UdpSocket;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -410,9 +410,25 @@ pub fn list_hosts(timeout_ms: u64) -> Result<Vec<DeviceEntry>, HermitixFfiError>
 
 /// 与指定 Host 建立会话（Client 侧握手）。
 /// 返回 `Arc<Session>`：UDL interface 句柄由 UniFFI scaffolding 托管引用计数。
-pub fn connect(addr: String, pin: String) -> Result<Arc<Session>, HermitixFfiError> {
+///
+/// `identity_dir`（阶段 1b，Moonlight 式配对）：持久设备身份目录——非空时从该目录
+/// 加载/创建身份；空串 = 回落 app_data_dir 默认位（桌面便携红线不变）。持久身份使
+/// 对端公钥指纹跨连接稳定 → 主机信任库单一记录（旧 `with_pin` ephemeral 身份每连接
+/// 换新公钥 → 信任库堆积同名重复记录，即用户实测的 23 条问题）。
+pub fn connect(
+    addr: String,
+    pin: String,
+    identity_dir: String,
+) -> Result<Arc<Session>, HermitixFfiError> {
     let socket = Arc::new(UdpSocket::bind("0.0.0.0:0")?);
-    let initiator = HandshakeInitiator::with_pin(pin.trim())?;
+    let identity = if identity_dir.is_empty() {
+        DeviceIdentity::load_or_create()?
+    } else {
+        DeviceIdentity::load_or_create_at(std::path::Path::new(&identity_dir))?
+    };
+    // trust_fast：恒申请快速通道；主机不认指纹自动回落 PIN+VERIFY（阶段 1a 已证，
+    // 旧主机/陌生设备透明降级；twin client_start.rs:102-104 同构先例）。
+    let initiator = HandshakeInitiator::with_identity(identity, pin.trim())?.with_trust_fast(true);
     let ctx = initiator.handshake(&socket, &addr, "绑定客户端")?;
     // 媒体管线随握手构造（不 spawn 线程；start_media 才起三线程）。
     // host_guidance=false：v1 壳不传该语义，首帧宽限 10s（twin 同源默认）。
@@ -432,7 +448,7 @@ pub fn core_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitix_session::HandshakeResponder;
+    use hermitix_session::{HandshakeResponder, TrustStore};
     use std::thread;
 
     /// 起一个回环 Host，返回其地址；线程随测试进程结束（守护线程）。
@@ -527,7 +543,12 @@ mod tests {
     fn connect_roundtrip_on_loopback() {
         let addr = spawn_host("135790", 49311);
         thread::sleep(Duration::from_millis(50));
-        let session = connect(addr.clone(), "135790".into()).expect("回环握手应成功");
+        let session = connect(
+            addr.clone(),
+            "135790".into(),
+            temp_identity_dir("roundtrip"),
+        )
+        .expect("回环握手应成功");
         assert_eq!(session.peer_addr(), addr);
         assert_eq!(session.epoch(), 1);
         assert_eq!(
@@ -545,20 +566,31 @@ mod tests {
     fn connect_no_pin_roundtrip() {
         let addr = spawn_host("", 49312);
         thread::sleep(Duration::from_millis(50));
-        let session = connect(addr, String::new()).expect("无 PIN 握手应成功");
+        let session =
+            connect(addr, String::new(), temp_identity_dir("no-pin")).expect("无 PIN 握手应成功");
         assert_eq!(session.session_id_hex().len(), 8);
     }
 
     #[test]
     fn connect_invalid_pin_rejected() {
-        let err = connect("127.0.0.1:49313".into(), "12".into()).unwrap_err();
+        let err = connect(
+            "127.0.0.1:49313".into(),
+            "12".into(),
+            temp_identity_dir("bad-pin"),
+        )
+        .unwrap_err();
         assert_eq!(err.code(), error_codes::generic(error_codes::DOMAIN_SYS));
     }
 
     #[test]
     fn connect_unreachable_host_returns_network_error() {
         // 49314 无监听：握手 3s 超时归入网络域错误码。
-        let err = connect("127.0.0.1:49314".into(), String::new()).unwrap_err();
+        let err = connect(
+            "127.0.0.1:49314".into(),
+            String::new(),
+            temp_identity_dir("unreachable"),
+        )
+        .unwrap_err();
         assert_eq!(err.code(), error_codes::generic(error_codes::DOMAIN_NET));
     }
 
@@ -577,5 +609,147 @@ mod tests {
     #[test]
     fn core_version_nonempty() {
         assert!(!core_version().is_empty());
+    }
+
+    // ---- 阶段 1b：持久身份接线（Moonlight 式配对；验收核心）----
+
+    /// 身份存储位专用临时目录（tag + 进程 id 区分，防并行互踩；
+    /// `load_or_create_at` 缺目录自动创建）。用后由用例清理。
+    fn temp_identity_dir(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "hermitix-bindings-ident-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.to_string_lossy().into_owned()
+    }
+
+    /// 带信任落账的回环 Host：accept 后按 twin 主机口径落账（握手成功无条件
+    /// `mark_mutual` 客户端长期公钥+名——tests_permissions.rs:96 同语义），
+    /// 对端指纹经 channel 交回（收指纹 = 落账完成，断言无竞态）。
+    /// `rounds` = 接受几次握手（同一 responder/socket 复用——`accept(&self)` 无状态）。
+    fn spawn_recording_host(
+        pin: &str,
+        port: u16,
+        rounds: usize,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pin = pin.to_string();
+        thread::spawn(move || {
+            let responder = HandshakeResponder::with_pin(&pin).unwrap();
+            let socket = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
+            for _ in 0..rounds {
+                match responder.accept(&socket) {
+                    Ok((ctx, _peer, client_name)) => {
+                        let fp = TrustStore::fingerprint(&ctx.peer_pubkey);
+                        let ok = TrustStore::load()
+                            .mark_mutual(&ctx.peer_pubkey, &client_name)
+                            .is_ok();
+                        assert!(ok, "信任落账应成功");
+                        let _ = tx.send(fp);
+                    }
+                    Err(e) => panic!("recording host accept 失败: {e}"),
+                }
+            }
+        });
+        thread::sleep(Duration::from_millis(50));
+        (format!("127.0.0.1:{port}"), rx)
+    }
+
+    /// 隔离数据根（HERMITIX_DATA_DIR → 临时目录）：信任库路径与默认身份位都派生自
+    /// app_data_dir → 此处。静态锁串行改 env 的用例（进程级全局——session 箱
+    /// TEST_DATA_DIR_LOCK 同纪律；本箱其余用例不读数据根，无交叉干扰）。
+    static DATA_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_isolated_data_dir<T>(f: impl FnOnce(std::path::PathBuf) -> T) -> T {
+        let _guard = DATA_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir =
+            std::env::temp_dir().join(format!("hermitix-bindings-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var(hermitix_core::paths::DATA_DIR_ENV, &dir);
+        let out = f(dir.clone());
+        std::env::remove_var(hermitix_core::paths::DATA_DIR_ENV);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    /// 阶段 1b 验收核心：同一 identity_dir 两次连接 → 主机信任库**单一记录**。
+    /// 「23 条同名重复记录」的回归锚：旧 with_pin ephemeral 身份每连接新公钥 →
+    /// 新指纹 → 新记录；持久身份 → 同指纹 → mark_mutual 幂等更新。
+    #[test]
+    fn connect_same_identity_dir_yields_single_trust_record() {
+        with_isolated_data_dir(|_data_dir| {
+            let ident_dir = temp_identity_dir("same-dir");
+            // 预建身份取期望指纹（connect 在同目录加载/复用的是同一身份）。
+            let expected_fp = {
+                let ident = DeviceIdentity::load_or_create_at(std::path::Path::new(&ident_dir))
+                    .expect("预建身份应成功");
+                TrustStore::fingerprint(&ident.public_bytes())
+            };
+            let (addr, rx) = spawn_recording_host("135790", 49315, 2);
+            let s1 = connect(addr.clone(), "135790".into(), ident_dir.clone())
+                .expect("第 1 次连接应成功");
+            let fp1 = rx.recv().expect("第 1 次信任落账应完成");
+            let s2 = connect(addr, "135790".into(), ident_dir.clone()).expect("第 2 次连接应成功");
+            let fp2 = rx.recv().expect("第 2 次信任落账应完成");
+            drop(s1);
+            drop(s2);
+            assert_eq!(fp1, expected_fp, "指纹 = 身份公钥指纹");
+            assert_eq!(fp1, fp2, "指纹跨连接稳定（持久身份）");
+            let store = TrustStore::load();
+            assert_eq!(
+                store.len(),
+                1,
+                "同一 identity_dir 两次连接 → 主机信任库单一记录"
+            );
+            assert!(store.has_record_by_fingerprint(&expected_fp));
+            let _ = std::fs::remove_dir_all(&ident_dir);
+        });
+    }
+
+    /// 空 identity_dir = 回落 app_data_dir 默认位（桌面便携红线不变）：
+    /// connect 成功且 identity.key 落默认数据根。
+    #[test]
+    fn connect_empty_identity_dir_falls_back_to_default_dir() {
+        with_isolated_data_dir(|data_dir| {
+            let ident_dir = temp_identity_dir("empty-dir");
+            let _ = std::fs::remove_dir_all(&ident_dir);
+            let addr = spawn_host("", 49316);
+            thread::sleep(Duration::from_millis(50));
+            let session = connect(addr, String::new(), String::new())
+                .expect("空 identity_dir 应回落默认位并连接成功");
+            drop(session);
+            let default_identity = hermitix_core::paths::identity_path();
+            assert!(
+                default_identity.starts_with(&data_dir),
+                "默认身份位应在隔离数据根下: {default_identity:?}"
+            );
+            assert!(default_identity.is_file(), "回落应落盘 identity.key");
+        });
+    }
+
+    /// 不同 identity_dir = 两份独立身份：主机信任库**两条记录**（指纹互异）。
+    #[test]
+    fn connect_different_identity_dirs_yield_two_trust_records() {
+        with_isolated_data_dir(|_data_dir| {
+            let dir_a = temp_identity_dir("two-dirs-a");
+            let dir_b = temp_identity_dir("two-dirs-b");
+            let (addr, rx) = spawn_recording_host("135790", 49317, 2);
+            let s1 =
+                connect(addr.clone(), "135790".into(), dir_a.clone()).expect("dir A 连接应成功");
+            let fp_a = rx.recv().expect("dir A 信任落账应完成");
+            let s2 = connect(addr, "135790".into(), dir_b.clone()).expect("dir B 连接应成功");
+            let fp_b = rx.recv().expect("dir B 信任落账应完成");
+            drop(s1);
+            drop(s2);
+            assert_ne!(fp_a, fp_b, "两目录 = 两身份，指纹必互异");
+            let store = TrustStore::load();
+            assert_eq!(store.len(), 2, "不同 identity_dir → 主机信任库两条记录");
+            assert!(store.has_record_by_fingerprint(&fp_a));
+            assert!(store.has_record_by_fingerprint(&fp_b));
+            let _ = std::fs::remove_dir_all(&dir_a);
+            let _ = std::fs::remove_dir_all(&dir_b);
+        });
     }
 }

@@ -910,7 +910,7 @@ fun uniffi_hermitix_bindings_fn_method_session_stop_media(`ptr`: Pointer,uniffi_
 ): Unit
 fun uniffi_hermitix_bindings_fn_init_callback_vtable_mediasink(`vtable`: UniffiVTableCallbackInterfaceMediaSink,
 ): Unit
-fun uniffi_hermitix_bindings_fn_func_connect(`addr`: RustBuffer.ByValue,`pin`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_hermitix_bindings_fn_func_connect(`addr`: RustBuffer.ByValue,`pin`: RustBuffer.ByValue,`identityDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
 fun uniffi_hermitix_bindings_fn_func_core_version(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1042,7 +1042,7 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if (lib.uniffi_hermitix_bindings_checksum_func_connect() != 2363.toShort()) {
+    if (lib.uniffi_hermitix_bindings_checksum_func_connect() != 60870.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_hermitix_bindings_checksum_func_core_version() != 7665.toShort()) {
@@ -2993,12 +2993,16 @@ public object FfiConverterSequenceTypeDeviceEntry: FfiConverterRustBuffer<List<D
          * `addr` 形如 "192.168.1.5:48010"；`pin` 为 6 位数字或空串（无 PIN 模式）。
          * PIN 不一致时在握手期即被校验往返拒绝（返回 PinMismatch code=0x1003）——
          * 与桌面端 2026-11-28 升级后的 HXP1 语义一致。
+         * `identity_dir` = 持久设备身份目录（阶段 1b，Moonlight 式配对）：非空时从
+         * 该目录加载/创建设备身份；空串 = 回落 app_data_dir 默认位（桌面便携红线
+         * 不变）。持久身份使对端公钥指纹跨连接稳定 → 主机信任库单一记录
+         * （修复 ephemeral 身份「同名重复记录堆积」问题）。
          */
-    @Throws(HermitixFfiException::class) fun `connect`(`addr`: kotlin.String, `pin`: kotlin.String): Session {
+    @Throws(HermitixFfiException::class) fun `connect`(`addr`: kotlin.String, `pin`: kotlin.String, `identityDir`: kotlin.String): Session {
             return FfiConverterTypeSession.lift(
     uniffiRustCallWithError(HermitixFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_hermitix_bindings_fn_func_connect(
-        FfiConverterString.lower(`addr`),FfiConverterString.lower(`pin`),_status)
+        FfiConverterString.lower(`addr`),FfiConverterString.lower(`pin`),FfiConverterString.lower(`identityDir`),_status)
 }
     )
     }

@@ -7,7 +7,8 @@
 mod common;
 
 use common::{
-    center_pixel, jpeg_frame, spawn_loopback_host, FfiRecordingSink, HostSession, SharedSink, PIN,
+    center_pixel, jpeg_frame, spawn_loopback_host, temp_identity_dir, FfiRecordingSink,
+    HostSession, SharedSink, PIN,
 };
 use hermitix_bindings::HermitixFfiError;
 use hermitix_core::error_codes;
@@ -23,8 +24,12 @@ const TOL: i32 = 16; // JPEG 软编纯色区域容差（quality 90 实测远小�
 fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
     // 门面路径：connect（真握手）→ start_media（FFI 回调对象经 SinkForwarder 入管线）。
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("media-lifecycle-1"),
+    )
+    .expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,
@@ -105,8 +110,12 @@ fn start_media_delivers_frames_stop_is_idempotent_and_restart_works() {
 #[test]
 fn epoch_is_live_value_after_media_start() {
     let (host_sock, host_addr, accept_rx) = spawn_loopback_host();
-    let session =
-        hermitix_bindings::connect(host_addr.clone(), PIN.into()).expect("回环握手应成功");
+    let session = hermitix_bindings::connect(
+        host_addr.clone(),
+        PIN.into(),
+        temp_identity_dir("media-lifecycle-2"),
+    )
+    .expect("回环握手应成功");
     let HostSession {
         ctx: host_ctx,
         client_addr,

@@ -18,6 +18,7 @@ import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.io.File
 import uniffi.hermitix.AppEntry
 import uniffi.hermitix.DeviceEntry
 import uniffi.hermitix.HermitixFfiException
@@ -417,7 +418,10 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         setStatus("正在连接 $addr …")
         Thread {
             // connect = 同步握手（X25519 + PIN 校验往返；不可达约 3s 超时归 Network 域）。
-            val result = runCatching { connect(addr, pin) }
+            // 阶段 1b：持久身份存储位 = filesDir/hermitix（exe 目录 nativeLibraryDir
+            // 只读，身份必须落应用私有 files 目录）。
+            val identityDir = File(filesDir, "hermitix").apply { mkdirs() }.absolutePath
+            val result = runCatching { connect(addr, pin, identityDir) }
             uiHandler.post {
                 if (isShuttingDown) return@post
                 isBusy = false

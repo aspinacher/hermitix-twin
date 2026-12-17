@@ -433,7 +433,9 @@ final class ShellController: NSObject, NSWindowDelegate {
         setStatus("正在连接 \(device.addr) …")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // connect = 同步握手（X25519 + PIN 校验往返；不可达约 3s 超时归 Network 域）。
-            let result = Result { try connect(addr: device.addr, pin: pin) }
+            let idDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("HermitixTwin").path
+            try? FileManager.default.createDirectory(atPath: idDir, withIntermediateDirectories: true)
+            let result = Result { try connect(addr: device.addr, pin: pin, identityDir: idDir) }
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isBusy = false
