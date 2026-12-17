@@ -16,6 +16,8 @@ BUNDLE=${1:-$(ls -d dist/hermitix-twin-*-win64 | head -1)}
 OUT=${2:-packaging/windows/hermitix.wxs}
 TMP_OUT="${OUT}.tmp"
 trap 'rm -f "$TMP_OUT"' EXIT
+# 2026-12-18 修：$RANDOM 弱种子 → 同运行内序列相同 → 两组件 GUID 撞车（WIX0369，r11 实测三次同撞）→ 强种子 = 纳秒时间戳 ⊕ PID。
+RANDOM=$(( ( $(date +%s%N) + $$ * 2654435761 ) & 0x7FFF ))
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 [[ -d $BUNDLE ]] || { echo "bundle 不存在: $BUNDLE（先跑 scripts/make_windows_bundle.sh）" >&2; exit 1; }
 
