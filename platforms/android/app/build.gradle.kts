@@ -199,4 +199,8 @@ dependencies {
     // JNA：uniffi 0.29 Kotlin 生成物的 FFI 运行层（com.sun.jna.*）。
     // Android 端 libjnidispatch.so/libffi.so 走 jniLibs（JNA 在 Android 上 System.loadLibrary 加载，见 Native.java）。
     implementation("net.java.dev.jna:jna:5.19.1")
+    // P10 Moonlight 风格化：HostTile 磁贴网格（GridLayoutManager）+ 配对/设置 DialogFragment。
+    // 版本钉 = compileSdk 34 兼容稳定线（recyclerview 1.4+ / fragment 1.8+ 需 compileSdk 35）。
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.fragment:fragment:1.6.2")
 }

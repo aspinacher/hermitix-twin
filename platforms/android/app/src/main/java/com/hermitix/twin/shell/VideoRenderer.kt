@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 视频渲染：最新帧槽（latest-frame slot）+ 单线程渲染队列 + 主线程显示
@@ -53,15 +54,20 @@ class VideoRenderer(
     private var lastDisplayMs = 0L
 
     // e2e 统计（阶段3 证据要求：帧流计数）：submit=到达 Rust 分发的帧数，displayed=实际上屏帧数。
-    private var submittedCount = 0L
-    private var displayedCount = 0L
+    // P10：AtomicLong——submit 在 Rust 分发线程、renderPass 在渲染队列线程、overlay 采样在主线程
+    // （跨线程读写）；日志格式不变（e2e 口径不动）。
+    private val submittedCount = AtomicLong(0L)
+    private val displayedCount = AtomicLong(0L)
+
+    /** 上屏字节累计（P10 overlay MB/s 采样口径；与帧计数同线程归属）。 */
+    private val displayedBytes = AtomicLong(0L)
 
     /** 由 Rust 分发线程调用（MediaSink.onVideoFrame）。有界非阻塞。 */
     fun submit(frameId: ULong, width: UInt, height: UInt, data: ByteArray) {
         val w = width.toInt()
         val h = height.toInt()
         if (w <= 0 || h <= 0 || data.size != w * h * 4) return
-        submittedCount++
+        submittedCount.incrementAndGet()
         synchronized(lock) {
             pendingFrame = Frame(frameId, w, h, data)
             // 至多调度一次渲染：已在队列上的块会取到最新槽（丢旧留新）。
@@ -86,9 +92,10 @@ class VideoRenderer(
         }
         lastDisplayMs = now
         val bmp = makeBitmap(frame) ?: return
-        displayedCount++
-        if (displayedCount % 30 == 0L) {
-            Log.i(TAG, "video stats: submitted=$submittedCount displayed=$displayedCount")
+        val displayed = displayedCount.incrementAndGet()
+        displayedBytes.addAndGet(frame.pixels.size.toLong())
+        if (displayed % 30 == 0L) {
+            Log.i(TAG, "video stats: submitted=${submittedCount.get()} displayed=$displayed")
         }
         imageView.post {
             placeholder?.visibility = View.GONE
@@ -102,6 +109,11 @@ class VideoRenderer(
             pendingFrame = null
         }
     }
+
+    /** P10 overlay 统计采样（主线程 1Hz）：上屏帧数/字节累计（重连不重置——e2e 日志同口径）。 */
+    fun displayedFrames(): Long = displayedCount.get()
+
+    fun displayedBytesTotal(): Long = displayedBytes.get()
 
     /** 销毁清理：丢弃待渲染帧并停渲染队列。 */
     fun shutdown() {

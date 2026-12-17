@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 输入框底（手动地址 / PIN）：elevated 内凹感，聚焦 = 2dp accent 环（§1「焦点环」）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="10dp" />
+            <stroke android:width="2dp" android:color="@color/accent" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+</selector>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 §3.2 断开按钮：danger 幽灵（透明底 + danger 描边），按下 danger 15% 底。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/danger_ghost_fill" />
+            <corners android:radius="10dp" />
+            <stroke android:width="1dp" android:color="@color/danger" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="10dp" />
+            <stroke android:width="1dp" android:color="@color/danger" />
+        </shape>
+    </item>
+</selector>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 §3.2 overlay 顶栏底纹：bg 88% 不透明（0.88*255≈224=0xE0）向下渐变全透明。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient
+        android:angle="270"
+        android:startColor="@color/overlay_scrim"
+        android:endColor="#00141414" />
+</shape>

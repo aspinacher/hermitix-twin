@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 §3.1 HostTile 底：surface 圆角 14；选中/按下 = elevated + 2dp accent 描边。
+     取舍 D2：规范写 2px，但 440dpi 下 2px≈0.73dp 近不可见，按 2dp 实现（≈3px，视觉等价细描边）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="14dp" />
+            <stroke android:width="2dp" android:color="@color/accent" />
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="14dp" />
+            <stroke android:width="2dp" android:color="@color/accent" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/surface" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+</selector>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P10 Moonlight 规范 §1 色板（仅深色）——唯一事实源 docs/design/UI-moonlight-style.md。
+     资源名与规范角色一一对应（bg/surface/elevated/accent/...），derived 项为派生色。 -->
+<resources>
+    <color name="bg">#FF141414</color>
+    <color name="surface">#FF1F1F1F</color>
+    <color name="elevated">#FF2A2A2A</color>
+    <color name="accent">#FF4C8DFF</color>
+    <color name="accent_dim">#FF2F5FCC</color>
+    <color name="text">#FFF2F2F2</color>
+    <color name="text2">#FF9E9E9E</color>
+    <color name="danger">#FFE5534B</color>
+    <color name="success">#FF57AB5A</color>
+    <color name="warn">#FFD9A03C</color>
+    <!-- derived -->
+    <color name="overlay_scrim">#E0141414</color>
+    <color name="danger_ghost_fill">#26E5534B</color>
+    <color name="ghost_stroke">#3DF2F2F2</color>
+    <color name="video_black">#FF000000</color>
+</resources>

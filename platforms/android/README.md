@@ -106,6 +106,23 @@ class InvalidArgument(
   窗口后轮询恢复接管。错误码话术单前缀（`0x1003` 样式；`ErrorText.hex` 返回纯 hex，调用方模板
   自带 `0x`——修复前出 `0x0x1003` 双前缀）。
 
+## 调试钩子：假主机注入（磁贴视觉验证，2026-12-17）
+
+- **背景**：模拟器 slirp 不过 mDNS 组播 → `listHosts` 恒空 → HostTile 磁贴网格无数据可渲染
+  （`moonlight-home.png` 空态实证），Moonlight 观感核心元素视觉未验证。
+- **钩子形态**（`shell/DebugFakeHost.kt`）：开启后在 `listHosts` 结果追加一条仿真 DeviceEntry
+  （name「测试主机（假）」/ addr `10.0.2.2:48010` / 在列表即在线；字段以生成绑定
+  `DeviceEntry(id, name, addr, paired)` 签名为准）；状态行按含注入的列表计数。
+- **触发**（两通道任一，5s 缓存读取，触发后约 5s 内生效，无需重启；反向操作即关闭）：
+  ① 标志文件（模拟器实测可用——SELinux 拒绝 shell setprop 未知前缀，故为主通道；应用可读自身
+  包目录下 shell 创建的文件，FUSE 按属主放行，无需 chmod；目录由应用首启自动创建）：
+  `adb shell "mkdir -p /sdcard/Android/data/com.hermitix.twin.shell/files && touch /sdcard/Android/data/com.hermitix.twin.shell/files/hermitix-fakehost.flag"`（删除文件关闭）；
+  ② 系统属性（部分环境可 setprop 时）：`adb shell setprop hermitix.debug.fakehost 1`。
+  属性读取途径 = 反射 `SystemProperties.get`，被屏蔽时回落 `getprop` 子进程。
+- **release 口径**：与 Rust 侧 `HT_DUMP_PIN` 同口径——属性未设（默认）行为零影响。差异：
+  HT_DUMP_PIN 在 v0.9.1 起经 `cfg(debug_assertions)` 编译期剔除，本钩子因验证对象就是 release
+  APK 制品，故为运行时开关而非编译期开关。
+
 ## v1 已知假设（实机可调项）
 
 - 视频字节序：UDL 声明 BGRA8 非预乘；Android ARGB_8888 内存字节序恰为 B,G,R,A → 免通道交换。若红蓝互换 = 对端实际 RGBA。
