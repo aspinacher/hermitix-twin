@@ -1,6 +1,7 @@
 // 设置模态面板（P10 一期 §3.4）：壳无常驻导航——入口=流化 overlay gear（控制器接线）。
-// 分组卡片（surface、一行一项）：会话信息（只读）/ 观看（音频 + 全屏开关）/
+// 分组卡片（surface、一行一项）：会话信息（只读）/ 观看（音频 + 全屏 + 显示统计开关）/
 // 通用（3s 自动刷新，与浏览页头部勾选双向同步）。底色 = Theme.bg（分组卡才是 surface）。
+// v2 §3.2：「显示统计」= 流化 overlay 统计行开关（默认关；控制器 UserDefaults 持久化）。
 //
 // 盲写注意：① NSSwitch 开态颜色跟随系统 accent（macOS 14 前无强制 app accent 的
 // 稳定公开 API）——与 §1 accent 的视觉偏差已记录（README D4）；② NSSwitch 定位用
@@ -20,15 +21,18 @@ final class SettingsPanel: NSObject {
     private var infoValues: [NSTextField] = []
     private let audioSwitch = NSSwitch()
     private let fullscreenSwitch = NSSwitch()
+    private let statsSwitch = NSSwitch()
     private var autoCheck: NSButton?
 
     var onAudioToggled: ((Bool) -> Void)?
     var onFullscreenToggled: ((Bool) -> Void)?
+    var onStatsToggled: ((Bool) -> Void)?
     var onAutoRefreshToggled: ((Bool) -> Void)?
     var onClose: (() -> Void)?
 
     override init() {
-        let panelH: CGFloat = 470
+        // v2：观看组 +「显示统计」行（+34）→ 470+40，保持底距（关闭钮 y=16 上方余量复算见 A.4）。
+        let panelH: CGFloat = 510
         (window, content) = CardBuilder.make(width: 380, height: panelH, radius: 16,
                                              bg: Theme.bg)
         super.init()
@@ -43,6 +47,8 @@ final class SettingsPanel: NSObject {
         audioSwitch.action = #selector(audioToggled(_:))
         fullscreenSwitch.target = self
         fullscreenSwitch.action = #selector(fullscreenToggled(_:))
+        statsSwitch.target = self
+        statsSwitch.action = #selector(statsToggled(_:))
 
         var y = panelH - 44 - 16
         y = sectionCaption("会话信息", y: y)
@@ -51,6 +57,7 @@ final class SettingsPanel: NSObject {
         y = toggleCard(top: y, rows: [
             ("音频", audioSwitch, 34),
             ("全屏窗口", fullscreenSwitch, 34),
+            ("显示统计", statsSwitch, 34),
         ])
         y = sectionCaption("通用", y: y)
         let auto = NSButton(checkboxWithTitle: "3s 自动刷新", target: self,
@@ -69,13 +76,15 @@ final class SettingsPanel: NSObject {
 
     /// 展示面板：info 行（主机/会话/epoch/核心版本）+ 各开关初值。
     func present(over parent: NSWindow, info: [(String, String)],
-                 audioOn: Bool, fullscreen: Bool, autoRefresh: Bool) {
+                 audioOn: Bool, fullscreen: Bool, autoRefresh: Bool,
+                 statsVisible: Bool) {
         for (i, row) in info.enumerated() where i < infoValues.count {
             infoValues[i].stringValue = row.1
         }
         audioSwitch.state = audioOn ? .on : .off
         fullscreenSwitch.state = fullscreen ? .on : .off
         autoCheck?.state = autoRefresh ? .on : .off
+        statsSwitch.state = statsVisible ? .on : .off
         CardBuilder.attach(window, to: parent)
     }
 
@@ -186,6 +195,10 @@ final class SettingsPanel: NSObject {
 
     @objc private func fullscreenToggled(_ sender: NSSwitch) {
         onFullscreenToggled?(sender.state == .on)
+    }
+
+    @objc private func statsToggled(_ sender: NSSwitch) {
+        onStatsToggled?(sender.state == .on)
     }
 
     @objc private func autoToggled(_ sender: NSButton) {

@@ -42,8 +42,8 @@ ShellController 重构为页面编排（浏览 ↔ 流化）；main.swift 加 NS
   + ASCII 数字过滤（最多 6 位）+ Enter 提交；校验语义与 ad5bf0d 完全一致（count==6 且全 ASCII
   数字），错误提示移入卡内（danger 小字，§3.3）。
 - **D4 系统 accent 偏差**：NSSwitch / NSButton 默认按钮开态跟随**系统 accent 色**（macOS 14 前
-  无强制 app accent 的稳定公开 API）→ 可能与 §1 accent #4C8DFF 有偏差；记为已知偏差，严格
-  对齐需二期改自定义控件。
+  无强制 app accent 的稳定公开 API）→ 可能与 §1 accent #8B7CF6（v2 紫）有偏差；记为已知偏差，
+  严格对齐需二期改自定义控件。
 - **D5 设置入口**：§3.4 壳设置仅流化中可达（overlay gear）；「3s 自动刷新」同时保留在浏览页
   头部（既有入口零删减，两处双向同步同一状态）。
 - **D6 会话态门**：流化中轮询/刷新不覆盖状态提示（Android b6ae003 同法修，macOS 壳本轮跟上）
@@ -64,6 +64,18 @@ list_hosts(1500ms) ✓ / 手动刷新+「扫描中…」态 ✓ / 3s 自动开�
 stop_media（幂等）✓ / 输入采集（InputBridge 零改动）✓ / 音频（AudioOutput 零改动；**新增**设置
 面板 setAudioEnabled 热开关接线——FFI 既有 :736，非新协议）✓ / onSessionLost 不自动重连 ✓ /
 输入发送失败 2s 限速 + Protocol v2 门话术 ✓ / 13 错误变体话术 ✓ / 关窗清理时序 ✓。
+
+### A.4 v2 修正波增量（2026-12-17 · 规范 v2 §1/§3.2/§4 驱动）
+
+- **accent 紫化**：Theme.swift `accent` #4C8DFF→#8B7CF6、`accentDim` #2F5FCC→#6E5FD0（全壳唯一
+  色值定义点，grep 0x 字面量复核无遗漏；HostTileView 选中/hover 描边与已连接状态点自动跟随；
+  确认钮/NSSwitch 仍系统 accent——D4 偏差描述已同步更新）。
+- **统计行默认关+开关**：StreamingOverlay 统计行（fps/字节率/epoch）默认隐藏；设置面板「观看」
+  组新增「显示统计」开关（NSSwitch），状态经 UserDefaults 持久化（键 `showOverlayStats`，缺省
+  false=隐藏）。注：既有「3s 自动刷新」为内存态不持久（全壳 grep 无 UserDefaults 使用）——本开关
+  为壳内首个持久化项；采样 timer 与开关解耦（隐藏仅停渲染，切换无需重启 timer）。
+- 面板高度 470→510（观看组 +34 行后底距复算：通用卡底 67 > 关闭钮顶 46，余 21）。
+- 门：盲写纪律不变（不编译，交用户首编）；自查=括号配平+字节级行数+git 范围=platforms/macos。
 
 ---
 

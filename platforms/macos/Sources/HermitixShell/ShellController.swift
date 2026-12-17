@@ -76,6 +76,9 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var pairingCard: PairingCard?
     private var settingsPanel: SettingsPanel?
     private var coreVersionText = ""
+    /// v2 §3.2：「显示统计」开关 UserDefaults 键（缺省 false=统计行隐藏；壳内首个持久化项——
+    /// 既有「3s 自动刷新」为内存态不持久，见 README-P10 A.4）。
+    private static let showStatsKey = "showOverlayStats"
 
     // MARK: - 启动
 
@@ -93,6 +96,8 @@ final class ShellController: NSObject, NSWindowDelegate {
         coreVersionLabel.stringValue = "core \(ver)"
         setStatus("core \(ver)——选择主机磁贴，双击或点「连接」输入配对码（v1 盲写壳，未实测）")
         autoRefreshCheck.state = .on
+        // v2 §3.2：恢复「显示统计」持久状态（缺省 false=隐藏；采样 timer 与开关解耦，见 startStatsTimer）。
+        overlay.setStatsVisible(UserDefaults.standard.bool(forKey: ShellController.showStatsKey))
         startPolling()
         refreshDevices(manual: false)
     }
@@ -484,6 +489,8 @@ final class ShellController: NSObject, NSWindowDelegate {
 
     // MARK: - 会话统计（壳侧自测，README D2：Session 协议无统计方法）
 
+    /// 统计采样 timer 与「显示统计」开关解耦：开关只控 label 显隐（隐藏=零渲染开销），
+    /// 切换开关无需重启 timer（v2 §3.2）。
     private func startStatsTimer() {
         stopStatsTimer()
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -547,6 +554,12 @@ final class ShellController: NSObject, NSWindowDelegate {
                 self.stopPolling()
             }
         }
+        panel.onStatsToggled = { [weak self] on in
+            guard let self = self else { return }
+            // v2 §3.2：UserDefaults 持久化 + overlay 统计行即时显隐。
+            UserDefaults.standard.set(on, forKey: ShellController.showStatsKey)
+            self.overlay.setStatsVisible(on)
+        }
         panel.onClose = { [weak self] in self?.closeSettingsPanel() }
         settingsPanel = panel
         panel.present(over: w,
@@ -556,7 +569,8 @@ final class ShellController: NSObject, NSWindowDelegate {
                              ("核心版本", coreVersionText)],
                       audioOn: audioOn,
                       fullscreen: isFullscreen,
-                      autoRefresh: autoRefreshCheck.state == .on)
+                      autoRefresh: autoRefreshCheck.state == .on,
+                      statsVisible: overlay.statsVisible)
     }
 
     private func closeSettingsPanel() {

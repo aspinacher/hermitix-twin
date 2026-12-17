@@ -1,4 +1,5 @@
-// 流化 Overlay（P10 一期 §3.2）：顶=主机名+会话统计（fps/字节率/epoch 小字半透），
+// 流化 Overlay（P10 §3.2 + v2 修订）：顶=主机名+会话统计（fps/字节率/epoch 小字半透；
+// v2 §3.2：统计行默认隐藏，设置面板「显示统计」开关控制，状态经 UserDefaults 持久化），
 // 底=断开（danger 幽灵按钮）+设置 gear；底纹=bg 88% 不透明上下渐变（CAGradientLayer）。
 // 鼠标移动/触摸显示、3s 自动隐藏：显隐触发 = 视频容器与本视图各自的 NSTrackingArea
 // → onPresence → 控制器调 touch()（显示 + 重置隐藏计时）。动效克制：0.12s 淡入淡出。
@@ -25,6 +26,8 @@ final class StreamingOverlay: NSView {
     private let bottomScrim = CAGradientLayer()
     private var trackingArea: NSTrackingArea?
     private var hideTimer: Timer?
+    /// v2 §3.2：统计行可见性（默认隐藏；设置面板「显示统计」开关，持久化在控制器）。private(set) 供 present 回显。
+    private(set) var statsVisible = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -49,6 +52,7 @@ final class StreamingOverlay: NSView {
         statsLabel.font = Theme.caption()
         statsLabel.textColor = Theme.text2.withAlphaComponent(0.85)
         statsLabel.lineBreakMode = .byTruncatingTail
+        statsLabel.isHidden = !statsVisible   // v2 §3.2：默认隐藏（开关在设置面板）。
         addSubview(statsLabel)
 
         configureGhost(disconnectButton, color: Theme.danger)
@@ -117,6 +121,12 @@ final class StreamingOverlay: NSView {
 
     func updateStats(_ text: String) {
         statsLabel.stringValue = text
+    }
+
+    /// v2 §3.2：统计行显隐（设置面板「显示统计」开关调用；状态持久化在控制器 UserDefaults）。
+    func setStatsVisible(_ visible: Bool) {
+        statsVisible = visible
+        statsLabel.isHidden = !visible
     }
 
     // MARK: - 布局

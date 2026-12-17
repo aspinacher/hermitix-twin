@@ -8,8 +8,8 @@ enum Theme {
     static let bg = c(0x141414)          // 窗口/根背景
     static let surface = c(0x1F1F1F)     // 卡片/面板
     static let elevated = c(0x2A2A2A)    // hover/选中、overlay 底
-    static let accent = c(0x4C8DFF)      // 主按钮/选中/焦点环
-    static let accentDim = c(0x2F5FCC)   // 按下态（AppTile 占位砖，二期）
+    static let accent = c(0x8B7CF6)      // 主按钮/选中/焦点环（v2 §1：蓝→紫）
+    static let accentDim = c(0x6E5FD0)   // 按下态（AppTile 占位砖，二期；v2 紫）
     static let text = c(0xF2F2F2)        // 主文字
     static let text2 = c(0x9E9E9E)       // 次文字
     static let danger = c(0xE5534B)      // 断开/错误

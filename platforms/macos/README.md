@@ -66,10 +66,10 @@ platforms/macos/
     ├── Theme.swift               # P10 §1 色板 + §2 字体层级（UI 颜色唯一源）
     ├── StatusPill.swift          # §3.5 底部居中状态 pill（3-4s 自隐，错误可驻留）
     ├── HostTileView.swift        # §3.1 HostTile 磁贴 + 自适应网格（自定义 NSView+CALayer）
-    ├── StreamingOverlay.swift    # §3.2 流化 overlay（顶主机名+统计/底断开+gear，3s 自隐）
+    ├── StreamingOverlay.swift    # §3.2 流化 overlay（顶主机名+统计默认隐，v2 开关/底断开+gear，3s 自隐）
     ├── CardWindows.swift         # §3.3/3.4 无边框子卡片窗口基建（canBecomeKey、居中、圆角）
     ├── PairingCard.swift         # §3.3 配对居中卡（6 位等宽输入+确认/取消+卡内错误）
-    ├── SettingsPanel.swift       # §3.4 设置模态面板（会话信息/音频/全屏/自动刷新）
+    ├── SettingsPanel.swift       # §3.4 设置模态面板（会话信息/音频/全屏/显示统计/自动刷新）
     ├── MediaSinkBridge.swift     # MediaSink 壳实现（5 回调，背压纪律）
     ├── VideoRenderer.swift       # 最新帧槽 + 串行渲染队列 + BGRA→RGBA + CGImage + ≤30fps + 统计计数
     ├── AudioRing.swift           # 线程安全环形缓冲（2s 容量，满丢最旧）
