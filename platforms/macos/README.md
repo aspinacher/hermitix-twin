@@ -5,9 +5,9 @@
 > **预期首次构建会报错**——这是已知且被接受的状态。请把首编错误清单（原样粘贴即可）
 > 发回主会话迭代；拿不准的 API 细节全部集中在文末「首编检查清单」，反馈时请对照。
 > 工程纪律：只用 macOS 13+ 长期稳定 API，不碰私有 API；签名以生成物
-> bindings/swift/hermitix.swift 为准（对照清单已迁至 README-P10-MOONLIGHT.md），严禁凭记忆猜测。
+> bindings/swift/hermitix.swift 为准（对照清单已迁至 README-P8-ARCHIVE.md），严禁凭记忆猜测。
 
-> 📦 章节拆分（2026-12-17·文档尺寸红线）：原 §0 二审修订记录 / §0.5 P10 一期 Moonlight 化修订记录（规范对照 + 决策 D1-D10 + 功能零回归对照）/ §4 架构线程模型 / §5 生成签名对照清单已整体迁至 [README-P10-MOONLIGHT.md](README-P10-MOONLIGHT.md)——本文件只保留用户首编必需内容（前置/运行/工程结构/首编检查清单 1-17/已知限制/排障速查）；其余节号沿用原 README，历史引用不受影响。
+> 📦 章节拆分（2026-12-17·文档尺寸红线；v3 双板任务二次拆分）：原 §0 二审修订记录 / §4 架构线程模型 / §5 生成签名对照清单 → [README-P8-ARCHIVE.md](README-P8-ARCHIVE.md)；原 §0.5 P10 修订记录（规范对照 + 决策 D1-D10 + 零回归对照 + v3 A.6 双板）→ [README-P10-MOONLIGHT.md](README-P10-MOONLIGHT.md)。本文件只保留用户首编必需内容（前置/运行/工程结构/首编检查清单 1-19/已知限制/排障速查）；其余节号沿用原 README，历史引用不受影响。
 
 ## 1. 前置条件
 
@@ -61,22 +61,23 @@ platforms/macos/
 ├── Sources/hermitixFFI/          # C target：shim.c（占位）+ include/{hermitixFFI.h, module.modulemap}（脚本同步）
 └── Sources/HermitixShell/
     ├── hermitix.swift            # 生成绑定（脚本同步，勿手改）
-    ├── main.swift                # NSApplication 入口（含 NSApp dark appearance）
+    ├── main.swift                # NSApplication 入口（v3：启动 Theme.apply 恢复主题；原深色外观硬编码废除）
     ├── ShellController.swift     # 页面编排（浏览磁贴↔流化）/连接生命周期/StatusPill 接线
-    ├── Theme.swift               # P10 §1 色板 + §2 字体层级（UI 颜色唯一源）
+    ├── Theme.swift               # v3 双板唯一源（浅色默认 §1.1 / 暗板=v2 保留；Theme.* 计算属性自动跟随）+ 外观代理 + 重着色编排扩展
     ├── StatusPill.swift          # §3.5 底部居中状态 pill（3-4s 自隐，错误可驻留）
     ├── HostTileView.swift        # §3.1 HostTile 磁贴 + 自适应网格（自定义 NSView+CALayer）
     ├── AppGridView.swift         # ②e AppTile 应用网格（首字母占位砖+名；桌面磁贴恒首位；页面=主机标签/断开幽灵钮/加载提示）
     ├── StreamingOverlay.swift    # §3.2 流化 overlay（顶主机名+统计默认隐，v2 开关/底断开+gear，3s 自隐）
     ├── CardWindows.swift         # §3.3/3.4 无边框子卡片窗口基建（canBecomeKey、居中、圆角）
     ├── PairingCard.swift         # §3.3 配对居中卡（6 位等宽输入+确认/取消+卡内错误）
-    ├── SettingsPanel.swift       # §3.4 设置模态面板（会话信息/音频/全屏/显示统计/自动刷新）
+    ├── SettingsPanel.swift       # §3.4 设置模态面板（会话信息/音频/全屏/显示统计/自动刷新/主题行 浅色-深色-跟随）
     ├── MediaSinkBridge.swift     # MediaSink 壳实现（5 回调，背压纪律）
     ├── VideoRenderer.swift       # 最新帧槽 + 串行渲染队列 + BGRA→RGBA + CGImage + ≤30fps + 统计计数
     ├── AudioRing.swift           # 线程安全环形缓冲（2s 容量，满丢最旧）
     ├── AudioOutput.swift         # AVAudioEngine + AVAudioSourceNode 拉式播放
     ├── InputBridge.swift         # NSEvent 本地监控 → InputDto → sendInput
-    └── ErrorText.swift           # HermitixFfiError → 用户话术（循鸿蒙 demo 语义）
+    ├── ErrorText.swift           # HermitixFfiError → 用户话术（循鸿蒙 demo 语义）
+    └── FFIError.swift            # 错误收敛辅助（自 ShellController 拆出——800 行上限；语义零改动）
 ```
 
 生成绑定里的 canImport(hermitixFFI) 条件导入与 C target 模块名对齐；模块映射见
@@ -102,6 +103,8 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
   无运行态点（AppEntry 无 running 字段 → backlog）。
 - ②e 网格期主机缺省采桌面（音频静音：startMedia audio:false，进流化 setAudioEnabled(true) 开门控）；
   网格期键鼠不回传（输入仅流化期启用）。暂停采集协议 = backlog。
+- 主题切换入口 = 设置面板（仅流化中可达，D5 同限制）；跟随系统的 palette 在切换时解析，运行时系统外观
+  变化经外观代理兜底（清单第 19 条）。
 
 ## 7. 首编检查清单（盲写不确定点，反馈请对照）
 
@@ -155,6 +158,10 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
 18. **应用网格页**（AppGridView.swift）：layer 画法同 HostTileView；首字母垂直不居中 → 调
     AppTileView.relayout 的 y（按单行高 40 假设）；断开幽灵钮无响应 → 查 AppGridPage.reposition
     与 autoresizing 边距；磁贴单击不触发 → 查 NSTrackingArea/mouseDown 链。
+19. **双板/外观三态**（Theme.swift/SettingsPanel.swift）：NSApp.appearance = aqua/darkAqua/nil
+    （nil=跟随系统；NSAppearance(named:) optional 跳过保留）；NSSegmentedControl
+    selectedSegment ↔ ThemeChoice.rawValue 映射（0/1/2）；viewDidChangeEffectiveAppearance
+    于系统外观变化时触发（跟随系统兜底）。首编若主题不跟随/分段位置错 → 先查这三点。
 
 ## 8. 排障速查
 

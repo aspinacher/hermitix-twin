@@ -92,6 +92,14 @@ final class AppTileView: NSView {
         brickView.layer?.borderWidth = hovering ? 2 : 0
         brickView.layer?.borderColor = hovering ? Theme.accent.cgColor : NSColor.clear.cgColor
     }
+
+    /// v3 双板：主题切换后重着色（网格 applyTheme 调用）。
+    func applyTheme() {
+        brickView.layer?.backgroundColor = Theme.accentDim.cgColor
+        initialLabel.textColor = Theme.text
+        nameLabel.textColor = Theme.text
+        updateStyle()
+    }
 }
 
 /// 应用网格容器（§3.1）：列数自适应 2-6、间距 14（规范区间 12-16，与 HostGridView
@@ -153,6 +161,11 @@ final class AppGridView: NSView {
     func relayoutIfPossible(width: CGFloat) {
         guard lastViewportH > 0, width > 0 else { return }
         reload(apps: lastApps, width: width, viewportHeight: lastViewportH)
+    }
+
+    /// v3 双板：主题切换后重着色磁贴。
+    func applyTheme() {
+        for t in tiles { t.applyTheme() }
     }
 }
 
@@ -231,6 +244,17 @@ final class AppGridPage: NSView {
                     width: bounds.width,
                     viewportHeight: max(scroll.contentView.bounds.height, 80))
         setLoading(nil)
+    }
+
+    /// v3 双板：主题切换后重着色页面 chrome（标签/幽灵钮/网格；跟随系统期外观代理可达）。
+    func applyTheme() {
+        hostLabel.textColor = Theme.text
+        loadingLabel.textColor = Theme.text2
+        disconnectButton.attributedTitle = NSAttributedString(
+            string: "断开",
+            attributes: [.foregroundColor: Theme.danger,
+                         .font: NSFont.systemFont(ofSize: 13, weight: .medium)])
+        grid.applyTheme()
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {

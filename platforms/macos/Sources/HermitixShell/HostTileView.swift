@@ -120,6 +120,12 @@ final class HostTileView: NSView {
         }
         dotView.layer?.backgroundColor = color.cgColor
     }
+
+    /// v3 双板：主题切换后重着色（网格 applyTheme 调用）。
+    func applyTheme() {
+        updateStyle()
+        updateDot()
+    }
 }
 
 /// 磁贴网格容器（§3.1）：列数自适应 2-6、间距 14、磁贴拉伸填满、空态提示文案。
@@ -189,5 +195,11 @@ final class HostGridView: NSView {
         for t in tiles {
             t.isSelected = (t.hostID == id)
         }
+    }
+
+    /// v3 双板：主题切换后重着色磁贴与空态文案。
+    func applyTheme() {
+        for t in tiles { t.applyTheme() }
+        emptyLabel.textColor = Theme.text2
     }
 }

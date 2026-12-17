@@ -61,22 +61,26 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var inputBridge: InputBridge!
 
     // ---- UI ----
-    private var window: NSWindow?
-    private var coreVersionLabel: NSTextField!
+    // v3：7 属性（window/coreVersionLabel/gridView/placeholderLabel/overlay/
+    // statusPill/gridPage）private→internal——Theme.swift applyTheme 扩展重着色需读；
+    // headerTitle 新增（原 buildUI 局部变量）。语义不变。
+    var window: NSWindow?
+    var headerTitle: NSTextField!
+    var coreVersionLabel: NSTextField!
     private var refreshButton: NSButton!
     private var autoRefreshCheck: NSButton!
     private var connectButton: NSButton!
     private var browseContainer: NSView!
     private var deviceScroll: NSScrollView!
-    private var gridView: HostGridView!
+    var gridView: HostGridView!
     private var videoFocusView: VideoFocusView!
     private var imageView: NSImageView!
-    private var placeholderLabel: NSTextField!
-    private var overlay: StreamingOverlay!
-    private var statusPill: StatusPill!
+    var placeholderLabel: NSTextField!
+    var overlay: StreamingOverlay!
+    var statusPill: StatusPill!
     private var pairingCard: PairingCard?
     private var settingsPanel: SettingsPanel?
-    private var gridPage: AppGridPage!
+    var gridPage: AppGridPage!
     private var coreVersionText = ""
     /// ②e 最近一次目录（listApps 成功结果；断开清空，重连重查）。
     private var catalogApps: [AppEntry] = []
@@ -92,6 +96,8 @@ final class ShellController: NSObject, NSWindowDelegate {
 
     func start() {
         buildUI()
+        // v3：主题切换重着色回调（物化 UI 此时已全部构建——applyTheme 安全）。
+        Theme.onChange = { [weak self] in self?.applyTheme() }
         videoRenderer = VideoRenderer(imageView: imageView, placeholder: placeholderLabel)
         inputBridge = InputBridge(
             videoView: { [weak self] in self?.videoFocusView },
@@ -143,11 +149,11 @@ final class ShellController: NSObject, NSWindowDelegate {
         header.autoresizingMask = [.width, .minYMargin]
         browseContainer.addSubview(header)
 
-        let title = NSTextField(labelWithString: "Hermitix Twin")
-        title.font = NSFont.boldSystemFont(ofSize: 14)
-        title.textColor = Theme.text
-        title.frame = NSRect(x: 20, y: headerH / 2 - 9, width: 120, height: 18)
-        header.addSubview(title)
+        headerTitle = NSTextField(labelWithString: "Hermitix Twin")
+        headerTitle.font = NSFont.boldSystemFont(ofSize: 14)
+        headerTitle.textColor = Theme.text
+        headerTitle.frame = NSRect(x: 20, y: headerH / 2 - 9, width: 120, height: 18)
+        header.addSubview(headerTitle)
 
         coreVersionLabel = NSTextField(labelWithString: "core …")
         coreVersionLabel.font = Theme.caption()
@@ -236,6 +242,11 @@ final class ShellController: NSObject, NSWindowDelegate {
         // ---- StatusPill（最后加 = 最上层；默认隐藏；§3.5）----
         statusPill = StatusPill(frame: NSRect(x: 0, y: 16, width: 10, height: 10))
         content.addSubview(statusPill)
+
+        // v3 跟随系统：零尺寸外观代理（viewDidChangeEffectiveAppearance → 重解析，见 Theme.swift）。
+        let proxy = ThemeAppearanceProxy(frame: .zero)
+        proxy.onChange = { [weak self] in self?.themeAppearanceChanged() }
+        content.addSubview(proxy)
 
         gridView.reload(devices: [], selectedID: nil, connectedID: nil,
                         viewportHeight: deviceScroll.contentView.bounds.height)
@@ -689,6 +700,14 @@ final class ShellController: NSObject, NSWindowDelegate {
             UserDefaults.standard.set(on, forKey: ShellController.showStatsKey)
             self.overlay.setStatsVisible(on)
         }
+        panel.onThemeChanged = { [weak self] choice in
+            guard let self = self else { return }
+            // v3：持久化 + palette + appearance 三态一次完成（onChange → applyTheme 重着色主 UI）。
+            Theme.apply(choice)
+            self.setStatus("主题已切换：\(choice.label)")
+            // 面板下一帧整体重建（全部视图重读当前色板）——避免在控件回调内自关窗。
+            DispatchQueue.main.async { [weak self] in self?.openSettings() }
+        }
         panel.onClose = { [weak self] in self?.closeSettingsPanel() }
         settingsPanel = panel
         panel.present(over: w,
@@ -769,31 +788,4 @@ final class ShellController: NSObject, NSWindowDelegate {
     }
 }
 
-/// 辅助：把任意 Error 收敛为 HermitixFfiError（非 FFI 错误给泛化 InvalidArgument 展示）。
-private func asFFIError(_ error: Error) -> HermitixFfiError {
-    if let e = error as? HermitixFfiError {
-        return e
-    }
-    return .InvalidArgument(code: 0, message: error.localizedDescription)
-}
-
-private extension HermitixFfiError {
-    /// 展示用码（reportSendError 拼话术用）。
-    var codeForDisplay: UInt16 {
-        switch self {
-        case .InvalidArgument(let code, _): return code
-        case .Protocol(let code, _): return code
-        case .Capture(let code, _): return code
-        case .Encode(let code, _): return code
-        case .Decode(let code, _): return code
-        case .Media(let code, _): return code
-        case .Config(let code, _): return code
-        case .Discovery(let code, _): return code
-        case .Input(let code, _): return code
-        case .Network(let code, _): return code
-        case .PinMismatch(let code, _): return code
-        case .PinLocked(let code, _): return code
-        case .TrustRevoked(let code, _): return code
-        }
-    }
-}
+// v3：asFFIError / HermitixFfiError.codeForDisplay 拆至 FFIError.swift（800 行上限纪律，语义零改动）。

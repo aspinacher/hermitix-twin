@@ -63,6 +63,12 @@ final class StatusPill: NSView {
         }
     }
 
+    /// v3 双板：主题切换后重着色（控制器 Theme.onChange → applyTheme 调用）。
+    func applyTheme() {
+        layer?.backgroundColor = Theme.elevated.cgColor
+        label.textColor = Theme.text
+    }
+
     /// 动效克制（§0：≤150ms）：0.12s 淡出后隐藏。
     private func fadeOut() {
         NSAnimationContext.runAnimationGroup({ ctx in

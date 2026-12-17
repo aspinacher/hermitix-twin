@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: ShellController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // v3 §1.2：启动恢复主题（键缺失=浅色默认——用户裁决 2026-12-17）。
+        Theme.apply(Theme.choice)
         let c = ShellController()
         controller = c
         c.start()
@@ -24,11 +26,8 @@ let delegate = AppDelegate()
 app.delegate = delegate
 // .regular：Dock 显示并前台（窗口型应用）。
 app.setActivationPolicy(.regular)
-// P10 一期（规范 §1 仅深色 / §4 macOS 映射）：NSApp 全局深色外观。
-// NSAppearance(named:) 为 10.14+ 稳定 API；返回 optional，nil（极老系统）则跳过。
-if let darkAqua = NSAppearance(named: .darkAqua) {
-    app.appearance = darkAqua
-}
+// P10 v3 双板（规范 §1.1/§1.2）：NSApp.appearance 三态（aqua/darkAqua/nil=跟随系统）
+// 由 Theme.apply 统一管理（启动恢复 + 设置面板主题行）；optional 跳过模式循原样。
 // 二审 MINOR#1：ignoringOtherApps 在 macOS 14 弃用（仅警告）——按版本分支。
 if #available(macOS 14, *) {
     app.activate()

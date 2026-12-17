@@ -1,7 +1,9 @@
 // 设置模态面板（P10 一期 §3.4）：壳无常驻导航——入口=流化 overlay gear（控制器接线）。
 // 分组卡片（surface、一行一项）：会话信息（只读）/ 观看（音频 + 全屏 + 显示统计开关）/
-// 通用（3s 自动刷新，与浏览页头部勾选双向同步）。底色 = Theme.bg（分组卡才是 surface）。
+// 通用（3s 自动刷新与浏览页头部勾选双向同步 + v3 主题行 浅色/深色/跟随系统，§3.4）。
+// 底色 = Theme.bg（分组卡才是 surface）。
 // v2 §3.2：「显示统计」= 流化 overlay 统计行开关（默认关；控制器 UserDefaults 持久化）。
+// v3 §1.2：主题行 = ThemeChoice 三态分段（NSSegmentedControl 系统原生即 §3.4 胶囊形态）。
 //
 // 盲写注意：① NSSwitch 开态颜色跟随系统 accent（macOS 14 前无强制 app accent 的
 // 稳定公开 API）——与 §1 accent 的视觉偏差已记录（README D4）；② NSSwitch 定位用
@@ -22,17 +24,19 @@ final class SettingsPanel: NSObject {
     private let audioSwitch = NSSwitch()
     private let fullscreenSwitch = NSSwitch()
     private let statsSwitch = NSSwitch()
+    private let themeSegment = NSSegmentedControl()
     private var autoCheck: NSButton?
 
     var onAudioToggled: ((Bool) -> Void)?
     var onFullscreenToggled: ((Bool) -> Void)?
     var onStatsToggled: ((Bool) -> Void)?
+    var onThemeChanged: ((ThemeChoice) -> Void)?
     var onAutoRefreshToggled: ((Bool) -> Void)?
     var onClose: (() -> Void)?
 
     override init() {
-        // v2：观看组 +「显示统计」行（+34）→ 470+40，保持底距（关闭钮 y=16 上方余量复算见 A.4）。
-        let panelH: CGFloat = 510
+        // v3：通用组 +主题行（+34）→ 510+34=544（复算：通用卡底 67 > 关闭钮顶 46，余 21，见 A.6）。
+        let panelH: CGFloat = 544
         (window, content) = CardBuilder.make(width: 380, height: panelH, radius: 16,
                                              bg: Theme.bg)
         super.init()
@@ -49,6 +53,16 @@ final class SettingsPanel: NSObject {
         fullscreenSwitch.action = #selector(fullscreenToggled(_:))
         statsSwitch.target = self
         statsSwitch.action = #selector(statsToggled(_:))
+        // v3 主题行：三态分段（label 顺序 = ThemeChoice.rawValue 顺序；面板每次开启重建，
+        // selectedSegment 初值 = 当前持久选择）。
+        themeSegment.segmentCount = 3
+        themeSegment.setLabel("浅色", forSegment: 0)
+        themeSegment.setLabel("深色", forSegment: 1)
+        themeSegment.setLabel("跟随系统", forSegment: 2)
+        themeSegment.trackingMode = .selectOne
+        themeSegment.selectedSegment = Theme.choice.rawValue
+        themeSegment.target = self
+        themeSegment.action = #selector(themeChanged(_:))
 
         var y = panelH - 44 - 16
         y = sectionCaption("会话信息", y: y)
@@ -63,7 +77,10 @@ final class SettingsPanel: NSObject {
         let auto = NSButton(checkboxWithTitle: "3s 自动刷新", target: self,
                             action: #selector(autoToggled(_:)))
         autoCheck = auto
-        _ = toggleCard(top: y, rows: [("", auto, 30)])
+        _ = toggleCard(top: y, rows: [
+            ("", auto, 30),
+            ("主题", themeSegment, 34),
+        ])
 
         let close = NSButton(title: "关闭", target: self, action: #selector(closeTapped))
         close.bezelStyle = .rounded
@@ -162,21 +179,24 @@ final class SettingsPanel: NSObject {
             let h = row.2
             let rowTop = 10 + offset
             offset += h
+            let control = row.1
+            // v3：按键控件类型预留宽度（NSSwitch 70 / NSSegmentedControl 190）——键标签不压控件。
+            let reserved: CGFloat = (control is NSSegmentedControl) ? 190 : 70
             if !row.0.isEmpty {
                 let key = NSTextField(labelWithString: row.0)
                 key.font = Theme.body()
                 key.textColor = Theme.text
                 key.frame = NSRect(x: 12,
                                    y: cardH - rowTop - h + (h - 18) / 2,
-                                   width: cardW - 24 - 70, height: 18)
+                                   width: cardW - 24 - reserved, height: 18)
                 card.addSubview(key)
             }
-            let control = row.1
             var sz = control.intrinsicContentSize
             if sz.width < 10 || sz.height < 10 {
                 // intrinsic 未就绪（盲写兜底）：按控件类型给显式尺寸。
                 sz = (control is NSSwitch) ? NSSize(width: 44, height: 24)
-                                               : NSSize(width: cardW - 24, height: 20)
+                   : (control is NSSegmentedControl) ? NSSize(width: 180, height: 24)
+                                                     : NSSize(width: cardW - 24, height: 20)
             }
             control.frame = NSRect(
                 x: cardW - 12 - sz.width,
@@ -199,6 +219,11 @@ final class SettingsPanel: NSObject {
 
     @objc private func statsToggled(_ sender: NSSwitch) {
         onStatsToggled?(sender.state == .on)
+    }
+
+    @objc private func themeChanged(_ sender: NSSegmentedControl) {
+        guard let choice = ThemeChoice(rawValue: sender.selectedSegment) else { return }
+        onThemeChanged?(choice)
     }
 
     @objc private func autoToggled(_ sender: NSButton) {

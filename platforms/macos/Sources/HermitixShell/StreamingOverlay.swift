@@ -55,8 +55,8 @@ final class StreamingOverlay: NSView {
         statsLabel.isHidden = !statsVisible   // v2 §3.2：默认隐藏（开关在设置面板）。
         addSubview(statsLabel)
 
-        configureGhost(disconnectButton, color: Theme.danger)
-        configureGhost(settingsButton, color: Theme.text)
+        configureGhost(disconnectButton, text: "断开", color: Theme.danger)
+        configureGhost(settingsButton, text: "⚙ 设置", color: Theme.text)
         disconnectButton.target = self
         disconnectButton.action = #selector(disconnectTapped)
         settingsButton.target = self
@@ -72,15 +72,27 @@ final class StreamingOverlay: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 幽灵按钮（§3.2 danger 幽灵按钮口径）：无边框 + 着色标题。
-    private func configureGhost(_ b: NSButton, color: NSColor) {
+    /// 幽灵按钮（§3.2 danger 幽灵按钮口径）：无边框 + 着色标题（text 显式传入——
+    /// v3：applyTheme 重着色复用，不读回 .title）。
+    private func configureGhost(_ b: NSButton, text: String, color: NSColor) {
         b.isBordered = false
         b.bezelStyle = .regularSquare
         let attrs: [NSAttributedString.Key: Any] = [
             .foregroundColor: color,
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
         ]
-        b.attributedTitle = NSAttributedString(string: b.title, attributes: attrs)
+        b.attributedTitle = NSAttributedString(string: text, attributes: attrs)
+    }
+
+    /// v3 双板：主题切换后重着色（控制器 Theme.onChange → applyTheme 调用）。
+    func applyTheme() {
+        let scrim = Theme.bg.withAlphaComponent(0.88).cgColor
+        topScrim.colors = [scrim, NSColor.clear.cgColor]
+        bottomScrim.colors = [scrim, NSColor.clear.cgColor]
+        hostLabel.textColor = Theme.text
+        statsLabel.textColor = Theme.text2.withAlphaComponent(0.85)
+        configureGhost(disconnectButton, text: "断开", color: Theme.danger)
+        configureGhost(settingsButton, text: "⚙ 设置", color: Theme.text)
     }
 
     // MARK: - 显隐（鼠标活动触发，3s 自隐）
