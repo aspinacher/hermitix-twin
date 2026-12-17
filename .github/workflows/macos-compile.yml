@@ -1,0 +1,30 @@
+# macOS 编译验证 CI（盲写首编验证通道——public 仓库 macOS runner 免费）。
+# 复刻 scripts/run-macos-shell.sh 步骤①-③（cargo dylib → 同步 bindings/swift 生成物 → dylib 入 Libs/），
+# 末步 swift build（编译+链接验证；不 run——headless runner 不起 GUI）。
+# 错误输出=job log 全文，对照 platforms/macos/README.md 首编检查清单逐项修。
+name: macOS compile verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/macos-compile]
+
+jobs:
+  macos-compile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build bindings dylib
+        run: cargo build -p hermitix-bindings
+      - name: Sync Swift bindings into package (mirror run-macos-shell.sh)
+        run: |
+          PKG=platforms/macos
+          mkdir -p $PKG/Sources/hermitixFFI/include $PKG/Libs
+          cp bindings/swift/hermitix.swift $PKG/Sources/HermitixShell/hermitix.swift
+          cp bindings/swift/hermitixFFI.h $PKG/Sources/hermitixFFI/include/hermitixFFI.h
+          grep -v '_Builtin_' bindings/swift/hermitixFFI.modulemap > $PKG/Sources/hermitixFFI/include/module.modulemap
+          cp target/debug/libhermitix_bindings.dylib $PKG/Libs/libhermitix_bindings.dylib
+      - name: swift build (compile + link verification)
+        working-directory: platforms/macos
+        run: swift build
