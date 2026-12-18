@@ -75,7 +75,13 @@ final class VideoRenderer {
         sampleFrames += 1
         sampleBytes += frame.width * frame.height * 4
         lock.unlock()
-        guard let image = VideoRenderer.makeImage(from: frame) else { return }
+        guard let cgImage = VideoRenderer.makeImage(from: frame) else { return }
+        // NSImageView.image 只收 NSImage（CI 实测：CGImage 直接赋值报类型不匹配）——
+        // 用 NSImage(cgImage:size:) 包装。size 取帧像素尺寸（1px=1pt）：保留真实宽高比、
+        // 避免 .zero 退化尺寸（intrinsicContentSize 归零的边界行为）；实际显示尺寸由
+        // NSImageView 的 .scaleProportionallyUpOrDown（ShellController.buildUI 设定）自适应。
+        let image = NSImage(cgImage: cgImage,
+                            size: NSSize(width: CGFloat(frame.width), height: CGFloat(frame.height)))
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.placeholder?.isHidden = true
@@ -139,8 +145,11 @@ final class VideoRenderer {
             i += 4
         }
         let rgba = Data(px)
-        guard let provider = CGDataProvider(data: rgba as CFData),
-              let space = CGColorSpaceCreateDeviceRGB() else { return nil }
+        guard let provider = CGDataProvider(data: rgba as CFData) else { return nil }
+        // CGColorSpaceCreateDeviceRGB() 的 Swift 导入为非可选 CGColorSpace（CI 实测：
+        // guard-let 报 initializer for conditional binding must have Optional type）——
+        // 设备 RGB 色彩空间恒可创建，直接取用，语义与原意图一致。
+        let space = CGColorSpaceCreateDeviceRGB()
         return CGImage(
             width: w,
             height: h,

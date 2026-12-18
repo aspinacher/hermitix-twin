@@ -61,7 +61,11 @@ final class StatusPill: NSView {
         layer?.cornerRadius = h / 2
         alphaValue = 1
         isHidden = false
-        sup.bringSubviewToFront(self)
+        // AppKit 无 bringSubviewToFront（UIView/UIKit 专属 API，CI 实测报 no member）：
+        // 惯用等价 = 先移除再 addSubview——子视图按添加顺序绘制，最后添加者居最上层；
+        // 同一 superview 内重排，frame/layer/hidden/alphaValue 等视图状态随对象保留。
+        sup.removeSubview(self)
+        sup.addSubview(self)
         if !persistent {
             hideTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
                 self?.fadeOut()
