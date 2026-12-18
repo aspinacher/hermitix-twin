@@ -66,3 +66,88 @@ fn trust_overview_always_reports_counts() {
         "空连接也要报数：{lines:?}"
     );
 }
+
+// ---- v0.17.2 F1 诊断弹窗缺陷波（cua 实机实测缺陷 → 单元 + 结构锁死）----
+
+#[test]
+fn udp_port_verdict_self_excludes_own_host_service() {
+    // F1-③ 三态裁决：绑定成功=可绑定（与主机态无关）；绑定失败 × 主机活跃
+    // =自身占用（INFO「主机服务运行中」）；绑定失败 × 主机不活跃=他进程
+    // 占用（WARN「被占用」）——修复旧版把自身 48010 占用误报为冲突。
+    assert_eq!(udp_port_verdict(true, true), UdpPortVerdict::Bindable);
+    assert_eq!(udp_port_verdict(true, false), UdpPortVerdict::Bindable);
+    assert_eq!(udp_port_verdict(false, true), UdpPortVerdict::SelfHost);
+    assert_eq!(udp_port_verdict(false, false), UdpPortVerdict::OtherBusy);
+}
+
+#[test]
+fn diagnostics_dialog_wires_esc_focusout_title_udp_selfexclude() {
+    let src = include_str!("diagnostics.rs");
+    // ① Esc 处理器：窗口级键控制器 + Escape → 统一关闭入口。
+    assert!(
+        src.contains("EventControllerKey::new()") && src.contains("Key::Escape"),
+        "诊断弹窗缺 Esc 处理器 ✓"
+    );
+    // 统一关闭入口（按钮/Esc/失焦三路共用）+ destroy 防重入。
+    assert!(
+        src.contains("fn close_diagnostics_window") && src.contains("connect_destroy"),
+        "缺统一关闭入口或 destroy 防重入 ✓"
+    );
+    // ② 失焦即关（is-active 通知，同 input.rs 窗口失焦机制）。
+    assert!(
+        src.contains("connect_is_active_notify") && src.contains("is_active()"),
+        "诊断弹窗缺失焦关闭 ✓"
+    );
+    // ③ UDP 自检自身排除接线：裁决函数 + 主机活跃态判据 + INFO 词条。
+    assert!(
+        src.contains("udp_port_verdict") && src.contains("self_host_listening_on_default"),
+        "UDP 自检自身排除逻辑缺失 ✓"
+    );
+    assert!(
+        src.contains("\"diag.host_running\""),
+        "主机服务运行中 INFO 词条缺失 ✓"
+    );
+    // ⑤ 高度自适应：固定高退役 + 滚动自然高度传播。
+    assert!(
+        !src.contains("default_height(640)") && src.contains("set_propagate_natural_height(true)"),
+        "弹窗高度自适应未接线 ✓"
+    );
+    // ⑥ 标题去重：窗口标题栏保留「诊断」，卡片内文标题退役。
+    assert!(
+        src.contains(".title(tr!(\"sec.diag\"))"),
+        "窗口标题栏必须保留诊断标题 ✓"
+    );
+    assert!(
+        !src.contains("section_card(app, \"sec.diag\")"),
+        "内文重复分区标题必须退役 ✓"
+    );
+}
+
+#[test]
+fn diag_locale_glyph_fix_and_info_key_dual_table() {
+    // F1-④：警告行不再用 U+26A0（stat-mono 字体 Cascadia Mono/Consolas 缺
+    // 字形 → 渲染空心方框），换纯文本标记；F1-③ 新 INFO 键双表在位
+    // （i18n 双表对称测试同口径）。
+    let zh = include_str!("../../locales/zh-CN.json");
+    let en = include_str!("../../locales/en.json");
+    let busy_zh = zh
+        .lines()
+        .find(|l| l.contains("\"diag.port_busy\""))
+        .expect("zh-CN 缺 diag.port_busy");
+    let busy_en = en
+        .lines()
+        .find(|l| l.contains("\"diag.port_busy\""))
+        .expect("en 缺 diag.port_busy");
+    assert!(
+        !busy_zh.contains('\u{26A0}') && busy_zh.contains("[!]"),
+        "zh 警告行仍含 U+26A0 ⚠（缺字形空心方框源）"
+    );
+    assert!(
+        !busy_en.contains('\u{26A0}') && busy_en.contains("[!]"),
+        "en 警告行仍含 U+26A0 ⚠（缺字形空心方框源）"
+    );
+    assert!(
+        zh.contains("\"diag.host_running\"") && en.contains("\"diag.host_running\""),
+        "diag.host_running 须双表同时加 ✓"
+    );
+}
