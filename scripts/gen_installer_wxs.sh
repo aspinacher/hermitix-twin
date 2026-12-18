@@ -16,6 +16,7 @@ BUNDLE=${1:-$(ls -d dist/hermitix-twin-*-win64 | head -1)}
 OUT=${2:-packaging/windows/hermitix.wxs}
 TMP_OUT="${OUT}.tmp"
 trap 'rm -f "$TMP_OUT"' EXIT
+shopt -s nullglob  # 2026-12-18：emit_dirs 零 fork glob（见函数注释）
 # 2026-12-18 修：$RANDOM 弱种子 → 同运行内序列相同 → 两组件 GUID 撞车（WIX0369，r11 实测三次同撞）→ 强种子 = 纳秒时间戳 ⊕ PID。
 RANDOM=$(( ( $(date +%s%N) + $$ * 2654435761 ) & 0x7FFF ))
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
@@ -24,26 +25,24 @@ VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 # GUID 池（2026-12-18 修 ✗→✓）：$RANDOM 序列在单次运行内自撞（r11/r12 连续两轮 WIX0369 重复 GUID 实测）
 # → 改 /dev/urandom 一次性预生成：48000B = 3000 个 GUID，new_guid 零 fork 从池取，性能等同旧内建版。
 GUID_POOL=()
-# 子 shell 安全索引（r13 实测教训：$(new_guid) 在命令替换子 shell 里跑，变量自增不回传父进程 → 912 组件全拿 pool[0]）→ 文件即共享状态；read/printf 全内建，零 fork。
-GUID_STATE="${OUT}.guididx"
-printf '0\n' > "$GUID_STATE"
-trap 'rm -f "$TMP_OUT" "$GUID_STATE"' EXIT
+# 2026-12-18 手术优化：new_guid/san_id/dir_id 全改全局变量赋值（零 fork）——旧版逐组件 $(...) 命令替换 fork（合计 ~5000 次）在
+# 内存压力下 MSYS2 fork child_copy 间歇失败（v0.17.2 实测三连挂）；全局版父 shell 直接更新，无子 shell/状态文件。
+GUID_IDX=0
+NEW_GUID_RESULT=""
+trap 'rm -f "$TMP_OUT"' EXIT
 _hexall=$(openssl rand -hex 48000) # 熵源 /dev/urandom 管道→openssl 单 fork（2026-12-18 修：MSYS2 管道间歇挂起 v0.17.2 实测卡 10min；输出等价 96000 hex=3000 GUID）
 _hexall=${_hexall^^}
 for ((gi = 0; gi + 32 <= ${#_hexall}; gi += 32)); do
     h=${_hexall:gi:32}
     GUID_POOL+=("${h:0:8}-${h:8:4}-${h:12:4}-${h:16:4}-${h:20:12}")
 done
-new_guid() { # 零 fork：状态文件读索引 → 池中取 → 索引写回（子 shell 安全）
-    local idx g
-    IFS= read -r idx < "$GUID_STATE" 2>/dev/null || idx=0
-    if ((idx >= ${#GUID_POOL[@]})); then
+new_guid() { # 零 fork：GUID_IDX 取池 + 父 shell 递增；结果在 NEW_GUID_RESULT
+    if ((GUID_IDX >= ${#GUID_POOL[@]})); then
         echo "GUID 池耗尽（${#GUID_POOL[@]} 个不够）——检查 bundle 文件数" >&2
         exit 1
     fi
-    g=${GUID_POOL[idx]}
-    printf '%s\n' "$((idx + 1))" > "$GUID_STATE"
-    printf '%s' "$g"
+    NEW_GUID_RESULT=${GUID_POOL[GUID_IDX]}
+    GUID_IDX=$((GUID_IDX + 1))
 }
 
 # UpgradeCode：固定存证（保证同一产品的升级链稳定）
@@ -68,34 +67,40 @@ RTF=packaging/windows/LICENSE.rtf
 } > "$RTF"
 
 # ---- 工具函数 ----
-dir_id() { # <相对目录（无 ./ 前缀）> → 稳定 WiX 目录 Id
+DIR_ID_RESULT=""
+dir_id() { # <相对目录（无 ./ 前缀）> → 稳定 WiX 目录 Id（零 fork：结果在 DIR_ID_RESULT）
     case "$1" in
-        "") echo "INSTALLFOLDER";;
-        "share") echo "SHARE_DIR";;
-        "share/glib-2.0") echo "GLIB_DIR";;
-        "share/glib-2.0/schemas") echo "GLIB_SCHEMAS_DIR";;
-        "lib") echo "LIB_DIR";;
-        "lib/gdk-pixbuf-2.0") echo "PIXBUF_DIR";;
-        "lib/gdk-pixbuf-2.0/2.10.0") echo "PIXBUF_VER_DIR";;
-        "lib/gdk-pixbuf-2.0/2.10.0/loaders") echo "PIXBUF_LOADERS_DIR";;
-        *) local up="${1^^}"; echo "DIR_${up//[^A-Z0-9]/_}";;
+        "") DIR_ID_RESULT="INSTALLFOLDER";;
+        "share") DIR_ID_RESULT="SHARE_DIR";;
+        "share/glib-2.0") DIR_ID_RESULT="GLIB_DIR";;
+        "share/glib-2.0/schemas") DIR_ID_RESULT="GLIB_SCHEMAS_DIR";;
+        "lib") DIR_ID_RESULT="LIB_DIR";;
+        "lib/gdk-pixbuf-2.0") DIR_ID_RESULT="PIXBUF_DIR";;
+        "lib/gdk-pixbuf-2.0/2.10.0") DIR_ID_RESULT="PIXBUF_VER_DIR";;
+        "lib/gdk-pixbuf-2.0/2.10.0/loaders") DIR_ID_RESULT="PIXBUF_LOADERS_DIR";;
+        *) local up="${1^^}"; DIR_ID_RESULT="DIR_${up//[^A-Z0-9]/_}";;
     esac
 }
-# san_id：零 fork（旧版每次 3 次 tr，910 组件 × 2 调用 ≈ 5500 次 fork）。
-san_id() { local up="${1^^}"; echo "${up//[^A-Z0-9]/_}"; }
+# san_id：零 fork（2026-12-18 再修：旧版 $(san_id) 命令替换仍逐文件 fork 2 次 ≈1820——改全局变量赋值）。
+SAN_ID_RESULT=""
+san_id() { local up="${1^^}"; SAN_ID_RESULT="${up//[^A-Z0-9]/_}"; }
 
 # 递归发射目录树（在 bundle 内按 depth-first）
 emit_dirs() {
-    local rel=$1
-    while IFS= read -r sub; do
-        [[ -z $sub ]] && continue
-        local id name
+    # 2026-12-18 手术优化：find|sed|sort 管道 → bash glob（nullglob 已全局设；展开序=字典序=与 sort 等价）——零 fork；
+    # 旧版每层目录 3 fork+子 shell，递归深度×目录数 fork 风暴在内存压力下间歇挂起（v0.17.2 实测挂点=此处）。
+    local rel=$1 sub name id
+    for sub in "$BUNDLE/$rel"/*/; do
+        [[ -d $sub ]] || continue
+        sub=${sub#"$BUNDLE/"}
+        sub=${sub#./}
+        sub=${sub%/}
         name="${sub##*/}"
-        id=$(dir_id "$sub")
+        dir_id "$sub"; id=$DIR_ID_RESULT
         echo "          <Directory Id=\"$id\" Name=\"$name\">"
         emit_dirs "$sub"
         echo "          </Directory>"
-    done < <(cd "$BUNDLE" && find "$rel" -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | sort)
+    done
 }
 
 # ---- 生成 ----
@@ -153,14 +158,16 @@ emit_dirs() {
     EXE_FILE_ID=""
     while IFS= read -r f; do
         rel=${f#./}
-        d=$(dirname "$rel")
+        # 2026-12-18 手术优化：dirname/basename/dir_id/san_id/new_guid 全零 fork（参数展开+全局变量）——旧版逐文件 ~5-6 fork × 910 ≈ 5000。
+        if [[ $rel == */* ]]; then d="${rel%/*}"; else d="."; fi
         [[ $d == "." ]] && d=""
-        base=$(basename "$rel")
-        did=$(dir_id "$d")
-        cid="C$(san_id "$rel")$idx"
-        fid="F$(san_id "$rel")"
+        base="${rel##*/}"
+        dir_id "$d"; did=$DIR_ID_RESULT
+        san_id "$rel"; cid="C${SAN_ID_RESULT}$idx"
+        fid="F${SAN_ID_RESULT}"
         [[ $rel == "hermitix-twin.exe" ]] && EXE_FILE_ID=$fid
-        echo "        <Component Id=\"$cid\" Guid=\"{$(new_guid)}\" Directory=\"$did\">"
+        new_guid
+        echo "        <Component Id=\"$cid\" Guid=\"{$NEW_GUID_RESULT}\" Directory=\"$did\">"
         echo "          <File Id=\"$fid\" Source=\"$BUNDLE/$rel\" KeyPath=\"yes\" />"
         echo "        </Component>"
         idx=$((idx + 1))
@@ -168,14 +175,16 @@ emit_dirs() {
     echo "    </ComponentGroup>"
     echo ""
     echo "    <!-- 开始菜单快捷方式 -->"
-    echo "    <Component Id=\"StartMenuShortcut\" Guid=\"{$(new_guid)}\" Directory=\"ProgramMenuDir\">"
+    new_guid
+    echo "    <Component Id=\"StartMenuShortcut\" Guid=\"{$NEW_GUID_RESULT}\" Directory=\"ProgramMenuDir\">"
     echo "      <Shortcut Id=\"StartMenuLnk\" Name=\"Hermitix Twin\" Description=\"Desktop streaming Host/Client\" Target=\"[#$EXE_FILE_ID]\" WorkingDirectory=\"INSTALLFOLDER\" />"
     echo "      <RemoveFolder Id=\"ProgramMenuDir\" On=\"uninstall\" />"
     echo "      <RegistryValue Root=\"HKCU\" Key=\"Software\\Hermitix Twin\\Installed\" Name=\"startmenu\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />"
     echo "    </Component>"
     echo ""
     echo "    <!-- 桌面快捷方式（卸载随组件自动清除）-->"
-    echo "    <Component Id=\"DesktopShortcut\" Guid=\"{$(new_guid)}\" Directory=\"DesktopFolder\">"
+    new_guid
+    echo "    <Component Id=\"DesktopShortcut\" Guid=\"{$NEW_GUID_RESULT}\" Directory=\"DesktopFolder\">"
     echo "      <Shortcut Id=\"DesktopLnk\" Name=\"Hermitix Twin\" Description=\"Desktop streaming Host/Client\" Target=\"[#$EXE_FILE_ID]\" WorkingDirectory=\"INSTALLFOLDER\" />"
     echo "      <RegistryValue Root=\"HKCU\" Key=\"Software\\Hermitix Twin\\Installed\" Name=\"desktop\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />"
     echo "    </Component>"
