@@ -33,13 +33,14 @@ object DeviceListStore {
  * 未选中 = elevated 底 + text2 灰字；字形与 twin 对齐（▦ 平铺 / ☰ 列表，语言无关，
  * connect_panel.rs VIEW_TILE_GLYPH/VIEW_LIST_GLYPH 同源）。
  *
- * 平铺 = GridLayoutManager（列数自适应 2-6，公式与原 setupGrid 同口径：容器宽/minTileDp）；
+ * 平铺 = GridLayoutManager（列数自适应，span 规则集中 AdaptiveLayout：屏宽 dp 分桶
+ * <600→2 / 600-840→3 / ≥840→4；手机基线 2 列不变，旋转由 MainActivity.onConfigurationChanged 重算）；
  * 列表 = LinearLayoutManager 行式（item_host_row，HostAdapter.tileMode 定视图类型）。
  * 切换 = LayoutManager 换装 + 整表刷新 + 即时落盘；启动 = 读持久值重放同一 apply。
  */
 object DeviceViewToggle {
 
-    fun attach(activity: FragmentActivity, recycler: RecyclerView, adapter: HostAdapter, minTileDp: Float) {
+    fun attach(activity: FragmentActivity, recycler: RecyclerView, adapter: HostAdapter) {
         val tileSeg = activity.findViewById<TextView>(R.id.segViewTile)
         val listSeg = activity.findViewById<TextView>(R.id.segViewList)
 
@@ -57,12 +58,8 @@ object DeviceViewToggle {
             recycler.layoutManager =
                 if (tile) GridLayoutManager(activity, 2) else LinearLayoutManager(activity)
             if (tile) {
-                // 列数自适应重算（原 setupGrid 同口径）：post 等待真实宽度（首挂宽 0 → 回落 2）。
-                recycler.post {
-                    val widthDp = recycler.width / activity.resources.displayMetrics.density
-                    val span = (widthDp / minTileDp).toInt().coerceIn(2, 6)
-                    (recycler.layoutManager as? GridLayoutManager)?.spanCount = span
-                }
+                // 列数自适应：span 规则集中 AdaptiveLayout.applyHostGrid（屏宽分桶、同步计算；手机 <600dp → 2 列不变）。
+                AdaptiveLayout.applyHostGrid(recycler)
             }
             adapter.notifyDataSetChanged()
             paint(tile)

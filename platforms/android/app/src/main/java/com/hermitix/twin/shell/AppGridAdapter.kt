@@ -53,6 +53,9 @@ class AppGridAdapter(
         val e = items[position]
         holder.name.text = e.name
         holder.letter.text = initialOf(e.name)
+        // v0.17.3 遥控/平板适配 B①：非触摸设备可聚焦（D-pad 二维导航；焦点环 = bg_focus_ring foreground 层）；
+        // 触摸手机保持不可聚焦（零回归）。
+        holder.root.isFocusable = !holder.root.isInTouchMode
         holder.root.setOnClickListener { onTileClick(e) }
     }
 

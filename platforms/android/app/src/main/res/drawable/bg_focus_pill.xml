@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.17.3 遥控/平板适配 B②：分段控件焦点环（foreground 层——与 selected/unselected 背景代码换装
+     正交，不改 DeviceViewToggle/SettingsDialogFragment 着色逻辑）。focused = 2dp accent 胶囊描边
+     （radius 999 = 渲染钳制胶囊，与 bg_segment_* 同口径）；其余透明。施用于 segViewTile/segViewList
+     （activity_main）与 segThemeLight/Dark/Auto（dialog_settings）——D-pad 焦点必须醒目（10-foot）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="999dp" />
+            <stroke android:width="2dp" android:color="@color/accent" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="999dp" />
+        </shape>
+    </item>
+</selector>

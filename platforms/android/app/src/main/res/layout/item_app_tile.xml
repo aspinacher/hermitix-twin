@@ -3,12 +3,15 @@
      封面图 = backlog（artwork 传输协议缺）；运行中 success 徽标 = backlog（AppEntry 无 running 字段）。
      间距 14dp（margin 7dp ×2，§3.1 区间 12-16 中值）；砖 radius 14（bg_app_tile_brick）。
      名称居中 13sp（形态细节 = 待验证 V1，真机/用户素材校准）。 -->
+<!-- v0.17.3 B②：焦点环（foreground 层绘于内容之上——根无背景，背景会被首字母砖覆盖）；
+     focusable 位由 AppGridAdapter 按非触摸模式置位（触摸手机零回归）。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/appTile"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="7dp"
     android:descendantFocusability="blocksDescendants"
+    android:foreground="@drawable/bg_focus_ring"
     android:orientation="vertical">
 
     <FrameLayout

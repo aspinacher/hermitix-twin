@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.17.3 遥控/平板适配 B②：应用磁贴焦点环（foreground 层——item_app_tile 根无背景，
+     背景会被首字母砖覆盖；foreground 绘于内容之上）。focused = 3dp accent 环
+     （radius 14 = 砖圆角同值）；其余透明。施用于 item_app_tile 根（焦点在根、环罩整块磁贴）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="14dp" />
+            <stroke android:width="3dp" android:color="@color/accent" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+</selector>

@@ -12,6 +12,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -92,13 +94,26 @@ class SettingsDialogFragment : DialogFragment() {
         val dialog = Dialog(requireActivity())
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val view = layoutInflater.inflate(R.layout.dialog_settings, null)
-        dialog.setContentView(view)
+        // v0.17.3 平板/投影仪适配 A②/A③：宽 ≤360dp + 居中（窗口默认 gravity=center；平板上禁全屏拉伸，
+        // 360 亦满足规格「maxWidth 如 480dp」上限口径）。高度 = 实测内容高校正屏高-48dp：投影仪横屏
+        // 等矮屏（如 1080p@2.0 密度 → 540dp 高）内 ScrollView 滚动不裁切；手机 = 内容高，窗口尺寸与
+        // 旧 WRAP_CONTENT 口径逐像素一致（零回归）。
+        val density = resources.displayMetrics.density
+        val width = min((360 * density).toInt(), resources.displayMetrics.widthPixels - (32 * density).toInt())
+        val maxH = resources.displayMetrics.heightPixels - (48 * density).toInt()
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val height = min(view.measuredHeight, maxH)
+        val scroll = ScrollView(requireContext())
+        scroll.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        dialog.setContentView(scroll)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            val density = resources.displayMetrics.density
-            val maxW = (360 * density).toInt()
-            val screenW = resources.displayMetrics.widthPixels
-            setLayout(min(maxW, screenW - (32 * density).toInt()), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(width, height)
         }
         audioSwitch = view.findViewById(R.id.setAudio)
         audioSwitch.isChecked = arguments?.getBoolean(ARG_AUDIO_ON) ?: true

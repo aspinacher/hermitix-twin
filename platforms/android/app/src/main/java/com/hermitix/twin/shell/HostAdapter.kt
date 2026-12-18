@@ -81,12 +81,17 @@ class HostAdapter(
                 holder.addr.text = d.addr
                 holder.root.isSelected = d.id == selectedId
                 holder.dot.setBackgroundResource(dotRes)
+                // v0.17.3 遥控/平板适配 B①：非触摸设备（投影仪/TV）磁贴可聚焦（D-pad 二维导航，
+                // GridLayoutManager 对 focusable item 自动）；触摸手机保持不可聚焦（点按焦点/焦点环
+                // 会改变 v0.17.2 基线视觉 → 零回归）。焦点态视觉 = bg_host_tile focused 项。
+                holder.root.isFocusable = !holder.root.isInTouchMode
                 holder.root.setOnClickListener { onTileClick(d) }
             }
             is RowHolder -> {
                 holder.name.text = d.name
                 holder.addr.text = d.addr
                 holder.dot.setBackgroundResource(dotRes)
+                holder.root.isFocusable = !holder.root.isInTouchMode // v0.17.3 遥控适配：非触摸设备可聚焦（磁贴同口径）
                 holder.root.setOnClickListener { onTileClick(d) }
             }
         }

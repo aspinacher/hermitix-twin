@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 图标按钮底（overlay gear）：透明，按下 elevated。 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- v0.17.3 遥控/平板适配 B②：focused = elevated 底 + 2dp accent 描边（gear 钮）。 -->
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="10dp" />
+            <stroke android:width="2dp" android:color="@color/accent" />
+        </shape>
+    </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <solid android:color="@color/elevated" />

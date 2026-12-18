@@ -57,6 +57,13 @@ class StreamOverlay(
         show()
     }
 
+    /** v0.17.3 遥控适配 B⑥：overlay（含断开/gear）或其子孙是否持焦——MainActivity D-pad 分支判定用。 */
+    fun hasFocus(): Boolean = overlay.hasFocus()
+
+    /** v0.17.3 遥控适配 B⑥：自动隐藏（3s 窗尽）回调——MainActivity 以此把焦点交回视频区（输入采集恢复）。
+     *  stop()（teardown/销毁）不触发。 */
+    var onHidden: (() -> Unit)? = null
+
     /** 1Hz 统计 tick（MainActivity 会话存活期间驱动）：读 VideoRenderer 累计计数器差分。 */
     fun tickStats(displayedFrames: Long, displayedBytes: Long) {
         val now = SystemClock.uptimeMillis()
@@ -79,7 +86,10 @@ class StreamOverlay(
     private fun show() {
         cancelHide()
         overlay.visibility = View.VISIBLE
-        val r = Runnable { overlay.visibility = View.GONE }
+        val r = Runnable {
+            overlay.visibility = View.GONE
+            onHidden?.invoke()
+        }
         hideRunnable = r
         handler.postDelayed(r, HIDE_DELAY_MS)
     }

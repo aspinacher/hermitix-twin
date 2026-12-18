@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 次级幽灵按钮（取消/刷新/手动连接）：透明底 + 细描边，按下 elevated 底。 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- v0.17.3 遥控/平板适配 B②：focused = elevated 底 + 2dp accent 描边（ghost_stroke 过淡，
+         遥控器场景焦点必须醒目；刷新/连接/取消/背景钮共用本 drawable）。 -->
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="10dp" />
+            <stroke android:width="2dp" android:color="@color/accent" />
+        </shape>
+    </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <solid android:color="@color/elevated" />

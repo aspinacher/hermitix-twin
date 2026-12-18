@@ -165,6 +165,8 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         // §3.2 v2：统计行默认隐藏；持久值注入（设置面板「显示统计」开关热切）。configChanges
         // 已声明（R1）旋转不重建，无需 savedInstanceState 分支。
         overlay.statsEnabled = overlayStatsVisible()
+        // v0.17.3 B⑥ 遥控：overlay 自动隐藏（3s 窗尽）后焦点回视频区（输入采集恢复；触摸端无视觉影响）。
+        overlay.onHidden = { videoArea.requestFocus() }
         pill = StatusPill(findViewById(R.id.statusPill), uiHandler)
         // 版本自检（循鸿蒙 demo aboutToAppear / macOS 壳 start）：dylib 缺失、
         // JNA/jnidispatch 加载失败、契约/校验和失配都会在此暴露——捕获后仍展示 UI（便于排障）。
@@ -205,26 +207,21 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
     }
 
     /// §3.1 网格 + §3.1 v2.1 视图切换接线：分段 UI/持久化/布局换装（平铺 Grid ⇄ 列表行）
-    /// 全在 DeviceViewToggle；此处仅建 adapter 与一行 attach（configChanges R1 语义不变：
-    /// 旋转不重建、span 不重算；窗口尺寸变化罕见——遗留风险记录）。
+    /// span 规则集中 AdaptiveLayout（v0.17.3：onConfigurationChanged 重算）。
     private fun setupGrid() {
         hostAdapter = HostAdapter { d -> deviceTileClicked(d) }
         deviceGrid.adapter = hostAdapter
-        DeviceViewToggle.attach(this, deviceGrid, hostAdapter, MIN_TILE_DP)
+        DeviceViewToggle.attach(this, deviceGrid, hostAdapter)
     }
 
-    /// ②e AppTile 网格：GridLayoutManager + AppGridAdapter；列数自适应 2-6（比主机磁贴窄——
-    /// 无地址行，MIN_APP_TILE_DP 更小）。返回键 = 断开回主机列表（网格页必有会话；无会话放行，
+    /// ②e AppTile 网格：GridLayoutManager + AppGridAdapter；列数自适应 2-6（span 规则集中 AdaptiveLayout）。
+    /// 返回键 = 断开回主机列表（网格页必有会话；无会话放行，
     /// 与流化页返回语义一致）。焦点：enterGridMode 时 requestFocus（键监听承接返回键，videoArea 同法）。
     private fun setupAppGrid() {
         appGridAdapter = AppGridAdapter { e -> appTileClicked(e) }
         appGrid.layoutManager = GridLayoutManager(this, 2)
         appGrid.adapter = appGridAdapter
-        appGrid.post {
-            val widthDp = appGrid.width / resources.displayMetrics.density
-            val span = (widthDp / MIN_APP_TILE_DP).toInt().coerceIn(2, 6)
-            (appGrid.layoutManager as GridLayoutManager).spanCount = span
-        }
+        AdaptiveLayout.applyAppGrid(appGrid)
         gridLayer.isFocusable = true
         gridLayer.isFocusableInTouchMode = true
         gridLayer.setOnKeyListener { _, keyCode, event ->
@@ -253,6 +250,8 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
             pill.clear()
             openSettings()
         }
+        // v0.17.3 B③ 遥控默认焦点：非触摸设备（投影仪/TV）启动聚焦刷新钮；触摸手机不聚焦（v0.17.2 基线零回归）。
+        refreshButton.post { if (!refreshButton.isInTouchMode) refreshButton.requestFocus() }
     }
 
     /// 视频区：黑底容器 + 接受焦点（连接后 requestFocus，避免按键焦点停留在输入框）。
@@ -267,6 +266,13 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
                     return@setOnKeyListener true
                 }
                 return@setOnKeyListener false
+            }
+            // v0.17.3 B⑥ 遥控：overlay 未持焦时 D-pad 键 = 显 overlay + 焦点交断开钮；
+            // overlay 持焦时放行（焦点导航/DPAD_CENTER 标准点击），输入采集语义不变。
+            if (event.action == KeyEvent.ACTION_DOWN && AdaptiveLayout.isDpadKey(keyCode) && !overlay.hasFocus()) {
+                overlay.touch()
+                findViewById<Button>(R.id.btnDisconnect).requestFocus()
+                return@setOnKeyListener true
             }
             val bridge = inputBridge ?: return@setOnKeyListener false
             if (event.action == KeyEvent.ACTION_DOWN) bridge.handleKeyDown(event) else bridge.handleKeyUp(event)
@@ -523,12 +529,8 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
         appGridProgress.visibility = View.VISIBLE
         appGridAdapter.submit(emptyList())
         gridLayer.requestFocus()
-        // ②e 列数自适应重算：onCreate 时本层 GONE（宽 0 → span 回落 2），层可见后才有真宽。
-        appGrid.post {
-            val widthDp = appGrid.width / resources.displayMetrics.density
-            val span = (widthDp / MIN_APP_TILE_DP).toInt().coerceIn(2, 6)
-            (appGrid.layoutManager as GridLayoutManager).spanCount = span
-        }
+        // ②e 列数自适应重算：onCreate 时本层 GONE（宽 0），层可见后才有真宽（AdaptiveLayout.post 等待）。
+        AdaptiveLayout.applyAppGrid(appGrid)
         val s = session ?: return
         Thread {
             // 降级调试钩子（DebugAppListFail，adb 门控、默认关 = release 零影响）：模拟旧主机目录不可用。
@@ -733,6 +735,14 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
 
     // MARK: - 生命周期
 
+    /** v0.17.3 平板/投影仪适配：旋转/窗口尺寸变化（configChanges 已声明 = 不重建）→ 重算网格 span。
+      *  规则集中 AdaptiveLayout：主机磁贴按屏宽分桶（手机 <600dp → 2 列 = 基线不变）。 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        AdaptiveLayout.applyHostGrid(deviceGrid)
+        AdaptiveLayout.applyAppGrid(appGrid)
+    }
+
     override fun onDestroy() {
         isShuttingDown = true
         stopPolling()
@@ -765,12 +775,6 @@ class MainActivity : FragmentActivity(), PairDialogFragment.Listener, SettingsDi
 
         /** §3.5/D8：普通消息自隐 3.5s（规范 3-4s）；错误类 = 0 驻留。 */
         private const val PILL_AUTO_HIDE_MS = 3500L
-
-        /** §3.1：磁贴列数自适应 2-6 —— 最小列宽（dp，磁贴+间距）。392dp 容器 → 2 列。 */
-        private const val MIN_TILE_DP = 172f
-
-        /** ②e：应用磁贴最小列宽（dp）——比主机磁贴窄（无地址行）；360dp 容器 → 3 列。 */
-        private const val MIN_APP_TILE_DP = 120f
 
         /** ②e 降级路径驻留文案（契约第 4 条原文，勿改字面量）。 */
         private const val DEGRADED_PILL_TEXT = "应用目录不可用，已直接串流桌面"

@@ -2,6 +2,15 @@
 <!-- P10 §3.1 HostTile 底：surface 圆角 14；选中/按下 = elevated + 2dp accent 描边。
      取舍 D2：规范写 2px，但 440dpi 下 2px≈0.73dp 近不可见，按 2dp 实现（≈3px，视觉等价细描边）。 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- v0.17.3 遥控/平板适配 B②：focused = 3dp accent 描边（较 selected 的 2dp 略粗，投影仪醒目）；
+         置首项 = 焦点优先于 selected/pressed 呈现（磁贴焦点态在 HostAdapter 按非触摸模式置位）。 -->
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/elevated" />
+            <corners android:radius="14dp" />
+            <stroke android:width="3dp" android:color="@color/accent" />
+        </shape>
+    </item>
     <item android:state_selected="true">
         <shape android:shape="rectangle">
             <solid android:color="@color/elevated" />

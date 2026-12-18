@@ -109,6 +109,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_segment_unselected"
+                    android:focusable="true"
+                    android:foreground="@drawable/bg_focus_pill"
                     android:gravity="center"
                     android:minWidth="34dp"
                     android:paddingStart="8dp"
@@ -124,6 +126,8 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_segment_unselected"
+                    android:focusable="true"
+                    android:foreground="@drawable/bg_focus_pill"
                     android:gravity="center"
                     android:minWidth="34dp"
                     android:paddingStart="8dp"
@@ -381,10 +385,11 @@
                     android:textColor="@color/danger"
                     android:textSize="13sp" />
 
+                <!-- v0.17.3 A④ 触控目标核查：40dp → 48dp（≥48dp 达标；overlay 图标钮，布局影响最小）。 -->
                 <ImageButton
                     android:id="@+id/btnGear"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
                     android:layout_marginStart="10dp"
                     android:background="@drawable/bg_btn_icon"
                     android:contentDescription="设置"
