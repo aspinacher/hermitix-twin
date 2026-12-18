@@ -39,36 +39,44 @@
         android:orientation="vertical"
         android:padding="16dp">
 
+        <!-- v0.17.2 F4①：标题块独占整行宽——原「标题+4 组控件」单行争宽，标题区被挤到 ~46dp，
+             「Hermitix Twin」三行词中断行；现标题区 = 全宽（360dp 屏 ~328dp），单行可容。
+             maxLines=2 + ellipsize=end 兜底：窄屏时按词换行、超出省略号收尾，绝不词中断行。 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="vertical">
 
-            <LinearLayout
-                android:layout_width="0dp"
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:text="Hermitix Twin"
+                android:textColor="@color/text"
+                android:textSize="22sp"
+                android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/title"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Hermitix Twin"
-                    android:textColor="@color/text"
-                    android:textSize="22sp"
-                    android:textStyle="bold" />
+            <TextView
+                android:id="@+id/subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="…"
+                android:textColor="@color/text2"
+                android:textSize="12sp" />
+        </LinearLayout>
 
-                <TextView
-                    android:id="@+id/subtitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="…"
-                    android:textColor="@color/text2"
-                    android:textSize="12sp" />
-            </LinearLayout>
+        <!-- v0.17.2 F4①：控件行——「3s 自动」/Switch/视图切换/立即刷新 下移一行右对齐（id 与功能零变化）。 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical|end"
+            android:orientation="horizontal">
 
             <TextView
                 android:layout_width="wrap_content"
@@ -151,13 +159,15 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <!-- v0.17.2 F4②：占位符精简保完整可读——原文案实测宽 ~368dp 超输入框可视宽 ~236dp 被截断；
+                 「可选/绕过 mDNS」语义由输入框位置与相邻「连接」按钮承载，ip:port 格式以示例保留。 -->
             <EditText
                 android:id="@+id/addr"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:background="@drawable/bg_input"
-                android:hint="手动地址 ip:port（可选，绕过 mDNS；如 10.0.2.2:48010）"
+                android:hint="手动地址（如 10.0.2.2:48010）"
                 android:inputType="textUri"
                 android:maxLines="1"
                 android:paddingStart="12dp"
