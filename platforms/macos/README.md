@@ -181,7 +181,7 @@ hermitixFFI.modulemap（module hermitixFFI { header "hermitixFFI.h" ... }）。
 | 连接超时 | 状态行话术已提示查防火墙；码 0x8xxx = NET 域 |
 | 有声音无画面 / 有画面无声音 | 分别看状态行音频错误提示；AudioOutput.start 返回值 |
 | 键鼠无回传 | 窗口是否聚焦（v1 本地事件）；状态行是否有「输入发送失败」 |
-| StatusPill 不显示 | setStatus 是否在主线程调用；show() 内部已 bringSubviewToFront，仍被挡 → 查子视图顺序 |
+| StatusPill 不显示 | setStatus 是否在主线程调用；show() 内部已做 z-order 重排，仍被挡 → 查子视图顺序 |
 | 配对卡输入不进字 | 清单第 12 条（borderless 子窗焦点）；备选 beginSheet |
 | overlay 不出现/不隐藏 | 清单第 14 条（渐变方向）；确认视频容器与 overlay 的 NSTrackingArea 都装了 |
 | 连接后是网格页非视频页 | ②e 新流程：点磁贴才进流化；pill「应用目录不可用」=主机旧版/listApps 失败（已自动串流桌面） |
