@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "latest": "0.17.1",
-  "min_supported": "0.17.0",
-  "published_at": "2026-12-18T04:00:12+08:00",
+  "latest": "0.17.2",
+  "min_supported": "0.17.1",
+  "published_at": "2026-12-18T10:01:28+08:00",
   "channel": "stable",
-  "notes": "# v0.17.1 发布说明（2026-12-18）\n\n## 界面治理 wave（L1-L4 契约对齐）\n用户反馈「布局配色割裂/像多个窗口」的结构性根治——审计定位 7 大割裂源，逐项治理：\n\n- **诊断区移除→按需弹窗**（用户裁决）：设置页底部固定诊断区退役，降级为页头「诊断」按钮→弹窗；互信记录/防火墙放行/会话诊断/密钥轮换功能零删减。\n- **工作区页壳收束**：进入观看/网格页自动收起顶栏+图标轨+状态栏（「多窗口感」主因消除），回列表页恢复；观看页主内容占比 ≥70% 视口（日志面板上限 640→204）；网格页新增常驻齿轮出口（无死胡同）。\n- **页头带治理**：首页/主机/应用/网格 4 页 22px 大标题→16px medium 并入 ≤40px 工具行；4 处副标题移除（功能信息在使用点重呈，零丢失）。\n- **边框减密**：磁贴/行/卡片/输入框去常驻边框（盒子森林→内容主导）；hover/focus/选中态反馈保留；一次性 CSS 迁入主题体系（换主题零残留）。\n- **设置页单行化**：标题+四页签+保存+诊断并入 ≤40px 单行（旧双带 ~95px 退役）；首页孤儿控件归位、空状态文案去重、嵌套滚动扁平化。\n- **开发构建 -dev 标识**：debug 构建版本号显示带 -dev 后缀（8 个显示点统一；自动更新比较链保持原始版本号零改动）——版本号撞车根治。\n- **测试基建**：hermitix-core paths/catalog 测试并行竞态修复（共享 env 锁；10 连跑+全量绿）。\n\n## 质量门禁\n- cargo test --workspace --all-targets：998 passed / 0 failed / 7 ignored（集成门禁实测）\n- 构建零新增警告；单文件 ≤800 行红线全守（app_build.rs 恰 800 行）\n\n## 升级说明\n- 自动更新：v0.17.0 → v0.17.1（manifest latest=0.17.1）\n- 行为级/视觉项以实机为准：壳收束动效、页头带渲染、边框状态反馈、设置单行观感",
+  "notes": "# v0.17.2 发布说明（2026-12-18）\n\n## 缺陷波（v0.17.1 GUI/Android/CI 实测 10 微瑕，自主修复）\n- **诊断弹窗语义补齐**：Esc 关闭（新增）+ 失焦关闭；UDP 自检不再误报自身主机服务（INFO「主机服务运行中」）；警告标记改纯 ASCII「[!]」；高度自适应；内文标题去重。\n- **视觉规整**：首页空态提示自贴底移至视觉中部；设置页页头按钮行收至 ≤40px。\n- **Android 壳**：标题不再词中断行；手动地址占位符完整可读；版本标签 core 0.16.31→0.17.1（根因=jniLibs .so 陈旧构建，双 target 重建+versionName 对齐）。\n- **测试基建**：hermitix-bindings 回环 Host 夹具改先绑定后 spawn（OS 指派临时端口）——并行竞态（UDP 10054 窗口）与跨进程端口互撞根治。\n- **构建可移植性**：hermitix-vmouse client/protocol vendoring 进仓库（绝对路径依赖→仓库内相对路径）——GitHub Actions macOS 编译验证解锁。\n- **macOS 壳**：swift build 15 处编译错误修复（removeFromSuperview 重排/deviceScroll 跨文件 internal/ErrorText 尾逗号×12）——**CI macOS 编译验证首次全绿，盲写缺口闭环**（run 50202782120）。\n\n## 质量门禁\n- cargo test --workspace --all-targets：全绿（含各波新增断言）\n- GitHub Actions macOS compile verification：dylib build + swift build+link 全绿\n- fmt / clippy 干净\n\n## 升级说明\n- 自动更新：v0.17.1 → v0.17.2（manifest latest=0.17.2）\n- 遗留（v0.17.3 候选）：首页空态未完全居中（643→518，中≈420）；配色数值类（elevation 反向/边框对比/chrome 三色统一）；弹窗 [!] 字形未实机触发（结构断言覆盖）\n\n## 验证证据\n- GUI：cua 实机 + 图像判读（.localdata/v0172-verify/）\n- Android：模拟器 READY + APK 装机 + screencap 判读全过\n- CI：run 50202782120 success",
   "assets": [
     {
-      "name": "hermitix-twin-v0.17.1-win64-portable.zip",
-      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.17.1/hermitix-twin-v0.17.1-win64-portable.zip",
-      "sha256": "99c7d25a7159e5443b1734fff59b50341722199c89bc90fce87dd6aebc416d24",
-      "size_bytes": 27611966
+      "name": "hermitix-twin-v0.17.2-win64-portable.zip",
+      "url": "https://gitee.com/aspinacher/hermitix-twin/releases/download/v0.17.2/hermitix-twin-v0.17.2-win64-portable.zip",
+      "sha256": "ac8625590af6baabebd93f637fb867ffb6acac2fb9999042d8205e43297e8d46",
+      "size_bytes": 27612959
     }
   ]
 }
