@@ -484,6 +484,9 @@ pub(crate) fn sync_log_tag_colors(app: &App) {
 /// CSS 迁入）也在本层承载。页头紧凑按钮（治理 wave G4）：.head-btn 只承载
 /// 版式（padding/min-height，零色值）——设置页页头保存/诊断等 ≤40px 行按钮
 /// 共用此档；色档仍由 theme provider 给（suggested-action/flat）。
+/// v0.17.2 缺陷波 F3②：.head-btn 垂直 padding 4→2px（min-height 32 红线保留，
+/// 2px 属 4pt 机检既定 compact 豁免档），使设置页头按钮行收敛 ≤40px；
+/// .settings-head-tabs .seg-btn 同档收敛页签高度（仅设置页头行，机制零改动）。
 pub(crate) fn load_css() {
     let css = CssProvider::new();
     css.load_from_data(
@@ -492,7 +495,8 @@ pub(crate) fn load_css() {
         .page-title { font-size: 22px; font-weight: 600; letter-spacing: 0.2px; } \
          .page-head-title { font-size: 16px; font-weight: 500; letter-spacing: 0.2px; } \
         .page-subtitle { font-size: 12px; } \
-         .head-btn { padding: 4px 12px; min-height: 32px; } \
+         .head-btn { padding: 2px 12px; min-height: 32px; } \
+         .settings-head-tabs .seg-btn { padding: 2px 12px; } \
          .section-card { border-radius: 14px; padding: 16px 20px; } \
          .section-title { font-size: 15px; font-weight: 500; letter-spacing: 0.2px; } \
          .guide-card { padding: 20px 24px; border-radius: 14px; } \

@@ -23,6 +23,9 @@ pub(crate) fn sec_header(
     head.append(&page_header(app, "set.title"));
     // 四页签同排：页签栏由 build_settings_tabs 构建（文本按钮档 + 选中高亮
     // 单一事实源 = stack visible child，机制零改动），此处仅重 parent 入行。
+    // v0.17.2 缺陷波 F3②：页签栏挂 .settings-head-tabs 标记，供静态版式层
+    // 收敛页头行按钮高度（≤40px）；页签机制零改动。
+    tab_bar.add_css_class("settings-head-tabs");
     head.append(tab_bar);
     let head_spacer = Box::new(Orientation::Horizontal, 0);
     head_spacer.set_hexpand(true);

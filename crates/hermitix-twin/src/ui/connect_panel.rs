@@ -174,6 +174,10 @@ pub(crate) fn build_home_page(app: &AppRef) -> gtk4::Widget {
     app.conn_empty_hint.set_wrap(true);
     app.conn_empty_hint.set_css_classes(&["muted"]);
     app.conn_empty_hint.set_visible(false);
+    // v0.17.2 缺陷波 F3①：空态提示贴底悬空 → 内容区视觉居中（vexpand 承接
+    // 剩余高度 + valign 居中），与整体版式协调；有候选时本行隐藏零影响。
+    app.conn_empty_hint.set_valign(Align::Center);
+    app.conn_empty_hint.set_vexpand(true);
     app.tr_text({
         let h = app.conn_empty_hint.clone();
         move || h.set_text(&tr!("empty.devices"))

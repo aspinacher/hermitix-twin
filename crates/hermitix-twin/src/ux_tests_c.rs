@@ -484,10 +484,11 @@ fn settings_single_head_and_home_orphan_cleanup_are_wired() {
         "set.subtitle 键被误删（红线：只删调用不删键）✓"
     );
     // ⑤ 保存/诊断减重接线：紧凑档 .head-btn（仅版式零色值）+ accent 主按钮档保留。
+    // v0.17.2 缺陷波 F3②：垂直 padding 4→2px（行高收敛 ≤40px，min-height 32 红线保留）。
     assert!(
         sh.contains("set_css_classes(&[\"suggested-action\", \"head-btn\"])")
             && sh.contains("set_css_classes(&[\"flat\", \"head-btn\"])")
-            && wp.contains(".head-btn { padding: 4px 12px; min-height: 32px; }"),
+            && wp.contains(".head-btn { padding: 2px 12px; min-height: 32px; }"),
         "设置页按钮减重接线不全（.head-btn 紧凑档 + 色档分工）✓"
     );
     // ⑥ 首页孤儿归位：音频开关并入页头行（与刷新/视图分段同排）。
@@ -517,5 +518,38 @@ fn settings_single_head_and_home_orphan_cleanup_are_wired() {
     assert!(
         cp.contains("ScrolledWindow::new()") && cp.contains("home_bg_root"),
         "首页页级滚动容器缺失 ✓ —— 扁平化丢滚动能力"
+    );
+}
+
+/// v0.17.2 缺陷波 F3：首页空态居中 + 设置页头按钮行 ≤40px 的结构断言。
+#[test]
+fn v0172_f3_empty_hint_centered_and_head_buttons_within_40() {
+    let cp = include_str!("ui/connect_panel.rs");
+    let sh = include_str!("ui/settings_header.rs");
+    let wp = include_str!("ui/watch_panel.rs");
+    // ① 首页空态提示：内容区视觉居中（vexpand 承接剩余高度 + valign 居中），
+    // 不再贴底悬空；有候选时本行隐藏，零影响。
+    assert!(
+        cp.contains("app.conn_empty_hint.set_valign(Align::Center)")
+            && cp.contains("app.conn_empty_hint.set_vexpand(true)"),
+        "首页空态提示未居中（vexpand + valign Center）✗ —— 贴底悬空回退"
+    );
+    // ② 设置页头按钮行 ≤40px：.head-btn 垂直 padding 2px（min-height 32 红线保留）；
+    // 页签栏经 .settings-head-tabs 标记同档收敛（settings_header 装配 + watch_panel 版式层）。
+    assert!(
+        wp.contains(".head-btn { padding: 2px 12px; min-height: 32px; }")
+            && wp.contains(".settings-head-tabs .seg-btn { padding: 2px 12px; }")
+            && sh.contains("tab_bar.add_css_class(\"settings-head-tabs\")"),
+        "设置页头按钮行收敛不全（.head-btn 2px + 页签同档 + 装配标记）✗"
+    );
+    // ②-b min-height ≥32 触控红线在 .head-btn 档不被破坏。
+    let head_btn_line = wp
+        .lines()
+        .find(|l| l.contains(".head-btn {"))
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        head_btn_line.contains("min-height: 32px"),
+        ".head-btn min-height 32px 触控红线被破 ✗"
     );
 }
