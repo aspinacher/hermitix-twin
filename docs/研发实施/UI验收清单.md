@@ -3,6 +3,14 @@
 > 当前验收制品（2026-12-05）：v0.13.0 / Release id 1411839 / zip sha256 `790e7628…b98042a` / MSI sha256 `b08f2bc4…07407a9` / ProductCode `{AD1B3EAF-E046-44F7-A97E-280228AB8811}`。
 > Gitee Release 策略：只保留最新版 Release（历史 tag 保留，制品记录见 dist/releases/）。
 
+## 本轮制品记录（v0.17.2，2026-12-18 · 缺陷波）
+
+- 版本要点：缺陷波（v0.17.1 GUI/Android/CI 实测 10 微瑕自主修复）：诊断弹窗语义补齐/Esc 关闭/UDP 自检排除/字形/高度自适应/标题去重、首页空态居中+设置按钮行 ≤40px、Android 壳三修、bindings 竞态根治、vmouse crates vendoring、macOS swift 15 处编译错修复（CI 编译验证首次全绿=盲写缺口闭环，run 50202782120）。关联 commits 见 README v0.17.2 条目。
+- 制品（发版收口后回填）：portable zip/MSI 制品值（size/sha256/ProductCode/UpgradeCode）与 Gitee Release id 发版收口后回填——禁编造，实测后填 ✓。
+- 验收点：GUI cua 实测+cua 判读（.localdata/v0172-verify/）/Android 模拟器装机判读/CI run 50202782120 success。
+- 遗留：首页空态未完全居中（643→518，中≈420）等 v0.17.3 候选。
+- 门禁：本次发版链门禁（结果收口后回填）。
+
 ## 本轮制品记录（v0.17.1，2026-12-18 · 界面治理 wave（L1-L4 契约对齐））
 
 - 版本要点：界面治理 wave（L1-L4 契约对齐，用户反馈「布局配色割裂/像多个窗口」）：诊断区移除→按需弹窗（用户裁决）/工作区页壳收束+状态栏治理/页头带治理（4 页并带）/边框减密+一次性 CSS 迁主题/设置页单行化+首页清理/开发构建 -dev 标识（版本号撞车根治）/core 测试竞态修复。关联 commits：ad641d7、a97357b、a316834、61ed578、517d4ed、741480d、2f9d440。
