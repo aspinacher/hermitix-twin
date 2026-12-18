@@ -28,7 +28,7 @@ GUID_POOL=()
 GUID_STATE="${OUT}.guididx"
 printf '0\n' > "$GUID_STATE"
 trap 'rm -f "$TMP_OUT" "$GUID_STATE"' EXIT
-_hexall=$(head -c 48000 /dev/urandom | od -An -tx1 -v | tr -d ' \n')
+_hexall=$(openssl rand -hex 48000) # 熵源 /dev/urandom 管道→openssl 单 fork（2026-12-18 修：MSYS2 管道间歇挂起 v0.17.2 实测卡 10min；输出等价 96000 hex=3000 GUID）
 _hexall=${_hexall^^}
 for ((gi = 0; gi + 32 <= ${#_hexall}; gi += 32)); do
     h=${_hexall:gi:32}
