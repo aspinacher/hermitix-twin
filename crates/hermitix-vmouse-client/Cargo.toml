@@ -1,0 +1,20 @@
+[package]
+name = "hermitix-vmouse-client"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "虚拟鼠标 HID 客户端（枚举/打开/写报告，2ms 聚合刷写）"
+
+[dependencies]
+hermitix-vmouse-protocol = { path = "../hermitix-vmouse-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }

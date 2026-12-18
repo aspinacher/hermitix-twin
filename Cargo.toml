@@ -16,7 +16,8 @@ members = [
     "crates/hermitix-bindings",
     "crates/hermitix-bindgen",
     "crates/hermitix-client",
-]
+    "crates/hermitix-vmouse-client",
+    "crates/hermitix-vmouse-protocol",]
 
 [workspace.package]
 version = "0.17.1"

@@ -1,0 +1,9 @@
+[package]
+name = "hermitix-vmouse-protocol"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "虚拟鼠标 HID 报告协议（驱动与客户端共享定义）"
+
+[dependencies]

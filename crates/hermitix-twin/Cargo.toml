@@ -39,8 +39,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # 虚拟鼠标 HID 后端（ Sunshine ZakoVirtualMouse 同款：VID 0x1ACE / PID 0x0002，
 # 8 字节输出报告，2ms 聚合刷写）。只用它的探测与读写；驱动安装走 vdd_control 同源路径。
-hermitix-vmouse-client = { path = "D:/WorkSpace/hermitix-vmouse/client" }
-hermitix-vmouse-protocol = { path = "D:/WorkSpace/hermitix-vmouse/protocol" }
+hermitix-vmouse-client = { path = "../hermitix-vmouse-client" }
+hermitix-vmouse-protocol = { path = "../hermitix-vmouse-protocol" }
 [build-dependencies]
 # Windows 资源嵌入（图标/版本信息），见 build.rs。
 winresource = "0.1"
