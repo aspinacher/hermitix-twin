@@ -36,3 +36,4 @@ platforms/android/.kotlin/
 platforms/android/**/build/
 platforms/android/local.properties
 platforms/android/app/src/main/jniLibs/
+packaging/windows/*.guididx
