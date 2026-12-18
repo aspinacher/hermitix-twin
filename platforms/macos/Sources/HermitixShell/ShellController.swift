@@ -71,7 +71,7 @@ final class ShellController: NSObject, NSWindowDelegate {
     private var autoRefreshCheck: NSButton!
     private var connectButton: NSButton!
     private var browseContainer: NSView!
-    private var deviceScroll: NSScrollView!
+    var deviceScroll: NSScrollView! // CI 第三轮：HostListView.swift 视图模式扩展直读 → internal（循先例）
     var gridView: HostGridView!
     var deviceListView: HostListView!
     var viewSegment: NSSegmentedControl!
