@@ -452,13 +452,22 @@ mod tests {
     use std::thread;
 
     /// 起一个回环 Host，返回其地址；线程随测试进程结束（守护线程）。
-    fn spawn_host(pin: &str, port: u16) -> String {
+    /// socket 在返回前绑定、端口由 OS 指派（:0 + local_addr 回读）：
+    /// ① 绑定先于线程调度——客户端 HELLO 到达时 OS 已把数据报排进 socket 缓冲，
+    ///    测试线程与 Host 线程零时序依赖。反例（本箱曾踩的并行竞态）：绑定放在线程
+    ///    内 + 固定端口 + 调用方睡 50ms——CPU 争抢下线程调度一旦超过 50ms，HELLO
+    ///    打在未绑定端口上，Windows 回 ICMP port-unreachable，客户端 recv 得
+    ///    10054（ConnectionReset），handshake 按致命网络错误立即返回 → 用例偶发
+    ///    FAILED（隔离单跑恒绿、全量并行跑偶发）。② 临时端口消除多个测试二进制
+    ///    并行时的固定端口互撞。与 hermitix-session 测试「先绑定后 spawn」纪律一致。
+    fn spawn_host(pin: &str) -> String {
         let responder = HandshakeResponder::with_pin(pin).unwrap();
-        let socket = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap().to_string();
         thread::spawn(move || {
             let _ = responder.accept(&socket);
         });
-        format!("127.0.0.1:{port}")
+        addr
     }
 
     #[test]
@@ -541,8 +550,7 @@ mod tests {
 
     #[test]
     fn connect_roundtrip_on_loopback() {
-        let addr = spawn_host("135790", 49311);
-        thread::sleep(Duration::from_millis(50));
+        let addr = spawn_host("135790");
         let session = connect(
             addr.clone(),
             "135790".into(),
@@ -564,8 +572,7 @@ mod tests {
 
     #[test]
     fn connect_no_pin_roundtrip() {
-        let addr = spawn_host("", 49312);
-        thread::sleep(Duration::from_millis(50));
+        let addr = spawn_host("");
         let session =
             connect(addr, String::new(), temp_identity_dir("no-pin")).expect("无 PIN 握手应成功");
         assert_eq!(session.session_id_hex().len(), 8);
@@ -628,16 +635,18 @@ mod tests {
     /// `mark_mutual` 客户端长期公钥+名——tests_permissions.rs:96 同语义），
     /// 对端指纹经 channel 交回（收指纹 = 落账完成，断言无竞态）。
     /// `rounds` = 接受几次握手（同一 responder/socket 复用——`accept(&self)` 无状态）。
+    /// socket 与 [`spawn_host`] 同纪律：先绑定临时端口再 spawn，绑定不依赖线程调度
+    /// （原「线程内绑定 + 50ms 睡眠」挡不住 CPU 争抢下的调度延迟，见 spawn_host 注释）。
     fn spawn_recording_host(
         pin: &str,
-        port: u16,
         rounds: usize,
     ) -> (String, std::sync::mpsc::Receiver<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let pin = pin.to_string();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap().to_string();
         thread::spawn(move || {
             let responder = HandshakeResponder::with_pin(&pin).unwrap();
-            let socket = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
             for _ in 0..rounds {
                 match responder.accept(&socket) {
                     Ok((ctx, _peer, client_name)) => {
@@ -652,8 +661,7 @@ mod tests {
                 }
             }
         });
-        thread::sleep(Duration::from_millis(50));
-        (format!("127.0.0.1:{port}"), rx)
+        (addr, rx)
     }
 
     /// 隔离数据根（HERMITIX_DATA_DIR → 临时目录）：信任库路径与默认身份位都派生自
@@ -687,7 +695,7 @@ mod tests {
                     .expect("预建身份应成功");
                 TrustStore::fingerprint(&ident.public_bytes())
             };
-            let (addr, rx) = spawn_recording_host("135790", 49315, 2);
+            let (addr, rx) = spawn_recording_host("135790", 2);
             let s1 = connect(addr.clone(), "135790".into(), ident_dir.clone())
                 .expect("第 1 次连接应成功");
             let fp1 = rx.recv().expect("第 1 次信任落账应完成");
@@ -715,8 +723,7 @@ mod tests {
         with_isolated_data_dir(|data_dir| {
             let ident_dir = temp_identity_dir("empty-dir");
             let _ = std::fs::remove_dir_all(&ident_dir);
-            let addr = spawn_host("", 49316);
-            thread::sleep(Duration::from_millis(50));
+            let addr = spawn_host("");
             let session = connect(addr, String::new(), String::new())
                 .expect("空 identity_dir 应回落默认位并连接成功");
             drop(session);
@@ -735,7 +742,7 @@ mod tests {
         with_isolated_data_dir(|_data_dir| {
             let dir_a = temp_identity_dir("two-dirs-a");
             let dir_b = temp_identity_dir("two-dirs-b");
-            let (addr, rx) = spawn_recording_host("135790", 49317, 2);
+            let (addr, rx) = spawn_recording_host("135790", 2);
             let s1 =
                 connect(addr.clone(), "135790".into(), dir_a.clone()).expect("dir A 连接应成功");
             let fp_a = rx.recv().expect("dir A 信任落账应完成");
