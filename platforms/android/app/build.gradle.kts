@@ -115,11 +115,11 @@ android {
         applicationId = "com.hermitix.twin.shell"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
+        versionCode = 2
         // v0.17.2 F4③：壳版本对齐工作区（root Cargo.toml = 0.17.1）。
         // 副标题「core X」由原生 coreVersion() FFI 动态跟随（编译期 CARGO_PKG_VERSION，
         // MainActivity.kt:172-175）；本波同步重建 libhermitix_bindings.so 使标签实际显示 0.17.1。
-        versionName = "0.17.1"
+        versionName = "0.17.3"
     }
 
     // 本地开发签名（可选）：传 -Phermitix.keystore=<path> 时启用；keystore 只落 .localdata，不入库。
